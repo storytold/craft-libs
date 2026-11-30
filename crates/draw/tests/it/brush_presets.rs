@@ -1,23 +1,26 @@
 //! The Brush Preset picker: Rename Brush… in the gear opens the browser's name field on the current preset; the app
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
-//! roundness; Escape reverts the head's edits.
+//! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert.
 
 use craft_draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, brush_row};
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource};
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 const HARD: u32 = 2;
 
-/// Two presets, Soft Round and Hard Round, showing `parts`.
+/// Two presets, Soft Round and Hard Round, showing `parts`; their tip and stroke paint nothing, each face with a key of
+/// its own.
 fn two_rows(parts: &BrushCardParts, env: &Env) -> Vec<PresetRow<u32>> {
-    let paint = BrushRowPaint::new(|_, _| {}, |_, _| {});
+    let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
     vec![brush_row(1, "Soft Round", 0, 45.0, *parts, env, &paint), brush_row(HARD, "Hard Round", 0, 12.0, *parts, env, &paint)]
 }
 
@@ -72,6 +75,8 @@ struct Opened {
     at: Option<Pos2>,
     /// The space above the field.
     offset: f32,
+    /// The range alerts the passes reported.
+    alerts: Vec<RangeAlert>,
 }
 
 const POINT: Pos2 = Pos2::new(160.0, 120.0);
@@ -89,11 +94,12 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
         tip_edits: 0,
         at,
         offset: 0.0,
+        alerts: Vec::new(),
     }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
-        let Opened { current, state, values, open, tip_edits, at, offset } = &mut *host;
+        let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
         let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values);
@@ -114,6 +120,7 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
             values.tip = Some(*tip);
         }
         *tip_edits += out.tip.len();
+        alerts.extend(out.out_of_range);
         if let Some(back) = out.reverted {
             *values = back;
         }
@@ -222,6 +229,50 @@ fn escape_reverts_size_hardness_angle_and_roundness() {
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.idle(3);
     assert_eq!(host.borrow().values, OPENED, "Escape puts all four back");
+}
+
+/// Types `text` into the head's number field named `label` and commits it with Enter.
+fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field shows"));
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text(text);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+}
+
+/// Size and Hardness typed past their ranges keep the closest value and report the range alert once each, with the
+/// picker still open; a typed value in range and a slider press report none.
+#[trial]
+fn size_and_hardness_typed_out_of_range_report_the_range_alert() {
+    let (mut fixture, host) = opened_rig(true, false);
+    type_into(&mut fixture, "Size", "9999");
+    {
+        let host = host.borrow();
+        assert_eq!(host.values.diameter, 5000.0, "Size keeps the largest diameter");
+        let [alert] = host.alerts.as_slice() else { panic!("one alert for Size: {:?}", host.alerts) };
+        assert_eq!((alert.typed, alert.kept, alert.range.clone()), (9999.0, 5000.0, 1.0..=5000.0));
+        assert!(host.open, "the picker stays open");
+    }
+    type_into(&mut fixture, "Size", "0");
+    assert_eq!(host.borrow().values.diameter, 1.0, "Size keeps the smallest diameter");
+    assert_eq!(host.borrow().alerts.len(), 2, "a typed 0 is out of range too");
+    type_into(&mut fixture, "Hardness", "150");
+    {
+        let host = host.borrow();
+        assert_eq!(host.values.hardness, Some(1.0), "Hardness keeps 100 %");
+        let alert = host.alerts.last().expect("an alert for Hardness");
+        assert_eq!((host.alerts.len(), alert.typed, alert.kept, alert.range.clone()), (3, 150.0, 100.0, 0.0..=100.0));
+    }
+    type_into(&mut fixture, "Size", "40");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Hardness"));
+    let slider = slider.expect("the Hardness slider shows").rect;
+    fixture.click_at(slider.left_center() + Vec2::new(slider.width() * 0.8, 0.0));
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!(host.values.diameter, 40.0);
+    assert_eq!(host.alerts.len(), 3, "a value in range and a slider press alert nothing: {:?}", host.alerts);
 }
 
 /// The memoized views of `props` that ran in the last frame.

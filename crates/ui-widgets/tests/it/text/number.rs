@@ -104,6 +104,27 @@ fn show(
     }
 }
 
+/// The window losing focus while a value is typed keeps the draft and commits nothing; back in the window, typing
+/// goes on from the draft. The draft is a sum, which applies only on commit (a plain number applies as typed), so
+/// the value tells whether the blur committed it.
+#[trial]
+fn a_window_blur_mid_typing_keeps_the_typed_draft() {
+    let mut rig = Rig::new(5.0, None);
+    rig.focus();
+    rig.key(Key::A, Modifiers::COMMAND);
+    rig.frame(vec![Event::Text("1+1".into())]);
+    rig.idle(1);
+    rig.frame(vec![Event::WindowFocused(false)]);
+    rig.idle(2);
+    assert_eq!(rig.value(), Some(5.0), "the blur commits nothing");
+    assert!(rig.frames.texts().iter().any(|text| text.text == "1+1"), "the field still shows the typed draft");
+    rig.frame(vec![Event::WindowFocused(true)]);
+    rig.idle(1);
+    rig.frame(vec![Event::Text("0".into())]);
+    rig.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(11.0), "typing went on from the draft");
+}
+
 /// An arrow goes to the next multiple of the step in its direction, Shift moves ten steps, and the range holds.
 #[trial]
 fn arrows_step_to_the_next_multiple_and_stay_in_range() {
@@ -330,7 +351,7 @@ fn the_unit_keeps_its_place_at_the_end_of_the_field() {
         v.clear();
         for (at, value) in [5.0, 100.0].into_iter().enumerate() {
             let mut shown = Some(value);
-            let field = NumberField::new("N", Bind::bound(&mut shown)).range(0.0..=100.0).unit_kind(UnitKind::Percent).id_salt(at);
+            let field = NumberField::new("N", Bind::bound(&mut shown)).range(0.0..=100.0).unit_kind(UnitKind::Points).id_salt(at);
             v.push(field.show(ui).response.rect);
         }
     });
@@ -696,4 +717,354 @@ fn the_wheel_over_an_open_presets_list_scrolls_the_list_while_the_field_keeps_fo
     fixture.settle();
     assert!(first_row(&fixture).is_none_or(|row| row.top() < before.top()), "the list scrolled");
     assert_eq!(value.get(), committed, "the field's value stays");
+}
+
+/// Alt+Down opens a field's presets for the keyboard, Enter picks the one the lead is on and the field keeps focus,
+/// and Escape closes the list again with the draft and the focus left as they were.
+#[trial]
+fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(START)));
+    let picked: Rc<Cell<Option<NumberPick>>> = Rc::default();
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (held, pick, seen) = (value.clone(), picked.clone(), id.clone());
+    let presets = vec![Entry::new(NumberPick::Number(12.0), "12 px"), Entry::new(NumberPick::Number(24.0), "24 px")];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        seen.set(out.response.id);
+        if out.preset.is_some() {
+            pick.set(out.preset);
+        }
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let focus = fixture.focused_stop();
+    assert!(focus.is_some(), "Tab puts the field in focus");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(matches!(picked.take(), Some(NumberPick::Number(n)) if n == 12.0), "Enter picks the first preset, the lead of an unchosen list");
+    assert!(fixture.by_label("12 px").is_none(), "and closes the list");
+    assert_eq!(fixture.focused_stop(), focus, "the field has the focus again");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets over a draft");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("12 px").is_none(), "Escape closes the list");
+    assert!(picked.take().is_none(), "and picks nothing");
+    assert_eq!(fixture.tree().value(id.get()), Some("5"), "the draft stays in the field");
+    assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
+}
+
+/// A percent field shows one decimal and its sign right after the number ("100.0%"), not the sign apart at the end of
+/// the field.
+#[trial]
+fn a_percent_field_reads_one_decimal_then_the_sign() {
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        NumberField::new("Scale", Bind::bound(&mut Some(100.0f64))).unit_kind(UnitKind::Percent).range(1.0..=1000.0).show(ui);
+    });
+    fixture.settle();
+    let painted = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
+    let number = painted("100.0")
+        .unwrap_or_else(|| panic!("the value shows one decimal: {:?}", fixture.texts().iter().map(|r| r.text.clone()).collect::<Vec<_>>()));
+    let sign = painted("%").unwrap_or_else(|| panic!("the field shows the sign"));
+    assert!(sign.min.x - number.max.x <= 5.0, "the sign follows the number closely: {number:?} {sign:?}");
+}
+
+/// The number a slider field paints, and the field's and slider's targets.
+fn slider_number(fixture: &craft_ui::testing::Fixture) -> (String, craft_ui::testing::Target, craft_ui::testing::Target) {
+    use craft_ui::runtime::access::Role;
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().unwrap_or_else(|| panic!("the slider field shows its number field"));
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().unwrap_or_else(|| panic!("the slider field shows its slider"));
+    let texts = fixture.texts();
+    let number = texts.iter().find(|run| field.rect.contains(run.rect.center()) && run.text.starts_with(|c: char| c.is_ascii_digit()));
+    let number = number.unwrap_or_else(|| panic!("the field shows its value: {:?}", texts.iter().map(|r| r.text.to_string()).collect::<Vec<_>>()));
+    (number.text.to_string(), field, slider)
+}
+
+/// A slider field over a percent shows its percent look by default, at most one decimal: with a step of a hundredth
+/// it shows "66.7" over 66.7, and with `field_decimals(FieldDecimals::Step)` the two decimals its step needs, "66.70".
+/// With a step of 1 it shows "67", and a drag and a typed value land on whole steps.
+#[trial]
+fn a_slider_fields_step_decimals_win_over_the_percent_look_and_keep_the_snap() {
+    use craft_ui::form::{FieldDecimals, SliderField};
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let shown = |step: f64, decimals: FieldDecimals| {
+        let value = Rc::new(Cell::new(66.7_f64));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            SliderField::new("Saturation", Bind::bound(&mut now), 0.0..=100.0)
+                .step(step)
+                .unit_kind(UnitKind::Percent)
+                .field_decimals(decimals)
+                .show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        (fixture, value)
+    };
+    // The percent look shows the decimals the field commits, up to one: a step of 1 commits none, so the look alone
+    // already reads "67" there. A step of a hundredth commits two, past the look's one: that is where the step's
+    // decimals have to win over the look.
+    let (look, _) = shown(0.01, FieldDecimals::Look);
+    assert_eq!(slider_number(&look).0, "66.7", "by default a percent keeps the look's one decimal");
+    let (fine, _) = shown(0.01, FieldDecimals::Step);
+    assert_eq!(slider_number(&fine).0, "66.70", "the step's two decimals win over the percent look");
+
+    let (mut fixture, value) = shown(1.0, FieldDecimals::Step);
+    let (number, field, slider) = slider_number(&fixture);
+    assert_eq!(number, "67", "a step of 1 shows whole numbers");
+
+    fixture.drag_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.3, 0.0), Vec2::new(slider.rect.width() * 0.137, 0.0));
+    fixture.settle();
+    let dragged = value.get();
+    assert!((dragged - 66.7).abs() > 0.5, "the drag moved the value: {dragged}");
+    assert_eq!(dragged, dragged.round(), "a drag lands on a whole step");
+    assert_eq!(slider_number(&fixture).0, format!("{dragged}"), "and the field shows it whole");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("40.4");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 40.0, "a typed value snaps to the step");
+}
+
+/// A slider field whose number field shows fewer decimals than its step needs still scrubs by the step: over a step of
+/// a hundredth, with `FieldDecimals::Fixed(0)` the field shows "50" and a 40-point drag on it moves the value by 0.4,
+/// not by nothing.
+#[trial]
+fn a_slider_fields_scrub_keeps_the_steps_decimals_where_the_field_shows_fewer() {
+    use craft_ui::form::{FieldDecimals, SliderField};
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(50.0_f64));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        SliderField::new("Saturation", Bind::bound(&mut now), 0.0..=100.0).step(0.01).field_decimals(FieldDecimals::Fixed(0)).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let (number, field, _) = slider_number(&fixture);
+    assert_eq!(number, "50", "the field shows whole numbers over a step of a hundredth");
+    fixture.drag_at(field.center(), Vec2::new(-40.0, 0.0));
+    fixture.settle();
+    let dragged = value.get();
+    assert!((dragged - 49.6).abs() < 1e-9, "a 40-point drag on the field moves the value by 40 hundredths: {dragged}");
+    assert_ne!(dragged, dragged.round(), "the value keeps the step's hundredth, not a whole number");
+}
+
+/// A percent field whose committed values carry no decimals (`commit_decimals(0)`, a paint bar's Opacity) shows none,
+/// "10%"; one that sets no decimals of its own keeps the one-decimal look, "10.0%".
+#[trial]
+fn a_percent_field_shows_the_decimals_its_caller_commits() {
+    let shown = |commit: Option<usize>| {
+        let mut value = Some(10.0f64);
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let field = NumberField::new("Opacity", Bind::bound(&mut value)).unit_kind(UnitKind::Percent).range(0.0..=100.0);
+            let _ = match commit {
+                Some(decimals) => field.commit_decimals(decimals).show(ui),
+                None => field.show(ui),
+            };
+        });
+        fixture.settle();
+        fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>()
+    };
+    let whole = shown(Some(0));
+    assert!(whole.iter().any(|text| text == "10") && !whole.iter().any(|text| text == "10.0"), "commit_decimals(0) shows 10%: {whole:?}");
+    let default = shown(None);
+    assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
+}
+
+#[trial]
+fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for expression in ["10+", "9+9"] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown_target, shown_values, shown_id) = (target.clone(), values.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let model = &shown_values[current];
+            let mut value = model.get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+            shown_id.set(out.response.id);
+            model.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(expression).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == expression));
+        assert_eq!(values[0].get(), Some(START));
+
+        let stable = id.get();
+        target.set(1);
+        fixture.settle();
+        assert_eq!(id.get(), stable);
+        assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == stable));
+        assert!(!fixture.texts().iter().any(|text| text.text == expression));
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)));
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)));
+    }
+}
+
+/// The editor's Undo and Redo belong to the object being edited, even when the next object has the same value.
+#[trial]
+fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+    let (shown_target, shown_values) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let model = &shown_values[current];
+        let mut value = model.get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+        model.set(value);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "9+9"));
+    // Advance the fixture's manual clock so the editor seals this typing group in its history.
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"));
+    target.set(1);
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == "9+9"));
+
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert!(!fixture.texts().iter().any(|text| text.text.starts_with("9+9")), "Undo and Redo cannot restore another object's draft");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)), "neither object adopts the old draft");
+    }
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
+}
+
+/// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
+#[trial]
+fn a_hidden_number_field_discards_the_old_objects_history_when_switching_targets() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for composing in [false, true] {
+        let visible = Rc::new(Cell::new(true));
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown_visible, shown_target, shown_values, shown_id) = (visible.clone(), target.clone(), values.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            if !shown_visible.get() {
+                return;
+            }
+            let current = shown_target.get();
+            let model = &shown_values[current];
+            let mut value = model.get();
+            let out = NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+            shown_id.set(out.response.id);
+            model.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+        // Seal separate typing groups using only the fixture's manual clock.
+        fixture.advance(2.0).settle();
+        fixture.type_text("+1").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"));
+        if composing {
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "99".into(), active_range_chars: None })]).settle();
+            assert!(fixture.texts().iter().any(|text| text.text.contains("99")), "A has a live composition");
+        }
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)));
+
+        let stable = id.get();
+        visible.set(false);
+        fixture.idle(1);
+        assert!(fixture.by_label("Size").is_none(), "the field is hidden for a pass");
+        target.set(1);
+        visible.set(true);
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the reappearing number field");
+        assert_eq!(id.get(), stable, "the same widget edits B");
+        fixture.click(&field).settle();
+        assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == stable), "B can be refocused");
+        assert!(!fixture.texts().iter().any(|text| text.text.starts_with("9+9") || text.text.contains("99")));
+        if composing {
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("99".into()))]).settle();
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)), "Enter cannot adopt A's draft or composition");
+
+        for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::COMMAND] {
+            fixture.key(Key::Z, modifiers).settle();
+            assert!(
+                !fixture.texts().iter().any(|text| text.text.starts_with("9+9") || text.text.contains("99")),
+                "Undo and Redo cannot restore A's draft"
+            );
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)), "neither object adopts A's draft");
+        }
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "B still accepts fresh input");
+    }
+}
+
+/// A composition begun for one object cannot commit into another object through the same field.
+#[trial]
+fn changing_a_number_fields_edit_target_discards_the_old_objects_composition() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (leave, queued) in [(false, true), (false, false), (true, false)] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(Some(START)), Cell::new(Some(START))]);
+        let (shown_target, shown_values) = (target.clone(), values.clone());
+        let mut other = String::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let model = &shown_values[current];
+            let mut value = model.get();
+            NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").edit_target(current).show(ui);
+            model.set(value);
+            craft_ui::text::TextField::new("Other", Bind::bound(&mut other)).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).settle();
+        fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "99".into(), active_range_chars: None })]).settle();
+        assert!(fixture.texts().iter().any(|text| text.text.contains("99")), "the old object has a live preedit");
+        target.set(1);
+        if queued {
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "88".into(), active_range_chars: None })]).settle();
+            assert!(!fixture.texts().iter().any(|text| text.text.contains("88")), "preedit queued in the switch frame belongs to the old target");
+        }
+        if leave {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        } else {
+            fixture.settle();
+            fixture.frame(vec![Event::Ime(egui::ImeEvent::Commit("99".into()))]).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(START)), "the old composition cannot reach the new target (leave={leave})");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values[1].get(), Some(13.0), "the new target still accepts fresh input");
+    }
 }
