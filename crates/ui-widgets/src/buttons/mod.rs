@@ -101,6 +101,9 @@ pub enum ActiveLook {
     /// The `surface.control` fill with no edge, and the glyph in the normal text colour: the open panel's icon of a
     /// dock in VectorCraft 0.24's block look (`PanelTabLook::Block`).
     Control,
+    /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
+    /// button's look: FilmCraft's current tool, a filled accent square with a white glyph.
+    Solid,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);

@@ -127,11 +127,12 @@ fn tool_rail_density(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_columns(ui, columns, slots.len(), None, ToolRail::new("Tools", &slots, &BRUSH, &last).density(density)).into()
 }
 
-/// The current tool (the brush) in each active look: the accent's soft fill and edge, or the pressed fill with no
-/// edge.
+/// The current tool (the brush) in each active look: the accent's soft fill and edge, the pressed fill with no
+/// edge, or the accent's solid fill with the glyph that reads on it.
 #[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
 fn tool_rail_active_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let look = *data.choice("active look", ActiveLook::Pressed, &[("Accent", ActiveLook::Accent), ("Pressed", ActiveLook::Pressed)]);
+    let looks = [("Accent", ActiveLook::Accent), ("Pressed", ActiveLook::Pressed), ("Solid", ActiveLook::Solid)];
+    let look = *data.choice("active look", ActiveLook::Pressed, &looks);
     let slots = Tracked::new(slots());
     let last = Tracked::new(LastUsed::default());
     in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &BRUSH, &last).active_look(look)).into()

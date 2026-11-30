@@ -402,6 +402,7 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
+        ActiveLook::Solid => solid_parts(cx),
     };
     let off = cx.variant_look();
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
@@ -439,6 +440,11 @@ fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
     let soft = on_parts(cx);
     let (fill, ink) = (cx.color(fill), cx.color(cx.tokens.color.text.normal));
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The on look under `ActiveLook::Solid`: the solid accent variant's fill and text, with no edge.
+fn solid_parts(cx: &StyleCx<'_>) -> VariantParts {
+    VariantParts { edge: None, ..cx.with_variant(Variant::look(Emphasis::Solid, Tone::Accent)).variant_look() }
 }
 
 /// The focus ring of a button.
