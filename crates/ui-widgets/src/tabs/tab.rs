@@ -175,6 +175,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
     /// Large Tabs: the strip's taller form with the body type.
     #[style_key]
     #[prop(flag)]
@@ -214,6 +218,7 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
             detail: None,
             icon: None,
@@ -342,7 +347,9 @@ impl Component for Tab<'_> {
         // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only || key.large {
+        } else if text_only {
+            key.text_role.unwrap_or(TypeRole::Body)
+        } else if key.large {
             TypeRole::Body
         } else {
             TypeRole::Label

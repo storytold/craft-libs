@@ -349,7 +349,6 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     wheel_selects_tabs: bool,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
     /// single titled panel does: the panels are shown from a rail, not by tabs.
-    #[prop(flag)]
     titled: bool,
     /// The dock whose drop registry the group's spots go to.
     #[prop]
@@ -412,6 +411,16 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             reported: Reported::default(),
         }
         .label(title)
+    }
+
+    /// Shows the active panel title with the standard panel inset, aligned with the body beneath it.
+    #[must_use]
+    pub fn titled(mut self) -> Self {
+        self.titled = true;
+        if let Some(header) = self.props.header.as_mut() {
+            header.inset = crate::contract::Pad::Regular;
+        }
+        self
     }
 
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
