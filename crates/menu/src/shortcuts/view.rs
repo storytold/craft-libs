@@ -161,6 +161,7 @@ fn app_tabs(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> Option<u
 pub(crate) fn area_key(id: &AreaId) -> String {
     match id {
         AreaId::All => "all".into(),
+        AreaId::Application => "application".into(),
         AreaId::Menu(m) => format!("menu.{m}"),
         AreaId::Tools => "tools".into(),
         AreaId::Panel(p) => format!("panel.{p}"),

@@ -1499,6 +1499,32 @@ fn underlined_panel_tabs_underline_the_shown_label_and_fill_no_tab() {
     assert!(idle_lines.is_empty(), "the tab that is not shown has no underline: {idle_lines:?} under {idle:?}");
 }
 
+/// Short of room, underlined panel tabs (FilmCraft's) end a cut label in an ellipsis and shrink the shown tab with the
+/// others, where plain panel tabs clip their labels and keep the shown tab's whole title.
+#[trial]
+fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
+    use craft_ui::tabs::PanelTabLook;
+    const LONG: [&str; 4] = ["Project", "Media Browser", "Libraries", "Effects"];
+    let frame = |look: PanelTabLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2, 3];
+            let source = keyed(&keys, |key: &usize| *key);
+            // The shown tab is the widest, the first a shrinking strip narrows.
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(1);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(LONG[*key]));
+        });
+        fixture.room(egui::Vec2::new(220.0, 120.0)).settle();
+        let shown = tab_rect(fixture.tree(), LONG[1]);
+        let elided = fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.job.text.ends_with('\u{2026}')));
+        (shown, elided)
+    };
+    let (plain_shown, plain_elided) = frame(PanelTabLook::Plain);
+    let (shown, elided) = frame(PanelTabLook::Underline);
+    assert!(!plain_elided, "plain panel tabs clip their labels with no ellipsis");
+    assert!(elided, "an underlined panel tab cut short ends its label in an ellipsis");
+    assert!(shown.width() < plain_shown.width(), "the shown underlined tab {shown:?} shrinks where a plain one keeps its title {plain_shown:?}");
+}
+
 /// Document tabs in the underline look (FilmCraft's sequence tabs) mark the shown tab as underlined panel tabs do:
 /// whole-title document tabs fill the shown tab, underlined ones fill neither tab and line the shown tab's label alone.
 #[trial]
