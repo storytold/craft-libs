@@ -832,6 +832,13 @@ fn fallback_gradients(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Opti
     (tangent.is_finite() && bitangent.is_finite()).then_some((tangent, bitangent, e1.cross(e2), determinant))
 }
 
+/// `v` scaled to unit length, or `None` when it is zero or not finite. It divides by the largest
+/// component first, so a finite vector whose squared length overflows `f64` keeps its direction.
+fn unit(v: DVec3) -> Option<DVec3> {
+    let largest = v.abs().max_element();
+    if largest > 0.0 && largest.is_finite() { (v / largest).try_normalize() } else { None }
+}
+
 fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], corners: &mut [Vec4]) {
     corners.fill(Vec4::ZERO);
     let mut valid_faces = Vec::new();
@@ -841,7 +848,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         valid_faces.push(face);
         gradients.push((tangent, bitangent, determinant));
         for corner in 0..3 {
-            let t = tangent.try_normalize().map(|t| t.as_vec3()).unwrap_or(Vec3::X);
+            let t = unit(tangent).map(|t| t.as_vec3()).unwrap_or(Vec3::X);
             let w = if determinant.is_sign_negative() { -1.0 } else { 1.0 };
             corners[face * 3 + corner] = t.extend(w);
         }
@@ -899,7 +906,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         for corner in 0..3 {
             let normal = normals.get(triangle[corner] as usize).copied().unwrap_or(Vec3::Y).as_dvec3();
             let project = |v: DVec3| v - normal * normal.dot(v);
-            let direction = project(tangent).try_normalize().unwrap_or(DVec3::ZERO);
+            let direction = unit(project(tangent)).unwrap_or(DVec3::ZERO);
             let origin = positions[triangle[corner] as usize].as_dvec3();
             let a = project(positions[triangle[(corner + 1) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
             let b = project(positions[triangle[(corner + 2) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
@@ -2174,6 +2181,54 @@ mod tests {
         assert!(m.tangents[4].truncate().dot(Vec3::X).abs() < 1e-6);
         assert!((m.tangents[4].truncate().length() - 1.0).abs() < 1e-6);
         assert_eq!((m.tangents[1], m.tangents[2], m.tangents[3]), (corners[1], corners[2], corners[4]));
+    }
+
+    #[test]
+    fn tangents_keep_their_direction_when_the_squared_gradient_overflows_f64() {
+        // The UV gradient along X is about -2e159, so its squared length overflows f64.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0)],
+            normals: vec![Vec3::NEG_Z; 3],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38)],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        for t in &m.tangents {
+            assert!((t.truncate() - Vec3::NEG_X).length() < 1e-4, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowing_uv_gradient_joins_the_average_at_a_shared_edge() {
+        // The first face's tangent is about -2e159 along X and the second face's is +Y, so the
+        // shared corners average to a direction between them.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0), Vec3::new(0.0, -1e38, 0.0)],
+            normals: vec![Vec3::NEG_Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38), Vec2::new(-1.0, 0.0)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        for t in [m.tangents[0], m.tangents[2]] {
+            assert!(t.x < -0.3 && t.y > 0.3, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowing_uv_gradient_keeps_its_face_tangent_when_the_average_opposes_it() {
+        // At vertex 2 the second face's wider corner pulls the average toward +X, against the
+        // first face's tangent of about -2e159 along X, so the first face's corner keeps its own.
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::new(0.0, 1e38, 0.0), Vec3::new(1e38, 0.0, 0.0), Vec3::new(5e37, -3e38, 0.0)],
+            normals: vec![Vec3::NEG_Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::new(f32::from_bits(1), 3e38), Vec2::new(0.0, 1e-38), Vec2::new(-1.0, 1e-30)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            ..Mesh::default()
+        };
+        m.compute_tangents();
+        assert!((m.tangents[2].truncate() - Vec3::NEG_X).length() < 1e-4, "{:?}", m.tangents[2]);
     }
 
     #[test]
