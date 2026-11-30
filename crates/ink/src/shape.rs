@@ -190,10 +190,11 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             continue;
         }
         let off = seg_distance(tail, *p.get(ti)?, *q);
-        // A point well off the shaft is the head. A point only slightly off is shaft jitter
-        // unless it also comes back toward the tail the way a barb does: jitter runs along the
-        // line, a barb does not.
-        if off > (0.02 * best).max(0.4) || ((best - d) > (0.02 * best).max(0.25) && off > (0.005 * best).max(0.05)) {
+        // A point well off the shaft (3% of the reach) is the head. A point only slightly off
+        // (under 3%) is shaft jitter unless it also comes back toward the tail by 2% of the
+        // reach: jitter runs along the line, a barb does not. Both bounds are relative so a
+        // minimum-size arrow's short barbs are still found.
+        if off > 0.03 * best || ((best - d) > 0.02 * best && off > 0.005 * best) {
             break;
         }
     }
@@ -313,19 +314,24 @@ fn is_proper_ring(corners: &[[f32; 2]]) -> bool {
     polygon_area(corners) > 0.0
 }
 
-/// The area the closed path through `p` encloses (shoelace, absolute).
+/// The area the closed path through `p` encloses (shoelace, absolute). Cross products are taken
+/// relative to the first vertex in `f64`, so a small shape far from the origin keeps its area
+/// instead of cancelling.
 fn polygon_area(p: &[[f32; 2]]) -> f32 {
     let n = p.len();
     if n < 3 {
         return 0.0;
     }
-    let twice: f32 = (0..n)
+    let origin = p[0];
+    let twice: f64 = (1..n - 1)
         .map(|i| {
-            let (a, b) = (p[i], p[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
+            let (a, b) = (p[i], p[i + 1]);
+            let (ax, ay) = (f64::from(a[0] - origin[0]), f64::from(a[1] - origin[1]));
+            let (bx, by) = (f64::from(b[0] - origin[0]), f64::from(b[1] - origin[1]));
+            ax * by - bx * ay
         })
         .sum();
-    twice.abs() / 2.0
+    (twice.abs() / 2.0) as f32
 }
 
 /// Whether the stroke follows every side of `corners` straight: each point lies within
@@ -573,6 +579,21 @@ mod tests {
         // The barbs sit within the line's chord allowance, so the arrow test has to run first.
         let short = [[0.0, 0.0], [10.0, 0.0], [9.85, -0.5], [10.0, 0.0], [9.85, 0.5]];
         assert!(matches!(recognise(&short), Some(InkShape::Arrow { .. })), "{:?}", recognise(&short));
+    }
+
+    #[test]
+    fn a_minimum_size_arrow_keeps_its_barbs() {
+        // A 6 pt shaft (the minimum) with 5.3 % barbs at 71 degrees: both search bounds must scale.
+        let tiny = [[0.0, 0.0], [6.0, 0.0], [5.9, -0.3], [6.0, 0.0], [5.9, 0.3]];
+        assert!(matches!(recognise(&tiny), Some(InkShape::Arrow { .. })), "{:?}", recognise(&tiny));
+    }
+
+    #[test]
+    fn a_small_square_far_from_the_origin_keeps_its_area() {
+        // f32 cross products of these coordinates cancel; the shoelace runs on translated f64s.
+        let square = [[524_288.0, 524_288.0], [524_296.0, 524_288.0], [524_296.0, 524_296.0], [524_288.0, 524_296.0], [524_288.0, 524_288.0]];
+        let Some(InkShape::Rectangle { w, h, .. }) = recognise(&square) else { panic!("{:?}", recognise(&square)) };
+        assert!((w - 8.0).abs() < 1e-3 && (h - 8.0).abs() < 1e-3, "{w} {h}");
     }
 
     #[test]
