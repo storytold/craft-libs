@@ -604,9 +604,10 @@ impl Component for ListRow<'_> {
             if let Some(tint) = self.selected_tint
                 && (cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED)))
             {
-                // Inside a layer row's selected outline, which the surface drew at its edge.
-                let inner = if self.layer { rect.shrink(draw.width(StrokeWidth::Thin)) } else { rect };
-                draw.data_fill(&PaintShape::Rect(inner, CornerRadius::ZERO), tint);
+                // Inside the outline the surface drew at its edge (a layer row's, an option's) and within its corners.
+                let surface = &style.surface;
+                let inner = if surface.border.is_some() { rect.shrink(surface.border_width) } else { rect };
+                draw.data_fill(&PaintShape::Rect(inner, surface.radius), tint);
             }
             if self.layer && self.divider_below {
                 draw.edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
