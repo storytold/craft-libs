@@ -65,10 +65,10 @@ fn the_shown_panels_caption_sits_under_the_tabs_and_its_count_names_its_tab() {
     assert!(fixture.by_label("2 replies").is_none(), "Comments' caption goes with it");
 }
 
-// Beside pill and block tabs (VectorCraft's) the panel menu button stands in the strip's middle, level with the shown
-// tab's middle; beside plain tabs it keeps to the strip's top.
+// Beside pill and block tabs (VectorCraft's) and underlined tabs (FilmCraft's) the panel menu button stands in the
+// strip's middle, level with the shown tab's middle; beside plain tabs it keeps to the strip's top.
 #[trial]
-fn the_panel_menu_button_stands_level_with_pill_and_block_tabs() {
+fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
     use craft_ui::menu::PanelRow;
     use craft_ui::tabs::PanelTabLook;
     let middles = |look: PanelTabLook| {
@@ -83,7 +83,7 @@ fn the_panel_menu_button_stands_level_with_pill_and_block_tabs() {
         (tab.rect.center().y, menu.rect)
     };
     let (_, plain) = middles(PanelTabLook::Plain);
-    for look in [PanelTabLook::Pill, PanelTabLook::Block] {
+    for look in [PanelTabLook::Pill, PanelTabLook::Block, PanelTabLook::Underline] {
         let (tab, menu) = middles(look);
         assert!((menu.center().y - tab).abs() <= 0.5, "beside {look:?} tabs the menu button {menu:?} is level with the tab's middle {tab}");
         assert!(menu.top() > plain.top() + 0.5, "beside plain tabs the button {plain:?} keeps to the strip's top, above {menu:?}");

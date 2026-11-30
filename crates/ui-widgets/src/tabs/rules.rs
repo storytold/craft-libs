@@ -50,6 +50,10 @@ pub enum PanelTabLook {
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
     /// strip's middle.
     Block,
+    /// FilmCraft's tabs: labels on the panel surface with no fill, the shown tab's label in the text colour and
+    /// underlined, as a text tab's is. A dock group's strip lies on `surface.panel`, and its panel menu button stands
+    /// in the strip's middle.
+    Underline,
 }
 
 /// The kind of a strip. It sets the defaults below; the host picks one per strip.
