@@ -140,6 +140,11 @@ const BOUNDS: DocRect = DocRect::new(100.0, 100.0, 600.0, 400.0);
 /// showing interactive guides kept inside [`BOUNDS`], in a room that holds the bounds with a margin, so a release outside them
 /// still lands on the canvas.
 fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
+    ruled_stretched(zoom, [1.0, 1.0], guides)
+}
+
+/// [`ruled`] with the view stretched by `stretch` over its zoom.
+fn ruled_stretched(zoom: f64, stretch: [f64; 2], guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::X, 224.3, SnapKind::Guide));
     targets.add(SnapTarget::new(Axis::X, 250.3, SnapKind::Guide));
@@ -151,7 +156,7 @@ fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
     let moved = Rc::clone(&inset);
     let view = move |room: Rect| {
         let centre = room.center() + inset.get() / 2.0;
-        CanvasView::new(room, Point::new(f64::from(centre.x), f64::from(centre.y)), zoom)
+        CanvasView::new(room, Point::new(f64::from(centre.x), f64::from(centre.y)), zoom).stretch(stretch)
     };
     let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view, snap, zero, move |ui, cx| {
         moved.set(cx.rect.min.to_vec2());
@@ -226,6 +231,35 @@ fn a_dragged_guide_is_removed_off_the_bounds_or_on_a_ruler_and_alt_and_shift_cha
     drag_with(&mut fixture, Modifiers::SHIFT, pos2(centre.x, rect.min.y + 4.0), centre + Vec2::new(0.0, 13.0));
     let landed: Vec<f64> = deep.borrow().iter().map(|guide| guide.position).collect();
     assert!(matches!(landed.as_slice(), [tick] if tick.fract() == 0.0), "Shift deep in lands on a whole pixel: {landed:?}");
+}
+
+/// The positions of the guides over a view at `zoom` stretched by `stretch`, after a Shift drag out of the top ruler
+/// released 51 points below the canvas's centre, and a plain drag out released 120 points below it whose guide is then
+/// dragged 24 points further down with Shift.
+fn shift_guides_from_top(zoom: f64, stretch: [f64; 2]) -> Vec<f64> {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = ruled_stretched(zoom, stretch, &guides);
+    let rect = fixture.canvas().rect;
+    let (centre, top) = (rect.center(), pos2(rect.center().x, rect.min.y + 4.0));
+    drag_with(&mut fixture, Modifiers::SHIFT, top, centre + Vec2::new(0.0, 51.0));
+    let placed = centre + Vec2::new(0.0, 120.0);
+    drag_with(&mut fixture, Modifiers::NONE, top, placed);
+    drag_with(&mut fixture, Modifiers::SHIFT, placed, placed + Vec2::new(0.0, 24.0));
+    guides.borrow().iter().map(|guide| guide.position).collect()
+}
+
+// A view stretched along y draws a nominal zoom of 1 at 8 points per pixel down the screen: Shift snaps a horizontal
+// guide, dragged out of the top ruler or moved, to the ticks of that drawn scale, where an unstretched view at zoom 8
+// lands it.
+#[trial]
+fn a_shift_guide_over_a_view_stretched_along_y_lands_on_a_tick_of_the_drawn_scale() {
+    let (stretched, drawn) = (shift_guides_from_top(1.0, [1.0, 8.0]), shift_guides_from_top(8.0, [1.0, 1.0]));
+    assert_eq!(drawn.len(), 2, "two guides: {drawn:?}");
+    assert!(
+        drawn.iter().all(|position| position.fract() == 0.0 && position % 10.0 != 0.0),
+        "zoom 8 snaps to whole pixels between the tens: {drawn:?}"
+    );
+    assert_eq!(stretched, drawn, "the stretched view snaps as zoom 8 does");
 }
 
 // A double press on a strip places a guide at once, at the pointer, with the drag-out's Alt and Shift rules. The

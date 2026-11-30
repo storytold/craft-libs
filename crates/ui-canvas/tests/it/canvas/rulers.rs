@@ -482,3 +482,75 @@ fn a_right_click_on_a_ruler_is_the_rulers_not_the_tools() {
     assert_eq!(right_click(egui::pos2(canvas.center().x, canvas.min.y + 4.0)), (Some(RulerPart::Horizontal), false), "the top strip");
     assert_eq!(right_click(canvas.min + Vec2::splat(4.0)), (Some(RulerPart::Corner), false), "the corner, its zero point unlocked");
 }
+
+/// A strip's tick marks as (top, bottom, width) and its labels as (top, text), in tenths of a point.
+type StripMarks = (BTreeSet<(i32, i32, i32)>, Vec<(i32, String)>);
+
+/// What the left strip shows over a 500 × 400 canvas whose view shows the room's centre at `zoom` stretched by
+/// `stretch`: the extents of its tick marks and its labels, from the top down.
+fn left_strip(zoom: f64, stretch: [f64; 2]) -> StripMarks {
+    let room = Vec2::new(500.0, 400.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(250.0, 200.0), zoom).stretch(stretch);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let inside = |bounds: Rect| bounds.max.x <= content.min.x + 0.5 && bounds.min.y >= content.min.y - 0.5;
+    let tenths = |v: f32| (v * 10.0).round() as i32;
+    let marks = fixture
+        .frame_shapes()
+        .iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .filter(|bounds| bounds.is_finite() && bounds.height() < 3.0 && bounds.width() > 1.0 && inside(*bounds))
+        .map(|bounds| (tenths(bounds.min.y), tenths(bounds.max.y), tenths(bounds.width())))
+        .collect();
+    let mut labels: Vec<(i32, String)> =
+        fixture.texts().iter().filter(|run| inside(run.rect)).map(|run| (tenths(run.rect.min.y), run.text.clone())).collect();
+    labels.sort();
+    (marks, labels)
+}
+
+/// The zero point a Shift drag of the rulers' corner lands, over a view at `zoom` stretched by `stretch`, released
+/// 27 points below the canvas's centre (three and three eighths pixels at a drawn y scale of 8).
+fn shift_corner_landing(zoom: f64, stretch: [f64; 2]) -> Point {
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let view = move |room: Rect| CanvasView::new(room, Point::new(f64::from(room.center().x), f64::from(room.center().y)), zoom).stretch(stretch);
+    let snap = Snap::new(std::sync::Arc::new(SnapTargets::new()), SnapOptions::default());
+    let mut fixture = ToolFixture::with_rulers("Document", Overpaint, view, snap, zero.clone(), |_, _| {});
+    fixture.fixture().room(Vec2::new(500.0, 400.0)).settle();
+    let canvas = fixture.canvas().rect;
+    let (from, to) = (canvas.min + Vec2::splat(4.0), canvas.center() + Vec2::new(0.0, 27.0));
+    let fixture = fixture.fixture();
+    fixture.hold(egui::Modifiers::SHIFT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(to)]);
+    fixture.frame(vec![craft_ui::testing::pointer::release(to)]);
+    fixture.settle();
+    fixture.hold(egui::Modifiers::NONE);
+    *zero.borrow()
+}
+
+/// A view stretched along y (a nominal zoom of 1 drawn at 4 or 8 points per pixel down the screen) gives the vertical
+/// ruler the step of the drawn y scale: its ticks, labels and Shift snap are those of an unstretched view at that
+/// zoom, not those of the nominal zoom.
+#[trial]
+fn a_view_stretched_along_y_steps_the_vertical_ruler_by_the_drawn_scale() {
+    let (stretched, drawn, nominal) = (left_strip(1.0, [1.0, 4.0]), left_strip(4.0, [1.0, 1.0]), left_strip(1.0, [1.0, 1.0]));
+    assert!(!stretched.0.is_empty() && !stretched.1.is_empty(), "the left strip shows ticks and labels: {stretched:?}");
+    assert_ne!(drawn, nominal, "zoom 4 and zoom 1 step the ruler differently");
+    assert_eq!(stretched, drawn, "the stretched view's vertical ruler steps as zoom 4 does");
+
+    let (stretched, drawn) = (shift_corner_landing(1.0, [1.0, 8.0]), shift_corner_landing(8.0, [1.0, 1.0]));
+    assert_eq!(stretched.y, drawn.y, "a Shift drag of the corner snaps y to the ticks of the drawn y scale: {stretched:?} against {drawn:?}");
+}

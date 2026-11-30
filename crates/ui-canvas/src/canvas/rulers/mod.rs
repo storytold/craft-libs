@@ -308,7 +308,7 @@ impl<'a> Rulers<'a> {
         let (x, y) = if mods.shift {
             (
                 rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
-                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
+                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom_y(), LABEL_STEP_MIN),
             )
         } else if let Some(snap) = snap {
             (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
@@ -337,7 +337,7 @@ impl<'a> Rulers<'a> {
             if press.mods.shift {
                 let (text, _) = space.rulers().across(along);
                 let (origin, zoom) = match along {
-                    Axis::X => (zero.y, space.view.zoom),
+                    Axis::X => (zero.y, space.view.zoom_y()),
                     _ => (zero.x, space.view.zoom_x()),
                 };
                 text.units.snap_to_tick(across, origin, zoom, LABEL_STEP_MIN)
@@ -365,7 +365,7 @@ impl<'a> Rulers<'a> {
         };
         let (a, b) = if vertical { (strip.left_top(), strip.left_bottom()) } else { (strip.left_top(), strip.right_top()) };
         let (v0, v1) = (value_at(a), value_at(b));
-        let zoom = if vertical { level.zoom } else { level.zoom_x() };
+        let zoom = if vertical { level.zoom_y() } else { level.zoom_x() };
         ticks::ticks(units, TickRule::Metric, zoom, v0.min(v1)..=v0.max(v1)).into_iter().map(|tick| (tick, screen_at(tick.value))).collect()
     }
 }
