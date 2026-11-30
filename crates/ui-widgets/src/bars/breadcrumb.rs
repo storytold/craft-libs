@@ -132,7 +132,8 @@ enum CrumbFace {
 }
 
 /// Widths for crumbs that want `natural` points each in `room` points: the shortest keep what they want and the rest
-/// share what is left equally.
+/// share what is left equally, each cut share on a whole point. A crumb that fits keeps its whole width, fraction
+/// included, so it paints uncut.
 fn fair_widths(natural: &[f32], room: f32) -> Vec<f32> {
     let mut order: Vec<usize> = (0..natural.len()).collect();
     order.sort_by(|&a, &b| natural[a].total_cmp(&natural[b]));
@@ -140,7 +141,7 @@ fn fair_widths(natural: &[f32], room: f32) -> Vec<f32> {
     let mut left = room;
     for (taken, &at) in order.iter().enumerate() {
         let share = left / (natural.len() - taken) as f32;
-        widths[at] = natural[at].min(share).floor();
+        widths[at] = if natural[at] <= share { natural[at] } else { share.floor() };
         left -= widths[at];
     }
     widths
