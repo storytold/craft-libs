@@ -3,8 +3,8 @@
 //!
 //! wgpu's default uncaptured-error handler panics, and `Device::poll` panics on a lost device
 //! whatever the handler. [`DeviceHealth::watch`] replaces the handler with one that records the
-//! fault and registers the device-lost callback, and the polls here run only while the device is
-//! healthy, catching the poll's panic as a last resort. Every GPU entry point checks
+//! fault and registers the device-lost callback. [`DeviceHealth::probe`] keeps polling until
+//! that callback runs or a poll panics. Every GPU entry point checks
 //! [`DeviceHealth::fault`] first.
 //!
 //! Builds for the web too: the callbacks only touch atomics and a mutex.
@@ -101,8 +101,10 @@ struct Inner {
     /// The first other error.
     error: OnceLock<String>,
     errors: AtomicU64,
-    /// wgpu itself reported the device lost (see [`DeviceHealth::device_lost`]).
+    /// A device loss was confirmed (see [`DeviceHealth::device_lost`]).
     device_lost: AtomicBool,
+    /// The device-lost callback ran or a poll panicked.
+    polling_stopped: AtomicBool,
 }
 
 /// Shared health flag of one wgpu device. Cheap to clone; every clone sees the same state.
@@ -137,8 +139,8 @@ impl DeviceHealth {
             };
             log::error!("wgpu device lost ({reason:?}): {detail}");
             // The loss first: a caller that sees `device_lost` then also sees the fault.
-            lost.mark(Fault::Lost(detail));
-            lost.0.device_lost.store(true, Ordering::Release);
+            lost.confirm_device_lost(detail);
+            lost.0.polling_stopped.store(true, Ordering::Release);
         });
         let errors = health.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| errors.uncaptured(&e)));
@@ -236,6 +238,11 @@ impl DeviceHealth {
         self.0.error.get().map(|text| Fault::Error(text.clone()))
     }
 
+    /// A recorded device loss or error other than out of memory that stops polls and waits.
+    pub fn polling_fault(&self) -> Option<Fault> {
+        self.0.lost.get().map(|text| Fault::Lost(text.clone())).or_else(|| self.0.error.get().map(|text| Fault::Error(text.clone())))
+    }
+
     /// The device loss in the form of `craft_gpu::GpuContext::device_status`:
     /// [`GpuFault::DeviceLost`](craft_gpu::GpuFault::DeviceLost) once a loss is recorded,
     /// otherwise `Ok`. Other errors are reported by [`fault`](Self::fault). wgpu keeps one
@@ -253,8 +260,10 @@ impl DeviceHealth {
         self.0.errors.load(Ordering::Relaxed)
     }
 
-    /// Whether wgpu itself reported the device lost: its device-lost callback ran, or polling it
-    /// panicked. A fault recorded with [`mark`](Self::mark) is not one. After a real loss nothing
+    /// Whether a device loss was confirmed: its device-lost callback ran, polling it panicked,
+    /// or [`confirm_device_lost`](Self::confirm_device_lost) or
+    /// [`record_device_loss`](Self::record_device_loss) was called. A fault recorded with
+    /// [`mark`](Self::mark) is not one. After a real loss nothing
     /// drawn with the device reaches the screen, the window's own frames included.
     pub fn device_lost(&self) -> bool {
         self.0.device_lost.load(Ordering::Acquire)
@@ -262,9 +271,10 @@ impl DeviceHealth {
 
     /// Non-blocking poll that runs even after a fault was recorded, so a device that is lost
     /// later (a driver reset while the app sat idle, or the PC slept) is noticed before the next
-    /// frame is drawn with it. Skipped once [`device_lost`](Self::device_lost).
+    /// frame is drawn with it. Polling stops only after the device-lost callback ran or a poll
+    /// panicked, including when a caller already confirmed the loss.
     pub fn probe(&self, device: &wgpu::Device) {
-        if self.device_lost() {
+        if self.0.polling_stopped.load(Ordering::Acquire) {
             return;
         }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Poll))).is_err() {
@@ -274,7 +284,19 @@ impl DeviceHealth {
 
     /// `Device::poll` panicked: wgpu found the device lost.
     fn lost_by_poll(&self) {
-        self.mark(Fault::Lost("the device stopped responding".into()));
+        self.record_device_loss("the device stopped responding".into());
+        self.0.polling_stopped.store(true, Ordering::Release);
+    }
+
+    /// Record a confirmed device loss even when wgpu has deferred its device-lost callback.
+    /// [`probe`](Self::probe) continues polling until that callback runs or a poll panics.
+    pub fn record_device_loss(&self, detail: String) {
+        self.confirm_device_lost(detail);
+    }
+
+    /// Record a caller-confirmed device loss without stopping [`probe`](Self::probe).
+    pub fn confirm_device_lost(&self, detail: String) {
+        self.mark(Fault::Lost(detail));
         self.0.device_lost.store(true, Ordering::Release);
     }
 
@@ -505,6 +527,15 @@ fn one_line(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirming_device_loss_keeps_probe_polling() {
+        let h = DeviceHealth::new();
+        h.clone().confirm_device_lost("destroyed".into());
+        assert!(h.device_lost());
+        assert_eq!(h.fault(), Some(Fault::Lost("destroyed".into())));
+        assert!(!h.0.polling_stopped.load(Ordering::Acquire));
+    }
 
     #[test]
     fn first_fault_wins_but_loss_replaces_an_error() {
