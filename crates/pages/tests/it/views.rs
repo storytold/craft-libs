@@ -125,6 +125,31 @@ fn the_horizontal_bar_shows_only_when_the_pages_are_wider_than_the_view() {
     assert!(has_horizontal_bar(3.0), "pages wider than the view scroll sideways");
 }
 
+#[trial]
+fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() {
+    let measure = |floating: bool| {
+        let pages = DemoPages::new(4);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        });
+        let page = Rc::new(RefCell::new(egui::Rect::NOTHING));
+        let drawn = Rc::clone(&page);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = PageView::new("Pages", &pages, &mut state, PAPER);
+            let shown = if floating { view.floating_scrollbars() } else { view }.show(ui, |_, _| {});
+            *drawn.borrow_mut() = shown.pages[0].rect;
+        });
+        fixture.room(vec2(900.0, 600.0)).idle(3);
+        let bar = horizontal_bar(&fixture).expect("wide pages scroll sideways");
+        (bar.height(), *page.borrow())
+    };
+    let (floating, float_page) = measure(true);
+    let (docked, dock_page) = measure(false);
+    assert!(floating < docked);
+    assert_eq!(float_page, dock_page);
+}
+
 /// The horizontal scroll bar the fixture shows, if any.
 fn horizontal_bar(fixture: &Fixture) -> Option<egui::Rect> {
     fixture.by_role(Role::SCROLL_BAR).iter().map(|bar| bar.rect).find(|rect| rect.width() > rect.height())
@@ -487,6 +512,29 @@ fn assert_centre_kept(out: &Out, before: (usize, kurbo::Point), what: &str) {
         (now.x - centre.x).abs() < 1.0 && (now.y - centre.y).abs() < 1.0,
         "{what}: {point:?} of page {page} is at {now:?}, the centre at {centre:?}"
     );
+}
+
+/// A zoom entered in a toolbar draws the page in its final position immediately. A pass at
+/// the new scale with the old offset makes the page jump sideways and vertically on the next frame.
+#[trial]
+fn a_written_zoom_draws_the_anchored_page_on_its_first_frame() {
+    let mut view = rig(
+        5,
+        state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 1.0;
+        }),
+    );
+    for (fit, zoom) in [(Fit::None, 2.0), (Fit::None, 1.0), (Fit::Width, 1.0), (Fit::None, 2.0)] {
+        view.state.borrow_mut().fit = fit;
+        view.state.borrow_mut().zoom = zoom;
+        view.fixture.idle(1);
+        let first = view.out.borrow().pages[0].rect;
+        view.fixture.idle(2);
+        let settled = view.out.borrow().pages[0].rect;
+        assert!((first.min - settled.min).length() < 1.0, "at {zoom}: first {first:?}, settled {settled:?}");
+        assert!((first.size() - settled.size()).length() < 1.0);
+    }
 }
 
 /// A written zoom keeps the point at the centre; a new room (a panel opened beside the view) refits and keeps the
