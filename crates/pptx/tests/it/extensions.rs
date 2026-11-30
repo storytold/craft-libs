@@ -180,6 +180,31 @@ fn a_deck_without_kept_extensions_writes_no_extension_list_in_its_text_or_tables
 }
 
 #[test]
+fn a_prefix_declared_only_on_the_slide_root_stays_declared_on_the_kept_extension() {
+    let pptx = common::export(&deck_with_extensions());
+    let doc = common::rewrite(
+        &pptx,
+        |n, data| {
+            if n != SLIDE {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            Some(xml.replace(r#" xmlns:t="urn:test""#, "").replacen("<p:sld ", r#"<p:sld xmlns:t="urn:test" "#, 1).into_bytes())
+        },
+        &[],
+    );
+    let back = common::import(&doc);
+    let para = &back.slides[0].shapes.iter().find_map(|s| s.text.as_ref()).unwrap().paragraphs[0];
+    let raw = para.runs[0].props.raw_ext.as_deref().unwrap_or_default();
+    assert!(raw.contains(r#"xmlns:t="urn:test""#) && raw.contains(r#"v="run""#), "{raw}");
+    let xml = common::part(&common::export(&back), SLIDE);
+    common::assert_prefixes_bound(SLIDE, xml.as_bytes());
+    for v in ["para", "run", "end", "table", "shape", "group"] {
+        assert!(xml.contains(&format!(r#"v="{v}""#)), "{v}: {xml}");
+    }
+}
+
+#[test]
 fn declarations_copied_from_extension_lists_stay_within_the_parts_namespace_budget() {
     // Each run's list declares many long namespaces once, and every extension in it uses all of
     // them, so copying them onto each kept extension multiplies the list's size.
