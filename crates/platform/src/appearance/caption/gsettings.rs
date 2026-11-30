@@ -46,10 +46,11 @@ pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
     follow(shared, &exe, schema, LayoutSource::DesktopService, RETRY).await;
 }
 
-/// Reads `schema`'s key with `exe` into `source`'s place and reads it again at each change the monitor reports, once
-/// the monitor has had `retry` to start listening, and after a read that failed, after a wait that doubles from
-/// `retry`. A monitor that ends (the schema is not installed, the helper fails) is started again after `retry`,
-/// doubling.
+/// Reads `schema`'s key with `exe` into `source`'s place, and reads it again at each change the monitor reports and on a
+/// timer while the monitor runs: `retry` after the start or a change, then twice as long each time, to `RETRY_MAX`.
+/// Nothing tells when the monitor has started listening, so a change it never showed is read in the end, as is a read
+/// that failed made again. A monitor that ends (the schema is not installed, the helper fails) is started again after
+/// `retry`, doubling.
 pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource, mut retry: Duration) {
     let first = retry;
     loop {
@@ -66,13 +67,10 @@ pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: La
             .ok();
         publish(shared, exe, schema, source).await;
         if let Some(mut stdout) = monitor.as_mut().and_then(|child| child.stdout.take()) {
-            // A change made before the monitor listened reaches no one: the read after `first` takes it.
-            let (mut again, mut wait) = (true, first);
+            // A change made before the monitor listened reaches no one: a timed read takes it.
+            let mut wait = first;
             loop {
                 let change = futures_lite::future::or(async { Some(changed(&mut stdout).await) }, async {
-                    if !again {
-                        std::future::pending::<()>().await;
-                    }
                     async_io::Timer::after(wait).await;
                     None
                 })
@@ -80,8 +78,9 @@ pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: La
                 if change == Some(false) {
                     break;
                 }
-                again = !publish(shared, exe, schema, source).await;
-                wait = if again && change.is_none() { (wait * 2).min(RETRY_MAX) } else { first };
+                publish(shared, exe, schema, source).await;
+                // A change the monitor showed starts the timer over; each timed read waits twice as long for the next.
+                wait = if change.is_some() { first } else { (wait * 2).min(RETRY_MAX) };
             }
         }
         // Killed and reaped here, whether it ended or not.
@@ -94,12 +93,11 @@ pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: La
 }
 
 /// Reads the key and publishes it, or, for a value no layout holds, that it has none. A read that fails or times out
-/// changes nothing: the last answer stays. Whether the key was read.
-async fn publish(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource) -> bool {
-    let Some(text) = crate::process::capture(exe, &["get", schema, KEY], TIMEOUT).await else { return false };
+/// changes nothing: the last answer stays.
+async fn publish(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource) {
+    let Some(text) = crate::process::capture(exe, &["get", schema, KEY], TIMEOUT).await else { return };
     let reading = gvariant_string(&text).map(|value| LayoutReading::new(source, RawLayout::Names(value), format!("gsettings, {schema} {KEY}")));
     shared.publish_caption(source, reading);
-    true
 }
 
 /// The string `gsettings get` prints for a string key, quoted (`'menu:minimize,maximize,close'`); `None` for anything
@@ -244,6 +242,18 @@ mod tests {
     fn a_change_before_the_monitor_listened_is_read_after_the_first_wait() -> Result<(), Box<dyn std::error::Error>> {
         let dir = crate::temp::TempDir::new("craft-caption-gsettings-early")?;
         let get = "if [ \"$(wc -l < \"$dir/gets\")\" -le 1 ]; then echo \"'close:'\"; else echo \"':close'\"; fi";
+        let watcher = spawn(stand_in(dir.path(), get, "exec sleep 30")?, Duration::from_millis(50)).ok_or("worker creation failed")?;
+        assert!(eventually(|| names(&watcher) == Some(RawLayout::Names(":close".into()))), "{:?}", names(&watcher));
+        Ok(())
+    }
+
+    // Nothing tells when the monitor has started listening, so the key is read again on a timer while it runs: a change
+    // made after the first reread, which the monitor never shows, is read in the end. Here the first two reads give
+    // the old setting, every later one the new.
+    #[test]
+    fn a_change_the_monitor_never_shows_is_read_in_the_end() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-gsettings-late")?;
+        let get = "if [ \"$(wc -l < \"$dir/gets\")\" -le 2 ]; then echo \"'close:'\"; else echo \"':close'\"; fi";
         let watcher = spawn(stand_in(dir.path(), get, "exec sleep 30")?, Duration::from_millis(50)).ok_or("worker creation failed")?;
         assert!(eventually(|| names(&watcher) == Some(RawLayout::Names(":close".into()))), "{:?}", names(&watcher));
         Ok(())

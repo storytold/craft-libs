@@ -19,13 +19,20 @@ const CHANNEL: &str = "xfwm4";
 const PROPERTY: &str = "/general/button_layout";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SOURCE: LayoutSource = LayoutSource::DesktopService;
-/// The bus's errors for a call that got no answer, or none in time: they say nothing of the property.
-const NO_ANSWER: &[&str] = &[
-    "org.freedesktop.DBus.Error.NoReply",
-    "org.freedesktop.DBus.Error.Timeout",
-    "org.freedesktop.DBus.Error.TimedOut",
-    "org.freedesktop.DBus.Error.LimitsExceeded",
-    "org.freedesktop.DBus.Error.NoMemory",
+/// The errors that say the property has no value for us: the service has no such property (xfconfd's answer for a
+/// missing channel too), the request is not one it takes, or there is no such service or call. Any other error says
+/// nothing of the property: the bus's for a call with no answer in time, its generic `Failed`, the service's own
+/// `InternalError`.
+const NO_VALUE: &[&str] = &[
+    "org.xfce.Xfconf.Error.PropertyNotFound",
+    "org.xfce.Xfconf.Error.InvalidProperty",
+    "org.xfce.Xfconf.Error.InvalidChannel",
+    "org.freedesktop.DBus.Error.AccessDenied",
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+    "org.freedesktop.DBus.Error.UnknownMethod",
+    "org.freedesktop.DBus.Error.UnknownInterface",
+    "org.freedesktop.DBus.Error.UnknownObject",
 ];
 
 /// Follows xfwm4's layout on the session bus until the watcher is dropped; returns at once unless xfwm4 is the window
@@ -50,7 +57,7 @@ pub(super) async fn watch(shared: &Shared, desktop: LayoutDesktop) {
 }
 
 /// Reads the property, then follows its signals and the service's replacement until the connection fails or a read
-/// gets no answer, so that the next session reads the property again. Whether the service answered the first read.
+/// learns nothing of the property, so that the next session reads it again. Whether the first read learnt something.
 pub(super) async fn follow(shared: &Shared, connection: &zbus::Connection) -> bool {
     let Some(mut changes) = subscribe(connection, signal_rule("PropertyChanged")).await else { return false };
     let Some(mut removals) = subscribe(connection, signal_rule("PropertyRemoved")).await else { return false };
@@ -90,9 +97,9 @@ enum Event {
     Owner(zbus::Result<zbus::Message>),
 }
 
-/// Reads the property and publishes what the service said: its value, or that it has none (no such property, a value
-/// of another type, the call refused). A call that gets no answer, at its own time limit or with one of the bus's
-/// `NO_ANSWER` errors, changes nothing. Whether it was answered.
+/// Reads the property and publishes what the service said: its value, or that it has none (a value of another type,
+/// one of the `NO_VALUE` errors). A call that gets no answer by its own time limit, or another error, changes nothing.
+/// Whether the read learnt something of the property.
 async fn read(shared: &Shared, connection: &zbus::Connection) -> bool {
     match bounded(connection.call_method(Some(DEST), PATH, Some(IFACE), "GetProperty", &(CHANNEL, PROPERTY))).await {
         Some(Ok(message)) => {
@@ -100,7 +107,7 @@ async fn read(shared: &Shared, connection: &zbus::Connection) -> bool {
             shared.publish_caption(SOURCE, reading);
             true
         }
-        Some(Err(zbus::Error::MethodError(name, ..))) if !NO_ANSWER.contains(&name.as_str()) => {
+        Some(Err(zbus::Error::MethodError(name, ..))) if NO_VALUE.contains(&name.as_str()) => {
             shared.publish_caption(SOURCE, None);
             true
         }
@@ -189,6 +196,18 @@ mod tests {
     // session ends, so that the next one reads the property again.
     #[test]
     fn a_read_with_no_answer_keeps_the_layout_and_ends_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        keeps_the_layout_and_ends_the_session("org.freedesktop.DBus.Error.NoReply")
+    }
+
+    // So does an error that says nothing of the property: the bus's generic `Failed`, and the service's own
+    // `InternalError`, which xfconfd sends for a failure of its own.
+    #[test]
+    fn an_error_that_says_nothing_of_the_property_keeps_the_layout() -> Result<(), Box<dyn std::error::Error>> {
+        keeps_the_layout_and_ends_the_session("org.freedesktop.DBus.Error.Failed")?;
+        keeps_the_layout_and_ends_the_session("org.xfce.Xfconf.Error.InternalError")
+    }
+
+    fn keeps_the_layout_and_ends_the_session(error: &'static str) -> Result<(), Box<dyn std::error::Error>> {
         let keys = Keys::default();
         keys.set(CHANNEL, PROPERTY, Answer::Value(owned("C|HM")));
         let service = keys.clone();
@@ -210,10 +229,10 @@ mod tests {
         .ok_or("worker creation failed")?;
         let layout = |watcher: &Watcher| watcher.caption_layout().map(|reading| reading.raw);
         assert!(eventually(|| layout(&watcher) == Some(RawLayout::Xfwm("C|HM".into()))), "read at start");
-        keys.set(CHANNEL, PROPERTY, Answer::Error("org.freedesktop.DBus.Error.NoReply"));
+        keys.set(CHANNEL, PROPERTY, Answer::Error(error));
         emit.send_blocking(Emit::PropertyRemoved(CHANNEL, PROPERTY))?;
-        assert!(eventually(|| ends.try_recv() == Ok(true)), "the session ends, having been answered");
-        assert_eq!(layout(&watcher), Some(RawLayout::Xfwm("C|HM".into())), "and the layout stays");
+        assert!(eventually(|| ends.try_recv() == Ok(true)), "{error}: the session ends, having been answered");
+        assert_eq!(layout(&watcher), Some(RawLayout::Xfwm("C|HM".into())), "{error}: and the layout stays");
         assert_eq!(changes.load(Ordering::Relaxed), 1, "unchanged throughout");
         Ok(())
     }

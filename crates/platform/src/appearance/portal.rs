@@ -348,20 +348,26 @@ impl Fallbacks {
     }
 }
 pub(super) async fn watch(shared: Arc<Shared>) {
-    let mut retry = Duration::from_secs(5);
     let mut fallbacks = Fallbacks::from_env();
+    watch_sessions(&shared, Duration::from_secs(5), async |connected: &mut bool| session(&shared, &mut fallbacks, connected).await).await;
+}
+/// Runs `session` again and again, `retry` apart: from `first`, doubling to five minutes, and from `first` again after a
+/// session that connected. A session that began before the window-button layout was asked for is followed by the next
+/// at the ask, for a portal with only those keys.
+async fn watch_sessions(shared: &Shared, first: Duration, mut session: impl AsyncFnMut(&mut bool) -> Option<()>) {
+    let mut retry = first;
     loop {
         let mut connected = false;
-        let _ = session(&shared, &mut fallbacks, &mut connected).await;
+        // Taken before the session: an ask that comes after it, even one the session missed, starts the next at once.
+        let asked = shared.captions_wanted();
+        let _ = session(&mut connected).await;
         // No session bus, no portal and an empty fallback all end here without a publish.
         shared.settle();
         shared.captions_asked.store(true, std::sync::atomic::Ordering::Release);
         if connected {
-            retry = Duration::from_secs(5);
+            retry = first;
         }
-        // Keep the last valid answer during disconnect; a new explicit no-preference clears it. A session that ended
-        // before the window-button layout was asked for starts again at the ask, for a portal with only those keys.
-        let asked = shared.captions_wanted();
+        // Keep the last valid answer during disconnect; a new explicit no-preference clears it.
         futures_lite::future::or(
             async {
                 async_io::Timer::after(retry).await;
@@ -950,6 +956,45 @@ mod tests {
         assert_eq!(watcher.current(), None, "no colour key answered");
         let settled = || *watcher.shared.settled.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(eventually(settled), "and the theme is settled as unknown, so `wait_first` does not wait out its time");
+        Ok(())
+    }
+
+    // A portal with only the layout keys, whose first session ended before the layout was asked for: an ask made after
+    // that session's check, before the watcher waits for the next, starts the next session at once, not after the wait
+    // (here five minutes). The session asks as it returns, and the layout is read without asking.
+    #[test]
+    fn an_ask_just_after_a_sessions_check_starts_the_next_session_at_once() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::fake_bus::{Answer, Keys, eventually, owned, pair, serve};
+        use craft_host::caption_layout::LayoutDesktop;
+        let keys = Keys::default();
+        keys.set(super::WM, super::LAYOUT_KEY, Answer::Value(owned("appmenu:minimize,close")));
+        let watcher = Watcher::spawn_shared(crate::appearance::Shared::new(false, Box::new(|| {})), move |shared| async move {
+            let mut sessions = 0;
+            super::watch_sessions(&shared, Duration::from_secs(300), async |connected: &mut bool| {
+                let (client, server) = pair().await?;
+                let (_emit, emits) = async_channel::unbounded();
+                let mut fallbacks = no_fallbacks();
+                futures_lite::future::or(
+                    async {
+                        serve(server, keys.clone(), emits).await;
+                    },
+                    async {
+                        let _ = super::watch_connection(&shared, &mut fallbacks, connected, client).await;
+                    },
+                )
+                .await;
+                sessions += 1;
+                if sessions == 1 {
+                    shared.find_desktop(LayoutDesktop::Gnome);
+                }
+                None
+            })
+            .await;
+        })
+        .ok_or("worker creation failed")?;
+        let read =
+            || watcher.shared.captions.lock().unwrap_or_else(PoisonError::into_inner).iter().flatten().next().map(|reading| reading.raw.clone());
+        assert!(eventually(|| read().is_some()), "the next session read the layout keys");
         Ok(())
     }
 
