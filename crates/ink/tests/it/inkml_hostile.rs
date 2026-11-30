@@ -113,7 +113,7 @@ fn malformed_values_are_errors_not_defaults() {
         let part = trace(body);
         assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. }) | Err(InkmlError::Missing(_))), "{body:?}");
     }
-    // A hostile channel set: no Y, an unknown type, or a non-integer grammar.
+    // A hostile channel set: no Y, or an unknown type.
     for format in [r#"<inkml:channel name="X" type="integer"/>"#, r#"<inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="real"/>"#]
     {
         let part = format!(
@@ -121,6 +121,8 @@ fn malformed_values_are_errors_not_defaults() {
         );
         assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::Missing(_) | InkmlError::BadValue { .. })));
     }
+    let duplicate = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(duplicate.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "duplicate channel", .. })));
     // Hostile brush values: a non-numeric size, a colour of the wrong shape, an unknown texture.
     for property in ["width", "height", "color", "inkEffects"] {
         let part = format!(

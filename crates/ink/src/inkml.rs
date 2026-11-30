@@ -5,8 +5,9 @@
 //! with an `inkSource`/`traceFormat`/`channelProperties`, and a `brush` with `brushProperty`
 //! elements) and one `<inkml:trace>` per stroke. Values are integers in 1/1000 cm; a trace's
 //! points use the difference-order grammar `!` (explicit), `'` (first difference), `"` (second
-//! difference), `*` (unchanged), with an unprefixed value inheriting its channel's previous
-//! prefix.
+//! difference) and the wildcard `*` (the value stays when the channel is explicit, otherwise the
+//! channel continues its last velocity or acceleration), with an unprefixed value inheriting its
+//! channel's previous prefix.
 //!
 //! The container is the application's: the `mc:AlternateContent` choice, the `xdr:contentPart`,
 //! its `customXml` relationship, the `[Content_Types].xml` `application/inkml+xml` declaration,
@@ -32,17 +33,19 @@
 //! # Bounds
 //!
 //! [`read`] refuses more than [`Limits::max_bytes`] of input, more than [`Limits::max_strokes`]
-//! traces or [`Limits::max_points`] points, and trace groups nested deeper than
-//! [`Limits::max_depth`]. The XML reader ([`craft_xml`]) additionally bounds nesting, node and
-//! attribute counts. Coordinates, brush dimensions, texture phase and pressure are range-checked,
-//! arithmetic is checked or saturating, and nothing here panics on hostile input.
+//! traces, more than [`Limits::max_points`] points in the part or [`MAX_POINTS`] in one stroke,
+//! and trace groups nested deeper than [`Limits::max_depth`]. [`write`] applies the same byte,
+//! stroke and point limits to its output, so a part it saves is one it reads back. The XML reader
+//! ([`craft_xml`]) additionally bounds nesting, node and attribute counts. Coordinates, brush
+//! dimensions, texture phase, timestamps and pressure are range-checked, arithmetic is checked or
+//! saturating, and nothing here panics on hostile input.
 
 use craft_xml::{Canonical, Doctype, El, Options};
 use thiserror::Error;
 
 use crate::stroke::{
-    Brush, Color, Effect, MAX_ANCHOR, MAX_BRUSH_CM, MAX_COORD_CM, MAX_PRESSURE, MAX_SCALE, MIN_BRUSH_CM, Stroke, StrokePoint, TRACE_UNITS_PER_CM,
-    Tool,
+    Brush, Color, Effect, MAX_ANCHOR, MAX_BRUSH_CM, MAX_COORD_CM, MAX_EXTRA_NAME, MAX_EXTRA_PROPS, MAX_EXTRA_VALUE, MAX_POINTS, MAX_PRESSURE,
+    MAX_SCALE, MIN_BRUSH_CM, Stroke, StrokePoint, TRACE_UNITS_PER_CM, Tool,
 };
 
 /// The InkML namespace.
@@ -53,11 +56,6 @@ pub const CONTENT_TYPE: &str = "application/inkml+xml";
 const MAX_CHANNELS: usize = 16;
 /// Default channel resolution (values per centimetre) when a context does not set one.
 const DEFAULT_RESOLUTION: f64 = 1000.0;
-/// Most brush properties this crate preserves verbatim.
-const MAX_EXTRA_PROPS: usize = 64;
-/// Longest preserved brush property name and value.
-const MAX_EXTRA_NAME: usize = 256;
-const MAX_EXTRA_VALUE: usize = 4096;
 /// Longest timestamp text read or written.
 const MAX_TIMESTAMP: usize = 1024;
 
@@ -87,8 +85,9 @@ impl Default for Limits {
 pub struct Ink {
     /// The strokes, in trace document order.
     pub strokes: Vec<Stroke>,
-    /// The part's `<inkml:timestamp>`, when it has one. Office accepts a part without it, and a
-    /// clock would make saves non-deterministic, so [`write()`] emits one only when asked.
+    /// The part's timestamp: the `timeString` attribute of its `<inkml:timestamp>` element, kept
+    /// verbatim. Office accepts a part without one, and a clock would make saves
+    /// non-deterministic, so [`write()`] emits the element only when asked.
     pub timestamp: Option<String>,
 }
 
@@ -99,7 +98,7 @@ pub enum Error {
     /// The markup is longer than the byte limit.
     #[error("the InkML part is {size} bytes, over the {max}-byte limit")]
     TooLarge {
-        /// The size read.
+        /// The size that crossed the limit.
         size: usize,
         /// The configured limit.
         max: usize,
@@ -120,6 +119,12 @@ pub enum Error {
     #[error("the ink holds more than {max} points")]
     TooManyPoints {
         /// The configured limit.
+        max: usize,
+    },
+    /// One trace holds more points than a single stroke may carry.
+    #[error("a stroke holds more than {max} points")]
+    TooManyStrokePoints {
+        /// [`MAX_POINTS`], the per-stroke limit.
         max: usize,
     },
     /// Trace groups nest deeper than the limit allows.
@@ -180,10 +185,13 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         return Err(Error::NotInkml(root.name));
     }
     only_children(&["inkml:definitions", "inkml:trace", "inkml:traceGroup", "inkml:timestamp", "inkml:annotation"], &root)?;
-    let timestamp = root.child("inkml:timestamp").map(|e| e.text().into_owned());
-    if let Some(element) = root.child("inkml:timestamp") {
-        only_children(&[], element)?;
-    }
+    let timestamp = match root.child("inkml:timestamp") {
+        Some(element) => {
+            only_children(&[], element)?;
+            element.attr("timeString").map(str::to_owned)
+        }
+        None => None,
+    };
     if let Some(text) = &timestamp
         && text.len() > MAX_TIMESTAMP
     {
@@ -204,8 +212,11 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
     for trace in traces {
         let context = definitions.context(trace.context)?;
         let (brush, color, order) = definitions.brush(trace.brush)?;
-        let points = decode_trace(trace.element, context, limits.max_points.saturating_sub(total)).map_err(|error| match error {
-            Error::TooManyPoints { .. } => Error::TooManyPoints { max: limits.max_points },
+        let allowance = limits.max_points.saturating_sub(total);
+        let cap = allowance.min(MAX_POINTS);
+        let points = decode_trace(trace.element, context, cap).map_err(|error| match error {
+            Error::TooManyPoints { .. } if allowance < MAX_POINTS => Error::TooManyPoints { max: limits.max_points },
+            Error::TooManyPoints { .. } => Error::TooManyStrokePoints { max: MAX_POINTS },
             other => other,
         })?;
         total = total.checked_add(points.len()).ok_or(Error::TooManyPoints { max: limits.max_points })?;
@@ -221,10 +232,12 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
 ///
 /// # Errors
 ///
-/// The limit errors when the ink is too large, and [`Error::InvalidStroke`] when a stroke holds
-/// values the format cannot store (no points, out-of-range coordinates or brush dimensions, a
-/// pressure on only some points, an extra property shadowing one this crate reads). Clamping such
-/// a stroke silently would make a save lossy.
+/// The limit errors when the ink is too large ([`Error::TooLarge`] when the markup would exceed
+/// [`Limits::max_bytes`], [`Error::TooManyStrokes`], [`Error::TooManyPoints`]), and
+/// [`Error::InvalidStroke`] when a stroke holds values the format cannot store (no points,
+/// out-of-range coordinates or brush dimensions, a pressure on only some points, an extra property
+/// that shadows one this crate reads or exceeds its reader's count and length bounds). Clamping
+/// such a stroke silently would make a save lossy.
 pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
     if ink.strokes.len() > limits.max_strokes {
         return Err(Error::TooManyStrokes { max: limits.max_strokes });
@@ -245,16 +258,18 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         return Err(Error::BadValue { what: "timestamp", value: text.chars().take(32).collect() });
     }
 
-    let mut out = String::with_capacity(512 + total * 12);
+    let mut out = String::with_capacity(512usize.saturating_add(total.saturating_mul(12)).min(limits.max_bytes));
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
     out.push_str("<inkml:ink xmlns:inkml=\"");
     out.push_str(NS);
-    out.push('"');
-    out.push('>');
+    out.push_str("\">");
+    within_bytes(&out, limits)?;
     if let Some(text) = &ink.timestamp {
-        out.push_str("<inkml:timestamp>");
-        out.push_str(&craft_xml::esc(text));
-        out.push_str("</inkml:timestamp>");
+        // InkML's timestamp is an empty element: its id is `xml:id` and its time an attribute.
+        out.push_str("<inkml:timestamp xml:id=\"ts\" timeString=\"");
+        out.push_str(&craft_xml::esc_attr(text));
+        out.push_str("\"/>");
+        within_bytes(&out, limits)?;
     }
     if !ink.strokes.is_empty() {
         out.push_str("<inkml:definitions>");
@@ -266,8 +281,10 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         }
         for (i, stroke) in ink.strokes.iter().enumerate() {
             out.push_str(&brush_xml(&format!("br{i}"), stroke));
+            within_bytes(&out, limits)?;
         }
         out.push_str("</inkml:definitions>");
+        within_bytes(&out, limits)?;
         for (i, stroke) in ink.strokes.iter().enumerate() {
             let context = if stroke.has_pressure() { "ctx1" } else { "ctx0" };
             let trace = encode_trace(stroke);
@@ -277,10 +294,21 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
             let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{i}\">"));
             out.push_str(&trace);
             out.push_str("</inkml:trace>");
+            within_bytes(&out, limits)?;
         }
     }
     out.push_str("</inkml:ink>");
+    within_bytes(&out, limits)?;
     Ok(out)
+}
+
+/// Refuses output that has outgrown the byte limit, before more of it is built, so an oversized
+/// part is never fully allocated and a saved part is always one [`read`] accepts at these limits.
+fn within_bytes(out: &str, limits: &Limits) -> Result<(), Error> {
+    if out.len() > limits.max_bytes {
+        return Err(Error::TooLarge { size: out.len(), max: limits.max_bytes });
+    }
+    Ok(())
 }
 
 /// Canonical prefixes: every InkML element reads as `inkml:<local>`, whatever prefix the file
@@ -379,7 +407,9 @@ fn only_children(allowed: &[&str], el: &El) -> Result<(), Error> {
 }
 
 fn read_context(el: &El) -> Result<Context, Error> {
-    only_children(&["inkml:inkSource"], el)?;
+    // MS-ODRAWXML places a timestamp beside `inkSource` inside a context; it is ignored and not
+    // persisted.
+    only_children(&["inkml:inkSource", "inkml:timestamp"], el)?;
     let source = el.child("inkml:inkSource").ok_or(Error::Missing("inkml:inkSource"))?;
     only_children(&["inkml:traceFormat", "inkml:channelProperties"], source)?;
     let format = source.child("inkml:traceFormat").ok_or(Error::Missing("inkml:traceFormat"))?;
@@ -389,13 +419,14 @@ fn read_context(el: &El) -> Result<Context, Error> {
         only_children(&["inkml:channelProperty"], properties)?;
     }
     let mut channels: Vec<ChannelDef> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for channel in format.children("inkml:channel") {
         let name = channel.attr("name").ok_or(Error::BadValue { what: "channel", value: String::new() })?;
         let kind = channel.attr("type").unwrap_or("integer");
         if kind != "integer" {
             return Err(Error::BadValue { what: "channel type", value: kind.to_owned() });
         }
-        if channels.iter().any(|c| c.name == name) {
+        if !seen.insert(name) {
             return Err(Error::BadValue { what: "duplicate channel", value: name.to_owned() });
         }
         let resolution = properties
@@ -512,13 +543,14 @@ fn collect_traces<'a>(
     Ok(())
 }
 
-/// One channel's difference-decoding state: its last value, its last first difference, and the
-/// difference order written for that value. A `*` stores nothing here: it repeats the value and
-/// changes no order.
+/// One channel's difference-decoding state: its last value, its last first difference (the
+/// velocity), its last second difference (the acceleration a `*` continues), and the prefix
+/// written for the last value, which a value without a prefix inherits.
 #[derive(Clone, Copy, Default)]
 struct Channel {
     value: i64,
     diff: i64,
+    accel: i64,
     prefix: Option<char>,
 }
 
@@ -541,13 +573,24 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
             let (written, raw, tail) = scan_value(rest).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
             rest = tail;
             if written == Some('*') {
-                // `*` repeats the value and leaves the channel's difference order as it was, so
-                // the first difference is zero from here on.
-                channel.diff = 0;
-                if channel.value.unsigned_abs() > i32::MAX as u64 {
+                // The InkML wildcard: the value stays when the channel is explicit, and under
+                // difference encoding it continues the previous velocity (`'`) or acceleration
+                // (`"`). It changes no prefix, so following unprefixed values still inherit one.
+                let (value, diff, accel) = match channel.prefix {
+                    None | Some('!') => (Some(channel.value), 0, 0),
+                    Some('\'') => (channel.value.checked_add(channel.diff), channel.diff, 0),
+                    Some('"') => match channel.diff.checked_add(channel.accel) {
+                        Some(diff) => (channel.value.checked_add(diff), diff, channel.accel),
+                        None => (None, channel.diff, channel.accel),
+                    },
+                    Some(_) => (None, channel.diff, channel.accel),
+                };
+                let value = value.ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
+                if value.unsigned_abs() > i32::MAX as u64 {
                     return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
                 }
-                values.push(channel.value);
+                *channel = Channel { value, diff, accel, prefix: channel.prefix };
+                values.push(value);
                 continue;
             }
             // A value with no prefix of its own carries the channel's previous difference order.
@@ -563,17 +606,17 @@ fn decode_trace(el: &El, context: &Context, max_points: usize) -> Result<Vec<Str
             if value.unsigned_abs() > i32::MAX as u64 {
                 return Err(Error::BadValue { what: "trace value", value: point.trim().to_owned() });
             }
-            let diff = match prefix {
+            let (diff, accel) = match prefix {
                 '!' => {
                     let d =
                         value.checked_sub(channel.value).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?;
-                    if channel.prefix.is_none() { 0 } else { d }
+                    (if channel.prefix.is_none() { 0 } else { d }, 0)
                 }
-                '\'' => raw,
-                '"' => channel.diff.checked_add(raw).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?,
-                _ => channel.diff,
+                '\'' => (raw, 0),
+                '"' => (channel.diff.checked_add(raw).ok_or_else(|| Error::BadValue { what: "trace value", value: point.trim().to_owned() })?, raw),
+                _ => (channel.diff, channel.accel),
             };
-            *channel = Channel { value, diff, prefix: Some(prefix) };
+            *channel = Channel { value, diff, accel, prefix: Some(prefix) };
             values.push(value);
         }
         if !rest.bytes().all(is_wsp) {

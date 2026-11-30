@@ -148,11 +148,25 @@ fn brush_groups_inherit_trace_references_and_keep_document_order() {
 fn a_timestamp_is_kept_and_an_empty_part_round_trips() {
     let empty = Ink { strokes: Vec::new(), timestamp: Some("2026-11-07T10:00:00Z".into()) };
     let text = craft_ink::inkml::write(&empty, &Limits::default()).expect("writes");
+    assert!(text.contains(r#"<inkml:timestamp xml:id="ts" timeString="2026-11-07T10:00:00Z"/>"#), "{text}");
     let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
     assert_eq!(back, empty);
     let bare = Ink::default();
     let text = craft_ink::inkml::write(&bare, &Limits::default()).expect("writes");
+    assert!(!text.contains("<inkml:timestamp"), "{text}");
     assert_eq!(craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads"), bare);
+}
+
+#[test]
+fn a_context_may_carry_the_timestamp_office_writes() {
+    // MS-ODRAWXML places a timestamp beside `inkSource` inside the context; it is ignored, while
+    // the part's own timestamp is read from its `timeString` attribute.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:timestamp xml:id="t0" timeString="2026-11-07T10:00:00Z"/><inkml:definitions><inkml:context xml:id="c"><inkml:timestamp xml:id="t1" timeString="2026-11-07T10:00:01Z"/><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0,!1000 1000</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.timestamp.as_deref(), Some("2026-11-07T10:00:00Z"));
+    assert_eq!(ink.strokes.len(), 1);
+    let written = craft_ink::inkml::write(&ink, &Limits::default()).expect("writes");
+    assert!(!written.contains("2026-11-07T10:00:01Z"), "a context timestamp is not persisted");
 }
 
 #[test]
@@ -168,6 +182,43 @@ fn limits_are_enforced_while_writing() {
     let mut partial = Stroke::new(vec![point(0.0, 0.0), point(1.0, 1.0)], Brush::default(), Color::BLACK);
     partial.points[0].pressure = Some(4);
     assert!(matches!(craft_ink::inkml::write(&ink(vec![partial]), &Limits::default()), Err(craft_ink::InkmlError::InvalidStroke { .. })));
+}
+
+#[test]
+fn the_writer_applies_its_own_byte_limit() {
+    let empty = Ink::default();
+    let none = Limits { max_bytes: 0, ..Limits::default() };
+    assert!(matches!(craft_ink::inkml::write(&empty, &none), Err(craft_ink::InkmlError::TooLarge { max: 0, .. })));
+    let text =
+        craft_ink::inkml::write(&ink(vec![Stroke::new(vec![point(0.0, 0.0), point(1.0, 1.0)], Brush::default(), Color::BLACK)]), &Limits::default())
+            .expect("writes");
+    let short = Limits { max_bytes: text.len() - 1, ..Limits::default() };
+    assert!(matches!(
+        craft_ink::inkml::write(&ink(vec![Stroke::new(vec![point(0.0, 0.0), point(1.0, 1.0)], Brush::default(), Color::BLACK)]), &short),
+        Err(craft_ink::InkmlError::TooLarge { .. })
+    ));
+    // Exactly at the limit, the part is written and reads back under the same limits.
+    let exact = Limits { max_bytes: text.len(), ..Limits::default() };
+    let written = craft_ink::inkml::write(&ink(vec![Stroke::new(vec![point(0.0, 0.0), point(1.0, 1.0)], Brush::default(), Color::BLACK)]), &exact)
+        .expect("fits");
+    assert_eq!(written.len(), text.len());
+    assert!(craft_ink::inkml::read(written.as_bytes(), &exact).is_ok());
+}
+
+#[test]
+fn the_writer_refuses_brush_properties_the_reader_would_reject() {
+    let stroke_with = |brush: Brush| ink(vec![Stroke::new(vec![point(0.0, 0.0)], brush, Color::BLACK)]);
+    let mut crowded = Brush::new(Tool::Pen);
+    for i in 0..=craft_ink::stroke::MAX_EXTRA_PROPS {
+        crowded.extra.push((format!("vendor{i}"), "1".into()));
+    }
+    assert!(matches!(craft_ink::inkml::write(&stroke_with(crowded), &Limits::default()), Err(craft_ink::InkmlError::InvalidStroke { .. })));
+    let mut long_name = Brush::new(Tool::Pen);
+    long_name.extra.push(("n".repeat(craft_ink::stroke::MAX_EXTRA_NAME + 1), "1".into()));
+    assert!(matches!(craft_ink::inkml::write(&stroke_with(long_name), &Limits::default()), Err(craft_ink::InkmlError::InvalidStroke { .. })));
+    let mut long_value = Brush::new(Tool::Pen);
+    long_value.extra.push(("vendor".into(), "v".repeat(craft_ink::stroke::MAX_EXTRA_VALUE + 1)));
+    assert!(matches!(craft_ink::inkml::write(&stroke_with(long_value), &Limits::default()), Err(craft_ink::InkmlError::InvalidStroke { .. })));
 }
 
 #[test]
@@ -208,9 +259,15 @@ fn the_difference_encoding_decodes_compact_values_stars_and_inherited_prefixes()
     let ink = craft_ink::inkml::read(part("!1000 1000,'100'100,\"2 2,2 2").as_bytes(), &Limits::default()).expect("reads");
     let xs: Vec<f64> = ink.strokes[0].points.iter().map(|p| p.x).collect();
     assert_eq!(xs, vec![1.0, 1.1, 1.202, 1.306]);
-    // `*` repeats the value and zeroes the difference order for that channel.
+    // `*` continues the previous velocity (or acceleration) under difference encoding, and
+    // repeats the value when the channel is explicit.
     let ink = craft_ink::inkml::read(part("!1000 1000,'100'100,* *").as_bytes(), &Limits::default()).expect("reads");
-    assert_eq!((ink.strokes[0].points[2].x, ink.strokes[0].points[2].y), (1.1, 1.1));
+    assert_eq!((ink.strokes[0].points[2].x, ink.strokes[0].points[2].y), (1.2, 1.2));
+    let ink = craft_ink::inkml::read(part("!1000 1000,'100'100,\"2 2,* *,* *").as_bytes(), &Limits::default()).expect("reads");
+    let xs: Vec<f64> = ink.strokes[0].points.iter().map(|p| p.x).collect();
+    assert_eq!(xs, vec![1.0, 1.1, 1.202, 1.306, 1.412], "`*` keeps the second difference");
+    let ink = craft_ink::inkml::read(part("!1000 1000,!1000 1000,* *").as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!((ink.strokes[0].points[2].x, ink.strokes[0].points[2].y), (1.0, 1.0), "explicit `*` repeats");
 }
 
 #[test]
@@ -221,4 +278,29 @@ fn the_point_limit_counts_the_whole_part_not_one_trace() {
     assert!(matches!(result, Err(craft_ink::InkmlError::TooManyPoints { max: 3 })), "{result:?}");
     let limits = Limits { max_points: 4, ..Limits::default() };
     assert_eq!(craft_ink::inkml::read(part.as_bytes(), &limits).expect("reads").strokes.len(), 2);
+}
+
+#[test]
+fn one_trace_may_not_exceed_the_stroke_point_limit() {
+    let part = |traces: &[usize]| {
+        let mut body = String::new();
+        for points in traces {
+            let mut values = String::from("!0 0");
+            for _ in 1..*points {
+                values.push_str(",!0 0");
+            }
+            body.push_str(&format!(r##"<inkml:trace contextRef="#c" brushRef="#b">{values}</inkml:trace>"##));
+        }
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions>{body}</inkml:ink>"##
+        )
+    };
+    // A caller may allow more points in the whole part, but no single stroke may pass MAX_POINTS.
+    let limits = Limits { max_points: 40_000, ..Limits::default() };
+    let result = craft_ink::inkml::read(part(&[craft_ink::stroke::MAX_POINTS + 1]).as_bytes(), &limits);
+    assert!(matches!(result, Err(craft_ink::InkmlError::TooManyStrokePoints { max: 20_000 })), "{result:?}");
+    // Two strokes of MAX_POINTS each still fit the larger aggregate allowance.
+    let ink = craft_ink::inkml::read(part(&[craft_ink::stroke::MAX_POINTS, craft_ink::stroke::MAX_POINTS]).as_bytes(), &limits).expect("reads");
+    assert_eq!(ink.strokes.len(), 2);
+    assert_eq!(ink.strokes[0].points.len(), craft_ink::stroke::MAX_POINTS);
 }

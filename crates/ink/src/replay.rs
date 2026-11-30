@@ -5,7 +5,7 @@
 //! stroke records an order (every order zero, as Office ink does) the document order stands. The
 //! sort is stable, so equal orders keep the order the caller supplied.
 
-use crate::stroke::{Stroke, StrokePoint};
+use crate::stroke::{Stroke, StrokePoint, cm_to_px};
 
 /// Sheet points drawn per second by default.
 pub const DEFAULT_SPEED: f64 = 400.0;
@@ -31,7 +31,8 @@ const MAX_LENGTH: f64 = 1e12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct Options {
-    /// Stroke length drawn per second, in the caller's coordinate units.
+    /// Stroke length drawn per second, in 96 dpi sheet points: [`path_length`] measures
+    /// centimetres and [`Replay::new`] converts them with [`cm_to_px`].
     pub speed: f64,
     /// Seconds between one stroke's end and the next one's start.
     pub gap: f64,
@@ -89,13 +90,21 @@ pub fn draw_order(strokes: &[Stroke]) -> Vec<usize> {
     order
 }
 
-/// A stroke's length, the sum of its segment lengths. Non-finite segments add nothing and the
-/// total is capped, so a hostile stroke cannot make the schedule infinite.
+/// A stroke's length in the points' units (centimetres for a [`Stroke`]), the sum of the finite
+/// segment lengths. Non-finite segments add nothing and the total is capped, so a hostile stroke
+/// cannot make the schedule infinite.
 pub fn path_length(points: &[StrokePoint]) -> f64 {
     points.windows(2).filter(|pair| pair.iter().all(|p| p.x.is_finite() && p.y.is_finite())).fold(0.0, |total, pair| {
         let (a, b) = (pair[0], pair[1]);
         (total + (b.x - a.x).hypot(b.y - a.y)).min(MAX_LENGTH)
     })
+}
+
+/// The points a replay considers: at most [`MAX_POINTS`] inputs are examined, and non-finite ones
+/// are dropped. Timing and visibility both work on this sequence, so a point the schedule skips
+/// cannot make the visible path longer than the timed one.
+fn finite_points(points: &[StrokePoint]) -> Vec<StrokePoint> {
+    points.iter().take(MAX_POINTS).copied().filter(|p| p.x.is_finite() && p.y.is_finite()).collect()
 }
 
 /// A replay in progress: the schedule, the clock and whether it is running.
@@ -115,7 +124,7 @@ impl Replay {
         let mut start = 0.0;
         for index in draw_order(strokes).into_iter().take(options.max_strokes) {
             let Some(stroke) = strokes.get(index) else { continue };
-            let length = path_length(&stroke.points);
+            let length = cm_to_px(path_length(&finite_points(&stroke.points)));
             let duration = (length / options.speed).clamp(options.min_duration, options.max_duration);
             if !duration.is_finite() {
                 continue;
@@ -195,8 +204,9 @@ impl Replay {
     }
 
     /// The part of `points` visible now, in drawing order: nothing before the stroke starts,
-    /// then a growing prefix, interpolated at the head. Non-finite points are skipped and at most
-    /// [`MAX_POINTS`] are considered. An interpolated point keeps the previous point's pressure.
+    /// then a growing prefix, interpolated at the head. At most [`MAX_POINTS`] inputs are
+    /// examined, non-finite points are skipped, and the playback head is only appended when its
+    /// coordinates are finite. An interpolated point keeps the previous point's pressure.
     pub fn visible(&self, stroke: usize, points: &[StrokePoint]) -> Vec<StrokePoint> {
         let Some(timing) = self.timing(stroke) else { return Vec::new() };
         if self.clock < timing.start {
@@ -206,7 +216,7 @@ impl Replay {
         if fraction <= 0.0 {
             return Vec::new();
         }
-        let finite: Vec<StrokePoint> = points.iter().copied().filter(|p| p.x.is_finite() && p.y.is_finite()).take(MAX_POINTS).collect();
+        let finite = finite_points(points);
         if fraction >= 1.0 {
             return finite;
         }
@@ -222,7 +232,12 @@ impl Replay {
                 remaining -= segment;
             } else {
                 let t = if segment > 0.0 { remaining / segment } else { 0.0 };
-                out.push(StrokePoint { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, pressure: a.pressure });
+                let head = StrokePoint { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, pressure: a.pressure };
+                // A segment whose difference overflows interpolates to a non-finite point; leave
+                // the head where it is rather than hand the caller a NaN.
+                if head.x.is_finite() && head.y.is_finite() {
+                    out.push(head);
+                }
                 break;
             }
         }
@@ -252,7 +267,7 @@ mod tests {
 
     #[test]
     fn the_schedule_is_monotonic_and_starts_in_draw_order() {
-        let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 1), stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
+        let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 1), stroke(&[[0.0, 0.0]], 0)];
         let replay = Replay::new(&strokes, Options::default()).expect("a replay");
         let timings = replay.timings();
         assert_eq!(timings.iter().map(|t| t.stroke).collect::<Vec<_>>(), vec![1, 0]);
@@ -261,8 +276,18 @@ mod tests {
         assert!(timings[0].duration >= MIN_STROKE_SECS);
         assert!(timings.iter().all(|t| t.duration <= MAX_STROKE_SECS));
         assert_eq!(replay.total_duration(), timings[1].start + timings[1].duration);
-        // A zero-length stroke still takes the minimum time.
+        // A zero-length stroke still takes the minimum time; the long one is clamped at the top.
         assert_eq!(timings[0].duration, MIN_STROKE_SECS);
+        assert_eq!(timings[1].duration, MAX_STROKE_SECS);
+    }
+
+    #[test]
+    fn the_default_speed_is_in_sheet_points_per_second() {
+        let strokes = [stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
+        let replay = Replay::new(&strokes, Options::default()).expect("a replay");
+        let duration = replay.timings()[0].duration;
+        assert!((duration - cm_to_px(10.0) / DEFAULT_SPEED).abs() < 1e-9, "{duration}");
+        assert!(duration > MIN_STROKE_SECS, "10 cm is not instant at the default speed");
     }
 
     #[test]
@@ -282,7 +307,7 @@ mod tests {
     #[test]
     fn the_clock_stops_at_the_end_and_seek_is_bounded() {
         let strokes = [stroke(&[[0.0, 0.0], [40.0, 0.0]], 0)];
-        let mut replay = Replay::new(&strokes, Options { speed: 100.0, gap: 0.0, ..Options::default() }).expect("a replay");
+        let mut replay = Replay::new(&strokes, Options { speed: cm_to_px(100.0), gap: 0.0, ..Options::default() }).expect("a replay");
         assert!(replay.is_playing());
         replay.tick(f64::NAN);
         assert_eq!(replay.clock(), 0.0);
@@ -306,7 +331,8 @@ mod tests {
     fn a_stroke_is_revealed_progressively_and_interpolated() {
         let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]], 0)];
         let mut replay =
-            Replay::new(&strokes, Options { speed: 100.0, gap: 0.0, min_duration: 0.0, max_duration: 10.0, ..Options::default() }).expect("a replay");
+            Replay::new(&strokes, Options { speed: cm_to_px(50.0), gap: 0.0, min_duration: 0.0, max_duration: 10.0, ..Options::default() })
+                .expect("a replay");
         assert_eq!(replay.visible(0, &strokes[0].points), Vec::new(), "before any time passes");
         replay.seek(replay.total_duration() / 2.0);
         let half = replay.visible(0, &strokes[0].points);
@@ -316,5 +342,42 @@ mod tests {
         replay.seek(replay.total_duration());
         assert_eq!(replay.visible(0, &strokes[0].points), strokes[0].points);
         assert!(replay.visible(1, &strokes[0].points).is_empty(), "a stroke the replay does not cover");
+    }
+
+    #[test]
+    fn an_overflowing_segment_never_yields_a_non_finite_head() {
+        let strokes = [stroke(&[[-f64::MAX, 0.0], [f64::MAX, 0.0]], 0)];
+        let mut replay = Replay::new(&strokes, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(0.5);
+        let visible = replay.visible(0, &strokes[0].points);
+        assert!(visible.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{visible:?}");
+    }
+
+    #[test]
+    fn timing_and_visibility_see_the_same_points() {
+        // A non-finite point in the middle would make a raw `path_length` zero while the visible
+        // path is the whole stroke; both now drop it before measuring.
+        let strokes = [Stroke::new(
+            vec![StrokePoint::new(0.0, 0.0), StrokePoint::new(f64::NAN, 0.0), StrokePoint::new(100.0, 0.0)],
+            Brush::default(),
+            Color::BLACK,
+        )];
+        let mut replay = Replay::new(&strokes, Options { min_duration: 0.0, max_duration: 10.0, ..Options::default() }).expect("a replay");
+        let duration = replay.timings()[0].duration;
+        assert!(duration > 0.0);
+        replay.seek(duration / 2.0);
+        let half = replay.visible(0, &strokes[0].points);
+        let length: f64 = half.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum();
+        assert!((length - 50.0).abs() < 1e-6, "{length}");
+    }
+
+    #[test]
+    fn only_the_first_point_limit_inputs_are_inspected() {
+        let mut points = vec![StrokePoint::new(f64::NAN, 0.0); MAX_POINTS];
+        points.push(StrokePoint::new(1.0, 0.0));
+        let strokes = [Stroke::new(points, Brush::default(), Color::BLACK)];
+        let mut replay = Replay::new(&strokes, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
+        replay.seek(1.0);
+        assert!(replay.visible(0, &strokes[0].points).is_empty(), "the only finite point is past the examined limit");
     }
 }

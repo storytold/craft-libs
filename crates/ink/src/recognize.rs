@@ -270,9 +270,13 @@ impl ModelDescriptor {
         self.files.iter().find(|file| file.path == name || file.path.rsplit('/').next() == Some(name))
     }
 
-    /// Refuses a descriptor that could escape its model directory or whose hashes make no sense.
-    /// The shipped descriptor passes; this guards a future edit one step away from a traversal.
+    /// Refuses a descriptor whose `id` is not a single directory name, that could otherwise
+    /// escape its model directory, or whose hashes make no sense. The shipped descriptor passes;
+    /// this guards a future edit one step away from a traversal.
     pub fn validate(&self) -> Result<(), Error> {
+        if self.id.is_empty() || self.id == "." || self.id == ".." || self.id.contains(['/', '\\', ':', '\0']) {
+            return Err(Error::Corrupt(format!("{:?} is not a single directory name", self.id)));
+        }
         if self.files.is_empty() {
             return Err(Error::Corrupt(format!("{} lists no files", self.id)));
         }
@@ -364,6 +368,16 @@ mod tests {
         assert!(!is_sha256_hex("ABC"));
         assert!(is_sha256_hex(&"0".repeat(64)));
         assert!(!is_sha256_hex(&"g".repeat(64)));
+    }
+
+    #[test]
+    fn a_model_id_must_be_one_directory_name() {
+        for bad in ["", ".", "..", "../outside", "a/b", "a\\b", "C:model", "a\0b"] {
+            let descriptor = ModelDescriptor { id: bad, ..TROCR_SMALL_HANDWRITTEN };
+            assert!(matches!(descriptor.validate(), Err(Error::Corrupt(_))), "{bad:?}");
+        }
+        let named = ModelDescriptor { id: "trocr-small-handwritten", ..TROCR_SMALL_HANDWRITTEN };
+        assert_eq!(named.validate(), Ok(()));
     }
 
     #[test]

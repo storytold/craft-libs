@@ -89,6 +89,10 @@ fn a_stroke_holds_at_most_the_point_limit_and_valid_pressure() {
     assert!(stroke.is_valid());
     stroke.points[0].pressure = Some(MAX_PRESSURE);
     assert!(!stroke.is_valid(), "pressure on one point only");
+    stroke.points = vec![point; 2];
+    stroke.points[1].pressure = Some(MAX_PRESSURE);
+    assert!(!stroke.is_valid(), "pressure on a later point only");
+    stroke.points = vec![point; MAX_POINTS];
     for p in &mut stroke.points {
         p.pressure = Some(MAX_PRESSURE);
     }

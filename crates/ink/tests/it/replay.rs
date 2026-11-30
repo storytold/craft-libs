@@ -18,7 +18,7 @@ fn equal_orders_keep_document_order_and_recorded_orders_sort() {
 
 #[test]
 fn the_schedule_follows_the_draw_order_and_never_overlaps() {
-    let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 2), stroke(&[[0.0, 0.0], [400.0, 0.0]], 1), stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
+    let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 2), stroke(&[[0.0, 0.0], [40.0, 0.0]], 1), stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
     let replay = Replay::new(&strokes, Options::default()).expect("a replay");
     let timings = replay.timings();
     assert_eq!(timings.iter().map(|t| t.stroke).collect::<Vec<_>>(), vec![2, 1, 0]);

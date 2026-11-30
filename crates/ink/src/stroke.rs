@@ -211,6 +211,14 @@ impl Color {
     }
 }
 
+/// Most brush properties a part preserves verbatim. A brush with more is refused, by the reader
+/// and by [`Brush::is_valid`], so a saved part is always one this crate reopens.
+pub const MAX_EXTRA_PROPS: usize = 64;
+/// Longest preserved brush property name, in bytes.
+pub const MAX_EXTRA_NAME: usize = 256;
+/// Longest preserved brush property value, in bytes.
+pub const MAX_EXTRA_VALUE: usize = 4096;
+
 /// A stroke's brush: its kind, thickness, texture and phase. Draw order and the creation key live
 /// on the [`Stroke`], because they belong to the stroke rather than to the brush.
 #[derive(Clone, Debug, PartialEq)]
@@ -256,7 +264,10 @@ impl Brush {
             && self.scale.is_finite()
             && self.scale > 0.0
             && self.scale <= MAX_SCALE
-            && self.extra.iter().all(|(name, _)| !name.trim().is_empty() && !is_known_property(name))
+            && self.extra.len() <= MAX_EXTRA_PROPS
+            && self.extra.iter().all(|(name, value)| {
+                !name.trim().is_empty() && !is_known_property(name) && name.len() <= MAX_EXTRA_NAME && value.len() <= MAX_EXTRA_VALUE
+            })
     }
 }
 
@@ -346,9 +357,8 @@ impl Stroke {
         Stroke { points, brush, color, ..Stroke::default() }
     }
 
-    /// Whether pressure was recorded for the whole stroke. The format gives a trace one `F`
-    /// channel for every point, so a partially recorded stroke cannot round trip: a host either
-    /// has pressure for all points or for none.
+    /// Whether the stroke records pressure: its first point has one, and [`Stroke::is_valid`]
+    /// guarantees every point agrees. An empty stroke has none.
     pub fn has_pressure(&self) -> bool {
         self.points.first().is_some_and(|p| p.pressure.is_some())
     }
@@ -372,7 +382,8 @@ impl Stroke {
         if self.points.iter().any(|p| p.pressure.is_some_and(|v| v > MAX_PRESSURE)) {
             return Some("a pressure is above the format's maximum");
         }
-        if self.points.iter().all(|p| p.pressure.is_some()) != self.has_pressure() {
+        let has_pressure = self.points[0].pressure.is_some();
+        if self.points.iter().any(|p| p.pressure.is_some() != has_pressure) {
             return Some("pressure is recorded for only some points");
         }
         if !self.brush.is_valid() {
@@ -648,6 +659,8 @@ mod tests {
         assert!(!stroke.is_valid());
         stroke.points[1].pressure = None;
         stroke.points[1].pressure = Some(0);
+        stroke.points[0].pressure = None;
+        assert!(!stroke.is_valid(), "pressure on a later point only");
         stroke.points[0].x = f64::NAN;
         assert!(!stroke.is_valid());
         stroke.points[0].x = MAX_COORD_CM + 1.0;
@@ -673,5 +686,15 @@ mod tests {
         brush.extra.clear();
         brush.extra.push(("vendorPhase".into(), "2".into()));
         assert!(brush.is_valid());
+        // The reader's bounds: more properties, a longer name or a longer value than it accepts.
+        let good = brush.clone();
+        brush.extra = (0..=MAX_EXTRA_PROPS).map(|i| (format!("p{i}"), "1".into())).collect();
+        assert!(!brush.is_valid(), "65 extra properties");
+        brush = good.clone();
+        brush.extra.push(("n".repeat(MAX_EXTRA_NAME + 1), "1".into()));
+        assert!(!brush.is_valid(), "a name over the limit");
+        brush = good;
+        brush.extra.push(("vendor".into(), "v".repeat(MAX_EXTRA_VALUE + 1)));
+        assert!(!brush.is_valid(), "a value over the limit");
     }
 }

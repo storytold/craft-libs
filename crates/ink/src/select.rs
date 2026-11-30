@@ -88,7 +88,8 @@ impl Lasso {
     /// evenly along the stroke lie inside the loop.
     ///
     /// `origin` is added to every point, so a host can pass stroke-relative points and where the
-    /// stroke sits on its page. An empty or entirely non-finite stroke is not selected.
+    /// stroke sits on its page. A sample whose coordinates are not finite is not evidence either
+    /// way and is not counted; an empty or entirely non-finite stroke is not selected.
     pub fn contains_stroke(&self, points: &[[f64; 2]], origin: [f64; 2]) -> bool {
         if points.is_empty() {
             return false;
@@ -96,8 +97,13 @@ impl Lasso {
         let step = points.len().div_ceil(LASSO_SAMPLES).max(1);
         let (mut samples, mut hits) = (0usize, 0usize);
         for point in points.iter().step_by(step) {
+            let sampled = [origin[0] + point[0], origin[1] + point[1]];
+            // An unusable sample is not evidence either way: it must not count as a miss.
+            if !sampled[0].is_finite() || !sampled[1].is_finite() {
+                continue;
+            }
             samples += 1;
-            if self.contains([origin[0] + point[0], origin[1] + point[1]]) {
+            if self.contains(sampled) {
                 hits += 1;
             }
         }
@@ -155,6 +161,15 @@ mod tests {
         assert!(lasso.polygon().len() <= MAX_LASSO_POINTS);
         assert!(lasso.polygon().iter().flatten().all(|v| v.abs() <= MAX_LASSO_COORD));
         assert!(lasso.polygon().len() >= 3);
+    }
+
+    #[test]
+    fn non_finite_samples_are_not_counted() {
+        let lasso = square();
+        // Two unusable samples followed by two inside ones: every usable sample is inside.
+        assert!(lasso.contains_stroke(&[[f64::NAN, 0.0], [0.0, f64::INFINITY], [1.0, 5.0], [2.0, 5.0]], [0.0, 0.0]));
+        // A non-finite origin leaves no usable sample at all: the zero-sample rejection stands.
+        assert!(!lasso.contains_stroke(&[[0.0, 0.0], [1.0, 5.0]], [f64::INFINITY, 0.0]));
     }
 
     #[test]
