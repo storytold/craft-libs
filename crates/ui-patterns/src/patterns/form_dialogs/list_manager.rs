@@ -4,7 +4,7 @@ use crate::contract::{
     Bind, BodyCx, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Sizing,
 };
-use crate::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog};
+use crate::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog};
 use crate::display::{Shade, Text};
 use crate::form::Field;
 use crate::layout_components::Stack;
@@ -107,6 +107,13 @@ pub enum ActionEnabled {
     Never,
 }
 
+impl ActionEnabled {
+    /// Enables the action on an entry of any kind.
+    pub fn on_entry() -> Self {
+        Self::OnEntry { kind: None }
+    }
+}
+
 /// One button of the column, top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -134,12 +141,12 @@ impl ListManagerAction {
 
     /// Run, enabled on an entry, closing; the default action (Enter, double click).
     pub fn run(words: &ListManagerWords) -> Self {
-        Self::new("run", words.run.clone(), ActionEnabled::OnEntry { kind: None })
+        Self::new("run", words.run.clone(), ActionEnabled::on_entry())
     }
 
     /// Edit, enabled on an entry, closing.
     pub fn edit(words: &ListManagerWords) -> Self {
-        Self::new("edit", words.edit.clone(), ActionEnabled::OnEntry { kind: None })
+        Self::new("edit", words.edit.clone(), ActionEnabled::on_entry())
     }
 
     /// Create, enabled when the name box holds a new name, closing.
@@ -149,7 +156,7 @@ impl ListManagerAction {
 
     /// Delete, enabled on an entry, keeping the dialog open for the app's confirmation; the Delete key runs it.
     pub fn delete(words: &ListManagerWords) -> Self {
-        Self::new(DELETE, words.delete.clone(), ActionEnabled::OnEntry { kind: None }).keeps_open()
+        Self::new(DELETE, words.delete.clone(), ActionEnabled::on_entry()).keeps_open()
     }
 
     /// Tells `reason` while the button is disabled.
@@ -169,7 +176,7 @@ impl ListManagerAction {
     /// Enabled only on entries of `kind`.
     #[must_use]
     pub fn kind(mut self, kind: u32) -> Self {
-        if let ActionEnabled::OnEntry { kind: wanted } = &mut self.enabled {
+        if let ActionEnabled::OnEntry { kind: wanted, .. } = &mut self.enabled {
             *wanted = Some(kind);
         }
         self
@@ -187,6 +194,8 @@ impl ListManagerAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ListManagerChoice {
+    /// The second labelled text box's text, trimmed; `None` when no box is shown.
+    pub field: Option<String>,
     /// The pressed action's id.
     pub action: String,
     /// The id of the selected entry; `None` for a new name.
@@ -239,6 +248,9 @@ pub struct HostedListManager {
     renames: Option<u32>,
     /// The name box's text, kept by the dialog.
     name: String,
+    empty: Option<Label>,
+    note: Option<Label>,
+    field: Option<(Label, String)>,
     open: bool,
     /// The choice of an action that kept the dialog open, until the host takes it.
     choice: Option<ListManagerChoice>,
@@ -258,9 +270,40 @@ impl HostedListManager {
             actions,
             renames: None,
             name: String::new(),
+            empty: None,
+            note: None,
+            field: None,
             open: true,
             choice: None,
         }
+    }
+
+    /// Sets the name box's opening text.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Sets the text shown when the list is empty.
+    #[must_use]
+    pub fn empty(mut self, empty: impl Into<Label>) -> Self {
+        self.empty = Some(empty.into());
+        self
+    }
+
+    /// Sets the note below the list.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<Label>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Adds a second labelled text box with the supplied opening text.
+    #[must_use]
+    pub fn field(mut self, label: impl Into<Label>, text: impl Into<String>) -> Self {
+        self.field = Some((label.into(), text.into()));
+        self
     }
 
     /// The entries the list opens with.
@@ -297,9 +340,18 @@ impl StackDialog for HostedListManager {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
-        let list = ListManager::new(self.title.clone(), self.name_label.clone(), &self.entries[..], &self.actions[..])
+        let mut list = ListManager::new(self.title.clone(), self.name_label.clone(), &self.entries[..], &self.actions[..])
             .name_box(Bind::bound(&mut self.name))
             .opened(Bind::bound(&mut self.open));
+        if let Some(empty) = &self.empty {
+            list = list.empty(empty.clone());
+        }
+        if let Some(note) = &self.note {
+            list = list.note(note.clone());
+        }
+        if let Some((label, text)) = &mut self.field {
+            list = list.field((label.clone(), Bind::bound(text)));
+        }
         let list = match self.renames {
             Some(kind) => list.renames(kind),
             None => list,
@@ -315,6 +367,27 @@ impl StackDialog for HostedListManager {
                 None
             }
         }
+    }
+
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        let entries: Vec<_> = self.entries.iter().map(|entry| serde_json::json!({ "id": entry.id, "name": entry.name })).collect();
+        let mut fields = serde_json::json!({ "name": self.name, "entries": entries });
+        if let Some((_, text)) = &self.field {
+            fields["field"] = serde_json::json!(text);
+        }
+        Some(fields)
+    }
+
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let target = match field {
+            "name" => Some(&mut self.name),
+            "field" => self.field.as_mut().map(|(_, text)| text),
+            "entries" => return Err(FieldRefusal::ReadOnly.message(field)),
+            _ => None,
+        }
+        .ok_or_else(|| FieldRefusal::Unknown.message(field))?;
+        *target = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.to_owned();
+        Ok(())
     }
 
     fn key(&self) -> Option<&str> {
@@ -419,6 +492,9 @@ pub struct ListManager<'a> {
     /// shows on the next pass. The `name` prop does not apply then.
     #[prop]
     name_box: Option<Bind<'a, String>>,
+    /// A second labelled text box.
+    #[prop]
+    field: Option<(Label, Bind<'a, String>)>,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -461,6 +537,7 @@ impl<'a> ListManager<'a> {
             searchable: false,
             name: None,
             name_box: None,
+            field: None,
             open: None,
             renames: None,
             name_check: None,
@@ -483,6 +560,7 @@ impl<'a> ListManager<'a> {
             searchable,
             name,
             name_box,
+            field,
             open,
             renames,
             name_check,
@@ -491,6 +569,8 @@ impl<'a> ListManager<'a> {
             cancel_last,
             under,
         } = self;
+        let field = RefCell::new(field);
+        let field_text = RefCell::new(None::<String>);
         let under = RefCell::new(under);
         // The dialog keeps the text unless the caller binds it; a kept text starts each open from `name`.
         let kept = name_box.is_none();
@@ -546,12 +626,21 @@ impl<'a> ListManager<'a> {
             let before = text_of(&mut bind, cx);
             let opened = if kept && cx.appeared() { name.clone().unwrap_or_default() } else { before.clone() };
             let text = RefCell::new(opened);
+            let mut field = field.borrow_mut();
+            let mut extra = field.as_mut().map(|(_, bind)| text_of(bind, cx));
             Stack::new()
                 .header(|ui, _| {
                     let mut text = text.borrow_mut();
                     Field::new(name_label.clone()).show(ui, |ui, _| {
                         TextField::new(name_label.clone(), Bind::bound(&mut *text)).select_on_focus().drives(list_id).show(ui);
                     });
+                    if let Some((label, _)) = field.as_ref()
+                        && let Some(extra) = &mut extra
+                    {
+                        Field::new(label.clone()).show(ui, |ui, _| {
+                            TextField::new(label.clone(), Bind::bound(&mut *extra)).show(ui);
+                        });
+                    }
                 })
                 .footer(|ui, _| {
                     let text = text.borrow();
@@ -644,6 +733,16 @@ impl<'a> ListManager<'a> {
                 let _ = bind.reborrow().write(cx, &event);
             }
             typed.borrow_mut().clone_from(&text);
+            if let Some((label, bind)) = field.as_mut()
+                && let Some(extra) = extra
+            {
+                let before = text_of(bind, cx);
+                if extra != before {
+                    let event = EditEvent::set(Mixed::Same(before), extra.clone(), Arc::from(label.as_str()), None);
+                    let _ = bind.reborrow().write(cx, &event);
+                }
+                *field_text.borrow_mut() = Some(extra.trim().to_owned());
+            }
             if let Some(at) = activated.get()
                 && actions[at].closes
             {
@@ -656,10 +755,20 @@ impl<'a> ListManager<'a> {
         let choice = at.map(|at| {
             let typed = typed.take();
             let entry = entries.iter().find(|entry| is_named(entry, &folder, &typed) && accepts(&actions[at], entry));
-            ListManagerChoice { action: actions[at].id.clone(), entry: entry.map(|entry| entry.id.clone()), name: typed.trim().to_owned() }
+            ListManagerChoice {
+                field: field_text.borrow().clone(),
+                action: actions[at].id.clone(),
+                entry: entry.map(|entry| entry.id.clone()),
+                name: typed.trim().to_owned(),
+            }
         });
         let rename = renamed.take().and_then(|(at, name)| {
-            entries.get(at).map(|entry| ListManagerChoice { action: ListManagerChoice::RENAME.to_owned(), entry: Some(entry.id.clone()), name })
+            entries.get(at).map(|entry| ListManagerChoice {
+                field: field_text.borrow().clone(),
+                action: ListManagerChoice::RENAME.to_owned(),
+                entry: Some(entry.id.clone()),
+                name,
+            })
         });
         ListManagerOutput { response, closed, choice: choice.or(rename) }
     }
