@@ -765,17 +765,27 @@ impl PenTool {
             && self.rubber_band()
         {
             let first = draft.knots[0];
-            let segment = if self.closes_at(draft, pointer, view, reach(cx)) {
-                rubber_band(&last, first.in_ctrl, first.anchor)
+            let near = |p: Point| view.to_screen(p).distance(pointer) <= reach(cx);
+            // As `press_pen` decides: a press on one of the last anchor's handles (with ⌥) or on the last anchor itself
+            // adds no segment, so no band shows there.
+            let grabs = cx.mods.alt && [HandleSide::Out, HandleSide::In].into_iter().any(|side| !last.retracted(side) && near(last.handle(side)));
+            let segment = if grabs {
+                None
+            } else if self.closes_at(draft, pointer, view, reach(cx)) {
+                Some(rubber_band(&last, first.in_ctrl, first.anchor))
+            } else if near(last.anchor) {
+                None
             } else {
                 let mut end = view.to_doc(pointer);
                 if cx.mods.shift {
                     end = turn_to_45(last.anchor, end);
                 }
-                rubber_band(&last, end, end)
+                Some(rubber_band(&last, end, end))
             };
-            let line: Vec<Pos2> = path_runs(view, &segment).into_iter().flat_map(|(run, _)| run).collect();
-            draw.dashed(&line, Dashes::new(look.dash, look.gap), look.preview_width, look.line);
+            if let Some(segment) = segment {
+                let line: Vec<Pos2> = path_runs(view, &segment).into_iter().flat_map(|(run, _)| run).collect();
+                draw.dashed(&line, Dashes::new(look.dash, look.gap), look.preview_width, look.line);
+            }
         }
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {

@@ -509,6 +509,21 @@ fn the_rubber_band_is_the_segment_the_next_click_makes() {
     assert!(dashes(&mut off, 5.0).is_empty(), "no rubber band while it is off");
 }
 
+/// Over the last anchor a click retracts its out handle and adds no segment, so no rubber band shows there; a step
+/// away it shows again.
+#[trial]
+fn over_the_last_anchor_no_rubber_band_shows() {
+    let mut pen = pen_with_options(true, Some(5.0));
+    pen.click_doc(60.0, 60.0);
+    // A smooth anchor at (160, 60) whose out handle reaches (260, 60): a band to a point beside it would loop out there.
+    let last = pen.at(160.0, 60.0);
+    pen.drag(last, pen.at(260.0, 60.0), Modifiers::NONE);
+    pen.move_to(last + vec2(1.0, 1.0), Modifiers::NONE);
+    assert!(dashes(&mut pen, 5.0).is_empty(), "no band where the click retracts the handle");
+    pen.move_to(pen.at(100.0, 160.0), Modifiers::NONE);
+    assert!(!dashes(&mut pen, 5.0).is_empty(), "the band shows away from the last anchor");
+}
+
 /// Over the first anchor the rubber band is the closing segment the click makes, which arrives along the first anchor's
 /// in handle rather than as a straight line.
 #[trial]
