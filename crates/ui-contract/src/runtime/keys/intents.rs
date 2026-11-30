@@ -17,6 +17,8 @@ pub struct Intents {
     /// one has none.
     sources: Vec<Option<Source>>,
     took_arrows: Vec<NavMove>,
+    scalar_moves: Vec<((NavMove, MoveMods), bool)>,
+    scalar_at: usize,
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
@@ -90,6 +92,15 @@ impl Intents {
         }
     }
 
+    /// Takes one scalar-row move selected by the canonical router, independently of ordinary focused navigation.
+    #[doc(hidden)]
+    pub fn take_scalar_move(&mut self) -> Option<(NavMove, MoveMods)> {
+        let item = self.scalar_moves.get_mut(self.scalar_at)?;
+        self.scalar_at += 1;
+        item.1 = true;
+        Some(item.0)
+    }
+
     /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
     /// so the Page Up, Page Down, Home and End it takes never reach the scroll owner around it (a page view under a
     /// focused page part); a component that acts on some moves takes those with [`take_move_where`](Self::take_move_where)
@@ -141,6 +152,24 @@ impl Intents {
             Intent::Access(request) => Some(request.clone()),
             _ => None,
         }
+    }
+
+    /// Takes the next release of `key` this pass, with where the pointer was when the key went up (`None` when the
+    /// window has not seen the pointer). A release comes in arrival order with the presses routed around it: read
+    /// [`peek`](Self::peek) to tell whether it came before or after them. A release of a key whose press the window did
+    /// not see is not routed.
+    pub fn take_release(&mut self, key: Key) -> Option<Option<egui::Pos2>> {
+        let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Release { key: up, .. } if *up == key))?;
+        self.items[at].1 = true;
+        match self.items[at].0 {
+            Intent::Release { pointer, .. } => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// The first intent not yet taken, in the order the runtime routed them; reads without taking.
+    pub fn peek(&self) -> Option<&Intent> {
+        self.items.iter().find(|(_, taken)| !taken).map(|(item, _)| item)
     }
 
     /// Takes the next edit command.
@@ -287,6 +316,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         items,
         sources,
         took_arrows: Vec::new(),
+        scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
+        scalar_at: 0,
         nudge: routed.nudge,
         chords: routed.chords,
         set_value: routed.set_value,
@@ -474,6 +505,8 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         let Some(routed) = stage.routed.get_mut(&id) else { return };
         let mut taken = intents.items.iter().map(|(_, taken)| *taken);
         routed.items.retain(|_| !taken.next().unwrap_or(false));
+        let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
+        routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
         if intents.nudge.is_none() {
             routed.nudge = None;
         }
