@@ -105,7 +105,7 @@ impl Mesh {
                 // Edge → (real in some triangle, triangles using it), in first-seen order.
                 let mut edges: Vec<((u32, u32), bool, u8)> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
-                for t in self.triangles_of(m) {
+                for t in self.listed_triangles(m) {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
                     let hidden = self.diagonals.get(t).copied().unwrap_or(0);
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
@@ -141,7 +141,7 @@ impl Mesh {
             if from_bits <= to_bits { ((from_bits, to_bits), (from, to)) } else { ((to_bits, from_bits), (to, from)) }
         };
         for material in 0..seams.len() {
-            for triangle in self.triangles_of(material) {
+            for triangle in self.listed_triangles(material) {
                 let Some(corners) = self.indices.get(triangle * 3..triangle * 3 + 3) else { continue };
                 let Some(corner_bits) =
                     corners.iter().map(|&corner| self.positions.get(corner as usize).map(|p| bits(*p))).collect::<Option<Vec<_>>>()
@@ -210,9 +210,53 @@ impl Mesh {
         self.submeshes.iter().find(|s| idx >= s.start && idx < s.start.saturating_add(s.count)).map(|s| s.material)
     }
 
-    /// Triangle index range belonging to material `m` (all submeshes of that material).
+    /// Triangle index range belonging to material `m` (all submeshes of that material), in
+    /// listing order and clamped to the triangles the indices hold. A triangle that two of the
+    /// material's submeshes list comes once per listing; [`Mesh::listed_triangles`] gives it once.
     pub fn triangles_of(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
-        self.submeshes.iter().filter(move |s| s.material == m).flat_map(|s| (s.start / 3) as usize..((s.start + s.count) / 3) as usize)
+        let n = self.triangle_count();
+        self.submeshes.iter().filter(move |s| s.material == m).flat_map(move |s| self.listed_range(s, n))
+    }
+
+    /// The triangles submesh `s` lists, clamped to the first `n` triangles.
+    fn listed_range(&self, s: &SubMesh, n: usize) -> std::ops::Range<usize> {
+        ((s.start / 3) as usize).min(n)..((s.start.saturating_add(s.count) / 3) as usize).min(n)
+    }
+
+    /// Material `m`'s triangles in listing order, each once at its first listing, clamped to the
+    /// triangles the indices hold. The work grows with the number of submeshes and of distinct
+    /// triangles, not with how often the submeshes list a triangle.
+    pub fn listed_triangles(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
+        let n = self.triangle_count();
+        // Disjoint triangle ranges already listed: start → end
+        let mut covered: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        let mut pieces = Vec::new();
+        for s in self.submeshes.iter().filter(|s| s.material == m) {
+            let range = self.listed_range(s, n);
+            if range.is_empty() {
+                continue;
+            }
+            let (mut next, mut merged_start, mut merged_end) = (range.start, range.start, range.end);
+            if let Some((&start, &end)) = covered.range(..range.start).next_back().filter(|&(_, &end)| end >= range.start) {
+                merged_start = start;
+                merged_end = merged_end.max(end);
+                next = next.max(end);
+                covered.remove(&start);
+            }
+            while let Some((&start, &end)) = covered.range(range.start..=range.end).next() {
+                if start > next {
+                    pieces.push(next..start);
+                }
+                next = next.max(end);
+                merged_end = merged_end.max(end);
+                covered.remove(&start);
+            }
+            if next < range.end {
+                pieces.push(next..range.end);
+            }
+            covered.insert(merged_start, merged_end);
+        }
+        pieces.into_iter().flatten()
     }
 
     /// Check that attribute arrays agree and every index is in range.
@@ -473,7 +517,7 @@ impl Mesh {
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
     /// ascending. Non-finite UVs are skipped.
     pub fn uv_tiles(&self, m: usize) -> std::collections::BTreeSet<(i32, i32)> {
-        self.triangles_of(m)
+        self.listed_triangles(m)
             .filter_map(|t| {
                 let [a, b, c] = self.tri(t)?;
                 let uv = (*self.uvs.get(a)? + *self.uvs.get(b)? + *self.uvs.get(c)?) / 3.0;
@@ -492,7 +536,7 @@ impl Mesh {
     /// material's triangles using the vertex: piecewise maps (UV tiles of different sizes) then
     /// place a vertex on a tile border with its own triangle's tile.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) {
-        let material_triangles: Vec<usize> = self.triangles_of(m).collect();
+        let material_triangles: Vec<usize> = self.listed_triangles(m).collect();
         let mut in_material = vec![false; self.triangle_count()];
         for t in &material_triangles {
             if let Some(x) = in_material.get_mut(*t) {
@@ -2308,6 +2352,67 @@ mod tests {
         let edges = &sub.wire_edges()[0];
         assert_eq!(edges.len(), 14);
         assert!(edges.iter().all(|&(a, b)| !matches!((a, b), (0, 6) | (2, 6))), "diagonal halves {edges:?}");
+    }
+
+    #[test]
+    fn listed_triangles_give_each_triangle_once_in_listing_order() {
+        let mut m = quad();
+        let listing = |start: u32, count: u32| SubMesh { name: "s".into(), material: 0, start, count };
+        m.submeshes = vec![listing(0, 6), listing(0, 3), listing(3, 3), listing(0, 6)];
+        assert_eq!(m.listed_triangles(0).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(m.triangles_of(0).count(), 6, "triangles_of keeps one visit per listing");
+        m.submeshes = vec![listing(3, 3), listing(0, 6)];
+        assert_eq!(m.listed_triangles(0).collect::<Vec<_>>(), vec![1, 0]);
+        // Ranges past the indices, including ones whose end overflows u32, are clamped.
+        m.submeshes = vec![listing(3, u32::MAX), listing(u32::MAX, u32::MAX), listing(0, u32::MAX)];
+        assert_eq!(m.triangles_of(0).collect::<Vec<_>>(), vec![1, 0, 1]);
+        assert_eq!(m.listed_triangles(0).collect::<Vec<_>>(), vec![1, 0]);
+        assert_eq!(m.listed_triangles(1).count(), 0);
+        // 100,000 listings of every triangle still visit each triangle once.
+        m.submeshes = vec![listing(0, 6); 100_000];
+        assert_eq!(m.listed_triangles(0).count(), 2);
+    }
+
+    /// A quad with a seam-split diagonal, listed once, and the same quad with its first triangle
+    /// listed twice and a last range whose end overflows u32.
+    fn listed_once_and_twice() -> (Mesh, Mesh) {
+        let mut once = quad();
+        once.diagonals = vec![0b100, 0b001];
+        // Vertex 4 copies vertex 0 with another UV in another tile, so the diagonal shows and (0, 2) is a seam.
+        once.positions.push(once.positions[0]);
+        once.uvs.push(Vec2::new(1.5, 0.5));
+        once.normals.push(once.normals[0]);
+        once.tangents.push(once.tangents[0]);
+        once.indices[3] = 4;
+        let mut twice = once.clone();
+        let listing = |start: u32, count: u32| SubMesh { name: "s".into(), material: 0, start, count };
+        twice.submeshes = vec![listing(0, 6), listing(0, 3), listing(3, u32::MAX)];
+        (once, twice)
+    }
+
+    #[test]
+    fn wire_edges_count_a_twice_listed_triangle_once() {
+        let (once, twice) = listed_once_and_twice();
+        assert_eq!(once.wire_edges()[0].len(), 6);
+        assert_eq!(twice.wire_edges(), once.wire_edges(), "a twice-listed triangle does not hide its seam-split diagonal");
+    }
+
+    #[test]
+    fn uv_seam_edges_and_tiles_take_a_twice_listed_triangle_once() {
+        let (once, twice) = listed_once_and_twice();
+        assert_eq!(once.uv_seam_edges()[0], vec![(0, 2), (2, 4)]);
+        assert_eq!(twice.uv_seam_edges(), once.uv_seam_edges());
+        assert_eq!(twice.uv_tiles(0), once.uv_tiles(0));
+    }
+
+    #[test]
+    fn map_material_uvs_with_takes_a_twice_listed_triangle_once() {
+        let (mut once, mut twice) = listed_once_and_twice();
+        let shift = |_: Vec2, uv: Vec2| uv + Vec2::ONE;
+        once.map_material_uvs_with(0, shift);
+        twice.map_material_uvs_with(0, shift);
+        assert_eq!(twice.uvs, once.uvs);
+        assert_eq!(twice.indices, once.indices);
     }
 
     #[test]
