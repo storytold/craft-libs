@@ -1,8 +1,8 @@
 //! Injected input: pointer moves, clicks, keys and text an automation client asks for, and the event builders
 //! injected input and the trials' fixture share.
 //!
-//! A request appends frames of events to its viewport's queue. Each pass's input hook (`input_hook`) appends
-//! the next frame, so a move, a press, a release and a key's down and up land on separate passes as real input
+//! A request appends frames of events to its viewport's queue. The input hook (`input_hook`) of each frame's first
+//! pass appends the next frame, so a move, a press, a release and a key's down and up land on separate passes as real input
 //! does, and pass through the same input stages. A step stays in flight until a pass of its viewport has run. A
 //! step whose pass has not run is withdrawn when the focus changed since it was injected, and when the application
 //! withdraws the viewport's input because its document changed (`withdraw`). Screen points are egui points.
@@ -284,8 +284,6 @@ struct Flight {
 
 #[derive(Default)]
 struct Lane {
-    /// The frame whose first pass took the latest step: later passes of that frame take none.
-    entered: Option<u64>,
     queue: VecDeque<Step>,
     flight: Option<Flight>,
     /// The request of the latest step handed to the input: a withdrawal keeps the rest of it once that step's pass ran.
@@ -300,6 +298,9 @@ struct Injected {
     lanes: HashMap<ViewportId, Lane>,
     /// What the steps handed to the input hold, per viewport; it outlives the lanes.
     held: HashMap<ViewportId, Held>,
+    /// The frame of each viewport's latest input hook. It outlives the lanes: a request queued while a frame's first
+    /// pass runs (an app's control step runs inside its pass) makes a lane that frame's first hook never saw.
+    hooked: HashMap<ViewportId, u64>,
     /// How many requests were queued: the serial of the latest.
     requests: u64,
     withdrawn: bool,
@@ -374,6 +375,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
     let mut wake = None;
     let follow = Service::<Injected>::run(ctx, |injected| {
+        let rerun = injected.hooked.insert(viewport, frame) == Some(frame);
         if blurred {
             let unrun = injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.pass >= pass_nr);
             if unrun {
@@ -431,9 +433,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
                 return !lane.queue.is_empty();
             }
         }
-        if lane.entered == Some(frame) {
-            // A later pass of the frame whose first pass took a step takes none: input enters a frame's first pass
-            // only. The step in flight still ends, or is withdrawn, as above.
+        if rerun {
+            // Input enters a frame's first pass only: a later pass of the frame takes no step, whether or not the
+            // first one took one, so what a step does reaches the passes that may still rerun for it. The step in
+            // flight still ends, or is withdrawn, as above.
             return !lane.queue.is_empty();
         }
         if let Some(step) = lane.queue.pop_front() {
@@ -447,7 +450,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             held.apply(&step);
             lane.running = Some(step.request);
             lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before });
-            lane.entered = Some(frame);
             return !lane.queue.is_empty();
         }
         false
