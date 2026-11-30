@@ -41,6 +41,7 @@ pub struct Bvh {
 }
 
 const LEAF: usize = 4;
+const MAX_NEAREST_CONTENDERS: usize = 64;
 
 /// Most triangles one tree holds: its node indices (up to twice the triangle count) are `u32`.
 pub const MAX_BVH_TRIANGLES: usize = (u32::MAX / 2) as usize;
@@ -442,8 +443,23 @@ impl Bvh {
         };
         let max_dist = f64::from(max_dist);
         let cutoff = max_dist * max_dist;
-        let (mut best_d2, mut best) = (cutoff, None);
-        let mut best_distance: Option<TriangleDistance> = None;
+        // `best_d2` is the smallest certified upper bound seen. Contenders stay in visiting
+        // order until the buffer fills, then the search compares candidates exactly as it visits them.
+        let mut best_d2 = cutoff;
+        let mut contenders: Vec<(usize, u32, DistanceBounds, Option<Nearest>)> = Vec::new();
+        let mut streaming = false;
+        let (mut best, mut best_distance): (Option<Hit>, Option<TriangleDistance>) = (None, None);
+        let mut compare = |orig, (offset, u, v, distance): Nearest| {
+            // A defined candidate nearer than an incumbent inside the cutoff is inside it too.
+            let nearer = match &best_distance {
+                Some(incumbent) => distance.is_defined() && distance.nearer_than(incumbent),
+                None => distance.less_than(cutoff),
+            };
+            if nearer {
+                best_distance = Some(distance);
+                best = Some(Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
+            }
+        };
         let mut stack = Stack::default();
         stack.push((0, down(box_d2(root))));
         while let Some((ni, d)) = stack.pop() {
@@ -455,17 +471,33 @@ impl Bvh {
                         continue;
                     }
                     let corners = [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()];
-                    let (offset, u, v, distance) = closest_on_triangle(pd, corners);
-                    let dd = offset.length_squared();
-                    // A defined candidate nearer than an incumbent inside the cutoff is inside it too.
-                    let nearer = match &best_distance {
-                        Some(incumbent) => distance.is_defined() && distance.nearer_than(incumbent),
-                        None => distance.less_than(cutoff),
-                    };
-                    if nearer {
-                        best_d2 = cutoff.min(distance.upper_bound());
-                        best_distance = Some(distance);
-                        best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
+                    let bounds = distance_bounds_within(pd, corners, best_d2);
+                    // A lower bound at the cutoff, or past a certified upper bound, rules the
+                    // triangle out; a lower bound equal to an upper bound may still be a tie.
+                    if bounds.lo >= cutoff || bounds.lo > best_d2 {
+                        continue;
+                    }
+                    // An undecided region runs the exact path now, so its exact upper bound
+                    // keeps pruning the farther nodes.
+                    let exact = (streaming || bounds.weights.is_none()).then(|| closest_on_triangle(pd, corners));
+                    let hi = exact.as_ref().map_or(bounds.hi, |e| bounds.hi.min(e.3.upper_bound()));
+                    best_d2 = best_d2.min(hi);
+                    if streaming {
+                        if let Some(exact) = exact {
+                            compare(orig, exact);
+                        }
+                    } else {
+                        contenders.push((i, orig, bounds, exact));
+                        if contenders.len() == MAX_NEAREST_CONTENDERS {
+                            streaming = true;
+                            #[cfg(test)]
+                            EXACT_FALLBACKS.with(|n| n.set(n.get() + 1));
+                            for (i, orig, _, exact) in contenders.drain(..) {
+                                let exact = exact.unwrap_or_else(|| closest_on_triangle(pd, self.tris[i].map(|x| x.as_dvec3())));
+                                best_d2 = best_d2.min(exact.3.upper_bound());
+                                compare(orig, exact);
+                            }
+                        }
                     }
                 }
             } else {
@@ -476,6 +508,34 @@ impl Bvh {
                 stack.push(far);
                 stack.push(near);
             }
+        }
+        if streaming {
+            return best;
+        }
+        contenders.retain(|(_, _, bounds, _)| bounds.lo <= best_d2);
+        // Every triangle that could hold the minimum is a contender. One contender is strictly
+        // nearer than every other triangle; contenders whose nearest points lie in one shared
+        // vertex or edge are exactly tied, and the exact path keeps the first one visited. Either
+        // way, inside the cutoff and with its rounded fields decided, the first contender is the
+        // exact path's answer.
+        let shared = |(_, _, b, _): &(usize, u32, DistanceBounds, Option<Nearest>)| b.feature.is_some() && b.feature == contenders[0].2.feature;
+        if let Some((_, orig, bounds, _)) = contenders.first()
+            && bounds.hi < cutoff
+            && (contenders.len() == 1 || contenders.iter().all(shared))
+            && let Some(hit) = bounds.hit(*orig)
+        {
+            return Some(hit);
+        }
+        #[cfg(test)]
+        EXACT_FALLBACKS.with(|n| n.set(n.get() + 1));
+        for (i, orig, _, exact) in contenders {
+            let Some(exact) = exact.or_else(|| {
+                let tri = self.tris.get(i)?;
+                Some(closest_on_triangle(pd, [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()]))
+            }) else {
+                continue;
+            };
+            compare(orig, exact);
         }
         best
     }
@@ -636,19 +696,7 @@ impl TriangleDistance {
 /// and every nonzero value stays far above the f64 subnormal range.
 fn vertex_region(p: DVec3, t: [DVec3; 3]) -> Option<usize> {
     let [a, b, c] = t;
-    let difference = |x: DVec3, y: DVec3| -> Option<[Bounded; 3]> {
-        let mut out = [Bounded::default(); 3];
-        for i in 0..3 {
-            let s = x[i] - y[i];
-            let virtual_y = s - x[i];
-            let error = (x[i] - (s - virtual_y)) + (-y[i] - virtual_y);
-            if !s.is_finite() || error != 0.0 {
-                return None;
-            }
-            out[i] = Bounded { v: s, m: s.abs(), d: 0 };
-        }
-        Some(out)
-    };
+    let difference = exact_difference;
     let dot = |x: &[Bounded; 3], y: &[Bounded; 3]| x[0].mul(y[0]).add(x[1].mul(y[1])).add(x[2].mul(y[2]));
     let (ab, ac, ap) = (difference(b, a)?, difference(c, a)?, difference(p, a)?);
     let (d1, d2) = (dot(&ab, &ap), dot(&ac, &ap));
@@ -670,6 +718,219 @@ fn vertex_region(p: DVec3, t: [DVec3; 3]) -> Option<usize> {
         return Some(2);
     }
     None
+}
+
+/// The offset to the nearest point, the weights of vertices 1 and 2, and the squared distance.
+type Nearest = (DVec3, f64, f64, TriangleDistance);
+
+#[cfg(test)]
+thread_local! {
+    /// How many nearest-point searches on this thread ran the exact comparisons.
+    static EXACT_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `x - y` per coordinate, when every difference is finite and exact in f64.
+fn exact_difference(x: DVec3, y: DVec3) -> Option<[Bounded; 3]> {
+    let mut out = [Bounded::default(); 3];
+    for i in 0..3 {
+        let s = x[i] - y[i];
+        let virtual_y = s - x[i];
+        let error = (x[i] - (s - virtual_y)) + (-y[i] - virtual_y);
+        if !s.is_finite() || error != 0.0 {
+            return None;
+        }
+        out[i] = Bounded { v: s, m: s.abs(), d: 0 };
+    }
+    Some(out)
+}
+
+/// Lower and upper bounds on the squared distance from `p` to the triangle, computed in f64 with
+/// every rounding taken outward. The lower bound is the largest of the distance to the
+/// triangle's bounding box, the distance to its plane and, when the error bound of
+/// `vertex_region` decides every Voronoi region test, the distance to the vertex, edge line or
+/// plane of that region; the upper bound is that region's distance, or infinity when a test is
+/// too close to zero to decide. Near-ties and degenerate triangles therefore leave the decision
+/// to the exact path.
+#[cfg(test)]
+fn distance_bounds(p: DVec3, t: [DVec3; 3]) -> DistanceBounds {
+    distance_bounds_within(p, t, f64::INFINITY)
+}
+
+/// `distance_bounds`, with the region terms left out when the bounding-box term alone is past
+/// `limit`.
+fn distance_bounds_within(p: DVec3, t: [DVec3; 3], limit: f64) -> DistanceBounds {
+    let [a, b, c] = t;
+    let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+    let mut boxed = 0.0_f64;
+    for i in 0..3 {
+        let gap = (lo[i] - p[i]).max(p[i] - hi[i]);
+        if gap > 0.0 {
+            let g = gap.next_down();
+            boxed = (boxed + (g * g).next_down()).next_down().max(0.0);
+        }
+    }
+    if boxed > limit {
+        return DistanceBounds { lo: boxed, hi: f64::INFINITY, weights: None, feature: None };
+    }
+    let certified = (|| {
+        let (ab, ac, ap) = (exact_difference(b, a)?, exact_difference(c, a)?, exact_difference(p, a)?);
+        let n = cross(&ab, &ac);
+        let s = dot3(&n, &ap);
+        // The plane distance |n . ap| / |n|, with |n . ap| rounded down and |n| rounded up.
+        let (n_lo, n_hi) = (squares_lower(&n).sqrt().next_down(), squares_upper(&n).sqrt().next_up());
+        let plane = match s.sign() {
+            Some(v) if n_hi > 0.0 && n_hi.is_finite() => {
+                let s_lo = (v.abs() - s.error()).next_down().max(0.0);
+                let r = (s_lo / n_hi).next_down().max(0.0);
+                (r * r).next_down().max(0.0)
+            }
+            _ => 0.0,
+        };
+        if plane.max(boxed) > limit {
+            return Some(DistanceBounds { lo: plane, hi: f64::INFINITY, weights: None, feature: None });
+        }
+        let plane_upper = || {
+            let r = ((s.v.abs() + s.error()).next_up() / n_lo).next_up();
+            if n_lo > 0.0 && r.is_finite() { (r * r).next_up() } else { f64::INFINITY }
+        };
+        // The exact path gives a vertex region literal weights, and an edge region the quotient
+        // of an empty expansion, which is -0.0, for the vertex off the edge.
+        let (zero, one, edge_zero) = ((0.0, 0.0), (1.0, 1.0), (-0.0, -0.0));
+        let bits = |v: DVec3| v.to_array().map(f64::to_bits);
+        let vertex = |x: &[Bounded; 3], at: DVec3, u, v| Some((squares_lower(x), squares_upper(x), Some([u, v]), Some([bits(at); 2])));
+        let line = |x: &[Bounded; 3], e: &[Bounded; 3], ends: [DVec3; 2], u, v| {
+            let mut ends = ends.map(bits);
+            ends.sort_unstable();
+            line_bounds(x, e).map(|(lo, hi)| (lo, hi, Some([u, v]), Some(ends)))
+        };
+        let region = (|| {
+            let (d1, d2) = (dot3(&ab, &ap), dot3(&ac, &ap));
+            if all([d1.le0()?, d2.le0()?]) {
+                return vertex(&ap, a, zero, zero);
+            }
+            let bp = exact_difference(p, b)?;
+            let (d3, d4) = (dot3(&ab, &bp), dot3(&ac, &bp));
+            let d43 = d4.sub(d3);
+            if all([d3.ge0()?, d43.le0()?]) {
+                return vertex(&bp, b, one, zero);
+            }
+            let vc = d1.mul(d4).sub(d3.mul(d2));
+            if all([vc.le0()?, d1.ge0()?, d3.le0()?, d1.sub(d3).ge0()?]) {
+                return line(&ap, &ab, [a, b], quotient_bounds(d1, d1.sub(d3))?, edge_zero);
+            }
+            let cp = exact_difference(p, c)?;
+            let (d5, d6) = (dot3(&ab, &cp), dot3(&ac, &cp));
+            let d56 = d5.sub(d6);
+            if all([d6.ge0()?, d56.le0()?]) {
+                return vertex(&cp, c, zero, one);
+            }
+            let vb = d5.mul(d2).sub(d1.mul(d6));
+            if all([vb.le0()?, d2.ge0()?, d6.le0()?, d2.sub(d6).ge0()?]) {
+                return line(&ap, &ac, [a, c], edge_zero, quotient_bounds(d2, d2.sub(d6))?);
+            }
+            let va = d3.mul(d6).sub(d5.mul(d4));
+            let bc = d43.add(d56);
+            if all([va.le0()?, d43.ge0()?, d56.ge0()?, bc.ge0()?]) {
+                return line(&bp, &exact_difference(c, b)?, [b, c], quotient_bounds(d56, bc)?, quotient_bounds(d43, bc)?);
+            }
+            // Inside the face region the nearest point is the projection onto the plane.
+            if !all([va.ge0()?, vb.ge0()?, vc.ge0()?]) {
+                return None;
+            }
+            let denominator = va.add(vb).add(vc);
+            Some((plane, plane_upper(), Some([quotient_bounds(vb, denominator)?, quotient_bounds(vc, denominator)?]), None))
+        })()
+        .unwrap_or((0.0, f64::INFINITY, None, None));
+        Some(DistanceBounds { lo: plane.max(region.0), hi: region.1, weights: region.2, feature: region.3 })
+    })()
+    .unwrap_or(DistanceBounds { lo: 0.0, hi: f64::INFINITY, weights: None, feature: None });
+    // Every vertex is on the triangle, so its distance bounds the triangle's from above even
+    // when no region is decided.
+    let vertex_upper = t.iter().fold(f64::INFINITY, |best, v| {
+        let d2 = (*v - p).to_array().iter().fold(0.0_f64, |sum, x| {
+            let x = x.abs().next_up();
+            (sum + (x * x).next_up()).next_up()
+        });
+        if d2.is_nan() { best } else { best.min(d2) }
+    });
+    DistanceBounds { lo: boxed.max(certified.lo), hi: certified.hi.min(vertex_upper), ..certified }
+}
+
+/// Certified bounds on a triangle's squared distance and, when the region is decided, on the
+/// barycentric weights of vertices 1 and 2 of its nearest point.
+struct DistanceBounds {
+    lo: f64,
+    hi: f64,
+    weights: Option<[(f64, f64); 2]>,
+    /// The vertex (twice) or the edge ends, sorted by their bits, of a vertex or edge region.
+    /// Triangles whose nearest points lie in the same feature are at exactly the same distance.
+    feature: Option<[[u64; 3]; 2]>,
+}
+
+impl DistanceBounds {
+    /// The [`Hit`] the exact path gives, when every rounded field is decided by the bounds: the
+    /// exact path rounds each value to f64 within a few units in the last place before it is
+    /// rounded to f32, so an interval widened by that much and rounding to one f32 decides it.
+    fn hit(&self, tri: u32) -> Option<Hit> {
+        let [u, v] = self.weights?;
+        let widen = 1.0 + 2.0_f64.powi(-45);
+        let t = single_f32(self.lo.sqrt() / widen, self.hi.sqrt() * widen)?;
+        // A zero bound stays as it is, so the sign of an exact zero weight is kept.
+        let outward = |x: f64, s: f64| if x == 0.0 { x } else { x + s * x.abs() * (widen - 1.0) };
+        let weight = |(lo, hi): (f64, f64)| single_f32(outward(lo, -1.0), outward(hi, 1.0));
+        Some(Hit { t, tri, u: weight(u)?, v: weight(v)? })
+    }
+}
+
+/// The f32 that every value in `[lo, hi]` rounds to, if there is one.
+fn single_f32(lo: f64, hi: f64) -> Option<f32> {
+    let (a, b) = (lo as f32, hi as f32);
+    (lo.is_finite() && hi.is_finite() && lo <= hi && a.to_bits() == b.to_bits()).then_some(a)
+}
+
+/// Bounds on `x / y` for a `y` whose sign is decided positive.
+fn quotient_bounds(x: Bounded, y: Bounded) -> Option<(f64, f64)> {
+    let (y_lo, y_hi) = ((y.v - y.error()).next_down(), (y.v + y.error()).next_up());
+    let (x_lo, x_hi) = ((x.v - x.error()).next_down(), (x.v + x.error()).next_up());
+    if !(y_lo > 0.0 && y_hi.is_finite() && x_lo.is_finite() && x_hi.is_finite()) {
+        return None;
+    }
+    let lo = (x_lo / y_lo).min(x_lo / y_hi).next_down();
+    let hi = (x_hi / y_lo).max(x_hi / y_hi).next_up();
+    Some((lo, hi))
+}
+
+fn dot3(x: &[Bounded; 3], y: &[Bounded; 3]) -> Bounded {
+    x[0].mul(y[0]).add(x[1].mul(y[1])).add(x[2].mul(y[2]))
+}
+
+fn cross(x: &[Bounded; 3], y: &[Bounded; 3]) -> [Bounded; 3] {
+    [x[1].mul(y[2]).sub(x[2].mul(y[1])), x[2].mul(y[0]).sub(x[0].mul(y[2])), x[0].mul(y[1]).sub(x[1].mul(y[0]))]
+}
+
+/// A lower bound on the sum of the squares of the exact values.
+fn squares_lower(xs: &[Bounded; 3]) -> f64 {
+    xs.iter().fold(0.0_f64, |sum, x| {
+        let lo = (x.v.abs() - x.error()).next_down().max(0.0);
+        (sum + (lo * lo).next_down()).next_down().max(0.0)
+    })
+}
+
+/// An upper bound on the sum of the squares of the exact values.
+fn squares_upper(xs: &[Bounded; 3]) -> f64 {
+    xs.iter().fold(0.0_f64, |sum, x| {
+        let hi = (x.v.abs() + x.error()).next_up();
+        (sum + (hi * hi).next_up()).next_up()
+    })
+}
+
+/// Bounds on the squared distance from the origin of `offset` to the line along `edge`:
+/// `|offset x edge|^2 / |edge|^2`.
+fn line_bounds(offset: &[Bounded; 3], edge: &[Bounded; 3]) -> Option<(f64, f64)> {
+    let numerator = cross(offset, edge);
+    let (n_lo, n_hi) = (squares_lower(&numerator), squares_upper(&numerator));
+    let (d_lo, d_hi) = (squares_lower(edge), squares_upper(edge));
+    (d_lo > 0.0 && d_hi.is_finite() && n_hi.is_finite()).then(|| ((n_lo / d_hi).next_down().max(0.0), (n_hi / d_lo).next_up()))
 }
 
 fn all<const N: usize>(tests: [bool; N]) -> bool {
@@ -697,10 +958,14 @@ impl Bounded {
         Self { v: self.v * rhs.v, m: self.m * rhs.m, d: self.d + rhs.d + 1 }
     }
 
+    /// An upper bound on the rounding error of `v`.
+    fn error(self) -> f64 {
+        3.0 * f64::from(self.d) * (f64::EPSILON / 2.0) * self.m
+    }
+
     /// The sign of the exact value, when the error bound decides it.
     fn sign(self) -> Option<f64> {
-        let bound = 3.0 * f64::from(self.d) * (f64::EPSILON / 2.0) * self.m;
-        (self.m.is_finite() && self.v.abs() > bound).then_some(self.v)
+        (self.m.is_finite() && self.v.abs() > self.error()).then_some(self.v)
     }
 
     fn le0(self) -> Option<bool> {
@@ -957,9 +1222,14 @@ mod tests {
     fn nearest_point_ignores_a_large_offset_along_the_normal() {
         // With the offset left in, rounding gives va = 4 instead of 2 and the weights miss the nearest point.
         let k = 2.0_f32.powi(52);
-        let bvh = review_triangle([Vec3::new(0.0, -1.0, -1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(0.0, 1.0, 1.0)]);
-        let hit = bvh.nearest(Vec3::new(0.25, k, -k), f32::INFINITY, &|_| true).unwrap();
-        assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        for tilt in [1.0, 2.0] {
+            let points = [Vec3::new(0.0, -1.0, -tilt), Vec3::new(1.0, -1.0, -tilt), Vec3::new(0.0, 1.0, tilt)];
+            let p = Vec3::new(0.25, tilt * k, -k);
+            let hit = review_triangle(points).nearest(p, f32::INFINITY, &|_| true).unwrap();
+            assert_eq!((hit.u, hit.v), (0.25, 0.5), "tilt = {tilt}");
+            let (_, u, v, _) = closest_on_triangle(p.as_dvec3(), points.map(|point| point.as_dvec3()));
+            assert_eq!((u, v), (0.25, 0.5), "tilt = {tilt}");
+        }
     }
 
     #[test]
@@ -967,7 +1237,7 @@ mod tests {
         let k = 2.0_f32.powi(66);
         let bvh = review_triangle([Vec3::ZERO, Vec3::new(49.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 49.0)]);
         let hit = bvh.nearest(Vec3::new(0.0, 49.0 * k, -k), f32::INFINITY, &|_| true).unwrap();
-        assert!(hit.u.abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        assert_eq!((hit.u, hit.v), (0.0, 0.0));
     }
 
     #[test]
@@ -975,7 +1245,7 @@ mod tests {
         let k = 2.0_f32.powi(60);
         let bvh = review_triangle([Vec3::ZERO, Vec3::new(2.0_f32.powi(52), 1.0, 3.0), Vec3::new(0.5, 1.0, 3.0)]);
         let hit = bvh.nearest(Vec3::new(0.0, 3.0 * k, -k), f32::INFINITY, &|_| true).unwrap();
-        assert!(hit.u.abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+        assert_eq!((hit.u, hit.v), (0.0, 0.0));
     }
 
     #[test]
@@ -986,6 +1256,8 @@ mod tests {
             let bvh = review_triangle(order.map(|i| points[i]));
             let hit = bvh.nearest(Vec3::new(-0.25, 0.25, 0.0), 0.4, &|_| true).unwrap();
             assert!((hit.t - 0.125_f32.sqrt()).abs() < 1e-6, "t = {}", hit.t);
+            assert_eq!(hit.u, if order[1] == 1 { 1.0 } else { 0.0 }, "order = {order:?}");
+            assert_eq!(hit.v, if order[2] == 1 { 1.0 } else { 0.0 }, "order = {order:?}");
         }
     }
 
@@ -1055,6 +1327,164 @@ mod tests {
             total += 1;
         }
         assert!(fast * 10 > total, "the fast path decided {fast} of {total}");
+    }
+
+    #[test]
+    fn nearest_point_lower_bound_is_certified_and_tight_off_the_plane() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32
+        };
+        let (mut tight, mut total) = (0, 0);
+        for _ in 0..20_000 {
+            let scale = 2.0_f32.powi((next() % 40) as i32 - 20);
+            let mut coordinate = || f64::from(((next() % 2001) as f32 - 1000.0) / 64.0 * scale);
+            let mut vector = || DVec3::new(coordinate(), coordinate(), coordinate());
+            let (p, t) = (vector(), [vector(), vector(), vector()]);
+            let DistanceBounds { lo: bound, hi: upper, .. } = distance_bounds(p, t);
+            let exact = closest_on_triangle_exact(p, t);
+            // The exact squared distance lies inside the bounds.
+            assert!(!exact.3.less_than(bound), "p = {p}, t = {t:?}, bound = {bound}");
+            assert!(upper == f64::INFINITY || exact.3.less_than(upper.next_up()), "p = {p}, t = {t:?}, upper = {upper}");
+            let d2 = exact.0.length_squared();
+            tight += usize::from(bound >= d2 * (1.0 - 1e-9) && upper <= d2 * (1.0 + 1e-9));
+            total += 1;
+        }
+        assert!(tight * 2 > total, "the bound was tight for {tight} of {total}");
+    }
+
+    #[test]
+    fn nearest_point_certified_answer_matches_an_exact_search() {
+        let bvh = Bvh::new(&primitives::sphere(1.0, 24, 12));
+        let (tris, order) = bvh.triangles();
+        let mut state = 0xbb67_ae85_84ca_a73b_u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 40) as f32 / (1u32 << 24) as f32) * 4.0 - 2.0
+        };
+        let mut certified = 0;
+        EXACT_FALLBACKS.with(|n| n.set(0));
+        for _ in 0..2_000 {
+            let p = Vec3::new(next(), next(), next());
+            let mut reference: Option<(Hit, TriangleDistance)> = None;
+            for (tri, &orig) in tris.iter().zip(order) {
+                let (offset, u, v, distance) = closest_on_triangle_exact(p.as_dvec3(), tri.map(|x| x.as_dvec3()));
+                if reference.as_ref().is_none_or(|(_, best)| distance.nearer_than(best)) {
+                    let hit = Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 };
+                    reference = Some((hit, distance));
+                }
+            }
+            let (expected, expected_distance) = reference.unwrap_or_else(|| panic!("no triangle for {p}"));
+            let Some(found) = bvh.nearest(p, f32::INFINITY, &|_| true) else { panic!("no hit for {p}") };
+            let bits = |h: &Hit| (h.t.to_bits(), h.tri, h.u.to_bits(), h.v.to_bits());
+            if found.tri == expected.tri {
+                assert_eq!(bits(&found), bits(&expected), "p = {p}");
+            } else {
+                // Exact ties keep the first triangle visited, which need not be the lowest index.
+                let Some(k) = order.iter().position(|&o| o == found.tri) else { panic!("no index for {p}") };
+                let (_, _, _, distance) = closest_on_triangle_exact(p.as_dvec3(), tris[k].map(|x| x.as_dvec3()));
+                assert!(!distance.nearer_than(&expected_distance) && !expected_distance.nearer_than(&distance), "p = {p}");
+                assert_eq!(found.t.to_bits(), expected.t.to_bits(), "p = {p}");
+            }
+            let Some(k) = order.iter().position(|&o| o == expected.tri) else { panic!("no index for {p}") };
+            let corners = tris[k].map(|x| x.as_dvec3());
+            certified += usize::from(distance_bounds(p.as_dvec3(), corners).hit(expected.tri).is_some());
+        }
+        assert!(certified > 1_000, "the bounds decided {certified} of 2000 answers");
+        // The search itself returns the certified answer without the exact comparisons.
+        let fallbacks = EXACT_FALLBACKS.with(std::cell::Cell::get);
+        assert!(fallbacks < 1_000, "{fallbacks} of 2000 searches ran the exact comparisons");
+    }
+
+    #[test]
+    fn nearest_point_streams_coincident_contenders_in_visiting_order() {
+        // The last triangle has the same bounds and centroid as the coincident faces before it
+        // but lies nearer the query, so the search reaches it after the buffer has filled.
+        let positions = vec![Vec3::ZERO, Vec3::X * 4.0, Vec3::new(0.0, 4.0, 2.0), Vec3::new(4.0, 0.0, 2.0), Vec3::Y * 4.0];
+        let mut mesh = Mesh { positions, ..Mesh::default() };
+        let count = MAX_NEAREST_CONTENDERS * 2 + 17;
+        for _ in 1..count {
+            mesh.indices.extend([0, 1, 2]);
+        }
+        mesh.indices.extend([0, 3, 4]);
+        let last = (count - 1) as u32;
+        let bvh = Bvh::new(&mesh);
+        let p = Vec3::new(1.0, 0.5, 1.0);
+        let visited = std::cell::RefCell::new(Vec::new());
+        let filter = |orig| {
+            visited.borrow_mut().push(orig);
+            true
+        };
+        for cutoff in [1.0, 2.0, f32::INFINITY] {
+            visited.borrow_mut().clear();
+            let found = bvh.nearest(p, cutoff, &filter);
+            let mut reference: Option<(Hit, TriangleDistance)> = None;
+            for &orig in visited.borrow().iter() {
+                let corners = mesh.tri(orig as usize).unwrap().map(|i| mesh.positions[i].as_dvec3());
+                let (offset, u, v, distance) = closest_on_triangle_exact(p.as_dvec3(), corners);
+                let nearer = match &reference {
+                    Some((_, best)) => distance.is_defined() && distance.nearer_than(best),
+                    None => distance.less_than(f64::from(cutoff) * f64::from(cutoff)),
+                };
+                if nearer {
+                    reference = Some((Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }, distance));
+                }
+            }
+            let bits = |h: Hit| (h.t.to_bits(), h.tri, h.u.to_bits(), h.v.to_bits());
+            assert_eq!(found.map(bits), reference.map(|(hit, _)| bits(hit)));
+            if cutoff > 1.0 {
+                assert_eq!(visited.borrow().len(), count);
+                assert!(visited.borrow().iter().position(|&t| t == last) >= Some(MAX_NEAREST_CONTENDERS));
+                assert_eq!(found.map(|hit| hit.tri), Some(last));
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_point_certified_tie_keeps_the_first_triangle_visited() {
+        let positions = vec![Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0), Vec3::new(2.0, 4.0, -4.0)];
+        // Both triangles hold the edge from vertex 0 to vertex 1, with its ends in opposite orders.
+        for indices in [vec![0, 1, 2, 1, 0, 3], vec![1, 0, 3, 0, 1, 2]] {
+            let bvh = Bvh::new(&Mesh { positions: positions.clone(), indices, ..Mesh::default() });
+            let (tris, order) = bvh.triangles();
+            for p in [Vec3::new(2.0, -1.0, 3.0), Vec3::new(1.0, -2.0, 0.5)] {
+                let mut expected: Option<(Hit, TriangleDistance)> = None;
+                for (tri, &orig) in tris.iter().zip(order) {
+                    let (offset, u, v, distance) = closest_on_triangle_exact(p.as_dvec3(), tri.map(|x| x.as_dvec3()));
+                    if expected.as_ref().is_none_or(|(_, best)| distance.nearer_than(best)) {
+                        expected = Some((Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }, distance));
+                    }
+                }
+                let bits = |h: &Hit| (h.t.to_bits(), h.tri, h.u.to_bits(), h.v.to_bits());
+                EXACT_FALLBACKS.with(|n| n.set(0));
+                let found = bvh.nearest(p, f32::INFINITY, &|_| true);
+                assert_eq!(found.as_ref().map(bits), expected.as_ref().map(|(h, _)| bits(h)), "p = {p}");
+                assert_eq!(EXACT_FALLBACKS.with(std::cell::Cell::get), 0, "p = {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_point_lower_bound_falls_back_for_a_point_on_a_tilted_triangle() {
+        let mut state = 0x6a09_e667_f3bc_c908_u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32
+        };
+        for _ in 0..2_000 {
+            // Coordinates with 20 or more significant bits make the f64 plane test round.
+            let mut coordinate = |bits: u32| ((next() % (1 << bits)) as f32 - (1 << (bits - 1)) as f32) / 1024.0;
+            let mut vector = |bits: u32| Vec3::new(coordinate(bits), coordinate(bits), coordinate(bits));
+            let (a, e, c) = (vector(20), vector(18), vector(20));
+            let points = [a, a + 2.0 * e, c];
+            // The query is the exact midpoint of the first edge, so it lies on the triangle.
+            let p = a + e;
+            let t = points.map(|v| v.as_dvec3());
+            assert_eq!(distance_bounds(p.as_dvec3(), t).lo, 0.0, "p = {p}, t = {points:?}");
+            let hit = review_triangle(points).nearest(p, 1.0, &|_| true);
+            assert_eq!(hit.map(|h| h.t), Some(0.0), "p = {p}, t = {points:?}");
+        }
     }
 
     #[test]
