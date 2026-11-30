@@ -539,6 +539,54 @@ fn a_kept_font_table_that_isnt_xml_gives_way_also_when_an_embedded_object_relate
 }
 
 #[test]
+fn a_kept_font_table_in_utf16_is_written_back_only_when_it_decodes_without_repair() {
+    // The reader repairs UTF-16 as it reads it: an unpaired surrogate becomes U+FFFD and a
+    // trailing odd byte is dropped. A table with either fault passed the check as repaired and
+    // was written back as read, so the saved package held a part that is neither UTF-16 nor XML.
+    // An intact table in UTF-16 is still written back as read.
+    let ty = format!("{REL}/fontTable");
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>Body</w:t></w:r></w:p>"#;
+    let ct = CT.replace(
+        "</Types>",
+        r#"<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+    );
+    // U+E000 marks the place of the lone surrogate.
+    let table = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><w:fonts xmlns:w="{W}"><w:font w:name="Quill Sans"><w:altName w:val="Quill {}"/></w:font></w:fonts>"#,
+        '\u{E000}'
+    );
+    let utf16 = |lone: Option<u16>| -> Vec<u8> {
+        let units = table.encode_utf16().map(|u| if u == 0xE000 { lone.unwrap_or(u) } else { u });
+        [0xFF, 0xFE].into_iter().chain(units.flat_map(u16::to_le_bytes)).collect()
+    };
+    let mut odd = utf16(None);
+    odd.push(b'\n');
+    for (name, kept, written_back) in
+        [("intact", utf16(None), true), ("a trailing odd byte", odd, false), ("a lone surrogate", utf16(Some(0xD800)), false)]
+    {
+        let mut files = unzip(&package(body, &[("rIdF", &ty, "fontTable.xml")], &[], &[("[Content_Types].xml", &ct)]));
+        files.insert("word/fontTable.xml".to_string(), kept.clone());
+        let entries: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let saved = save(&craft_docx::read(&zip(&entries)).unwrap());
+        assert_eq!(
+            saved["word/fontTable.xml"] == kept,
+            written_back,
+            "UTF-16 with {name}: the file's table is written back only when it decodes without repair"
+        );
+        if !written_back {
+            let table = craft_xml::Options::default()
+                .strict()
+                .parse(&saved["word/fontTable.xml"])
+                .unwrap_or_else(|e| panic!("UTF-16 with {name}: the writer's table isn't XML: {e}"));
+            assert!(
+                table.children("w:font").any(|f| f.attr("w:name") == Some("Liberation Serif")),
+                "UTF-16 with {name}: the writer's table names the text's font"
+            );
+        }
+    }
+}
+
+#[test]
 fn comment_ids_keep_sparse_threads_reservations_and_missing_parts() {
     use craft_wordmodel::{Comment, Document, Paragraph, Part, PartKind, para_block};
     let mut doc = Document::from_text("Original thread fixture.");
