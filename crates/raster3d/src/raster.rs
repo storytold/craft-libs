@@ -1,19 +1,17 @@
 //! The triangle rasterizer.
 //!
 //! Triangles are clipped against the depth range (`0 ≤ z ≤ w`) and a guard band in x and y,
-//! set up in screen space and scanned per band of rows in parallel with edge
-//! functions (pixel centers, top-left fill rule) and perspective-correct barycentrics. Opaque
-//! triangles resolve visibility first (reversed depth: larger ndc z is nearer) and each pixel is
-//! shaded once; transparent triangles (already sorted back to front) are then shaded per
-//! fragment and blended over, depth-tested against the opaque surfaces.
+//! set up in screen space and scanned per band of rows (in parallel with the `parallel`
+//! feature) with edge functions (pixel centers, top-left fill rule) and perspective-correct
+//! barycentrics. Opaque triangles resolve visibility first (reversed depth: larger ndc z is
+//! nearer) and each pixel is shaded once; transparent triangles (already sorted back to front)
+//! are then shaded per fragment and blended over, depth-tested against the opaque surfaces.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rayon::prelude::*;
-
 use crate::scene::{NO_PART, Scene, Vertex, validate, validate_aux, validate_passes, validate_shadow_refs};
 use crate::shade::{Frag, shade};
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_chunk_five, for_each_chunk_pair};
 
 #[cfg(test)]
 std::thread_local! {
@@ -404,8 +402,8 @@ fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bo
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
-/// viewport, appended to `out`.
-fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) {
+/// viewport, appended to `out`. Returns [`RenderError::OutOfMemory`] when `out` cannot grow.
+fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) -> Result<(), RenderError> {
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
@@ -413,7 +411,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         area += a[0] * b[1] - b[0] * a[1];
     }
     if area == 0.0 || !area.is_finite() {
-        return;
+        return Ok(());
     }
     let front = area < 0.0;
     for k in 1..scr.len() - 1 {
@@ -439,6 +437,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
             continue;
         }
+        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
         out.push(STri {
             p: [c[0].0, c[1].0, c[2].0],
             z: [c[0].1, c[1].1, c[2].1],
@@ -450,6 +449,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
             bbox,
         });
     }
+    Ok(())
 }
 
 /// Set up the screen triangles of index range `range`, adding each one's coverage tests (its
@@ -464,7 +464,7 @@ fn setup(s: &Scene, clip: &[[f32; 4]], range: std::ops::Range<usize>, work: &mut
         }
         if let Some((scr, wide)) = project(s, clip, t) {
             let first = out.len();
-            fan(s, &scr, wide, (t / 3) as u32, &mut out);
+            fan(s, &scr, wide, (t / 3) as u32, &mut out)?;
             for st in &out[first..] {
                 let area = (st.bbox[2] - st.bbox[0]) as u64 * (st.bbox[3] - st.bbox[1]) as u64;
                 *work = work.saturating_add(area + 1);
@@ -554,25 +554,29 @@ const BAND: i32 = 16;
 
 /// The clip coordinates of every vertex, or the first vertex whose clip position is not finite.
 fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
-    s.vertices
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let c = mat_mul(&s.clip, v.pos);
-            if c.iter().all(|x| x.is_finite()) { Ok(c) } else { Err(RenderError::BadClipPosition(i)) }
-        })
-        .collect()
+    let mut out = vec![];
+    for (i, v) in s.vertices.iter().enumerate() {
+        let c = mat_mul(&s.clip, v.pos);
+        if !c.iter().all(|x| x.is_finite()) {
+            return Err(RenderError::BadClipPosition(i));
+        }
+        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        out.push(c);
+    }
+    Ok(out)
 }
 
 /// The screen triangles of each band of `BAND` rows, by index into `ts`.
-fn bin(ts: &[STri], bands: i32) -> Vec<Vec<u32>> {
-    let mut b = vec![vec![]; bands.max(0) as usize];
+fn bin(ts: &[STri], bands: i32) -> Result<Vec<Vec<u32>>, RenderError> {
+    let mut b: Vec<Vec<u32>> = filled(bands.max(0) as usize, vec![])?;
     for (i, t) in ts.iter().enumerate() {
         for band in (t.bbox[1] / BAND)..((t.bbox[3] + BAND - 1) / BAND).min(bands) {
-            b[band as usize].push(i as u32);
+            let list = &mut b[band as usize];
+            list.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+            list.push(i as u32);
         }
     }
-    b
+    Ok(b)
 }
 
 /// One band of rows being rendered: its first row, its row count and the raster width.
@@ -735,9 +739,9 @@ impl Band<'_> {
     }
 
     /// The nearest opaque triangle covering each pixel of the band.
-    fn visibility(&self, opaque: Pass) -> Visibility {
+    fn visibility(&self, opaque: Pass) -> Result<Visibility, RenderError> {
         let (w, y0, rows) = (self.w, self.y0, self.rows);
-        let mut vis: Visibility = vec![(u32::MAX, EMPTY, [0.0; 3]); rows * w];
+        let mut vis: Visibility = filled(rows * w, (u32::MAX, EMPTY, [0.0; 3]))?;
         for &ti in opaque.bins {
             let t = &opaque.tris[ti as usize];
             for y in t.bbox[1].max(y0)..t.bbox[3].min(y0 + rows as i32) {
@@ -752,7 +756,7 @@ impl Band<'_> {
                 }
             }
         }
-        vis
+        Ok(vis)
     }
 
     /// Shade each pixel's visible opaque fragment. A discarded fragment (alpha test, back face)
@@ -769,7 +773,7 @@ impl Band<'_> {
         aux: &mut Option<AuxRow<'_>>,
     ) -> Result<(), RenderError> {
         let s = self.s;
-        let mut discarded = vec![false; self.rows * self.w];
+        let mut discarded = filled(self.rows * self.w, false)?;
         for i in 0..self.rows * self.w {
             let (ti, _, l) = vis[i];
             if ti == u32::MAX {
@@ -832,8 +836,8 @@ impl Band<'_> {
     fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool], aux: bool) -> Result<Fallback, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
         let over = || RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit };
-        let mut best: Vec<Option<FallbackFragment>> = vec![None; rows * w];
-        let mut surface = aux.then(|| vec![(u32::MAX, [0.0; 3]); rows * w]);
+        let mut best: Vec<Option<FallbackFragment>> = filled(rows * w, None)?;
+        let mut surface = if aux { Some(filled(rows * w, (u32::MAX, [0.0; 3]))?) } else { None };
         let mut batch = [(0usize, 0i32, 0i32); 256];
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
@@ -921,44 +925,34 @@ impl Band<'_> {
 fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, aux: bool, work: u64, limit: u64) -> Result<(Target, AuxPlanes), RenderError> {
     let (w, h) = (s.width as usize, s.height as usize);
     let bands = (h as i32 + BAND - 1) / BAND;
-    let ob = bin(opaque, bands);
-    let tb = bin(trans, bands);
-    let mut color = vec![[0.0f32; 4]; pixels];
-    let mut depth = vec![f32::INFINITY; pixels];
+    let ob = bin(opaque, bands)?;
+    let tb = bin(trans, bands)?;
+    let mut color = filled(pixels, [0.0f32; 4])?;
+    let mut depth = filled(pixels, f32::INFINITY)?;
     let spent = AtomicU64::new(work);
     let band_rows = w * BAND as usize;
     let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(1.0);
     let render = |band: usize, crow: &mut [[f32; 4]], drow: &mut [f32], mut arow: Option<AuxRow>| -> Result<(), RenderError> {
         let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit, view_sign };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
-        let mut vis = b.visibility(op);
+        let mut vis = b.visibility(op)?;
         b.shade_opaque(op, &mut vis, crow, drow, &mut arow)?;
         b.blend_transparent(tp, &vis, crow, &mut arow);
         Ok(())
     };
     let mut planes = if aux {
-        AuxPlanes { depth: vec![f32::INFINITY; pixels], normal: vec![[0.0; 3]; pixels], part_id: vec![NO_PART; pixels] }
+        AuxPlanes { depth: filled(pixels, f32::INFINITY)?, normal: filled(pixels, [0.0; 3])?, part_id: filled(pixels, NO_PART)? }
     } else {
         AuxPlanes::default()
     };
     if aux {
-        color
-            .par_chunks_mut(band_rows)
-            .zip(depth.par_chunks_mut(band_rows))
-            .zip(planes.depth.par_chunks_mut(band_rows))
-            .zip(planes.normal.par_chunks_mut(band_rows))
-            .zip(planes.part_id.par_chunks_mut(band_rows))
-            .enumerate()
-            .try_for_each(|(band, ((((crow, drow), depth), normal), part))| {
-                let surface = vec![None; depth.len()];
-                render(band, crow, drow, Some(AuxRow { depth, surface, normal, part }))
-            })?;
+        let slices = (&mut color[..], &mut depth[..], &mut planes.depth[..], &mut planes.normal[..], &mut planes.part_id[..]);
+        for_each_chunk_five(slices, band_rows, |band, (crow, drow, depth, normal, part)| {
+            let surface = filled(depth.len(), None)?;
+            render(band, crow, drow, Some(AuxRow { depth, surface, normal, part }))
+        })?;
     } else {
-        color
-            .par_chunks_mut(band_rows)
-            .zip(depth.par_chunks_mut(band_rows))
-            .enumerate()
-            .try_for_each(|(band, (crow, drow))| render(band, crow, drow, None))?;
+        for_each_chunk_pair(&mut color, &mut depth, band_rows, |band, crow, drow| render(band, crow, drow, None))?;
     }
     Ok((Target { width: s.width, height: s.height, color, depth }, planes))
 }
@@ -1122,7 +1116,7 @@ mod tests {
             ];
             let (scr, wide) = project(&s, &clip, 0).unwrap();
             let mut tris = Vec::new();
-            fan(&s, &scr, wide, 0, &mut tris);
+            fan(&s, &scr, wide, 0, &mut tris).unwrap();
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);

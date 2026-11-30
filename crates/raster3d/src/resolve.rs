@@ -1,11 +1,9 @@
 //! The box resolve of a supersampled target and the sRGB encoding of its pixels.
 
-use rayon::prelude::*;
-
 use crate::raster::{AuxPlanes, AuxTarget, Target, try_render, try_render_with_aux};
 use crate::scene::{NO_PART, Scene};
 use crate::shade::linear_to_srgb;
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_chunk, for_each_chunk_pair, for_each_chunk_triple, map_collect};
 
 /// An image of premultiplied RGBA pixels, row-major from the top row.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +58,8 @@ fn resolve(t: &Target, k: u32, mean_depth: bool) -> Result<(Image, Option<Vec<f3
     let (w, h) = (t.width / k, t.height / k);
     // Fits: at most `expected`.
     let out = area(w, h).unwrap_or(0);
-    let mut img = Image { width: w, height: h, data: vec![[0.0; 4]; out] };
-    let mut depth = mean_depth.then(|| vec![f32::INFINITY; out]);
+    let mut img = Image { width: w, height: h, data: filled(out, [0.0; 4])? };
+    let mut depth = if mean_depth { Some(filled(out, f32::INFINITY)?) } else { None };
     if out == 0 {
         return Ok((img, depth));
     }
@@ -69,7 +67,7 @@ fn resolve(t: &Target, k: u32, mean_depth: bool) -> Result<(Image, Option<Vec<f3
     // An f32 sum drops the low bits of each sample as it grows, so a block of more than
     // `F32_SAMPLES` subsamples is averaged in f64.
     let wide = u64::from(k) * u64::from(k) > F32_SAMPLES;
-    let resolve_row = |y: usize, row: &mut [[f32; 4]], mut drow: Option<&mut [f32]>| {
+    let resolve_row = |y: usize, row: &mut [[f32; 4]], mut drow: Option<&mut [f32]>| -> Result<(), RenderError> {
         for (x, pixel) in row.iter_mut().enumerate() {
             let mut d = f32::INFINITY;
             if wide {
@@ -106,13 +104,12 @@ fn resolve(t: &Target, k: u32, mean_depth: bool) -> Result<(Image, Option<Vec<f3
                 drow[x] = d;
             }
         }
+        Ok(())
     };
     if let Some(depth) = &mut depth {
-        img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
-            resolve_row(y, row, Some(drow));
-        });
+        for_each_chunk_pair(&mut img.data, depth, w as usize, |y, row, drow| resolve_row(y, row, Some(drow)))?;
     } else {
-        img.data.par_chunks_mut(w as usize).enumerate().for_each(|(y, row)| resolve_row(y, row, None));
+        for_each_chunk(&mut img.data, w as usize, |y, row| resolve_row(y, row, None))?;
     }
     Ok((img, depth))
 }
@@ -139,30 +136,29 @@ pub fn try_resolve_aux(t: &AuxTarget, k: u32) -> Result<AuxImage, RenderError> {
     }
     let (image, _) = resolve(tt, k, false)?;
     let (w, out) = (image.width as usize, image.data.len());
-    let mut aux = AuxPlanes { depth: vec![f32::INFINITY; out], normal: vec![[0.0; 3]; out], part_id: vec![NO_PART; out] };
+    let mut aux = AuxPlanes { depth: filled(out, f32::INFINITY)?, normal: filled(out, [0.0; 3])?, part_id: filled(out, NO_PART)? };
     if out == 0 {
         return Ok(AuxImage { image, aux });
     }
     let (k, tw) = (k as usize, tt.width as usize);
-    aux.depth.par_chunks_mut(w).zip(aux.normal.par_chunks_mut(w)).zip(aux.part_id.par_chunks_mut(w)).enumerate().for_each(
-        |(y, ((drow, nrow), prow))| {
-            for x in 0..w {
-                let mut best: Option<usize> = None;
-                for j in 0..k {
-                    for i in 0..k {
-                        let s = (y * k + j) * tw + x * k + i;
-                        let z = t.aux.depth[s];
-                        if z.is_finite() && best.is_none_or(|b| z < t.aux.depth[b]) {
-                            best = Some(s);
-                        }
+    for_each_chunk_triple(&mut aux.depth, &mut aux.normal, &mut aux.part_id, w, |y, drow, nrow, prow| {
+        for x in 0..w {
+            let mut best: Option<usize> = None;
+            for j in 0..k {
+                for i in 0..k {
+                    let s = (y * k + j) * tw + x * k + i;
+                    let z = t.aux.depth[s];
+                    if z.is_finite() && best.is_none_or(|b| z < t.aux.depth[b]) {
+                        best = Some(s);
                     }
                 }
-                if let Some(s) = best {
-                    (drow[x], nrow[x], prow[x]) = (t.aux.depth[s], t.aux.normal[s], t.aux.part_id[s]);
-                }
             }
-        },
-    );
+            if let Some(s) = best {
+                (drow[x], nrow[x], prow[x]) = (t.aux.depth[s], t.aux.normal[s], t.aux.part_id[s]);
+            }
+        }
+        Ok(())
+    })?;
     Ok(AuxImage { image, aux })
 }
 
@@ -204,23 +200,19 @@ pub fn try_encode(img: &mut Image) -> Result<(), RenderError> {
     };
     // A pixel that fails the checks above is written as NaN, so the first invalid pixel is
     // reported.
-    let encoded: Vec<[f32; 4]> = img
-        .data
-        .par_iter()
-        .map(|&p| {
-            if bad(&p) {
-                return [f32::NAN; 4];
+    let encoded: Vec<[f32; 4]> = map_collect(&img.data, |&p| {
+        if bad(&p) {
+            return [f32::NAN; 4];
+        }
+        let mut p = p;
+        let a = p[3];
+        if a > 1e-6 {
+            for c in &mut p[..3] {
+                *c = linear_to_srgb(*c / a) * a;
             }
-            let mut p = p;
-            let a = p[3];
-            if a > 1e-6 {
-                for c in &mut p[..3] {
-                    *c = linear_to_srgb(*c / a) * a;
-                }
-            }
-            p
-        })
-        .collect();
+        }
+        p
+    })?;
     if let Some(i) = encoded.iter().position(|p| !p.iter().all(|c| c.is_finite())) {
         return Err(RenderError::BadPixel(i));
     }
