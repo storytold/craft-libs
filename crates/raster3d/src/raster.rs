@@ -248,9 +248,8 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     let scr: Vec<ScreenCorner> = poly
         .iter()
         .map(|(c, wt)| {
-            let iw = 1.0 / c[3];
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], ndc_z(c[2] * iw), f64::from(iw), *wt)
+            let (p, z) = narrow_screen(c, w, h);
+            (p, z, f64::from(1.0 / c[3]), *wt)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
@@ -277,12 +276,32 @@ fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bo
         .iter()
         .zip(&iw)
         .map(|((c, wt), &iw)| {
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32), iw / top, wt.map(|v| v as f32))
+            // A corner that `project` could have projected from f32 clip coordinates is projected
+            // the same way here, so a corner shared with a triangle projected there lands on the
+            // same screen point and depth. The screen point depends on the corner alone, never on
+            // the rest of the polygon, so neighboring triangles always meet.
+            let narrow = c.map(|v| v as f32);
+            let (p, z) = match narrow_screen(&narrow, w, h) {
+                (p, z) if narrow.map(f64::from) == *c && p.iter().all(|v| v.is_finite()) && z.is_finite() => (p, z),
+                _ => {
+                    let (nx, ny) = (c[0] * iw, c[1] * iw);
+                    ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32))
+                }
+            };
+            (p, z, iw / top, wt.map(|v| v as f32))
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     scr.iter().all(ok).then_some((scr, true))
+}
+
+/// The screen position and ndc depth of a clip corner divided by its `w` in `f32`, as
+/// [`project`] takes them; not finite when `1/w` overflows.
+#[inline]
+fn narrow_screen(c: &[f32; 4], w: f64, h: f64) -> ([f64; 2], f32) {
+    let iw = 1.0 / c[3];
+    let (nx, ny) = (c[0] * iw, c[1] * iw);
+    ([(f64::from(nx) + 1.0) * 0.5 * w, (1.0 - f64::from(ny)) * 0.5 * h], ndc_z(c[2] * iw))
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
@@ -751,6 +770,26 @@ mod tests {
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);
+        }
+    }
+
+    #[test]
+    fn a_shared_edge_projects_to_the_same_screen_points_on_both_paths() {
+        // Both triangles share the edge from `v` to `p`. The second has a corner whose 1/w
+        // overflows f32, so it is projected in f64; the first is projected from f32 clip
+        // coordinates. 1/3 is not exact in f32, so a corner divided by w = 3 shows a difference.
+        let s = Scene { width: 1000, height: 1000, indices: vec![0, 1, 2], ..Scene::default() };
+        let v = [1.0, 1.0, 1.5, 3.0];
+        let p = [-0.7, 0.2, 0.5, 1.0];
+        let narrow = [v, p, [0.4, -0.6, 0.5, 1.0]];
+        let tiny = 1e-40f32;
+        let wide = [v, p, [0.1 * tiny, -0.9 * tiny, 0.5 * tiny, tiny]];
+        let (a, a_wide) = project(&s, &narrow, 0).unwrap();
+        let (b, b_wide) = project(&s, &wide, 0).unwrap();
+        assert!(!a_wide && b_wide);
+        for k in 0..2 {
+            assert_eq!(a[k].0, b[k].0, "corner {k}");
+            assert_eq!(a[k].1, b[k].1, "corner {k} depth");
         }
     }
 
