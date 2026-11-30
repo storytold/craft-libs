@@ -8,7 +8,7 @@
 //! view is added at the screen's resolution as a detail texture ([`DetailPlan`]), so a large document shows its own
 //! pixels at 100 percent and the cost follows the window, not the document. A full-resolution texture is drawn sharp
 //! (nearest) at whole-number zooms and from 200 percent up, and filtered between them, as a GPU canvas samples
-//! (`sharp`); a reduced texture is always filtered.
+//! (`sharp`); a mapped display's is always sharp, and a reduced texture is always filtered.
 //!
 //! Past the document's edge the display shows nothing, the source's pixels out to a larger region (a crop preview of
 //! layers past the canvas), or copies of the document around it (a pattern preview); see [`Extent`].
@@ -274,8 +274,8 @@ impl Outcome for RasterDisplayOutput {
 /// - **Turned views.** A rotated or mirrored view draws each texture as one quad on the view's mapped corners.
 /// - **Sampling.** A full-resolution texture is sharp at whole-number device zooms and from 2× up, and filtered
 ///   between 1× and 2× off a whole number, the GPU canvas's rule, so a mirrored view an app draws here looks as its
-///   unmirrored view on the GPU canvas does (`sharp`). A texture whose sampling changes with the zoom is read
-///   again once, into the store of the new sampling.
+///   unmirrored view on the GPU canvas does (`sharp`). A mapped display's full-resolution texture stays sharp at
+///   any zoom. A texture whose sampling changes with the zoom is read again once, into the store of the new sampling.
 /// - **Memory.** The textures live in two `TextureStore`s per display id and go with the store's budget; a
 ///   detail texture of a plan no longer in use is dropped in the pass the plan changes.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -532,7 +532,9 @@ impl Component for RasterDisplay<'_> {
         let side = texture_side(&ctx);
         let factor = texture_factor(bounds.size(), side);
         let ppp = space.pixels_per_point;
-        let base_sharp = sharp(factor, &space.view, ppp);
+        // A mapped mesh scales the document by its frame before the view does, so the view's zoom alone does not say
+        // how a texel lands on screen: a mapped full-resolution texture keeps the sampling it had, sharp.
+        let base_sharp = if self.mapping.is_some() { factor == 1 } else { sharp(factor, &space.view, ppp) };
         let (base, base_read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Base(bounds), factor, base_sharp);
         let plan = DetailPlan::in_view(&space.view, bounds, side, ppp).filter(|_| self.mapping.is_none());
         let detail = plan.map(|plan| {
