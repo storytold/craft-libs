@@ -78,6 +78,7 @@ craft-dex = { path = "crates/dex" }
 craft-xtask = { path = "crates/xtask" }
 craft-captions = { path = "crates/captions" }
 craft-cfb = { path = "crates/cfb" }
+craft-checkpoint = { path = "crates/checkpoint" }
 craft-codepage = { path = "crates/codepage" }
 craft-cms = { path = "crates/cms" }
 craft-cloud = { path = "crates/cloud" }

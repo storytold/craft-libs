@@ -83,6 +83,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-cfb`](crates/cfb/README.md): clean-room Compound File Binary ([MS-CFB], OLE structured
   storage) reader and writer: the container of legacy Office files, Outlook messages, encrypted
   OOXML packages and AAF. Bounded on hostile input; what the streams hold stays with each format.
+- [`craft-checkpoint`](crates/checkpoint/README.md): named float32 tensors out of PyTorch zip
+  checkpoints, read by a data-only pickle reader that never runs the file. Bounded on hostile input.
+  From LightCraft.
 - [`craft-dav`](crates/dav/README.md): WebDAV multistatus documents (RFC 4918) with the CalDAV and
   CardDAV namespaces, from MailCraft: read fail-closed into a bounded `craft-xml` tree with fixed
   prefixes, and the successful properties of each response. No I/O.

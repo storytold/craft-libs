@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-checkpoint
+
+- New crate: float32 tensors of PyTorch zip checkpoints, from LightCraft's weight reader, on
+  `craft-zip`.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs

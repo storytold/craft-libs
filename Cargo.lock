@@ -2178,6 +2178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "craft-zip",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-cloud"
 version = "0.1.0"
 dependencies = [
