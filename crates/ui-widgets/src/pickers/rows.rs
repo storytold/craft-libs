@@ -2,7 +2,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use crate::contract::{Entry, Props as _, TooltipSpec};
-use crate::list::{ListRow, ThumbAspect, ThumbSize};
+use crate::list::{ChosenOption, ListRow, ThumbAspect, ThumbSize};
 use crate::runtime::env::Label;
 use craft_behavior::{DisplayOrder, ItemSource};
 use std::borrow::Cow;
@@ -12,11 +12,14 @@ use std::borrow::Cow;
 pub(super) struct EntryRows<'e, 'l, T> {
     entries: &'e [Entry<T>],
     labels: &'l [Label],
+    /// The options keep a mark column with a check on the chosen one: not under [`ChosenOption::Accent`], whose fill
+    /// alone marks it.
+    marked: bool,
 }
 
 impl<'e, 'l, T> EntryRows<'e, 'l, T> {
-    pub(super) fn new(entries: &'e [Entry<T>], labels: &'l [Label]) -> Self {
-        EntryRows { entries, labels }
+    pub(super) fn new(entries: &'e [Entry<T>], labels: &'l [Label], chosen: ChosenOption) -> Self {
+        EntryRows { entries, labels, marked: chosen != ChosenOption::Accent }
     }
 
     /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, a caption
@@ -37,7 +40,8 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         let Some(value) = entry.value() else {
             return if entry.is_heading() { ListRow::new(self.labels[at].clone()).heading() } else { ListRow::separator() };
         };
-        let row = ListRow::new(self.labels[at].clone()).option().check(chosen == Some(at)).enabled(entry.is_enabled());
+        let row = ListRow::new(self.labels[at].clone()).option().enabled(entry.is_enabled());
+        let row = if self.marked { row.check(chosen == Some(at)) } else { row };
         // The collection's member node puts the picker's key before the entry key.
         let row = match entry.key_text() {
             Some(key) => row.automation_key(key),

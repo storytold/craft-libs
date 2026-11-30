@@ -333,8 +333,9 @@ pub struct Options {
     /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
     /// dialog opens on the first of them.
     pub own_areas: bool,
-    /// false: Show lists the built-in areas; true: in their place it lists Application (the application's commands)
-    /// and then each panel scope the keymap declares, with rows or not, keyed by the scope's name.
+    /// false: Show lists the built-in areas; true: in their place it lists Application and then each panel scope the
+    /// keymap declares, keyed by the scope's name. Each of these lists every command: it names a context, not a group
+    /// of rows, and a row's shortcut cell names the scope of each binding outside the command's own.
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count

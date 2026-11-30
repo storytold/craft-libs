@@ -115,6 +115,26 @@ impl crate::runtime::env::EnvValue for DialogLayout {
     }
 }
 
+/// How a form dialog's own words read: its fixed section headings, the caption over a stacked radio group and its
+/// read-only notes no caption names. Set once for an app on the root's values (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum FormLook {
+    /// A section heading in the section role with its rule, a radio group's caption quiet, and a note in the normal
+    /// ink inset as a field's text.
+    #[default]
+    Standard,
+    /// Every heading and caption plain label text in the normal ink with no rule (`HeaderStrength::Subheading`), and a
+    /// note in the muted ink: FilmCraft's dialogs.
+    Plain,
+}
+
+impl crate::runtime::env::EnvValue for FormLook {
+    fn root() -> Self {
+        FormLook::Standard
+    }
+}
+
 /// One tab of a tabbed [`ParamDialog`]: a title and the rows it shows.
 ///
 /// A read-only tab shows its rows' values without controls; its note is an inline `Notice` (`Tone::Info`) above them.

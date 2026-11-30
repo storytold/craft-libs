@@ -325,6 +325,19 @@ pub enum TrackFill {
     Accent,
 }
 
+/// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
+/// root (`RootEnv::values`); the default dims the window. Either way the layer takes the presses below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ModalBackdrop {
+    /// The `surface.scrim` colour over the window.
+    #[default]
+    Dim,
+    /// Nothing: the window behind stays as it is, the dialog standing on its own shadow: FilmCraft's.
+    Clear,
+}
+
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
 /// range slider, a thumb row and a progress bar paint the same track.
 #[derive(Clone, Debug, PartialEq)]

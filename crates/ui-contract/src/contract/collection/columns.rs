@@ -159,7 +159,8 @@ impl ColumnSpec {
     }
 
     /// The column whose header a keyed collection keys `<key>.header.<part>` and whose resize grip `<key>.resize.<part>`,
-    /// an app's own id for them, instead of by the column's key.
+    /// an app's own id for them, instead of by the column's key. An unkeyed collection keys the grip `part` alone, which
+    /// is then a full key: a list/lane divider in a collection with its header row off.
     #[must_use]
     pub fn automation_part(mut self, part: &'static str) -> Self {
         self.automation_part = Some(part);
