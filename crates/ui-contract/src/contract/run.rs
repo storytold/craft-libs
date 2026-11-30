@@ -30,8 +30,8 @@ use std::sync::Arc;
 mod typed;
 
 pub(crate) use typed::{
-    MemberNode, MemberPrep, MemberShown, measure_container, measure_face, measure_under, measured_extent, member_prepare, member_show, paint_face,
-    show_container, show_container_taking, show_items, show_leaf,
+    MemberNode, MemberPrep, MemberShown, measure_container, measure_face, measure_under, measured_extent, member_prepare, member_show, next_id,
+    paint_face, show_container, show_container_taking, show_items, show_leaf,
 };
 
 /// Where a component is placed.
