@@ -13,6 +13,13 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use egui::{Context, Id, IdMap, Pos2, Vec2};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The process-unique identity of a wheel share that can be claimed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimToken(u64);
+
+static NEXT_CLAIM_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct State {
     this: Vec<WheelTaker<Id>>,
@@ -39,8 +46,8 @@ pub(crate) struct State {
     modal_last: f64,
     /// The owner's claims on the running gesture, reset when the gesture closes.
     claim: Claim,
-    /// The owner and motion of the running gesture's last share, which a claim in the same pass takes.
-    last_share: Option<(Id, Vec2, Vec2)>,
+    /// The owner, token and motion of the running gesture's last share, which a claim in the same pass takes.
+    last_share: Option<(Id, ClaimToken, Vec2, Vec2)>,
     /// This pass's claim of the last share, with the motion it spent; it joins `claim` when the next share gathers.
     pending: Option<(Vec2, Vec2, Vec2)>,
     /// Each registered owner remains here until it reads the cancellation of its claimed motion.
@@ -133,20 +140,26 @@ pub(crate) fn mark_moved(ctx: &Context, id: Id) {
     });
 }
 
+/// The token for the share `id` can claim in the running pass, including after it reads the share.
+pub fn claim_token(ctx: &Context, id: Id) -> Option<ClaimToken> {
+    let running = crate::runtime::frame::running(ctx)?;
+    PerViewport::<State>::with(ctx, running.viewport, |state| state.last_share.filter(|(owner, _, _, _)| *owner == id).map(|share| share.1))
+}
+
 /// Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion
 /// it used up, in its own unit, returning whether the claim succeeded. The shares that follow in the gesture carry
 /// `claimed` and the claimed motion (`Wheel::claimed_gathered`, `claimed_zoom_gathered` and `claimed_spent`); a share
 /// the owner does not claim is not counted in them. A second claim in the same pass replaces the first, so a body
 /// that runs twice claims once. Without a share for `id` in the running pass, or if `id` does not own the gesture,
-/// it returns `false` without changing the claims.
-pub fn claim(ctx: &Context, id: Id, spent: Vec2) -> bool {
+/// it returns `false` without changing the claims. `token` must identify the share being claimed.
+pub fn claim(ctx: &Context, id: Id, token: ClaimToken, spent: Vec2) -> bool {
     if !spent.is_finite() {
         return false;
     }
     let Some(running) = crate::runtime::frame::running(ctx) else { return false };
     PerViewport::<State>::with(ctx, running.viewport, |state| {
-        let Some((owner, scroll, zoom_lines)) = state.last_share else { return false };
-        if owner != id {
+        let Some((owner, shared_token, scroll, zoom_lines)) = state.last_share else { return false };
+        if owner != id || shared_token != token {
             return false;
         }
         if state.gesture.owner != Some(id) {
@@ -293,7 +306,11 @@ impl State {
         share.modal = self.modal;
         if self.gesture.owner == Some(owner) {
             self.claim.give(share);
-            self.last_share.get_or_insert((owner, share.scroll, share.zoom_lines));
+            if self.last_share.is_none()
+                && let Ok(token) = NEXT_CLAIM_TOKEN.try_update(Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1))
+            {
+                self.last_share = Some((owner, ClaimToken(token), share.scroll, share.zoom_lines));
+            }
             self.gathered += share.scroll;
             self.zoom_gathered += share.zoom_lines;
             share.gathered = self.gathered;

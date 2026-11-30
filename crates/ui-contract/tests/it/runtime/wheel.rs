@@ -566,19 +566,22 @@ fn a_wheel_gesture_counts_only_the_shares_its_owner_claimed_and_an_app_modal_mar
     let claim: Cell<Option<Vec2>> = Cell::new(None);
     let modal = Cell::new(false);
     let last: Cell<Option<Wheel>> = Cell::new(None);
+    let last_token = Cell::new(None);
     let mut show_frame = |ui: &mut Ui| {
         register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
         if let Some(share) = take_share(ui.ctx(), canvas) {
             last.set(Some(share));
+            let token = craft_ui::runtime::wheel::claim_token(ui.ctx(), canvas).expect("a claimable share");
+            last_token.set(Some(token));
             for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                 for spent in [Vec2::new(invalid, 0.0), Vec2::new(0.0, invalid)] {
-                    assert!(!craft_ui::runtime::wheel::claim(ui.ctx(), canvas, spent), "a claim of {spent:?} is refused");
+                    assert!(!craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent), "a claim of {spent:?} is refused");
                 }
             }
             if let Some(spent) = claim.get() {
                 // A body that runs twice in a pass claims once.
-                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, spent));
-                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, spent));
+                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent));
+                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent));
             }
             if modal.get() {
                 craft_ui::runtime::wheel::mark_modal(ui.ctx(), canvas);
@@ -598,11 +601,17 @@ fn a_wheel_gesture_counts_only_the_shares_its_owner_claimed_and_an_app_modal_mar
     // The first share is not claimed: the claims count nothing of it.
     let first = turn(&mut frames, &mut show_frame, None);
     assert!(!first.claimed && first.claimed_gathered == Vec2::ZERO, "nothing claimed yet: {first:?}");
-    assert!(!craft_ui::runtime::wheel::claim(&frames.ctx, canvas, Vec2::new(0.0, 10.0)), "a share cannot be claimed between passes");
+    assert!(
+        !craft_ui::runtime::wheel::claim(&frames.ctx, canvas, last_token.get().expect("the last share's token"), Vec2::new(0.0, 10.0)),
+        "a share cannot be claimed between passes"
+    );
     assert!(!craft_ui::runtime::wheel::claimed(&frames.ctx, canvas), "a rejected claim does not cancel navigation");
     let second = turn(&mut frames, &mut show_frame, Some(Vec2::new(0.0, 1.0)));
     assert!(!second.claimed && second.claimed_gathered == Vec2::ZERO, "the first share was left unclaimed: {second:?}");
-    assert!(!craft_ui::runtime::wheel::claim(&frames.ctx, canvas, Vec2::new(0.0, 10.0)), "a late claim cannot replace the body's spent motion");
+    assert!(
+        !craft_ui::runtime::wheel::claim(&frames.ctx, canvas, last_token.get().expect("the last share's token"), Vec2::new(0.0, 10.0)),
+        "a late claim cannot replace the body's spent motion"
+    );
     let third = turn(&mut frames, &mut show_frame, Some(Vec2::new(0.0, -1.0)));
     assert!(third.claimed, "the second share was claimed: {third:?}");
     assert_eq!((third.claimed_gathered, third.claimed_spent), (second.scroll, Vec2::new(0.0, 1.0)), "one claim of the second share: {third:?}");
@@ -637,7 +646,8 @@ fn unread_claim_cancellations_follow_registered_owners() {
             if registered.get() {
                 register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
                 if take_share(ui.ctx(), canvas).is_some() {
-                    craft_ui::runtime::wheel::claim(ui.ctx(), canvas, Vec2::ZERO);
+                    let token = craft_ui::runtime::wheel::claim_token(ui.ctx(), canvas).expect("a claimable share");
+                    craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, Vec2::ZERO);
                     claimed.set(true);
                 }
                 if consume.take() {

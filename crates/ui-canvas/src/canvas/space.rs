@@ -42,7 +42,7 @@ pub struct CanvasSpace {
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
     /// measuring pass.
     picture: Option<PaintSlot>,
-    wheel: Option<craft_behavior::Wheel>,
+    wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
 }
 
@@ -73,13 +73,13 @@ impl CanvasSpace {
 
     /// The wheel share the canvas read this pass, for a body that pages by wheel to read once.
     pub fn wheel(&self) -> Option<craft_behavior::Wheel> {
-        self.wheel
+        self.wheel.map(|(wheel, _)| wheel)
     }
 
-    /// This space with the wheel share the canvas read this pass.
+    /// This space with the wheel share the canvas read and its claim token.
     #[must_use]
-    pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>) -> Self {
-        self.wheel = wheel;
+    pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
+        self.wheel = wheel.map(|wheel| (wheel, token));
         self
     }
 
@@ -304,10 +304,11 @@ impl CanvasSpace {
     /// `claimed_zoom_gathered` and `claimed_spent`, so a body that turns a gesture into steps keeps no state of its
     /// own. A second claim in the same pass replaces the first.
     /// The canvas must own the gesture and have a share in the running pass. A share returned by `wheel` can belong
-    /// to a gesture another scroller owns; that share cannot be claimed. The body should act only on an accepted claim.
+    /// to a gesture another scroller owns; that share cannot be claimed. A snapshot from another share cannot claim the
+    /// running pass's share, including after a viewport is recreated. The body should act only on an accepted claim.
     pub fn claim_wheel(&self, ctx: &egui::Context, spent: Vec2) -> bool {
-        if let (Some(canvas), Some(_)) = (self.canvas, self.wheel) {
-            return crate::runtime::wheel::claim(ctx, canvas, spent);
+        if let (Some(canvas), Some((_, Some(token)))) = (self.canvas, self.wheel) {
+            return crate::runtime::wheel::claim(ctx, canvas, token, spent);
         }
         false
     }

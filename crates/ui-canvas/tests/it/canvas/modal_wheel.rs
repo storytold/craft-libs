@@ -2,10 +2,10 @@
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Size};
-use craft_ui::canvas::{Canvas, NavigationOptions, WheelScheme, canvas_space};
+use craft_ui::canvas::{Canvas, CanvasSpace, NavigationOptions, WheelScheme, canvas_space};
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, ShowContainer as _};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Response, TouchPhase, Vec2};
 use std::cell::Cell;
@@ -340,4 +340,198 @@ fn claiming_a_gesture_clears_its_partial_zoom_notch() {
     assert_eq!(view.get().zoom, before, "the new gesture has only half a notch");
     fixture.frame(vec![half()]);
     assert!(view.get().zoom > before, "the new gesture's two half notches complete a rung");
+}
+
+#[trial]
+fn a_claimed_swipes_samples_do_not_glide_after_a_coalesced_start() {
+    let mut options = NavigationOptions::default();
+    options.touchpad_glide = true;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let claim = Rc::new(Cell::new(false));
+    let last = Rc::new(Cell::new(None));
+    let (shown, claiming, shares) = (Rc::clone(&view), Rc::clone(&claim), Rc::clone(&last));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                shares.set(Some(wheel));
+                if claiming.get() {
+                    assert!(space.claim_wheel(ui.ctx(), Vec2::ZERO));
+                }
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let event = |phase, dy| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        phase,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    fixture.frame(vec![event(TouchPhase::Start, -30.0)]);
+    claim.set(true);
+    fixture.frame(vec![event(TouchPhase::Move, -30.0)]);
+    fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+    assert!(last.get().expect("the claimed End").claimed);
+
+    claim.set(false);
+    fixture.frame(vec![event(TouchPhase::Move, -1.0)]);
+    let fresh = last.get().expect("the next swipe's Move");
+    assert_eq!(fresh.phase, craft_behavior::WheelPhase::Move);
+    assert!(!fresh.claimed);
+    fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+    let lifted = view.get();
+    fixture.idle(5);
+    assert_eq!(view.get().center, lifted.center, "one small sample cannot start a glide");
+}
+
+#[trial]
+fn a_stale_canvas_space_cannot_claim_a_wheel_share_in_a_later_pass() {
+    claim_from_retained_space(false);
+}
+
+#[trial]
+fn a_fresh_canvas_space_can_claim_after_a_stale_claim_is_refused() {
+    claim_from_retained_space(true);
+}
+
+#[trial]
+fn a_retained_canvas_space_cannot_claim_a_recreated_viewports_share_with_the_same_pass_number() {
+    for claim_fresh in [false, true] {
+        let viewport = egui::ViewportId::from_hash_of("canvas window");
+        let retained: Cell<Option<CanvasSpace>> = Cell::new(None);
+        let issued = Cell::new(None);
+        let owner = egui::Id::unique("moving canvas");
+        let recreated = Cell::new(false);
+        let attempts = Cell::new(0);
+        let last = Cell::new(None);
+        let view = Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0));
+        let mut show = |ui: &mut egui::Ui| {
+            let mut given = view.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").id(owner).document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+                if let Some(space) = canvas_space(&body.env)
+                    && let Some(wheel) = space.wheel()
+                {
+                    last.set(Some(wheel));
+                    let pass = craft_ui::runtime::frame::running(ui.ctx()).expect("a running pass");
+                    if !recreated.get() {
+                        retained.set(Some(space));
+                        issued.set(Some(pass.pass_nr));
+                    } else if attempts.get() == 0 {
+                        assert_eq!(pass.viewport, viewport, "the recreated viewport has the same ID");
+                        assert_eq!(Some(pass.pass_nr), issued.get(), "the recreated viewport has the same pass counter");
+                        assert!(!retained.get().expect("the earlier snapshot").claim_wheel(ui.ctx(), Vec2::new(0.0, -30.0)));
+                        assert!(!craft_ui::runtime::wheel::claimed(ui.ctx(), owner), "the rejected claim leaves the new share unclaimed");
+                        if claim_fresh {
+                            assert!(space.claim_wheel(ui.ctx(), Vec2::ZERO));
+                        }
+                        attempts.set(attempts.get() + 1);
+                    }
+                }
+            });
+            view.set(canvas.output.view.unwrap_or(given));
+        };
+        let mut frames = Frames::new();
+        for reopen in [false, true] {
+            if reopen {
+                frames.close_viewport(viewport);
+                frames.frame(Vec::new(), |_| {});
+                recreated.set(true);
+            }
+            frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+            frames.frame_in_viewport(viewport, Vec::new(), &mut show);
+            frames.frame_in_viewport(viewport, vec![pointer::moved(view.get().rect.center())], &mut show);
+            frames.frame_in_viewport(viewport, vec![pointer::wheel_lines(-1.0)], &mut show);
+        }
+        assert_eq!(attempts.get(), 1);
+        last.set(None);
+        frames.frame_in_viewport(viewport, vec![pointer::wheel(-30.0)], &mut show);
+        let next = last.get().expect("the share after the claim attempt");
+        assert_eq!(next.claimed, claim_fresh);
+        if !claim_fresh {
+            assert_eq!(next.claimed_gathered, Vec2::ZERO, "the rejected claim records no claimed motion");
+        }
+        assert_eq!(next.claimed_spent, Vec2::ZERO, "the rejected claim records no spent motion");
+    }
+}
+
+fn claim_from_retained_space(claim_fresh: bool) {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let retained: Rc<Cell<Option<CanvasSpace>>> = Rc::new(Cell::new(None));
+    let later = Rc::new(Cell::new(false));
+    let read = Rc::new(Cell::new(None));
+    let attempts = Rc::new(Cell::new(0));
+    let (shown, saved, claiming, shares, claims) =
+        (Rc::clone(&view), Rc::clone(&retained), Rc::clone(&later), Rc::clone(&read), Rc::clone(&attempts));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                shares.set(Some(wheel));
+                if claiming.get() {
+                    assert!(!saved.get().expect("the earlier snapshot").claim_wheel(ui.ctx(), Vec2::ZERO));
+                    if claim_fresh {
+                        assert!(space.claim_wheel(ui.ctx(), Vec2::ZERO));
+                    }
+                    claims.set(claims.get() + 1);
+                }
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+        if !claiming.get() && canvas.output.space.is_some_and(|space| space.wheel().is_some()) {
+            saved.set(canvas.output.space);
+        }
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    fixture.frame(vec![pointer::wheel(-30.0)]);
+    assert!(retained.get().is_some());
+    later.set(true);
+    fixture.frame(vec![pointer::wheel(-30.0)]);
+    assert_eq!(attempts.get(), 1);
+    later.set(false);
+    fixture.frame(vec![pointer::wheel(-30.0)]);
+    let next = read.get().expect("the share after the claim attempt");
+    assert_eq!(next.claimed, claim_fresh);
+    if claim_fresh {
+        assert_eq!(next.claimed_gathered, next.scroll, "only the fresh snapshot's share was claimed");
+    } else {
+        assert_eq!(next.claimed_gathered, Vec2::ZERO, "the stale snapshot left the new share unclaimed");
+    }
+}
+
+#[trial]
+fn a_small_reversal_of_a_claimed_gesture_keeps_the_step_count() {
+    let steps = Rc::new(Cell::new(0.0));
+    let count = Rc::clone(&steps);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                let remaining = wheel.claimed_gathered.y + wheel.scroll.y - wheel.claimed_spent.y;
+                let steps = (remaining / 30.0).trunc();
+                if space.claim_wheel(ui.ctx(), Vec2::new(0.0, steps * 30.0)) {
+                    count.set(count.get() + steps);
+                }
+            }
+        });
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(200.0, 200.0))]);
+    fixture.frame(vec![pointer::wheel(-30.0)]);
+    assert_eq!(steps.get(), -1.0, "the first share takes one step");
+    fixture.frame(vec![pointer::wheel(5.0)]);
+    assert_eq!(steps.get(), -1.0, "a reversal smaller than one step leaves the count unchanged");
 }

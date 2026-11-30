@@ -4608,7 +4608,10 @@ The toast queues: one per window (`WindowKey`), filled from any code with a `Con
 
 The wheel service (8.6): takers register their view rects, the begin hook splits the pass's wheel input among them from last pass's registrations, and each taker reads its share once.
 
-- `craft_ui::runtime::wheel::claim`: `pub fn claim(ctx: &Context, id: Id, spent: Vec2) -> bool`. Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion it used up, in its own unit, returning whether the claim succeeded.
+- `craft_ui::runtime::wheel::ClaimToken`: `pub struct ClaimToken(/* private fields */)`. A small `Copy` token that identifies a claimable wheel share and never repeats in the process.
+- `craft_ui::runtime::wheel::claim_token`: `pub fn claim_token(ctx: &Context, id: Id) -> Option<ClaimToken>`. Returns the token for the share `id` can claim in the running pass, including after it reads the share.
+- `craft_ui::runtime::wheel::claim`: `pub fn claim(ctx: &Context, id: Id, token: ClaimToken, spent: Vec2) -> bool`. Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion it used up, in its own unit, returning whether the claim succeeded. The token must match the share being claimed, including when a viewport is recreated with the same ID and pass counter.
+- `craft_ui::canvas::CanvasSpace::with_wheel`: `pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>, token: Option<crate::runtime::wheel::ClaimToken>) -> Self`. Sets the wheel share and its claim token. `CanvasSpace::claim_wheel` refuses a snapshot from another share.
 - `craft_ui::runtime::wheel::claimed`: `pub fn claimed(ctx: &Context, id: Id) -> bool`. Returns whether `id` claimed the running gesture or has an unread cancellation from a claim, and consumes that cancellation.
 - `craft_ui::runtime::wheel::mark_modal`: `pub fn mark_modal(ctx: &Context, id: Id)`. Marks the wheel gesture `id` owns as begun or gone on under a modal: an app's own modal window that the wheel service does not see as a modal layer.
 
