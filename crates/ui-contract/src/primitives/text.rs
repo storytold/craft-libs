@@ -220,6 +220,36 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     galley
 }
 
+/// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
+/// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
+/// text is drawn at the size it shows at and the caller shrinks it back by `1 / scale`. The rows keep the places the
+/// first layout gave them (its alignment), scaled. `None` when the two layouts break into different rows, so the caller
+/// paints `galley` itself.
+pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Option<Arc<Galley>> {
+    let mut job = (*galley.job).clone();
+    for section in &mut job.sections {
+        section.leading_space *= scale;
+        let format = &mut section.format;
+        format.font_id.size *= scale;
+        format.extra_letter_spacing *= scale;
+        format.line_height = format.line_height.map(|height| height * scale);
+        format.expand_bg *= scale;
+        format.underline.width *= scale;
+        format.strikethrough.width *= scale;
+    }
+    job.wrap.max_width *= scale;
+    job.first_row_min_height *= scale;
+    let mut scaled = text_layout::layout(ctx, job);
+    if scaled.rows.len() != galley.rows.len() {
+        return None;
+    }
+    let rows = &mut Arc::make_mut(&mut scaled).rows;
+    for (row, first) in rows.iter_mut().zip(&galley.rows) {
+        row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
+    }
+    Some(scaled)
+}
+
 /// The share of the free room that sits before text aligned by `align`: 0 at the left edge, 1 at the right. The one
 /// rule for rows within a run and for a laid-out block within its rect.
 pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
@@ -1213,6 +1243,31 @@ pub(crate) mod memo_tests {
                 });
                 assert!(Arc::ptr_eq(&run.layout(ctx, &env, room).galley, &layout.galley), "the newest layout is kept");
                 room += 7.0;
+            }
+        });
+    }
+
+    /// Guards sharp text on a zoomed layer (a canvas body): the text is laid out again at the zoomed size, so the glyphs
+    /// are rasterised at the size they show at, and keeps its rows and their alignment at that size.
+    #[trial]
+    fn a_layout_at_a_zoom_draws_larger_glyphs_in_the_same_rows_and_places() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        pass(&ctx, |ctx| {
+            let run = TextRun::new("a centred caption that wraps onto a second row").wrap(Wrap::Wrap).align(HAlign::Center);
+            let first = run.layout(ctx, &env, 120.0).galley;
+            assert!(first.rows.len() > 1, "the caption wraps");
+            for zoom in [0.5_f32, 2.5] {
+                let scaled = super::galley_at_scale(ctx, &first, zoom);
+                assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
+                let Some(scaled) = scaled else { return };
+                let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
+                assert!((size(&scaled) - size(&first) * zoom).abs() < 0.01, "the glyphs are laid out at the zoomed size");
+                assert!((scaled.rect.width() - first.rect.width() * zoom).abs() < 2.0, "the zoomed text is as wide as the shown text");
+                for (row, unzoomed) in scaled.rows.iter().zip(&first.rows) {
+                    assert!((row.pos.x - unzoomed.pos.x * zoom).abs() < 0.01, "each row keeps its alignment");
+                }
             }
         });
     }
