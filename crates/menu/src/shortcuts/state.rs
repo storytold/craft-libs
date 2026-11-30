@@ -1207,6 +1207,12 @@ impl DialogState {
         self.prompt.is_some() || self.review.is_some()
     }
 
+    /// Whether the user could edit a shortcut now: the dialog is editable and shown, no prompt, review or
+    /// recording is open, and the shortcuts page is on screen rather than an app tab.
+    pub(crate) fn can_edit(&self, env: &Env) -> bool {
+        env.options.editable && self.is_showing() && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab)
+    }
+
     fn report(&mut self, env: &Env, result: Result<(), ProfileError>) {
         match result {
             Ok(()) => self.message = None,
