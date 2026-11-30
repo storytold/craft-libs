@@ -1,7 +1,7 @@
 //! Replay ordering and schedule: stable order, bounded time, progressive reveal.
 
 use craft_ink::replay::{MAX_STROKES, Options, Replay, draw_order, path_length};
-use craft_ink::stroke::{Brush, Color, Stroke, StrokePoint};
+use craft_ink::stroke::{Brush, Color, Stroke, StrokePoint, cm_to_px};
 
 fn stroke(points: &[[f64; 2]], order: u32) -> Stroke {
     let points = points.iter().map(|p| StrokePoint::new(p[0], p[1])).collect();
@@ -18,7 +18,7 @@ fn equal_orders_keep_document_order_and_recorded_orders_sort() {
 
 #[test]
 fn the_schedule_follows_the_draw_order_and_never_overlaps() {
-    let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 2), stroke(&[[0.0, 0.0], [40.0, 0.0]], 1), stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
+    let strokes = [stroke(&[[0.0, 0.0], [20.0, 0.0]], 2), stroke(&[[0.0, 0.0], [25.0, 0.0]], 1), stroke(&[[0.0, 0.0], [10.0, 0.0]], 0)];
     let replay = Replay::new(&strokes, Options::default()).expect("a replay");
     let timings = replay.timings();
     assert_eq!(timings.iter().map(|t| t.stroke).collect::<Vec<_>>(), vec![2, 1, 0]);
@@ -43,7 +43,8 @@ fn the_stroke_cap_keeps_the_first_strokes_in_draw_order() {
 fn the_clock_is_bounded_and_the_replay_stops() {
     let strokes = [stroke(&[[0.0, 0.0], [100.0, 0.0]], 0)];
     let mut replay =
-        Replay::new(&strokes, Options { speed: 100.0, gap: 0.0, min_duration: 0.0, max_duration: 1.0, max_strokes: MAX_STROKES }).expect("a replay");
+        Replay::new(&strokes, Options { speed: cm_to_px(100.0), gap: 0.0, min_duration: 0.0, max_duration: 1.0, max_strokes: MAX_STROKES })
+            .expect("a replay");
     replay.tick(0.25);
     assert!((replay.clock() - 0.25).abs() < 1e-12);
     replay.tick(f64::NAN);
@@ -59,8 +60,8 @@ fn the_clock_is_bounded_and_the_replay_stops() {
 #[test]
 fn a_stroke_is_revealed_along_its_path() {
     let strokes = [stroke(&[[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]], 0)];
-    let mut replay =
-        Replay::new(&strokes, Options { speed: 100.0, gap: 0.0, min_duration: 0.0, max_duration: 2.0, ..Options::default() }).expect("a replay");
+    let mut replay = Replay::new(&strokes, Options { speed: cm_to_px(50.0), gap: 0.0, min_duration: 0.0, max_duration: 2.0, ..Options::default() })
+        .expect("a replay");
     assert!(replay.visible(0, &strokes[0].points).is_empty());
     replay.seek(replay.total_duration() / 2.0);
     let visible = replay.visible(0, &strokes[0].points);
