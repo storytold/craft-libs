@@ -1139,6 +1139,16 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         edit.push(event);
     }
 
+    // The collapsed column shows the panel named by its flyout binding. Activating a tab in
+    // the underlying layout alone leaves the flyout displaying the previously opened panel.
+    if report.flyout.is_empty()
+        && let (Some(open_panel), Some(picked)) = (&open, &report.picked)
+        && open_panel != picked
+        && current.layout().place(open_panel).and_then(|at| current.layout().group(&at)).is_some_and(|group| group.panels.contains(picked))
+    {
+        let label = Arc::from(body.words::<DockWords>().panels.as_str());
+        report.flyout.push(EditEvent::set(Mixed::Same(open.clone()), Some(picked.clone()), label, None));
+    }
     let mut shown = open;
     for event in report.flyout.drain(..) {
         match flyout.as_mut() {
