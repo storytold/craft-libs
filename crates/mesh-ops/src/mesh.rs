@@ -180,6 +180,8 @@ impl Mesh {
     /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
     /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has matching endpoint
     /// positions, UVs and normals in the same polygon, per material in `0..materials.len().max(1)`.
+    /// A diagonal whose end positions more than two triangles mark as hidden (coincident
+    /// polygons) is drawn.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
         (0..self.materials.len().max(1))
             .map(|m| {
@@ -210,26 +212,45 @@ impl Mesh {
                     let key = (polygon, position.to_array().map(bits), uv.to_array().map(bits), normal.to_array().map(bits));
                     *aliases.entry(key).or_insert(v)
                 };
+                let bits = |p: Vec3| p.to_array().map(|c| if c == 0.0 { 0 } else { c.to_bits() });
+                let diagonal_at = |a: u32, b: u32| -> Option<EdgePositions> {
+                    let (a, b) = (bits(*self.positions.get(a as usize)?), bits(*self.positions.get(b as usize)?));
+                    Some((a.min(b), a.max(b)))
+                };
+                // A diagonal at the same positions in more than two triangles (coincident polygons)
+                // cannot be matched to its own polygon, so it stays visible.
+                let mut diagonal_uses: std::collections::HashMap<EdgePositions, u32> = std::collections::HashMap::new();
+                for t in self.listed_triangles(m) {
+                    let (Some(v), Some(&hidden)) = (self.indices.get(t * 3..t * 3 + 3), self.diagonals.get(t)) else { continue };
+                    for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                        if hidden >> i & 1 != 0
+                            && let Some(diagonal) = diagonal_at(a, b)
+                        {
+                            *diagonal_uses.entry(diagonal).or_default() += 1;
+                        }
+                    }
+                }
                 let mut incidents: std::collections::HashMap<(u32, u32), u8> = std::collections::HashMap::new();
                 let mut polygon = 0;
                 let mut open_diagonals = std::collections::HashSet::new();
                 for t in self.listed_triangles(m) {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
-                    let hidden = self.diagonals.get(t).copied().unwrap_or(0);
-                    if open_diagonals.is_empty() || hidden & 7 == 0 {
+                    let mut hidden = self.diagonals.get(t).copied().unwrap_or(0) & 7;
+                    for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                        if hidden >> i & 1 != 0 && diagonal_at(a, b).is_some_and(|diagonal| diagonal_uses.get(&diagonal).is_some_and(|&n| n > 2)) {
+                            hidden &= !(1 << i);
+                        }
+                    }
+                    if open_diagonals.is_empty() || hidden == 0 {
                         polygon = t;
                         open_diagonals.clear();
                     }
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                         if hidden >> i & 1 != 0
-                            && let (Some(a), Some(b)) = (self.positions.get(a as usize), self.positions.get(b as usize))
+                            && let Some(diagonal) = diagonal_at(a, b)
+                            && !open_diagonals.remove(&diagonal)
                         {
-                            let bits = |p: Vec3| p.to_array().map(|c| if c == 0.0 { 0 } else { c.to_bits() });
-                            let (a, b) = (bits(*a), bits(*b));
-                            let diagonal = (a.min(b), a.max(b));
-                            if !open_diagonals.remove(&diagonal) {
-                                open_diagonals.insert(diagonal);
-                            }
+                            open_diagonals.insert(diagonal);
                         }
                         let key = (a.min(b), a.max(b));
                         let (a, b) = (canonical_vertex(a, polygon), canonical_vertex(b, polygon));
@@ -785,10 +806,17 @@ impl Mesh {
             let (Some(ua), Some(ub), Some(uc)) = (self.uvs.get(a), self.uvs.get(b), self.uvs.get(c)) else { continue };
             let old = |v: usize, now: Vec2| old_uvs.get(&v).copied().unwrap_or(now);
             let (oa, ob, oc) = (old(a, *ua), old(b, *ub), old(c, *uc));
+            if [oa, ob, oc] == [*ua, *ub, *uc] {
+                continue;
+            }
+            // The exact determinants catch an orientation change that rounded UV edges lose.
+            let side = |determinant: f64| (determinant > 0.0, determinant < 0.0);
+            let (old_det, new_det) = (wide_uv_origin([oa, ob, oc]).1, wide_uv_origin([*ua, *ub, *uc]).1);
+            let flipped = old_det.is_finite() && new_det.is_finite() && side(old_det) != side(new_det);
             let (o1, o2) = (ob.as_dvec2() - oa.as_dvec2(), oc.as_dvec2() - oa.as_dvec2());
             let (n1, n2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
             let largest_coordinate = |uvs: [Vec2; 3]| uvs.into_iter().map(|uv| f64::from(uv.abs().max_element())).fold(0.0, f64::max);
-            if uniform_scale(o1, o2, n1, n2, largest_coordinate([oa, ob, oc]), largest_coordinate([*ua, *ub, *uc])) {
+            if !flipped && uniform_scale(o1, o2, n1, n2, largest_coordinate([oa, ob, oc]), largest_coordinate([*ua, *ub, *uc])) {
                 continue;
             }
             // A face with collinear corners gives no tangent, so its UV change rebuilds nothing.
@@ -813,18 +841,30 @@ impl Mesh {
         }
     }
 
+    /// Gives the corners of each rebuilt vertex separate vertices where their tangent frames
+    /// conflict: opposite handedness, or tangent directions more than 90° apart in corner groups
+    /// that share no edge through the vertex. Corners joined by such an edge stay on one vertex.
     fn split_tangent_orientations(&mut self, triangles: &[usize], rebuild: &mut std::collections::HashSet<usize>) {
-        let mut orientations = std::collections::HashMap::new();
-        for t in triangles {
-            let Some(tri @ [a, b, c]) = self.tri(*t) else { continue };
-            let (Some(ua), Some(ub), Some(uc)) = (self.uvs.get(a), self.uvs.get(b), self.uvs.get(c)) else { continue };
-            let (d1, d2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
-            let determinant = d1.x * d2.y - d2.x * d1.y;
-            if !determinant.is_finite() || determinant == 0.0 {
-                continue;
+        // (index position, vertex, orientation, unit tangent direction in the vertex's tangent plane)
+        let mut corners: Vec<(usize, usize, bool, DVec3)> = Vec::new();
+        let mut parents: Vec<usize> = Vec::new();
+        let mut edge_corner: std::collections::HashMap<(usize, usize, bool), usize> = std::collections::HashMap::new();
+        fn root(parents: &mut [usize], mut at: usize) -> usize {
+            while let Some(&parent) = parents.get(at)
+                && parent != at
+            {
+                let grandparent = parents.get(parent).copied().unwrap_or(parent);
+                if let Some(p) = parents.get_mut(at) {
+                    *p = grandparent;
+                }
+                at = parent;
             }
-            let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let face_normal = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
+            at
+        }
+        for t in triangles {
+            let Some(tri) = self.tri(*t) else { continue };
+            let Some(face) = self.indices.get(t * 3..t * 3 + 3) else { continue };
+            let Some((tangent, _, face_normal, determinant)) = fallback_gradients(&self.positions, &self.uvs, face) else { continue };
             if face_normal == DVec3::ZERO {
                 continue;
             }
@@ -834,13 +874,68 @@ impl Mesh {
                 }
                 let normal = unit_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
                 let orientation = tangent_handedness(normal, face_normal, determinant) < 0.0;
-                let (first_orientation, duplicate) = orientations.entry(v).or_insert((orientation, None));
-                if *first_orientation != orientation {
-                    let replacement = *duplicate.get_or_insert_with(|| self.duplicate_vertex(v));
-                    rebuild.insert(replacement as usize);
-                    if let Some(index) = self.indices.get_mut(t * 3 + corner) {
-                        *index = replacement;
+                let u = unit(tangent).unwrap_or(DVec3::ZERO);
+                let direction = (u - normal * normal.dot(u)).normalize_or_zero();
+                let id = corners.len();
+                corners.push((t * 3 + corner, v, orientation, direction));
+                parents.push(id);
+                for w in tri.into_iter().filter(|&w| w != v) {
+                    match edge_corner.entry((v, w, orientation)) {
+                        std::collections::hash_map::Entry::Occupied(other) => {
+                            let (x, y) = (root(&mut parents, id), root(&mut parents, *other.get()));
+                            if let Some(p) = parents.get_mut(x.max(y)) {
+                                *p = x.min(y);
+                            }
+                        }
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(id);
+                        }
                     }
+                }
+            }
+        }
+        // Each group's summed direction, in order of its first corner.
+        let mut groups: Vec<(usize, bool, DVec3)> = Vec::new();
+        let mut group_of = std::collections::HashMap::new();
+        for id in 0..corners.len() {
+            let r = root(&mut parents, id);
+            let Some(&(_, v, orientation, direction)) = corners.get(id) else { continue };
+            let g = *group_of.entry(r).or_insert_with(|| {
+                groups.push((v, orientation, DVec3::ZERO));
+                groups.len() - 1
+            });
+            if let Some(group) = groups.get_mut(g) {
+                group.2 += direction;
+            }
+        }
+        // Vertex → its frames so far: (orientation, summed direction, vertex index).
+        let mut slots: std::collections::HashMap<usize, Vec<(bool, DVec3, u32)>> = std::collections::HashMap::new();
+        let mut targets = Vec::with_capacity(groups.len());
+        for &(v, orientation, direction) in &groups {
+            let existing = slots.get_mut(&v).and_then(|frames| {
+                frames.iter_mut().find(|(o, d, _)| *o == orientation && d.dot(direction) >= 0.0).map(|frame| {
+                    frame.1 += direction;
+                    frame.2
+                })
+            });
+            let target = match existing {
+                Some(target) => target,
+                None => {
+                    let target = if slots.contains_key(&v) { self.duplicate_vertex(v) } else { v as u32 };
+                    slots.entry(v).or_default().push((orientation, direction, target));
+                    target
+                }
+            };
+            targets.push(target);
+        }
+        for id in 0..corners.len() {
+            let r = root(&mut parents, id);
+            let (Some(&g), Some(&(index, v, ..))) = (group_of.get(&r), corners.get(id)) else { continue };
+            let Some(&target) = targets.get(g) else { continue };
+            if target as usize != v {
+                rebuild.insert(target as usize);
+                if let Some(i) = self.indices.get_mut(index) {
+                    *i = target;
                 }
             }
         }
@@ -858,20 +953,15 @@ impl Mesh {
                 continue;
             }
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let (Some(ua), Some(ub), Some(uc)) = (self.uvs.get(a), self.uvs.get(b), self.uvs.get(c)) else { continue };
             let (pa, pb, pc) = (pa.as_dvec3(), pb.as_dvec3(), pc.as_dvec3());
-            let (e1, e2) = (pb - pa, pc - pa);
-            let face_normal = e1.cross(e2);
+            // The U gradient and the determinant come from exact sums of the corner products, so
+            // UV edges that round to parallel keep their orientation.
+            let Some(face) = self.indices.get(t * 3..t * 3 + 3) else { continue };
+            let Some((tangent, _, face_normal, determinant)) = fallback_gradients(&self.positions, &self.uvs, face) else { continue };
             if face_normal == DVec3::ZERO {
                 continue;
             }
-            let (d1, d2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
-            let determinant = d1.x * d2.y - d2.x * d1.y;
-            if !determinant.is_finite() || determinant == 0.0 {
-                continue;
-            }
-            // Double precision covers products of finite f32 positions and UVs without overflow or underflow.
-            let along_u = (e1 * d2.y - e2 * d1.y).normalize_or_zero() * determinant.signum();
+            let along_u = unit(tangent).unwrap_or(DVec3::ZERO);
             for (v, x, y) in [(a, pb - pa, pc - pa), (b, pc - pb, pa - pb), (c, pa - pc, pb - pc)] {
                 if !rebuild.contains(&v) {
                     continue;
@@ -2994,6 +3084,13 @@ mod tests {
         m.append(&other);
         m.submeshes[1].material = 0;
         assert_eq!(m.wire_edges()[0].len(), 12);
+        // Interleaved halves of the two quads cannot be told apart, so their diagonals stay visible.
+        let order = [0, 3, 1, 2];
+        m.indices = order.iter().flat_map(|&t| m.indices[t * 3..t * 3 + 3].to_vec()).collect();
+        m.diagonals = order.iter().map(|&t| m.diagonals[t]).collect();
+        m.submeshes.truncate(1);
+        m.submeshes[0].count = 12;
+        assert_eq!(m.wire_edges()[0].len(), 12);
     }
 
     #[test]
@@ -3373,6 +3470,62 @@ mod tests {
             assert!(t.truncate().abs_diff_eq(expected, 1e-5), "tangent {t}");
             assert_eq!(t.w, 1.0);
         }
+    }
+
+    #[test]
+    fn material_uv_mirror_detects_orientation_lost_by_rounded_edges() {
+        let tiny = 2.0_f32.powi(-70);
+        let mirrored = |from: f32| {
+            let mut m = Mesh::from_parts(
+                vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                Some(vec![Vec3::Z; 3]),
+                vec![Vec2::ONE, Vec2::ZERO, Vec2::new(from, 0.0)],
+                vec![0, 1, 2],
+                "Default",
+            )
+            .unwrap();
+            // The frame these UVs give: U along (Y - X) * sign(from), w = -sign(from).
+            let u = (Vec3::Y - Vec3::X).normalize() * from.signum();
+            m.tangents.fill(u.extend(-from.signum()));
+            m.map_material_uvs(0, |uv| if uv.x == from { Vec2::new(-from, 0.0) } else { uv });
+            m
+        };
+        for from in [-tiny, tiny] {
+            let m = mirrored(from);
+            let expected = (Vec3::X - Vec3::Y).normalize() * from.signum();
+            for t in &m.tangents {
+                assert!(t.truncate().abs_diff_eq(expected, 1e-5), "from {from}: tangent {t}");
+                assert_eq!(t.w, from.signum(), "from {from}: tangent {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn material_uv_remap_splits_opposed_corner_groups_with_one_handedness() {
+        let mut m = Mesh::from_parts(
+            vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y],
+            Some(vec![Vec3::Z; 5]),
+            vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::X, Vec2::Y],
+            vec![0, 1, 2, 0, 3, 4],
+            "Default",
+        )
+        .unwrap();
+        m.tangents.fill(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        m.map_material_uvs(0, |uv| Vec2::new(uv.y, uv.x));
+        m.validate().unwrap();
+        let (first, second) = (m.tri(0).unwrap(), m.tri(1).unwrap());
+        assert_ne!(first[0], second[0], "the two corner groups at vertex 0 need separate frames");
+        for (tri, expected) in [(first, Vec3::Y), (second, Vec3::NEG_Y)] {
+            for v in tri {
+                let t = m.tangents[v];
+                assert!(t.truncate().abs_diff_eq(expected, 1e-5), "vertex {v}: tangent {t}");
+                assert_eq!(t.w, 1.0, "vertex {v}");
+            }
+        }
+        // A fan joined by edges keeps one vertex at its center.
+        let mut fan = quad();
+        fan.map_material_uvs(0, |uv| Vec2::new(uv.y, uv.x));
+        assert_eq!(fan.vertex_count(), 4);
     }
 
     #[test]
