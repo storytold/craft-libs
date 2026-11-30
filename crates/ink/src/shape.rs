@@ -166,15 +166,18 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     // overshoots it by a point or two must not move it), then follow the stroke on while it still
     // moves away from the start (densely sampled strokes have shaft points inside that window).
     // The first barb heads back, so the walk stops at the real tip and never reaches an overshoot;
-    // jitter of under half a point doesn't stop it early.
+    // the backward tolerance below absorbs shaft jitter without swallowing a barb's return.
     let dmax = p.iter().map(|q| dist(tail, *q)).fold(0.0, f32::max);
     let mut ti = p.iter().position(|q| dist(tail, *q) >= dmax - (0.03 * dmax).max(2.0))?;
     let mut best = dist(tail, *p.get(ti)?);
+    // A short shaft's barbs return toward the tail by little in absolute terms, so the walk's
+    // backward tolerance scales with the distance reached (2 %, at least a quarter point).
+    let backward = (0.02 * best).max(0.25);
     for (i, q) in p.iter().enumerate().skip(ti + 1) {
         let d = dist(tail, *q);
         if d >= best {
             (ti, best) = (i, d);
-        } else if d < best - 0.5 {
+        } else if d < best - backward {
             break;
         }
     }
@@ -253,15 +256,23 @@ fn polygon_distance(c: &[[f32; 2]], p: [f32; 2]) -> f32 {
 }
 
 /// How far the points stray from the ellipse inscribed in the `w` × `h` box at (`x0`, `y0`): the
-/// RMS of each point's normalised radius minus one (0 on the ellipse).
+/// RMS of each point's normalised radius minus one (0 on the ellipse), over the points and the
+/// midpoints of the segments between them, so a sparse straight-sided figure cannot pass as an
+/// ellipse on its corners alone.
 fn ellipse_rms(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> f32 {
     let (rx, ry) = (w / 2.0, h / 2.0);
     if rx <= 0.0 || ry <= 0.0 || p.is_empty() {
         return f32::INFINITY;
     }
     let (cx, cy) = (x0 + rx, y0 + ry);
-    let sum: f32 = p.iter().map(|[x, y]| (((x - cx) / rx).hypot((y - cy) / ry) - 1.0).powi(2)).sum();
-    (sum / p.len() as f32).sqrt()
+    let deviation = |[x, y]: [f32; 2]| (((x - cx) / rx).hypot((y - cy) / ry) - 1.0).powi(2);
+    let mut sum: f32 = p.iter().map(|q| deviation(*q)).sum();
+    let mut count = p.len();
+    for pair in p.windows(2) {
+        sum += deviation([(pair[0][0] + pair[1][0]) / 2.0, (pair[0][1] + pair[1][1]) / 2.0]);
+        count += 1;
+    }
+    (sum / count as f32).sqrt()
 }
 
 /// A box drawn nearly square made square (same centre).
@@ -444,6 +455,22 @@ mod tests {
         assert_eq!(recognise(&[[0.0, 0.0], [1e6, 1e6], [100.0, 0.0]]), None);
         assert_eq!(recognise(&[[0.0, 0.0], [-1e7, 0.0], [100.0, 0.0]]), None);
         assert!(recognise(&[[0.0, 0.0], [999_999.0, 0.0], [999_999.0, 10.0]]).is_some(), "just inside the range still works");
+    }
+
+    #[test]
+    fn a_sparse_straight_sided_ring_is_a_polygon_not_an_ellipse() {
+        // The diamond's vertices lie on the inscribed ellipse, but its sides do not: sampling the
+        // segment interiors must keep it a polygon.
+        let diamond = [[0.0, 50.0], [50.0, 0.0], [100.0, 50.0], [50.0, 100.0], [0.0, 50.0]];
+        assert!(matches!(recognise(&diamond), Some(InkShape::Polygon(_))), "{:?}", recognise(&diamond));
+    }
+
+    #[test]
+    fn a_short_arrow_keeps_its_first_barb() {
+        // The first barb drops the distance from the tail by less than a pixel, which the tip
+        // search must not treat as a return along the shaft.
+        let small = [[0.0, 0.0], [20.0, 0.0], [19.4, -2.0], [20.0, 0.0], [19.4, 2.0]];
+        assert!(matches!(recognise(&small), Some(InkShape::Arrow { .. })), "{:?}", recognise(&small));
     }
 
     /// A stroke drawn as a shaft from `tail` to `tip`, then both barbs of a head (back to the

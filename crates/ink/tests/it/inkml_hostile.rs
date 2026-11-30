@@ -123,8 +123,8 @@ fn malformed_values_are_errors_not_defaults() {
     }
     let duplicate = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
     assert!(matches!(read(duplicate.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "duplicate channel", .. })));
-    // Hostile brush values: a non-numeric size, a colour of the wrong shape, an unknown texture.
-    for property in ["width", "height", "color", "inkEffects"] {
+    // Hostile brush values: a non-numeric size, colour, texture, phase or scale.
+    for property in ["width", "height", "color", "inkEffects", "anchorX", "anchorY", "scaleFactor"] {
         let part = format!(
             r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name="{property}" value="NaN"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
         );
@@ -204,4 +204,17 @@ fn the_seventeenth_channel_is_refused_before_the_property_scan() {
 fn a_blank_brush_property_name_is_refused() {
     let part = brush_part(r##"<inkml:brushProperty name="  " value="1"/>"##, r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##);
     assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "brush property", .. })));
+}
+
+#[test]
+fn characters_xml_cannot_carry_are_refused_not_stripped() {
+    let mut with_timestamp =
+        Ink { strokes: vec![Stroke::new(vec![StrokePoint::new(0.0, 0.0)], Brush::default(), Color::BLACK)], timestamp: Some("a\0b".into()) };
+    assert!(matches!(write(&with_timestamp, &Limits::default()), Err(InkmlError::BadValue { what: "timestamp", .. })));
+    with_timestamp.timestamp = Some("2026-11-07T10:00:00Z".into());
+    assert!(write(&with_timestamp, &Limits::default()).is_ok());
+    let mut brush = Brush::default();
+    brush.extra.push(("vendorTag".into(), "a\0b".into()));
+    let stroke = Stroke::new(vec![StrokePoint::new(0.0, 0.0)], brush, Color::BLACK);
+    assert!(matches!(write(&Ink { strokes: vec![stroke], timestamp: None }, &Limits::default()), Err(InkmlError::InvalidStroke { index: 0, .. })));
 }

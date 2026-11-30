@@ -41,6 +41,8 @@
 //! dimensions, texture phase, timestamps and pressure are range-checked, arithmetic is checked or
 //! saturating, and nothing here panics on hostile input.
 
+use std::collections::{HashMap, HashSet};
+
 use craft_xml::{Canonical, Doctype, El, Options};
 use thiserror::Error;
 
@@ -255,8 +257,9 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
 /// [`Limits::max_bytes`], [`Error::TooManyStrokes`], [`Error::TooManyPoints`]), and
 /// [`Error::InvalidStroke`] when a stroke holds values the format cannot store (no points,
 /// out-of-range coordinates or brush dimensions, a pressure on only some points, an extra property
-/// that shadows one this crate reads or exceeds its reader's count and length bounds). Clamping
-/// such a stroke silently would make a save lossy.
+/// that shadows one this crate reads, is padded, exceeds its reader's count and length bounds, or
+/// holds a character XML cannot carry). Clamping or stripping such a stroke silently would make a
+/// save lossy.
 pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
     if ink.strokes.len() > limits.max_strokes {
         return Err(Error::TooManyStrokes { max: limits.max_strokes });
@@ -266,13 +269,18 @@ pub fn write(ink: &Ink, limits: &Limits) -> Result<String, Error> {
         if let Some(reason) = stroke.invalid_reason() {
             return Err(Error::InvalidStroke { index, reason });
         }
+        // `esc_attr` drops characters XML 1.0 cannot carry; a save must refuse them instead of
+        // silently changing a name or value the file meant to preserve.
+        if !stroke.brush.extra.iter().all(|(name, value)| is_xml_text(name) && is_xml_text(value)) {
+            return Err(Error::InvalidStroke { index, reason: "a brush property has a character XML cannot carry" });
+        }
         total = total.checked_add(stroke.points.len()).ok_or(Error::TooManyPoints { max: limits.max_points })?;
     }
     if total > limits.max_points {
         return Err(Error::TooManyPoints { max: limits.max_points });
     }
     if let Some(text) = &ink.timestamp
-        && text.len() > MAX_TIMESTAMP
+        && (text.len() > MAX_TIMESTAMP || !is_xml_text(text))
     {
         return Err(Error::BadValue { what: "timestamp", value: text.chars().take(32).collect() });
     }
@@ -330,20 +338,27 @@ fn within_bytes(out: &str, limits: &Limits) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether every character of `text` is one XML 1.0 carries, so escaping it loses nothing.
+fn is_xml_text(text: &str) -> bool {
+    text.chars().all(craft_xml::is_xml_char)
+}
+
 /// Canonical prefixes: every InkML element reads as `inkml:<local>`, whatever prefix the file
 /// used, and an element in another namespace never matches.
 static NAMESPACES: [(&str, &str); 1] = [("inkml", NS)];
 const CANONICAL: Canonical<'static> = Canonical::new(&NAMESPACES);
 
-/// The definitions of a part: its contexts and brushes.
+/// The definitions of a part: its contexts and brushes, with each id's first definition indexed
+/// so resolving a reference costs one lookup rather than a scan of every definition.
 struct Definitions {
     contexts: Vec<Context>,
     brushes: Vec<BrushDef>,
+    context_ids: HashMap<String, usize>,
+    brush_ids: HashMap<String, usize>,
 }
 
 /// One context's trace format.
 struct Context {
-    id: Option<String>,
     channels: Vec<ChannelDef>,
     x: usize,
     y: usize,
@@ -358,7 +373,6 @@ struct ChannelDef {
 
 /// One brush element and the stroke data its properties carry.
 struct BrushDef {
-    id: Option<String>,
     brush: Brush,
     color: Color,
     order: u32,
@@ -374,16 +388,30 @@ struct TraceRef<'a> {
 impl Definitions {
     fn read(el: &El) -> Result<Definitions, Error> {
         only_children(&["inkml:context", "inkml:brush"], el)?;
-        let contexts = el.children("inkml:context").map(read_context).collect::<Result<Vec<_>, _>>()?;
-        let brushes = el.children("inkml:brush").map(read_brush).collect::<Result<Vec<_>, _>>()?;
-        Ok(Definitions { contexts, brushes })
+        let mut contexts = Vec::new();
+        let mut context_ids = HashMap::new();
+        for child in el.children("inkml:context") {
+            if let Some(id) = element_id(child) {
+                context_ids.entry(id).or_insert(contexts.len());
+            }
+            contexts.push(read_context(child)?);
+        }
+        let mut brushes = Vec::new();
+        let mut brush_ids = HashMap::new();
+        for child in el.children("inkml:brush") {
+            if let Some(id) = element_id(child) {
+                brush_ids.entry(id).or_insert(brushes.len());
+            }
+            brushes.push(read_brush(child)?);
+        }
+        Ok(Definitions { contexts, brushes, context_ids, brush_ids })
     }
 
     fn context(&self, reference: Option<&str>) -> Result<&Context, Error> {
         match reference {
             Some(reference) => {
                 let id = reference_id(reference)?;
-                self.contexts.iter().find(|c| c.id.as_deref() == Some(id)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))
+                self.context_ids.get(id).and_then(|index| self.contexts.get(*index)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))
             }
             None => self.contexts.first().ok_or(Error::Missing("inkml:context")),
         }
@@ -393,7 +421,7 @@ impl Definitions {
         let found = match reference {
             Some(reference) => {
                 let id = reference_id(reference)?;
-                self.brushes.iter().find(|b| b.id.as_deref() == Some(id)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))?
+                self.brush_ids.get(id).and_then(|index| self.brushes.get(*index)).ok_or_else(|| Error::DanglingRef(reference.to_owned()))?
             }
             None => self.brushes.first().ok_or(Error::Missing("inkml:brush"))?,
         };
@@ -438,7 +466,7 @@ fn read_context(el: &El) -> Result<Context, Error> {
         only_children(&["inkml:channelProperty"], properties)?;
     }
     let mut channels: Vec<ChannelDef> = Vec::new();
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for channel in format.children("inkml:channel") {
         let name = channel.attr("name").ok_or(Error::BadValue { what: "channel", value: String::new() })?;
         let kind = channel.attr("type").unwrap_or("integer");
@@ -470,7 +498,7 @@ fn read_context(el: &El) -> Result<Context, Error> {
     let position = |name: &str| channels.iter().position(|c| c.name == name);
     let (x, y) = (position("X").ok_or(Error::Missing("X channel"))?, position("Y").ok_or(Error::Missing("Y channel"))?);
     let f = position("F");
-    Ok(Context { id: element_id(el), channels, x, y, f })
+    Ok(Context { channels, x, y, f })
 }
 
 fn read_brush(el: &El) -> Result<BrushDef, Error> {
@@ -505,9 +533,9 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
                 }
             }
             "ignorePressure" => {}
-            "anchorX" => brush.anchor[0] = finite(value).map_or(0.0, |v| v.clamp(-MAX_ANCHOR, MAX_ANCHOR)),
-            "anchorY" => brush.anchor[1] = finite(value).map_or(0.0, |v| v.clamp(-MAX_ANCHOR, MAX_ANCHOR)),
-            "scaleFactor" => brush.scale = finite(value).filter(|v| *v > 0.0).map_or(1.0, |v| v.clamp(f32::MIN_POSITIVE, MAX_SCALE)),
+            "anchorX" => brush.anchor[0] = phase(value)?,
+            "anchorY" => brush.anchor[1] = phase(value)?,
+            "scaleFactor" => brush.scale = scale_factor(value)?,
             "craftOrder" | "gridcraftOrder" => order = value.trim().parse::<u32>().unwrap_or(0),
             "craftTool" | "gridcraftTool" => {
                 explicit_tool = Some(Tool::from_name(value).unwrap_or(Tool::Pen));
@@ -528,7 +556,22 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
         None if mask_pen => Tool::Highlighter,
         None => Tool::Pen,
     };
-    Ok(BrushDef { id: element_id(el), brush, color, order })
+    Ok(BrushDef { brush, color, order })
+}
+
+/// A texture phase value: finite, clamped to the range the format stores.
+fn phase(value: &str) -> Result<f32, Error> {
+    finite(value).map(|v| v.clamp(-MAX_ANCHOR, MAX_ANCHOR)).ok_or_else(|| Error::BadValue { what: "texture phase", value: value.to_owned() })
+}
+
+/// A texture scale: finite and clamped to the range the format stores. A finite non-positive
+/// value is meaningless and reads as the default; a non-finite one is refused, not defaulted.
+fn scale_factor(value: &str) -> Result<f32, Error> {
+    match finite(value) {
+        Some(v) if v > 0.0 => Ok(v.clamp(f32::MIN_POSITIVE, MAX_SCALE)),
+        Some(_) => Ok(1.0),
+        None => Err(Error::BadValue { what: "texture scale", value: value.to_owned() }),
+    }
 }
 
 /// A brush dimension in cm, clamped to the range the format stores.

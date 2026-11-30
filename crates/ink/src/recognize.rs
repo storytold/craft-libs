@@ -265,9 +265,11 @@ impl ModelDescriptor {
         self.files.iter().fold(0u64, |total, file| total.saturating_add(file.bytes))
     }
 
-    /// The file with this name (`encoder_model.onnx`, also accepted with its path).
+    /// The file with this name (`encoder_model.onnx`, also accepted with its path). An exact path
+    /// wins; a bare name matches the file whose last path segment it is, so a root-level file is
+    /// addressable even when another directory holds a file of the same name.
     pub fn file_named(&self, name: &str) -> Option<&ModelFile> {
-        self.files.iter().find(|file| file.path == name || file.path.rsplit('/').next() == Some(name))
+        self.files.iter().find(|file| file.path == name).or_else(|| self.files.iter().find(|file| file.path.rsplit('/').next() == Some(name)))
     }
 
     /// Refuses a descriptor whose `id` is not a single directory name, that could otherwise
@@ -368,6 +370,21 @@ mod tests {
         assert!(!is_sha256_hex("ABC"));
         assert!(is_sha256_hex(&"0".repeat(64)));
         assert!(!is_sha256_hex(&"g".repeat(64)));
+    }
+
+    #[test]
+    fn an_exact_file_path_wins_over_a_basename_match() {
+        let files: &'static [ModelFile] = &[
+            ModelFile { path: "aux/tokenizer.json", bytes: 1, sha256: "x", url: "https://example.com/a" },
+            ModelFile { path: "tokenizer.json", bytes: 1, sha256: "x", url: "https://example.com/b" },
+            ModelFile { path: "onnx/encoder_model.onnx", bytes: 1, sha256: "x", url: "https://example.com/c" },
+        ];
+        let descriptor = ModelDescriptor { files, ..TROCR_SMALL_HANDWRITTEN };
+        assert_eq!(descriptor.file_named("tokenizer.json").map(|file| file.path), Some("tokenizer.json"));
+        assert_eq!(descriptor.file_named("aux/tokenizer.json").map(|file| file.path), Some("aux/tokenizer.json"));
+        // A bare name still finds a nested file when no exact path has that name.
+        assert_eq!(descriptor.file_named("encoder_model.onnx").map(|file| file.path), Some("onnx/encoder_model.onnx"));
+        assert_eq!(descriptor.file_named("missing.json"), None);
     }
 
     #[test]

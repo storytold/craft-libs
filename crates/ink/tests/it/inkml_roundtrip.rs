@@ -342,3 +342,26 @@ fn a_brush_without_a_height_is_round() {
     let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
     assert_eq!((ink.strokes[0].brush.width_cm, ink.strokes[0].brush.height_cm), (1.5, 1.5));
 }
+
+#[test]
+fn a_repeated_definition_id_resolves_to_the_first() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="100"/><inkml:channelProperty channel="Y" name="resolution" value="100"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="0.1"/></inkml:brush><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="0.9"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 0</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes[0].points[0].x, 10.0, "the first context with this id sets the resolution");
+    assert_eq!(ink.strokes[0].brush.width_cm, 0.1, "the first brush with this id is used");
+}
+
+#[test]
+fn repeated_references_resolve_through_the_index() {
+    let mut brushes = String::new();
+    for i in 0..5_000 {
+        brushes.push_str(&format!(r##"<inkml:brush xml:id="b{i}"><inkml:brushProperty name="width" value="0.1"/></inkml:brush>"##));
+    }
+    let traces = r##"<inkml:trace contextRef="#c" brushRef="#b4999">!0 0</inkml:trace>"##.repeat(100);
+    let part = format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context>{brushes}</inkml:definitions>{traces}</inkml:ink>"##
+    );
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes.len(), 100);
+    assert!(ink.strokes.iter().all(|stroke| stroke.brush.width_cm == 0.1));
+}

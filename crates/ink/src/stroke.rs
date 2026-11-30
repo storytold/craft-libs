@@ -266,7 +266,8 @@ impl Brush {
             && self.scale <= MAX_SCALE
             && self.extra.len() <= MAX_EXTRA_PROPS
             && self.extra.iter().all(|(name, value)| {
-                !name.trim().is_empty() && !is_known_property(name) && name.len() <= MAX_EXTRA_NAME && value.len() <= MAX_EXTRA_VALUE
+                // The reader trims a foreign name, so a padded one would not survive a save.
+                name == name.trim() && !name.is_empty() && !is_known_property(name) && name.len() <= MAX_EXTRA_NAME && value.len() <= MAX_EXTRA_VALUE
             })
     }
 }
@@ -697,5 +698,8 @@ mod tests {
         brush = good;
         brush.extra.push(("vendor".into(), "v".repeat(MAX_EXTRA_VALUE + 1)));
         assert!(!brush.is_valid(), "a value over the limit");
+        let mut padded = Brush::default();
+        padded.extra.push((" vendorTag ".into(), "1".into()));
+        assert!(!padded.is_valid(), "a padded name would be trimmed on read");
     }
 }
