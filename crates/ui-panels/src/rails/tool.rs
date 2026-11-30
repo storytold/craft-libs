@@ -95,7 +95,8 @@ pub struct ToolRailOutput<T> {
     /// The Edit Toolbar button's response while the rail shows it: a click on it opens the drawer, and the drawer
     /// takes it as its opener ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)).
     pub edit_toolbar: Option<Response>,
-    /// The slot whose flyout is open.
+    /// The slot whose flyout is open, in a pass where that slot's button ran: a slot whose view replays reports
+    /// nothing.
     pub flyout: Option<SlotId>,
     /// A tool dropped on the rail while the toolbar is edited, and where it goes.
     pub dropped: Option<ToolDropped>,
@@ -430,10 +431,6 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
     let cells = visible.len() + usize::from(props.edit_label.is_some());
-    // Each visible tool's command, resolved once for the pass: the buttons show these and read none again.
-    let resolve = resolver_in(ui);
-    let commands: Vec<Vec<Option<Arc<ResolvedCommand>>>> =
-        visible.iter().map(|(_, tools)| tools.iter().map(|tool| resolve(tool.command.clone())).collect()).collect();
     let at: Vec<usize> = visible.iter().map(|(index, _)| *index).collect();
     // The first caption among a group's slots heads the group.
     let caption_of = |group: &[usize]| {
@@ -458,63 +455,34 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                 match visible.get(k) {
                                     Some((index, tools)) => {
                                         let slot = &slots[*index];
-                                        let states = commands.get(k).map_or(&[][..], Vec::as_slice);
-                                        let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled);
-                                        let enabled = |tool: &RailTool<T>| tools.iter().position(|own| std::ptr::eq(*own, tool)).is_some_and(on);
-                                        // The slot's own tools, unless the host hides some of them.
-                                        let owned: Cow<'_, [RailTool<T>]> = if tools.len() == slot.tools.len() {
-                                            Cow::Borrowed(slot.tools.as_slice())
-                                        } else {
-                                            Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
+                                        let row_of = |tool: Option<&T>| tool.and_then(|tool| tools.iter().position(|own| own.id == *tool));
+                                        let tips = tips.map(|tips| HostTips::new(tips, std::slice::from_ref(slot)));
+                                        let mut events = Vec::new();
+                                        let props = SlotProps {
+                                            slots,
+                                            index: *index,
+                                            current,
+                                            last_used,
+                                            hidden,
+                                            editing,
+                                            opens,
+                                            columns,
+                                            tear_off,
+                                            tips: tips.as_ref(),
+                                            marked: row_of(mark),
+                                            reveal: row_of(reveal),
+                                            sent: Outbox::new(&mut events),
                                         };
-                                        let Some(shown) = shown_tool(current, slot.id, tools, last_used, enabled) else { continue };
-                                        let selected = tools.iter().any(|tool| tool.id == *current);
-                                        let mut button = FlyoutButton::new(&owned, &shown.id)
-                                            .id_salt(("slot", slot.id))
-                                            .selected(selected)
-                                            .enabled((0..tools.len()).any(on))
-                                            .resolved(states)
-                                            .opens(opens);
-                                        if editing {
-                                            button = button.edit(SlotEdit::new(slot.id, *index, slot.tools.len(), columns == 1));
+                                        // Each slot is a view of its own: a press held on one button, or its open
+                                        // flyout, runs that slot's view while the others replay. A button scrolled out
+                                        // of the rail's view stays a focus stop and an accessibility node.
+                                        let view = MemoView::new(("slot", slot.id), props, slot_button::<T>).shown_out_of_view();
+                                        let shown = view.show(ui).flatten();
+                                        if let Some(rect) = shown {
+                                            shown_at.push((*index, rect));
                                         }
-                                        if tear_off {
-                                            button = button.tear_off();
-                                        }
-                                        if let Some(tips) = tips {
-                                            button = button.tips(tips);
-                                        }
-                                        let row_of = |tool: Option<&T>| tool.and_then(|tool| owned.iter().position(|own| own.id == *tool));
-                                        let marked = row_of(mark);
-                                        if let Some(at) = marked {
-                                            button = button.marked_row(at);
-                                        }
-                                        if let Some(at) = row_of(reveal) {
-                                            button = button.reveal_row(at);
-                                        }
-                                        let out = match tips.filter(|tips| tips.has(&shown.id)) {
-                                            Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),
-                                            None => button.show(ui),
-                                        };
-                                        shown_at.push((*index, out.response.rect));
-                                        // The slot wears the mark; while its flyout is open the tool's row does.
-                                        if marked.is_some() && !out.opened {
-                                            TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
-                                        }
-                                        if let Some(pointer) = out.torn_off {
-                                            sent.send(RailEvent::TornOff(TornOff::new(vec![slot.id], slot.id, pointer)));
-                                        }
-                                        if let Some(tool) = out.select {
-                                            sent.send(RailEvent::Select(tool));
-                                        }
-                                        if out.double_clicked {
-                                            sent.send(RailEvent::DoubleClicked(shown.id.clone()));
-                                        }
-                                        if out.opened {
-                                            sent.send(RailEvent::Flyout(slot.id));
-                                        }
-                                        if let Some(dropped) = out.dropped {
-                                            sent.send(RailEvent::Dropped(dropped));
+                                        for event in events {
+                                            sent.send(event);
                                         }
                                     }
                                     None => {
@@ -533,6 +501,94 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         });
     });
     (edit_toolbar, shown_at)
+}
+
+/// What one slot's memoized view reads: the slot (by its index among the host's slots), the tool state its button
+/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports.
+#[derive(MemoProps)]
+struct SlotProps<'a, T: PlainData> {
+    slots: &'a Tracked<Vec<ToolSlot<T>>>,
+    index: usize,
+    current: &'a T,
+    last_used: &'a Tracked<LastUsed<T>>,
+    hidden: Option<&'a Tracked<Vec<T>>>,
+    editing: bool,
+    opens: Side,
+    columns: usize,
+    tear_off: bool,
+    tips: Option<&'a HostTips<'a, T>>,
+    marked: Option<usize>,
+    reveal: Option<usize>,
+    sent: Outbox<'a, RailEvent<T>>,
+}
+
+/// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
+/// slot whose tools are all hidden.
+fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
+    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, .. } = *props;
+    let tips = tips.map(|tips| tips.tips);
+    let slot = slots.get(index)?;
+    let hidden = hidden_in(hidden);
+    let tools: Vec<&RailTool<T>> = slot.tools.iter().filter(|tool| !hidden.contains(&tool.id)).collect();
+    // The slot's tool commands, resolved once for the run: the button shows these and reads none again.
+    let resolve = resolver_in(ui);
+    let states: Vec<Option<Arc<ResolvedCommand>>> = tools.iter().map(|tool| resolve(tool.command.clone())).collect();
+    let on = |at: usize| states.get(at).and_then(Option::as_ref).is_some_and(|resolved| resolved.enabled);
+    let enabled = |tool: &RailTool<T>| tools.iter().position(|own| std::ptr::eq(*own, tool)).is_some_and(on);
+    // The slot's own tools, unless the host hides some of them.
+    let owned: Cow<'_, [RailTool<T>]> = if tools.len() == slot.tools.len() {
+        Cow::Borrowed(slot.tools.as_slice())
+    } else {
+        Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
+    };
+    let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
+    let selected = tools.iter().any(|tool| tool.id == *current);
+    let mut button = FlyoutButton::new(&owned, &shown.id)
+        .id_salt(("slot", slot.id))
+        .selected(selected)
+        .enabled((0..tools.len()).any(on))
+        .resolved(&states)
+        .opens(opens);
+    if editing {
+        button = button.edit(SlotEdit::new(slot.id, index, slot.tools.len(), columns == 1));
+    }
+    if tear_off {
+        button = button.tear_off();
+    }
+    if let Some(tips) = tips {
+        button = button.tips(tips);
+    }
+    if let Some(at) = marked {
+        button = button.marked_row(at);
+    }
+    if let Some(at) = reveal {
+        button = button.reveal_row(at);
+    }
+    let out = match tips.filter(|tips| tips.has(&shown.id)) {
+        Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),
+        None => button.show(ui),
+    };
+    // The slot wears the mark; while its flyout is open the tool's row does.
+    if marked.is_some() && !out.opened {
+        TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
+    }
+    let sent = &mut props.sent;
+    if let Some(pointer) = out.torn_off {
+        sent.send(RailEvent::TornOff(TornOff::new(vec![slot.id], slot.id, pointer)));
+    }
+    if let Some(tool) = out.select {
+        sent.send(RailEvent::Select(tool));
+    }
+    if out.double_clicked {
+        sent.send(RailEvent::DoubleClicked(shown.id.clone()));
+    }
+    if out.opened {
+        sent.send(RailEvent::Flyout(slot.id));
+    }
+    if let Some(dropped) = out.dropped {
+        sent.send(RailEvent::Dropped(dropped));
+    }
+    Some(out.response.rect)
 }
 
 impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
