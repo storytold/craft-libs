@@ -91,6 +91,8 @@ impl Cp1256Evidence {
 struct Cp874Evidence {
     /// Thai consonants, 0xA1–0xCE.
     consonants: usize,
+    /// Which of those consonants occur, one bit each: a repeated cell has few, running text many.
+    distinct_consonants: u64,
     /// Consonants with no other Thai byte beside them: Thai words are runs of Thai bytes, while `£`,
     /// `°` or `©` in Western text, the same bytes, stand alone.
     lone_consonants: usize,
@@ -139,6 +141,7 @@ impl Cp874Evidence {
                 }
             } else if is_thai_consonant(b) {
                 e.consonants += 1;
+                e.distinct_consonants |= 1 << (b - 0xA1);
                 if !is(before, is_thai_byte) && !is(after, is_thai_byte) {
                     e.lone_consonants += 1;
                 }
@@ -160,9 +163,11 @@ impl Cp874Evidence {
     }
 
     /// Whether Thai wins over an Arabic reading of the same bytes: Thai without tone marks, `เ` or
-    /// `โ` also reads as plausible Windows-1256, and a short Arabic cell as plausible Thai.
+    /// `โ` also reads as plausible Windows-1256, and a short Arabic cell as plausible Thai. Without
+    /// a tone mark it takes six consonants of five kinds: the same cell twice (`باب,باب`) has more
+    /// consonants than once, not more evidence.
     fn outweighs_arabic(&self) -> bool {
-        self.tone_marks > 0 || self.consonants >= 6
+        self.tone_marks > 0 || (self.consonants >= 6 && self.distinct_consonants.count_ones() >= 5)
     }
 }
 
@@ -361,6 +366,17 @@ mod tests {
         assert_eq!(decode_text(&ordinals), "1º,2º,3º\n1ª,2ª");
         let inside_words = [b'K', 0xE4, b's', b'e', b',', b'B', 0xE4, b'c', b'k', b'e', b'r'];
         assert_eq!(decode_text(&inside_words), "Käse,Bäcker");
+    }
+
+    #[test]
+    fn repeated_arabic_cells_stay_arabic() {
+        let cell = [0xC8, 0xC7, 0xC8];
+        let once = [&cell[..], b"\n"].concat();
+        let twice = [&cell[..], b",", &cell[..], b"\n"].concat();
+        let thrice = [&cell[..], b",", &cell[..], b",", &cell[..], b"\n"].concat();
+        assert!(reads_as_arabic(&once));
+        assert!(reads_as_arabic(&twice));
+        assert!(reads_as_arabic(&thrice));
     }
 
     #[test]
