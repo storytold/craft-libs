@@ -259,6 +259,69 @@ fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() 
     assert_eq!(read.get(), 3, "a new gesture starts without the modal mark");
 }
 
+#[trial]
+fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
+    for device_end in [false, true] {
+        for during_pass in [false, true] {
+            for mark_owner in [false, true] {
+                let horizontal = egui::Id::unique("horizontal modal recipient");
+                let scroller = egui::Id::unique("vertical modal owner");
+                let mark = if mark_owner { scroller } else { horizontal };
+                let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(200.0));
+                let marking = Cell::new(false);
+                let last = Cell::new(None);
+                let mut show = |ui: &mut egui::Ui| {
+                    craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(horizontal, rect).horizontal(true));
+                    craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
+                    if let Some(share) = craft_ui::testing::wheel::take_share(ui.ctx(), horizontal) {
+                        let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the scroller receives vertical motion");
+                        assert!(share.scroll.x != 0.0 && share.scroll.y == 0.0);
+                        assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
+                        assert_eq!(share.modal, vertical.modal);
+                        assert!(craft_ui::runtime::wheel::claim_token(ui.ctx(), scroller).is_some(), "the scroller owns the gesture");
+                        last.set(Some(share));
+                        if marking.get() {
+                            craft_ui::runtime::wheel::mark_modal(ui.ctx(), mark);
+                        }
+                    }
+                };
+                let event = |phase, source| egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(-20.0, -30.0),
+                    phase,
+                    modifiers: egui::Modifiers::NONE,
+                    source,
+                };
+                let mut frames = Frames::new();
+                frames.still_clock();
+                frames.frame(Vec::new(), &mut show);
+                frames.frame(vec![pointer::moved(rect.center()), event(TouchPhase::Move, egui::MouseWheelSource::Trackpad)], &mut show);
+                assert!(!last.take().expect("the initial diagonal share").modal);
+                marking.set(during_pass);
+                let phase = if device_end { TouchPhase::End } else { TouchPhase::Move };
+                frames.frame(vec![event(phase, egui::MouseWheelSource::Trackpad)], &mut show);
+                let shared = last.take().expect("the share in the marked pass");
+                assert!(!shared.modal);
+                if device_end {
+                    assert_eq!(shared.phase, craft_behavior::WheelPhase::End);
+                }
+                assert!(craft_ui::runtime::frame::running(&frames.ctx).is_none(), "the UI pass has returned");
+                if !during_pass {
+                    craft_ui::runtime::wheel::mark_modal(&frames.ctx, mark);
+                }
+                marking.set(false);
+                let source = if device_end { egui::MouseWheelSource::Momentum } else { egui::MouseWheelSource::Trackpad };
+                frames.frame(vec![event(TouchPhase::Move, source)], &mut show);
+                assert_eq!(
+                    last.get().expect("the next share of the gesture").modal,
+                    during_pass || mark_owner,
+                    "device End {device_end}, during pass {during_pass}, owner {mark_owner}"
+                );
+            }
+        }
+    }
+}
+
 /// A body that first claims the device End stops the canvas glide after the gesture closes.
 #[trial]
 fn claiming_the_device_end_stops_the_canvas_glide() {
