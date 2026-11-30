@@ -69,15 +69,7 @@ pub struct ListManagerEntry {
 impl ListManagerEntry {
     /// An entry with the app's `id` and a `name`, with no detail, no description and kind 0.
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
-        ListManagerEntry {
-            id: id.into(),
-            name: name.into(),
-            detail: None,
-            description: Label::default(),
-            kind: 0,
-            edit_name: None,
-            key_tail: None,
-        }
+        ListManagerEntry { id: id.into(), name: name.into(), detail: None, description: Label::default(), kind: 0, edit_name: None, key_tail: None }
     }
 
     /// Names the tail of the row's key under the dialog's `automation_key` (`preset.5` keys the row

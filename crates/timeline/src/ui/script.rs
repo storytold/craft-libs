@@ -11,8 +11,8 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, MoveMods, NavMove, PartKey, PartRef, PointerButton,
-    PressPhase, Proposal, ScrollSpan, Sense,
+    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, MoveMods, NavMove, PartKey, PartRef,
+    PointerButton, PressPhase, Proposal, ScrollSpan, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::Srgba;

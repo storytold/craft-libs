@@ -66,8 +66,7 @@ fn a_keyed_run_keys_each_word_by_its_own_key() {
 fn word_keys_key_the_words_of_several_runs_under_one_prefix() {
     let mut fixture = Fixture::new(|ui| {
         for (run, keys) in [(0, 0..3), (1, 3..6)] {
-            let words: Vec<RunWord<usize>> =
-                keys.map(|key| RunWord { key, text: WORDS[key].to_owned(), state: WordState::Normal }).collect();
+            let words: Vec<RunWord<usize>> = keys.map(|key| RunWord { key, text: WORDS[key].to_owned(), state: WordState::Normal }).collect();
             let mut value = None;
             let _ = WordRun::new("Recognised text", &words, Bind::bound(&mut value))
                 .automation_key(format!("transcript.run.{run}"))

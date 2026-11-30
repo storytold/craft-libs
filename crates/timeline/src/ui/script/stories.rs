@@ -237,9 +237,9 @@ fn script(ui: &mut Ui, data: &mut StoryData, init: Shown, setups: &[ScriptSetupI
         .map(|(at, line)| ScriptRowInfo::new(at as u64 + 1, &line.text).scene(line.scene.as_deref()).page(line.page.as_deref()))
         .collect();
     let selection = ScriptSelection::default().rows(*rows).take(*take).mark(*mark).setups(chosen);
-    let editing = editor
-        .as_mut()
-        .map(|editing| ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus));
+    let editing = editor.as_mut().map(|editing| {
+        ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus)
+    });
     let output = LinedScript::new("Script", &infos, setups, &selection, at.bind(take_scroll))
         .rows_scroll(rows_scroll)
         .view(ScriptView::default().margins(*margins))
