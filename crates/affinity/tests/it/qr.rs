@@ -469,7 +469,12 @@ fn contact_geo_supports_only_three_delimited_components() {
             &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nGEO:{expected}\r\nEND:VCARD\r\n"),
         );
     }
-    for stored in ["1;2;3;4".to_owned(), ";".repeat(7090), "1".repeat(7090), format!("geo:{}", "1".repeat(7086))] {
+    for stored in ["1;2;3;4", "1,2,3,4", "1;2,3;4", "geo:1,2,3,4", "GEO:1,2,3,4;u=1"] {
+        let mut document = read(Some(b"QRCA"), vec![(b"geo0", s(stored))]);
+        omitted_contact_properties(&mut document);
+        carries(&document, "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nEND:VCARD\r\n");
+    }
+    for stored in [";".repeat(7090), "1".repeat(7090), format!("geo:{}", "1".repeat(7086))] {
         unreadable(&read(Some(b"QRCA"), vec![(b"geo0", s(&stored))]));
     }
 }
@@ -557,7 +562,7 @@ fn omitted_contact_properties(document: &mut Document) {
 
 #[test]
 fn contact_names_with_control_characters_are_unreadable() {
-    for control in (0u8..=31).filter(|&b| b != b'\t').chain(std::iter::once(127)) {
+    for control in (0u8..=31).filter(|&b| !matches!(b, b'\t' | b'\r' | b'\n')).chain(std::iter::once(127)) {
         for tag in [b"pref", b"fnam", b"lnam", b"suff"] {
             for value in [format!("name{}extra", char::from(control)), format!("{}name", char::from(control))] {
                 unreadable(&read(Some(b"QRCA"), vec![(tag, s(&value))]));
@@ -568,6 +573,20 @@ fn contact_names_with_control_characters_are_unreadable() {
         &read(Some(b"QRCA"), vec![(b"fnam", s("given\tname"))]),
         "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:given\tname\r\nN:;given\tname;;;\r\nEND:VCARD\r\n",
     );
+}
+
+#[test]
+fn contact_names_escape_line_breaks() {
+    for newline in ["\r", "\n", "\r\n"] {
+        for (tag, structured) in
+            [(b"pref", ";;;given\\nname;"), (b"fnam", ";given\\nname;;;"), (b"lnam", "given\\nname;;;;"), (b"suff", ";;;;given\\nname")]
+        {
+            carries(
+                &read(Some(b"QRCA"), vec![(tag, s(&format!("given{newline}name")))]),
+                &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:given\\nname\r\nN:{structured}\r\nEND:VCARD\r\n"),
+            );
+        }
+    }
 }
 
 #[test]

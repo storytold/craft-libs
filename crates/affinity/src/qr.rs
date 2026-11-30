@@ -87,9 +87,6 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
             entry.ok_or(UNREADABLE)?
         }
     };
-    if let Some(warning) = warning {
-        r.warn(warning);
-    }
     let (sx, sy) = ((x1 - x0) / f64::from(size), (y1 - y0) / f64::from(size));
     let at = |(x, y): (u32, u32)| Point { x: x0 + sx * f64::from(x), y: y0 + sy * f64::from(y) };
     // Inside an attached mask the points are charged to the document's work before the path is
@@ -103,6 +100,9 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
             return Ok(Path::default());
         }
         charge.paid += points;
+    }
+    if let Some(warning) = warning {
+        r.warn(warning);
     }
     #[cfg(test)]
     {
@@ -350,11 +350,11 @@ fn event(r: &Reader, p: ObjId, warning: &mut Option<&'static str>) -> Option<Str
 
 /// `Some` when the stored contact fields together fit in [`MAX_TEXT_BYTES`], checked before any
 /// of them is trimmed, escaped or copied, and the name parts that make up the required `FN` hold
-/// no control characters other than tabs.
+/// no control characters other than tabs, carriage returns and line feeds.
 fn vcard_fields_fit(r: &Reader, p: ObjId) -> Option<()> {
     let s = r.s;
     for tag in [b"pref", b"fnam", b"lnam", b"suff"] {
-        if s.str(p, tag).unwrap_or_default().bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+        if s.str(p, tag).unwrap_or_default().bytes().any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\r' | b'\n')) {
             return None;
         }
     }
@@ -484,7 +484,7 @@ fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<bool> {
     let longitude = numbers.next().unwrap_or_default();
     let altitude = numbers.next();
     if numbers.next().is_some() {
-        return None;
+        return Some(false);
     }
     if coordinates(latitude, longitude, altitude).is_none() {
         return Some(false);
@@ -503,22 +503,23 @@ fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<bool> {
             let number = trim(number);
             out.push_str(number.strip_prefix('+').unwrap_or(number))?;
         }
-        if numbers.next().is_some() {
-            return None;
-        }
     }
     out.push_str("\r\n")?;
     Some(true)
 }
 
 fn coordinates(latitude: &str, longitude: &str, altitude: Option<&str>) -> Option<()> {
-    let latitude: f64 = trim(latitude).parse().ok()?;
-    let longitude: f64 = trim(longitude).parse().ok()?;
+    let (latitude, longitude, altitude) = (trim(latitude), trim(longitude), altitude.map(trim));
+    if [Some(latitude), Some(longitude), altitude].into_iter().flatten().any(|value| value.len() > MAX_TEXT_BYTES) {
+        return None;
+    }
+    let latitude: f64 = latitude.parse().ok()?;
+    let longitude: f64 = longitude.parse().ok()?;
     if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude) || !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude) {
         return None;
     }
     if let Some(altitude) = altitude {
-        let altitude: f64 = trim(altitude).parse().ok()?;
+        let altitude: f64 = altitude.parse().ok()?;
         if !altitude.is_finite() {
             return None;
         }
@@ -771,4 +772,73 @@ fn trace(code: &QrCode, size: u32) -> Vec<Vec<(u32, u32)>> {
 
 fn take(slots: &mut [Option<(u32, u32)>; 2]) -> Option<(u32, u32)> {
     slots[0].take().or_else(|| slots[1].take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Affine;
+    use crate::synth::{self, F, Method, tag};
+    use crate::{Archive, Error, Limits, stream};
+
+    #[test]
+    fn coordinates_reject_oversized_text_before_parsing() {
+        let oversized = "0".repeat(MAX_TEXT_BYTES + 1);
+        for (latitude, longitude, altitude) in
+            [(oversized.as_str(), "0", None), ("0", oversized.as_str(), None), ("0", "0", Some(oversized.as_str()))]
+        {
+            assert_eq!(coordinates(latitude, longitude, altitude), None);
+        }
+        let at_limit = "0".repeat(MAX_TEXT_BYTES);
+        assert_eq!(coordinates(&at_limit, &at_limit, Some(&at_limit)), Some(()));
+        let padded = format!("{}0{}", " ".repeat(MAX_TEXT_BYTES), "\t".repeat(MAX_TEXT_BYTES));
+        assert_eq!(coordinates(&padded, &padded, Some(&padded)), Some(()));
+    }
+
+    #[test]
+    fn refused_mask_outlines_do_not_warn_about_omitted_properties() -> Result<(), Error> {
+        for (class, fields, warning) in [
+            (
+                b"QRCA",
+                vec![(tag(b"geo0"), F::Str("91;0".to_owned()))],
+                "contact QR codes with properties that could not be written (imported without them)",
+            ),
+            (
+                b"QREV",
+                vec![(tag(b"stim"), F::Str("20300102".to_owned())), (tag(b"etim"), F::Str("20300101".to_owned()))],
+                "event QR codes with an invalid end (imported without the end)",
+            ),
+        ] {
+            let data = synth::stream(&[(
+                tag(b"DocR"),
+                F::Def(1, vec![tag(b"SpQR")], vec![(tag(b"payl"), F::Def(2, vec![tag(class), tag(b"QRPL")], fields))]),
+            )]);
+            let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+            let mut archive = Archive::open(&bytes, Limits::default())?;
+            let s = stream::parse(&data)?;
+            let shape = s.objects.iter().position(|object| object.class == tag(b"SpQR")).ok_or(Error::Malformed("test QR shape"))?;
+            let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+            let work = r.budget.work;
+            r.mask_charge = Some(Default::default());
+            r.budget.work = 0;
+            let path = outline(&mut r, shape, [0.0, 0.0, 10.0, 20.0]).map_err(Error::Malformed)?;
+            assert!(path.subpaths.is_empty());
+            assert_eq!(r.qr_paths_built, 0);
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            r.mask_charge = Some(Default::default());
+            r.budget.work = work;
+            let path = outline(&mut r, shape, [0.0, 0.0, 10.0, 20.0]).map_err(Error::Malformed)?;
+            assert!(!path.subpaths.is_empty());
+            assert_eq!(r.qr_paths_built, 1);
+            assert_eq!(r.warnings.get(warning), Some(&1));
+            r.warnings.clear();
+            r.mask_charge = Some(Default::default());
+            r.budget.work = 0;
+            let path = outline(&mut r, shape, [0.0, 0.0, 10.0, 20.0]).map_err(Error::Malformed)?;
+            assert!(path.subpaths.is_empty());
+            assert_eq!(r.qr_paths_built, 1);
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        }
+        Ok(())
+    }
 }
