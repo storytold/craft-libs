@@ -11,6 +11,7 @@ const MAX_NODES: usize = 4_000_000;
 /// outline, including repeated references. Match the document reader's nesting limit.
 const MAX_OUTLINE_DEPTH: usize = 128;
 const MAX_OUTLINE_VISITS: usize = 100_000;
+const GEOMETRY_WORK_LIMIT: &str = "compound outlines exceeding the geometry work limit";
 
 struct OutlineBudget {
     active: Vec<ObjId>,
@@ -21,6 +22,11 @@ struct OutlineBudget {
 
 impl OutlineBudget {
     fn fail(&mut self, r: &mut Reader, warning: &'static str) -> Option<()> {
+        if warning != GEOMETRY_WORK_LIMIT
+            && let Some(charge) = r.mask_charge.as_mut()
+        {
+            charge.invalid = true;
+        }
         if !self.failed {
             r.warn(warning);
         }
@@ -30,13 +36,16 @@ impl OutlineBudget {
 
     fn spend(&mut self, r: &mut Reader, work: usize) -> Option<()> {
         if work > self.work {
-            return self.fail(r, "compound outlines exceeding the geometry work limit");
+            return self.fail(r, GEOMETRY_WORK_LIMIT);
         }
         self.work -= work;
         Some(())
     }
 
-    fn path(&mut self, r: &mut Reader, path: &Path) -> Option<()> {
+    fn path(&mut self, r: &mut Reader, path: &Path, refused_before: usize) -> Option<()> {
+        // Refused QR points count at every level that would have counted their path.
+        let refused = r.mask_charge.as_ref().map_or(0, |charge| charge.refused_points);
+        self.spend(r, refused - refused_before)?;
         for subpath in &path.subpaths {
             self.spend(r, 1)?;
             self.spend(r, subpath.segments.len())?;
@@ -49,7 +58,12 @@ impl OutlineBudget {
 /// Instances (master-page or symbol copies) take the geometry of their master.
 pub(crate) fn outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine) -> Option<(Path, bool)> {
     let mut budget = OutlineBudget { active: Vec::new(), visits: MAX_OUTLINE_VISITS, work: MAX_NODES, failed: false };
-    bounded_outline(r, id, class, world, &mut budget)
+    let result = bounded_outline(r, id, class, world, &mut budget);
+    if result.is_some() && r.mask_charge.as_ref().is_some_and(|charge| charge.starved) {
+        // Operand traversal checks for independent failures before reporting slot starvation.
+        budget.fail(r, GEOMETRY_WORK_LIMIT)?;
+    }
+    result
 }
 
 fn bounded_outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &mut OutlineBudget) -> Option<(Path, bool)> {
@@ -72,11 +86,12 @@ fn bounded_outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget:
 
 fn outline_inner(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &mut OutlineBudget) -> Option<(Path, bool)> {
     let s = r.s;
+    let refused_before = r.mask_charge.as_ref().map_or(0, |charge| charge.refused_points);
     match &class.0.to_be_bytes() {
         b"PCrv" | b"TxtC" => {
             let crvs = s.obj(id, b"Crvs").or_else(|| s.obj(id, b"MCrM").and_then(|m| s.obj(m, b"Crvs")))?;
             let path = curves(r, crvs, budget)?;
-            budget.path(r, &path)?;
+            budget.path(r, &path, refused_before)?;
             let multi = path.subpaths.len() > 1;
             Some((path, multi))
         }
@@ -86,8 +101,16 @@ fn outline_inner(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &
             // added operands would differ.
             let mut path = Path::default();
             // Every operand slot (null ones too) is charged before the list is scanned.
-            if r.budget.spend(s.array_len(id, b"Chld").unwrap_or(0)).is_err() {
-                budget.fail(r, "compound outlines exceeding the geometry work limit")?;
+            let slots = s.array_len(id, b"Chld").unwrap_or(0);
+            if r.budget.spend(slots).is_err() {
+                // Inside an attached mask, slots that would have fit without the QR points charged
+                // first ran out on the mask itself, so the mask counts as past the work limit.
+                let work = r.budget.work;
+                if let Some(charge) = r.mask_charge.as_mut().filter(|charge| charge.paid > 0 && slots <= work.saturating_add(charge.paid)) {
+                    charge.starved = true;
+                } else {
+                    budget.fail(r, GEOMETRY_WORK_LIMIT)?;
+                }
             }
             for c in s.objs(id, b"Chld") {
                 let local = s.floats::<6>(c, b"Xfrm").map(Affine::from_xfrm).unwrap_or(Affine::IDENTITY);
@@ -99,10 +122,11 @@ fn outline_inner(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &
                 if !child_world.is_finite() {
                     budget.fail(r, "a compound operand with an invalid transform")?;
                 }
+                let refused_before = r.mask_charge.as_ref().map_or(0, |charge| charge.refused_points);
                 if let Some((mut p, _)) = bounded_outline(r, c, class, child_world, budget) {
                     // Charge before transforming or extending. Transform the owned path in place
                     // so nested compounds do not make an additional copy of every contour.
-                    budget.path(r, &p)?;
+                    budget.path(r, &p, refused_before)?;
                     for subpath in &mut p.subpaths {
                         subpath.start = local.apply(subpath.start);
                         for segment in &mut subpath.segments {
@@ -127,7 +151,7 @@ fn outline_inner(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &
             };
             let b = s.floats::<4>(box_owner, b"ShpB")?;
             let (path, even_odd) = crate::shapes::shape(r, shape, b, world)?;
-            budget.path(r, &path)?;
+            budget.path(r, &path, refused_before)?;
             Some((path, even_odd))
         }
     }

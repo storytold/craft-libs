@@ -39,8 +39,8 @@ const ADDRESS_WORK: usize = 5;
 const ADDRESS_PARTS: [&[u8; 4]; 7] = [b"poad", b"exad", b"adds", b"cits", b"regs", b"poss", b"cous"];
 
 /// A code's size in modules and its closed module outlines in module units (x, y from the top
-/// left), kept for every further shape with the same content.
-pub(crate) type Traced = (u32, Rc<Vec<Vec<(u32, u32)>>>);
+/// left), and the number of their points, kept for every further shape with the same content.
+pub(crate) type Traced = (u32, Rc<Vec<Vec<(u32, u32)>>>, usize);
 
 /// Outline of the QR code shape `shape` in the node box `b` = (x0, y0, x1, y1): one closed
 /// subpath per edge loop of the dark modules (outer edges and holes), to be filled even-odd.
@@ -50,7 +50,7 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
     // Keyed by the object that holds the content, so shapes that share one payload object build
     // its text and encode it once.
     let key = source(r, shape).ok_or(UNREADABLE)?;
-    let (size, loops): Traced = match r.qr_loops.get(&key) {
+    let (size, loops, points): Traced = match r.qr_loops.get(&key) {
         Some(cached) => cached.clone().ok_or(UNREADABLE)?,
         None => {
             if r.budget.qr_trace_points == 0 {
@@ -59,9 +59,11 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
             let entry = content(r, shape).and_then(|text| {
                 let code = QrCode::encode_text(&text, QrCodeEcc::Low).ok()?;
                 let size = u32::try_from(code.size()).ok()?;
-                Some((size, Rc::new(trace(&code, size))))
+                let loops = trace(&code, size);
+                let points = loops.iter().map(Vec::len).sum();
+                Some((size, Rc::new(loops), points))
             });
-            let points = entry.as_ref().map_or(0, |(_, loops)| loops.iter().map(Vec::len).sum());
+            let points = entry.as_ref().map_or(0, |&(_, _, points)| points);
             let remaining = r.budget.qr_trace_points;
             r.budget.qr_trace_points = remaining.saturating_sub(points);
             if points > remaining {
@@ -82,6 +84,22 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
     };
     let (sx, sy) = ((x1 - x0) / f64::from(size), (y1 - y0) / f64::from(size));
     let at = |(x, y): (u32, u32)| Point { x: x0 + sx * f64::from(x), y: y0 + sy * f64::from(y) };
+    // Inside an attached mask the points are charged to the document's work before the path is
+    // built; one past the work left builds nothing. A box too large to compute is imported as a
+    // rectangle, which the mask charges at its own size.
+    let far = at((size, size));
+    if let Some(charge) = r.mask_charge.as_mut().filter(|_| far.x.is_finite() && far.y.is_finite()) {
+        if r.budget.spend(points).is_err() {
+            charge.refused = true;
+            charge.refused_points += points;
+            return Ok(Path::default());
+        }
+        charge.paid += points;
+    }
+    #[cfg(test)]
+    {
+        r.qr_paths_built += 1;
+    }
     let subpaths = loops
         .iter()
         .filter_map(|lp| {
