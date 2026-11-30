@@ -282,14 +282,14 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     let uploads = RefCell::new(Vec::new());
     let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
     let enabled = paint(ORDERED_NAME, DataMode::Full);
-    let tints = enabled.iter().map(|(_, tint)| *tint).collect::<Vec<_>>();
+    let tints = enabled.iter().map(|(_, _, tint)| *tint).collect::<Vec<_>>();
     assert_eq!(tints.len(), 3, "the ordered icon paints three runs, got {tints:?}");
     let [first, fixed, last] = tints[..] else { return };
     assert_eq!([first, last], [ink, ink], "the ink runs take the ink");
     assert!(keeps_colours(fixed, ink), "the fixed run's tint keeps the colours it is drawn in: {fixed:?}");
     let disabled = paint(ORDERED_NAME, DataMode::Dimmed);
     assert_eq!(disabled.len(), 1);
-    assert!(enabled.iter().all(|(texture, _)| *texture != disabled[0].0));
+    assert!(enabled.iter().all(|(texture, uv, _)| (*texture, *uv) != (disabled[0].0, disabled[0].1)));
     let ordered = icon(ORDERED_NAME);
     assert!(ordered.is_some(), "the ordered icon must register");
     let Some(ordered) = ordered else { return };
@@ -298,7 +298,7 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
         .enumerate()
         .map(|(run, class)| ordered.layer(24.0, 1.0, Layer::Run { run: run as u16, class }))
         .collect::<Vec<_>>();
-    for ((texture, _), expected) in enabled.iter().zip(&runs) {
+    for ((texture, _, _), expected) in enabled.iter().zip(&runs) {
         assert!(uploads.borrow().iter().any(|(id, image)| id == texture && image.as_ref() == expected), "the painted textures follow document order");
     }
     assert!(texel(&runs[0], 3, 14).a() > 0 && texel(&runs[0], 3, 3).a() == 0);
@@ -403,7 +403,7 @@ fn icon_quads(
     name: &'static str,
     mode: DataMode,
     uploads: &RefCell<Vec<(TextureId, std::sync::Arc<ColorImage>)>>,
-) -> Vec<(TextureId, Color32)> {
+) -> Vec<(TextureId, Rect, Color32)> {
     let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
     let record = RefCell::new(PaintRecord::default());
     frames.frame(Vec::new(), |ui| {
@@ -413,7 +413,7 @@ fn icon_quads(
     let Some(output) = frames.take_paint() else { return Vec::new() };
     let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
     let quads = textured(&shapes);
-    for (texture, _) in &quads {
+    for (texture, _, _) in &quads {
         if let Some(deltas) = output.textures_delta.set.get(texture) {
             for delta in deltas {
                 let egui::ImageData::Color(image) = &delta.image;
