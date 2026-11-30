@@ -247,12 +247,23 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
         format.underline.width *= scale;
         format.strikethrough.width *= scale;
     }
-    job.wrap.max_width *= scale;
     job.first_row_min_height *= scale;
-    let mut scaled = text_layout::layout(ctx, job);
-    if scaled.rows.len() != galley.rows.len() {
-        return None;
+    // Glyph advances do not scale exactly (hinting snaps them), so the room scaled alone can break the text elsewhere:
+    // the nearest room that keeps every row's glyph count is taken, and none keeps the unzoomed layout.
+    let width = job.wrap.max_width * scale;
+    let same_rows =
+        |laid: &Galley| laid.rows.len() == galley.rows.len() && laid.rows.iter().zip(&galley.rows).all(|(a, b)| a.glyphs.len() == b.glyphs.len());
+    let mut scaled = None;
+    for slack in [1.0_f32, 1.02, 0.98, 1.05, 0.95, 1.1, 0.9] {
+        let mut tried = job.clone();
+        tried.wrap.max_width = width * slack;
+        let laid = text_layout::layout(ctx, tried);
+        if same_rows(&laid) {
+            scaled = Some(laid);
+            break;
+        }
     }
+    let mut scaled = scaled?;
     let rows = &mut Arc::make_mut(&mut scaled).rows;
     for (row, first) in rows.iter_mut().zip(&galley.rows) {
         row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
@@ -1275,10 +1286,11 @@ pub(crate) mod memo_tests {
                 assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
                 let Some(scaled) = scaled else { return };
                 let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
-                assert!((size(&scaled) - size(&first) * zoom).abs() < 0.01, "the glyphs are laid out at the zoomed size");
-                assert!((scaled.rect.width() - first.rect.width() * zoom).abs() < 2.0, "the zoomed text is as wide as the shown text");
+                let (wide, size_ratio) = (scaled.rect.width() / first.rect.width(), size(&scaled) / size(&first));
+                assert!((size_ratio - zoom).abs() < zoom * 0.001, "the glyphs are laid out at the zoomed size");
+                assert!((wide - zoom).abs() < zoom * 0.1, "the zoomed text is about as wide as the shown text");
                 for (row, unzoomed) in scaled.rows.iter().zip(&first.rows) {
-                    assert!((row.pos.x - unzoomed.pos.x * zoom).abs() < 0.01, "each row keeps its alignment");
+                    assert!(row.pos.x == unzoomed.pos.x * zoom, "each row keeps its alignment");
                 }
             }
         });
