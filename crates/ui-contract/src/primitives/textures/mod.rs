@@ -65,6 +65,22 @@ fn texture_id(ctx: &Context, handle: Arc<TextureHandle>) -> TextureId {
     id
 }
 
+/// A replayed packed icon refers to a region on a shared atlas page by `(TextureId, uv)`.
+/// Refresh the key's `seen` frame during `MemoView` replay so the page cannot be restarted
+/// or dropped while the recorded paint still references its region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RecordedPackedKey(u64);
+
+impl crate::runtime::Shift for RecordedPackedKey {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        *self
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        *self
+    }
+}
+
 /// The textures of one context by key hash. A handle that is dropped frees its texture, so the cache owns them.
 #[derive(Default)]
 struct Loaded {
@@ -177,7 +193,7 @@ impl TextureCache {
         let hash = hasher.finish();
         let store = Self::packed_store(ctx);
         let rev = Revision::new(1);
-        match store.state(ctx, &hash, rev) {
+        let tex = match store.state(ctx, &hash, rev) {
             TextureState::Ready(tex) => Some(tex),
             TextureState::Empty => None,
             _ => match image() {
@@ -187,6 +203,16 @@ impl TextureCache {
                     None
                 }
             },
+        };
+        if tex.is_some() {
+            crate::runtime::replay::journal_distinct(
+                ctx,
+                || RecordedPackedKey(hash),
+                |ctx, key| {
+                    let _ = Self::packed_store(ctx).state(ctx, &key.0, Revision::new(1));
+                },
+            );
         }
+        tex
     }
 }

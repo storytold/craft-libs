@@ -298,8 +298,17 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
         .enumerate()
         .map(|(run, class)| ordered.layer(24.0, 1.0, Layer::Run { run: run as u16, class }))
         .collect::<Vec<_>>();
-    for ((texture, _, _), expected) in enabled.iter().zip(&runs) {
-        assert!(uploads.borrow().iter().any(|(id, image)| id == texture && image.as_ref() == expected), "the painted textures follow document order");
+    let page_size = |texture: TextureId| {
+        uploads.borrow().iter().find_map(|(id, pos, img)| (*id == texture && pos.is_none()).then_some(img.size)).unwrap_or([512, 512])
+    };
+    for ((texture, uv, _), expected) in enabled.iter().zip(&runs) {
+        let [pw, ph] = page_size(*texture);
+        let px = (uv.min.x * pw as f32).round() as usize;
+        let py = (uv.min.y * ph as f32).round() as usize;
+        assert!(
+            uploads.borrow().iter().any(|(id, pos, image)| id == texture && *pos == Some([px, py]) && image.as_ref() == expected),
+            "the painted textures follow document order"
+        );
     }
     assert!(texel(&runs[0], 3, 14).a() > 0 && texel(&runs[0], 3, 3).a() == 0);
     assert!(texel(&runs[1], 12, 14).r() > texel(&runs[1], 12, 14).g());
@@ -396,13 +405,15 @@ fn keeps_colours(tint: Color32, ink: Color32) -> bool {
 }
 
 /// The textured quads `name` paints in `mode` under `ink`, first to last; the images they upload go to `uploads`.
+type TextureUploads = RefCell<Vec<(TextureId, Option<[usize; 2]>, std::sync::Arc<ColorImage>)>>;
+
 fn icon_quads(
     frames: &mut Frames,
     tokens: &UiTokens,
     ink: Color32,
     name: &'static str,
     mode: DataMode,
-    uploads: &RefCell<Vec<(TextureId, std::sync::Arc<ColorImage>)>>,
+    uploads: &TextureUploads,
 ) -> Vec<(TextureId, Rect, Color32)> {
     let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
     let record = RefCell::new(PaintRecord::default());
@@ -417,7 +428,7 @@ fn icon_quads(
         if let Some(deltas) = output.textures_delta.set.get(texture) {
             for delta in deltas {
                 let egui::ImageData::Color(image) = &delta.image;
-                uploads.borrow_mut().push((*texture, std::sync::Arc::clone(image)));
+                uploads.borrow_mut().push((*texture, delta.pos, std::sync::Arc::clone(image)));
             }
         }
     }
