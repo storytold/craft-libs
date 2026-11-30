@@ -1234,7 +1234,8 @@ impl<'a> LinedScript<'a> {
             }
             // An AccessKit click stands for a press on the part: it acts as one, in this pass, and focuses the body as
             // a press does, so the keys scoped around the script reach it next.
-            if cx.part_activated(*part) == Some(FireSource::Access) {                self.accessed(*kind, rows, events);
+            if cx.part_activated(*part) == Some(FireSource::Access) {
+                self.accessed(*kind, rows, events);
                 cx.focus_own();
             }
             let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
