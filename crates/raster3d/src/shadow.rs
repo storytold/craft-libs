@@ -103,17 +103,26 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
             if (da >= 0.0) != (db >= 0.0) {
                 let (from_b, k) = f32_crossing(da, db);
                 let (p, q) = if from_b { (b, a) } else { (a, b) };
-                let lerp = |x: f32, y: f32| {
-                    let d = y - x;
-                    if d.is_finite() || !x.is_finite() || !y.is_finite() {
-                        x + d * k
+                // `y - x` can overflow f32 between far-apart finite corners. An overflowing x or y
+                // position difference selects the f64 fraction from the original depths for both
+                // position and UVs. Otherwise each component whose own difference overflows is
+                // taken in f64 with the f32 fraction.
+                let overflows = |x: f32, y: f32| x.is_finite() && y.is_finite() && !(y - x).is_finite();
+                let (pa, pb) = ((p.0[0], q.0[0]), (p.0[1], q.0[1]));
+                let (ua, ub) = ((p.1[0], q.1[0]), (p.1[1], q.1[1]));
+                let wide_pos = overflows(pa.0, pa.1) || overflows(pb.0, pb.1);
+                let (dp, dq) = (f64::from(p.0[2]) - f64::from(NEAR), f64::from(q.0[2]) - f64::from(NEAR));
+                let k64 = if wide_pos { dp / (dp - dq) } else { f64::from(k) };
+                let lerp = |wide: bool, x: f32, y: f32| {
+                    if (wide || overflows(x, y)) && x.is_finite() && y.is_finite() {
+                        (f64::from(x) + (f64::from(y) - f64::from(x)) * k64) as f32
                     } else {
-                        (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
+                        x + (y - x) * k
                     }
                 };
                 // The crossing lies on the near plane; its depth is set to it, since the lerp of
                 // far-apart depths can round to 0 or below.
-                out.push(([lerp(p.0[0], q.0[0]), lerp(p.0[1], q.0[1]), NEAR], [lerp(p.1[0], q.1[0]), lerp(p.1[1], q.1[1])]));
+                out.push(([lerp(wide_pos, pa.0, pa.1), lerp(wide_pos, pb.0, pb.1), NEAR], [lerp(wide_pos, ua.0, ua.1), lerp(wide_pos, ub.0, ub.1)]));
             }
         }
         poly = out;
@@ -658,5 +667,83 @@ mod tests {
             assert_eq!(covered(1e20, [0.0, 1.0], indices.clone()), 0);
             assert_eq!(covered(f32::MAX, [0.0, 1.0], indices), 0);
         }
+    }
+
+    #[test]
+    fn a_near_plane_crossing_with_one_overflowing_uv_axis_preserves_the_other_axis() {
+        let clipped = |u: f32, ids| {
+            let s = Scene {
+                vertices: [
+                    ([-1.0, 0.0, 0.0], [-u, -16_777_216.0]),
+                    ([1.0, 0.0, 3.0 * NEAR], [u, 33_554_432.0]),
+                    ([0.0, 1.0, 3.0 * NEAR], [0.0, 0.0]),
+                ]
+                .map(|(pos, uv)| Vertex { pos, uv, ..Vertex::default() })
+                .to_vec(),
+                ..Scene::default()
+            };
+            light_poly(&s, &identity_map(), ids)
+        };
+        for ids in [[0, 1, 2], [1, 0, 2]] {
+            let ordinary = clipped(1.0, ids);
+            let overflowing = clipped(f32::MAX, ids);
+            assert!(overflowing.iter().any(|(p, _)| p[2] == NEAR));
+            assert!(overflowing.iter().all(|(_, uv)| uv.iter().all(|v| v.is_finite())));
+            let unaffected = |poly: Vec<super::LightCorner>| poly.into_iter().map(|(p, uv)| (p, uv[1])).collect::<Vec<_>>();
+            assert_eq!(unaffected(overflowing), unaffected(ordinary));
+        }
+    }
+
+    #[test]
+    fn a_near_plane_crossing_whose_difference_overflows_f32_takes_its_fraction_in_f64() {
+        // 3e38 − (−3e38) overflows f32; the edge crosses the near plane near x = 3e35. An `f32`
+        // fraction puts the crossing about 1.4e31 off the edge's own crossing.
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let (a, b) = ([-3e38_f32, 0.0, -1.0], [3e38_f32, 0.0, 1.0]);
+        let s = Scene { vertices: vec![v(a), v(b), v([0.0, 0.1, 1.0])], ..Scene::default() };
+        let poly = light_poly(&s, &identity_map(), [0, 1, 2]);
+        assert!(!poly.is_empty());
+        for (p, uv) in &poly {
+            assert!(p.iter().chain(uv.iter()).all(|c| c.is_finite()), "{poly:?}");
+        }
+        let t = (f64::from(NEAR) - f64::from(a[2])) / (f64::from(b[2]) - f64::from(a[2]));
+        let x = f64::from(a[0]) + (f64::from(b[0]) - f64::from(a[0])) * t;
+        assert!(poly.iter().any(|(p, _)| (f64::from(p[0]) - x).abs() <= x.abs() * 1e-6 && p[2] == NEAR), "{poly:?}");
+    }
+
+    #[test]
+    fn a_wide_near_plane_crossing_stays_on_its_edge() {
+        // Every corner has y = x / 2; x's difference overflows f32 and y's does not. Both
+        // components of each crossing take the same fraction, so the crossings keep y = x / 2.
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v([3e38, 1.5e38, -1.0]), v([-3e38, -1.5e38, 1.0]), v([0.0, 0.0, NEAR])], ..Scene::default() };
+        let poly = light_poly(&s, &identity_map(), [0, 1, 2]);
+        assert!(!poly.is_empty());
+        for (p, _) in &poly {
+            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+            assert!(x.is_finite() && (y - x / 2.0).abs() <= x.abs() * 1e-6, "{poly:?}");
+        }
+    }
+
+    #[test]
+    fn a_wide_near_plane_crossing_keeps_uvs_on_its_edge() {
+        let v = |pos: [f32; 3], u: f32| Vertex { pos, uv: [u, 0.0], ..Vertex::default() };
+        let s = Scene {
+            vertices: vec![v([-3e38, 0.0, -32768.0], -32768000.0), v([3e38, 0.0, 32768.0], 32768000.0), v([0.0, 0.0, NEAR], 0.0)],
+            ..Scene::default()
+        };
+        for ids in [[0, 1, 2], [1, 0, 2]] {
+            let poly = light_poly(&s, &identity_map(), ids);
+            assert!(poly.iter().any(|(p, _)| p[2] == NEAR && p[0] != 0.0), "{poly:?}");
+            for (p, uv) in &poly {
+                let implied_u = f64::from(p[0]) / f64::from(s.vertices[0].pos[0]) * f64::from(s.vertices[0].uv[0]);
+                assert!((f64::from(uv[0]) - implied_u).abs() <= implied_u.abs() * 1e-6, "{poly:?}");
+            }
+        }
+    }
+
+    fn identity_map() -> ShadowMap {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        ShadowMap { view, focal: 1.0, ortho: false, size: 8, offset: 0, bias: 0.0, radius: 0.0 }
     }
 }
