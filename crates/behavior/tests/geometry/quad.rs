@@ -1363,3 +1363,69 @@ fn an_alt_side_drag_on_a_converging_box_keeps_the_minimum_side() {
     assert!(sides(&held)[0] < sides(&start)[0] - 1.0, "the box still shrank up to the minimum: {:?}", sides(&held));
     assert_eq!(run(100.0, 40.0), run(0.0, 40.0), "a growing drag is as without a minimum");
 }
+
+/// Every side of `s`, from the top one clockwise.
+fn sides_of(s: &BoxState) -> [f64; 4] {
+    std::array::from_fn(|k| s.quad[k].distance(s.quad[(k + 1) % 4]))
+}
+
+/// A host's minimum side holds after every fit, not only after the factor's floor: a plain side run on a box narrowing
+/// downward (its fixed insets), an ⌥ top drag on a skewed box (rebuilt as a rectangle) and the frame scaling an ⌥ side
+/// drag falls back to on a box in perspective. Each stops where a side would go under the minimum (or stays put), and
+/// without a minimum each is as before.
+#[test]
+fn a_minimum_side_holds_after_the_side_run_the_alt_fit_and_the_frame_scaling() {
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let cases = [
+        // (quad, pivot, part, from, to, mods, minimum)
+        (
+            [p(0.0, 0.0), p(100.0, 0.0), p(80.0, 100.0), p(20.0, 100.0)],
+            p(50.0, 50.0),
+            BoxPart::Edge(2),
+            p(50.0, 100.0),
+            p(50.0, 80.0),
+            Mods::NONE,
+            50.0,
+        ),
+        ([p(0.0, 0.0), p(100.0, 0.0), p(140.0, 100.0), p(40.0, 100.0)], p(70.0, 50.0), BoxPart::Edge(0), p(50.0, 0.0), p(50.0, -10.0), alt, 80.0),
+        ([p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0), p(0.0, 200.0)], p(90.0, 75.0), BoxPart::Edge(1), p(100.0, 50.0), p(90.0, 50.0), alt, 50.0),
+    ];
+    for (quad, pivot, part, from, to, mods, min) in cases {
+        let start = BoxState::new(quad, pivot);
+        let free = drag(&start, &start, part, from, to, mods, &BoxRules::default());
+        let held = drag(&start, &start, part, from, to, mods, &BoxRules::default().with_min_side(min));
+        let floor: [f64; 4] = std::array::from_fn(|k| min.min(sides_of(&start)[k]));
+        assert!(
+            sides_of(&free).iter().zip(floor).any(|(s, f)| *s < f - 1e-6),
+            "{part:?}: without a minimum a side goes under it: {:?}",
+            sides_of(&free)
+        );
+        assert!(sides_of(&held).iter().zip(floor).all(|(s, f)| *s >= f - 1e-6), "{part:?}: {:?} under {floor:?}", sides_of(&held));
+        assert!(held.quad.iter().all(|c| c.is_finite()), "{part:?}: {:?}", held.quad);
+    }
+    // A plain side run that keeps the minimum is as without one.
+    let narrowing = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 100.0), p(20.0, 100.0)], p(50.0, 50.0));
+    let short =
+        |min: f64| drag(&narrowing, &narrowing, BoxPart::Edge(2), p(50.0, 100.0), p(50.0, 95.0), Mods::NONE, &BoxRules::default().with_min_side(min));
+    assert_eq!(short(50.0), short(0.0));
+}
+
+/// An ⌥ top drag on a skewed box rebuilds it as a rectangle even when the pointer comes back to its press, as the
+/// reference does (2026-11-30: a 302 × 202 box skewed 60 along its bottom, its top edge pressed with ⌥, dragged 30 up
+/// and back: held and committed as the rectangle 210..452 × 125..327; without ⌥, and on its right side with ⌥, the
+/// skewed box came back).
+#[test]
+fn an_alt_top_drag_back_to_its_press_keeps_the_rectangle_the_reference_rebuilds() {
+    let skewed = BoxState::new([p(150.0, 125.0), p(452.0, 125.0), p(512.0, 327.0), p(210.0, 327.0)], p(331.0, 226.0));
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let top = p(301.0, 125.0);
+    let back = drag(&skewed, &skewed, BoxPart::Edge(0), top, top, alt, &BoxRules::default());
+    assert!(within(&back, [(210.0, 125.0), (452.0, 125.0), (452.0, 327.0), (210.0, 327.0)], 1e-6), "{:?}", back.quad);
+    let away = drag(&skewed, &skewed, BoxPart::Edge(0), top, p(301.0, 95.0), alt, &BoxRules::default());
+    assert!(within(&away, [(174.06, 95.0), (487.94, 95.0), (487.94, 357.0), (174.06, 357.0)], 0.01), "{:?}", away.quad);
+    for (part, from, mods) in [(BoxPart::Edge(0), top, Mods::NONE), (BoxPart::Edge(1), p(482.0, 226.0), alt)] {
+        let back = drag(&skewed, &skewed, part, from, from, mods, &BoxRules::default());
+        let start = skewed.quad.map(|c| (c.x, c.y));
+        assert!(within(&back, start, 1e-9), "{part:?} {mods:?}: {:?}", back.quad);
+    }
+}

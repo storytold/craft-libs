@@ -618,9 +618,37 @@ fn handle_at(quad: [Point; 4], part: BoxPart) -> Option<Point> {
 /// beside it keeps its offset, as in the reference application). A proportional corner follows
 /// the pointer's projection on the line from the anchor to the corner, so a distorted box scales
 /// along its own diagonal, or the larger relative axis change when selected; past the anchor the factor turns
-/// negative and the box flips. Each scaled side keeps at least `min_side` ([`scale_floor`]). `None` for a collapsed
-/// box.
+/// negative and the box flips. Each scaled side keeps at least `min_side`: the factors are floored first
+/// ([`scale_floor`]), and where a fit still takes a side under it (a side run's fixed insets, the turned sides of a
+/// box in perspective) the drag stops where the side would go under it ([`held_to_min_side`]). `None` for a collapsed
+/// box, or for a fit that starts a side under the minimum.
 fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+    held_to_min_side(g, p, min_side, |p| scale_drag_fitted(g, p, mods, min_side, larger_axis))
+}
+
+/// `at(p)` when it keeps every side at `min_side` ([`keeps_min_side`]), else `at` where the drag stops short of taking
+/// a side under it: found along the drag's travel, since a fit can turn the sides, so that no one factor bounds them.
+/// `None` when even the start of the travel takes a side under the minimum.
+fn held_to_min_side(g: &Gesture, p: Point, min_side: f64, at: impl Fn(Point) -> Option<BoxState>) -> Option<BoxState> {
+    let keeps = |s: &BoxState| keeps_min_side(&g.quad0, &s.quad, min_side);
+    let whole = at(p)?;
+    if keeps(&whole) {
+        return Some(whole);
+    }
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if at(g.start + (p - g.start) * mid).is_some_and(|s| keeps(&s)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(g.start + (p - g.start) * lo).filter(keeps)
+}
+
+/// [`scale_drag`] before the final check of the minimum side.
+fn scale_drag_fitted(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     if !mods.shift
         && !mods.alt
         && let Some(kept) = side_run_scale(g, p, min_side)
@@ -1109,23 +1137,8 @@ fn centred_side_scale(g: &Gesture, p: Point, min_side: f64) -> Option<BoxState> 
         return None;
     }
     if uh.cross(bottom).abs() > 1e-9 * bottom.hypot() {
-        let at = |p: Point| converging_side_scale(g, p, min_side, uh, nh, len);
-        let scaled = at(p)?;
-        if keeps_min_side(&q, &scaled.quad, min_side) {
-            return Some(scaled);
-        }
-        // A host's minimum side: the drag stops where a side would go under it (found along the drag's travel; the
-        // fit turns the box's sides, so no one factor bounds them).
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..40 {
-            let mid = (lo + hi) / 2.0;
-            if at(g.start + (p - g.start) * mid).is_some_and(|s| keeps_min_side(&q, &s.quad, min_side)) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        return at(g.start + (p - g.start) * lo).filter(|s| keeps_min_side(&q, &s.quad, min_side));
+        // A host's minimum side: the drag stops where a side would go under it.
+        return held_to_min_side(g, p, min_side, |p| converging_side_scale(g, p, min_side, uh, nh, len));
     }
     let c = g.pivot0;
     let mean = Point::new(q.iter().map(|p| p.x).sum::<f64>() / 4.0, q.iter().map(|p| p.y).sum::<f64>() / 4.0);
