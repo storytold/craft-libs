@@ -757,3 +757,28 @@ fn a_dialog_opened_as_the_one_under_it_finishes_follows_it_without_an_empty_fram
         assert_eq!(fixture.passes(), 1, "that frame ran one pass (alert: {alert})");
     }
 }
+
+/// A dialog keeps the ids of its components when a dialog under it closes: its fields stay the same nodes.
+#[trial]
+fn a_dialog_keeps_its_ids_when_the_one_under_it_closes() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    let under = host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+    fixture.settle();
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "rectangle", DialogFields::new(), |fields| {
+        let params = vec![Param::new("width", "Width", ParamKind::int(Some(1), None, 10)), Param::new("tall", "Tall", ParamKind::bool(false))];
+        ParamDialog::new("rectangle", "Rectangle", params).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    let nodes = |fixture: &Fixture| fixture.tree().update().nodes.iter().map(|(id, _)| id.0).collect::<std::collections::BTreeSet<u64>>();
+    let before = nodes(&fixture);
+    assert!(fixture.by_label("Width").is_some(), "the Rectangle form shows");
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel_by_id(&ctx, under), "the Move form under it closes");
+    fixture.settle();
+    assert!(!move_open(&host), "the Move form closed");
+    assert!(fixture.by_label("Width").is_some(), "the Rectangle form still shows");
+    let moved: Vec<u64> = nodes(&fixture).difference(&before).copied().collect();
+    assert!(moved.is_empty(), "every node of the Rectangle form keeps its id: new ids {moved:?}");
+}
