@@ -69,3 +69,21 @@ fn an_empty_paragraph_takes_the_size_in_effect_at_its_mark() {
     let sizes: Vec<Option<f32>> = m.iter().map(|(_, s)| *s).collect();
     assert_eq!(sizes, [None, Some(10.0), Some(20.0), None, None], "{m:?}");
 }
+
+/// A code-styled paragraph's text takes its size from the style, but an empty one is as tall as
+/// a size set on it directly: its mark keeps a size other than the style's (10 pt), and its
+/// bold. A size equal to the style's stays implicit.
+#[test]
+fn an_empty_code_paragraph_keeps_a_size_of_its_own() {
+    let rtf = format!(
+        r"{HEAD}{{\stylesheet{{\s1 Code;}}}}
+\pard\plain\s1\fs40\b\par
+\pard\plain\s1\fs20\par
+\pard\plain\s1\fs40 Made-up code\par}}"
+    );
+    let d = import(rtf.as_bytes()).unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| if let Block::Para(p) = &**b { Some(p) } else { None }).collect();
+    assert_eq!((paras[0].mark.size, paras[0].mark.bold), (Some(20.0), Some(true)), "{:?}", paras[0].mark);
+    assert_eq!(paras[1].mark.size, None, "the style's own size stays implicit");
+    assert_eq!(paras[2].mark.size, None, "a paragraph with text is unchanged");
+}

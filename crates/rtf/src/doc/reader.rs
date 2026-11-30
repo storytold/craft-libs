@@ -477,7 +477,16 @@ impl Reader {
         // in a group closed before the mark is no longer in effect, so it doesn't count.
         if p.textless() {
             let mut f = self.st.fmt.clone();
+            let (size, bold) = (f.size, f.bold);
             drop_style_formatting(p.kind, &base, &mut f);
+            // Code drops a run's size and bold outright (its text takes the style's); a mark keeps
+            // a size other than the style's, and its bold: they are the empty paragraph's own.
+            if p.kind == Kind::Code {
+                if size != base.size {
+                    f.size = size;
+                }
+                f.bold = bold;
+            }
             if f != Fmt::default() {
                 p.mark = Some(Box::new(craft_flow::char_props(&f)));
             }
