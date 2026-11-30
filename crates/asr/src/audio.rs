@@ -264,9 +264,8 @@ impl StreamResampler {
             self.previous = samples.last().copied().map(clean);
             return Ok(());
         }
-        // The positions this block writes: `next` up to the last sample it can interpolate from.
-        let distance = base + samples.len() as f64 - 1.0 - self.next;
-        let count = if distance > 0.0 { ((distance / step).floor() as usize).saturating_add(1) } else { 0 };
+        // The positions this block writes, counted the way the loop below advances them.
+        let count = self.block_len(base, samples.len());
         let needed = out.len().saturating_add(count);
         if needed > MAX_SAMPLES {
             return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
@@ -314,6 +313,22 @@ impl StreamResampler {
     pub fn pending(&self) -> usize {
         let count = self.remaining();
         if count.is_finite() { (count as usize).min(MAX_SAMPLES) } else { MAX_SAMPLES }
+    }
+
+    /// The output positions a block of `frames` starting at `base` writes, counted with the same
+    /// repeated addition the emit loop uses. Dividing the distance by `step` instead can disagree
+    /// at an integer boundary, because `step` is not exact in binary (44,100 Hz is one such rate),
+    /// and an under-count would let the output pass [`MAX_SAMPLES`] by one.
+    fn block_len(&self, base: f64, frames: usize) -> usize {
+        let step = f64::from(self.from) / f64::from(TARGET_RATE);
+        let end = base + frames as f64 - 1.0;
+        let mut position = self.next;
+        let mut count = 0usize;
+        while position < end {
+            count = count.saturating_add(1);
+            position += step;
+        }
+        count
     }
 
     /// The samples a finished stream still owes, as a float, so a hostile ratio is refused rather
@@ -466,6 +481,35 @@ mod tests {
         let mut flushed = Vec::new();
         assert!(matches!(hostile.flush(&mut flushed), Err(AudioError::TooManySamples { .. })), "flush is bounded too");
         assert!(flushed.is_empty(), "a refused flush appends nothing");
+    }
+
+    #[test]
+    fn the_cap_check_counts_what_the_emit_loop_writes() {
+        // 44.1 kHz: `step` is not exact in binary, so at this boundary a divided estimate counts
+        // 1,600 where the loop writes 1,601 — and an under-count lets the output pass the cap.
+        let mut resampler = StreamResampler::new(44_100);
+        let mut warmup = Vec::new();
+        for block in vec![0.0f32; 16_318].chunks(997) {
+            assert!(resampler.push(block, &mut warmup).is_ok());
+        }
+        let block = vec![0.0f32; 4_410];
+        let base = resampler.taken as f64;
+        let step = 44_100f64 / f64::from(TARGET_RATE);
+        let distance = base + 4_410.0 - 1.0 - resampler.next;
+        let divided = ((distance / step).floor() as usize).saturating_add(1);
+        let counted = resampler.block_len(base, block.len());
+        assert_eq!(counted, divided.saturating_add(1), "the loop writes one more sample than the divided estimate");
+
+        let mut out = vec![0.0f32; MAX_SAMPLES - divided];
+        assert!(
+            matches!(resampler.push(&block, &mut out), Err(AudioError::TooManySamples { .. })),
+            "the block that would pass the cap by one is refused"
+        );
+        assert_eq!(out.len(), MAX_SAMPLES - divided, "nothing is appended before the refusal");
+        drop(out);
+        let mut room = vec![0.0f32; MAX_SAMPLES - divided - 1];
+        assert!(resampler.push(&block, &mut room).is_ok(), "the same block fits when there is room");
+        assert_eq!(room.len(), MAX_SAMPLES);
     }
 
     #[test]
