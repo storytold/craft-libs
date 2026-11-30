@@ -497,6 +497,25 @@ fn the_paper_of_a_sheet_is_white_in_a_dark_theme() {
     assert_eq!(fill_at_gap, Some(Color32::WHITE), "the gap between two pages is white paper");
 }
 
+/// Long options and a compact parent window must not push the paper outside the print dialog.
+#[trial]
+fn a_document_print_preview_fits_horizontally_in_a_narrow_window() {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("A long network printer destination name")];
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::message(LETTER, "Preview".into(), "Letter".into());
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields), &sheet).layout(PrintLayout::Document).show(ui);
+    });
+    for width in [700.0, 1000.0, 1400.0] {
+        fixture.room(Vec2::new(width, 800.0)).settle();
+        let parent = fixture.by_role(craft_ui::contract::Role::DIALOG)[0].rect;
+        let preview = fixture.by_label("Print preview image").expect("paper preview").rect;
+        assert!(preview.width() >= 200.0, "preview too narrow at {width}: {preview:?}");
+        assert!(preview.left() >= parent.left() && preview.right() <= parent.right() + 1.0, "{width}: {preview:?} in {parent:?}");
+    }
+}
+
 /// A message standing in for the sheet is read out as text where it is painted, inside the preview.
 #[trial]
 fn a_message_in_place_of_the_sheet_is_in_the_access_tree() {
