@@ -30,6 +30,10 @@ pub enum CaptionPlace {
     /// Under the picture.
     #[default]
     Below,
+    /// Under the picture on one line (a media bin's clip cards): the colour label's swatch and the name at the reading
+    /// start, the detail at the reading end. The name gives way to the detail and is cut at its end. The label shows
+    /// as the swatch, not on the badge bar.
+    BelowInline,
     /// In a column at the picture's reading start, top aligned: the name, crossed by a slash on a hidden tile, and
     /// the tile's marks under it, one per line. The tile is that much wider than its picture.
     Start,

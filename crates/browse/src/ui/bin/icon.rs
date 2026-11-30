@@ -15,7 +15,8 @@ use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent}
 use egui::{Rect, Ui};
 
 use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sort_entries, stack_event};
-use super::{BinEntry, BinEvent, BinModel, BinState, ThumbPair, ViewIn, ViewOut};
+use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, ThumbPair, ViewIn, ViewOut};
+use craft_ui::runtime::env::Env;
 
 /// The tiles' picture is 16:9.
 pub(super) const ASPECT: f32 = 16.0 / 9.0;
@@ -34,10 +35,13 @@ pub(super) struct TileFacts<'a, K: TextureKey, M: ?Sized> {
     pub thumbnails: Option<ThumbPair<'a, K>>,
     pub hover_scrub: bool,
     pub scrub: Option<&'a (K, f32)>,
+    /// The words of a bin tile's item count, and the environment that formats the number.
+    pub words: &'a BinWords,
+    pub env: Env,
 }
 
-/// The tile of `key`: folder for a bin; the picture, duration, label, badges, status and In and Out bar for an
-/// item. The Icon and Freeform views build their tiles with it.
+/// The tile of `key`: folder and item count for a bin; the picture, duration, label, badges, status and In and Out
+/// bar for an item. The Icon and Freeform views build their tiles with it.
 pub(super) fn tile_of<'a, K, M>(facts: &TileFacts<'a, K, M>, key: &K) -> Tile<'a>
 where
     K: TextureKey,
@@ -58,7 +62,8 @@ where
         if let Some(icon) = item.icon {
             tile = tile.icon(icon);
         }
-        return tile.folder();
+        let count = facts.model.count(key) as u64;
+        return tile.folder().detail(facts.words.items.text(count, &facts.env.format().integer(count)));
     }
     if let Some(duration) = item.duration {
         tile = tile.detail(duration);
@@ -189,15 +194,14 @@ where
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
     };
-    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref() };
+    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: Env::of(ui) };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let grid = TileGrid::<K>::new(words.icon_view.clone())
         .id(id)
         .select(SelectMode::Multi)
         .marquee(true)
         .selection(selection)
-        .caption(CaptionPlace::Below)
-        .detail_line()
+        .caption(CaptionPlace::BelowInline)
         .aspect(ASPECT)
         .zoom(GridZoom::Fixed(state.settings.zoom))
         .rename(true)

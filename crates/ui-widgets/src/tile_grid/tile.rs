@@ -126,6 +126,8 @@ const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate th
 struct Sizes {
     card: bool,
     text: CardText,
+    /// The caption is one line under the picture (`CaptionPlace::BelowInline`), set from the reading start.
+    inline: bool,
     inset: f32,
     tight: f32,
     bar: f32,
@@ -150,6 +152,7 @@ struct Sizes {
 pub(super) struct AroundPicture {
     below: Around,
     below_detail: Around,
+    below_inline: Around,
     start: Around,
     bare: Around,
 }
@@ -170,6 +173,7 @@ impl AroundPicture {
         AroundPicture {
             below: around(CaptionPlace::Below, false),
             below_detail: around(CaptionPlace::Below, true),
+            below_inline: around(CaptionPlace::BelowInline, false),
             start: around(CaptionPlace::Start, false),
             bare: around(CaptionPlace::None, false),
         }
@@ -180,6 +184,7 @@ impl AroundPicture {
         match (place, detail) {
             (CaptionPlace::Below, false) => self.below,
             (CaptionPlace::Below, true) => self.below_detail,
+            (CaptionPlace::BelowInline, _) => self.below_inline,
             (CaptionPlace::Start, _) => self.start,
             _ => self.bare,
         }
@@ -202,6 +207,7 @@ impl Sizes {
         Sizes {
             card,
             text,
+            inline: place == CaptionPlace::BelowInline,
             inset,
             tight: tokens.space.gap.tight,
             bar: control.height,
@@ -227,9 +233,11 @@ impl Sizes {
     /// The height of the caption band under the picture.
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowInline => {
                 let gaps = if self.card { self.inset } else { 2.0 * self.tight };
-                gaps + self.name_line + if detail { self.detail_line } else { 0.0 }
+                // An inline caption sets the detail beside the name.
+                let detail_line = detail && place == CaptionPlace::Below;
+                gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
             }
             _ => 0.0,
         }
@@ -359,6 +367,8 @@ struct Placed {
     stars: Option<Rect>,
     flag: Option<Rect>,
     dot: Option<Rect>,
+    /// The colour label's swatch before the name of an inline caption.
+    swatch: Option<Rect>,
     check: Option<(Rect, Rect)>,
     pills: Vec<Rect>,
     /// The hover actions, in the order added; empty while they are hidden.
@@ -628,11 +638,16 @@ impl<'a> Tile<'a> {
     }
 
     fn has_bar_content(&self) -> bool {
-        self.rating.is_some() || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some() || self.flag.is_some() || self.dot_on_bar()
     }
 
     fn has_bar_values(&self) -> bool {
-        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.dot_on_bar()
+    }
+
+    /// Whether the colour label shows as the badge bar's dot; an inline caption shows it as its swatch instead.
+    fn dot_on_bar(&self) -> bool {
+        self.label_color.is_some() && self.caption != CaptionPlace::BelowInline
     }
 
     /// The corner badges: the app's, the stack badge unless the stack shows as sheets, and the file status badge.
@@ -665,12 +680,27 @@ impl<'a> Tile<'a> {
         let controls = if self.action_place == TileActionPlace::Band { sizes.bar } else { 0.0 };
         let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
         let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max - Vec2::new(0.0, controls));
+        let mut swatch = None;
         let (caption, name, detail, marks) = match self.caption {
             CaptionPlace::Below => {
                 let above = if sizes.card { sizes.inset } else { sizes.tight };
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
                 (band, name, detail, Vec::new())
+            }
+            // The detail's share of the line is cut from the name's end once the detail is measured (`parts`).
+            CaptionPlace::BelowInline => {
+                let above = if sizes.card { sizes.inset } else { sizes.tight };
+                let line = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
+                let name = match self.label_color {
+                    Some(_) => {
+                        let (cell, rest) = Flow::new(line, rtl).take_start(sizes.dot);
+                        swatch = Some(Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+                        rest.take_start(sizes.tight).1.rect()
+                    }
+                    None => line,
+                };
+                (band, name, self.detail.as_ref().map(|_| name), Vec::new())
             }
             CaptionPlace::Start => {
                 let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), sizes.name_line));
@@ -717,7 +747,11 @@ impl<'a> Tile<'a> {
             };
             stars = self.rating.and_then(|_| take(faces.stars.x, false));
             flag = self.flag.and_then(|_| take(sizes.glyph, false)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.glyph)));
-            dot = self.label_color.and_then(|_| take(sizes.dot, true)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+            dot = self
+                .label_color
+                .filter(|_| self.dot_on_bar())
+                .and_then(|_| take(sizes.dot, true))
+                .map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
             floor = rect.top();
             bar = Some(rect);
         }
@@ -772,7 +806,7 @@ impl<'a> Tile<'a> {
                 pills[at] = rect;
             }
         }
-        Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, check, pills, actions }
+        Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, swatch, check, pills, actions }
     }
 
     /// The picture and the sheets behind it: with `StackLook::Sheets` on a stack the picture gives up `sheet_room` at
@@ -1003,6 +1037,15 @@ impl Component for Tile<'_> {
         if self.summary_action.is_some() {
             placed.picture = cx.content_rect;
         }
+        if self.caption == CaptionPlace::BelowInline
+            && let Some(detail) = &self.detail
+        {
+            let line = placed.name;
+            let measured = cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size().x;
+            let (detail, rest) = Flow::new(line, rtl).take_end(measured.min(line.width()));
+            placed.detail = Some(detail);
+            placed.name = rest.take_end(sizes.inset).1.rect();
+        }
         let _ = cx.part(PICTURE, placed.picture).sense(Sense::HOVER);
         if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status) {
             let part = cx.part(OFFLINE_BAND, band);
@@ -1231,7 +1274,7 @@ impl Component for Tile<'_> {
         }
         self.paint_caption(ui, cx, &placed);
         self.caption_rect = match self.caption {
-            CaptionPlace::Below => Some(placed.caption),
+            CaptionPlace::Below | CaptionPlace::BelowInline => Some(placed.caption),
             CaptionPlace::Start => Some(placed.name),
             CaptionPlace::None => None,
         };
@@ -1257,7 +1300,12 @@ impl Tile<'_> {
             let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
             let run = TextRun::new(label).role(look.role);
             let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
-            let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
+            let run = match (lines > 1, self.caption) {
+                (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
+                // The detail keeps the line's end, so the name is cut at its own end.
+                (false, CaptionPlace::BelowInline) => run.elide(),
+                (false, _) => run.wrap(Wrap::ElideMiddle),
+            };
             Some((placed.name, run))
         } else {
             None
@@ -1422,10 +1470,11 @@ impl Tile<'_> {
         }
     }
 
-    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card of files.
+    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card of files and in an
+    /// inline caption.
     fn text_x(rect: Rect, width: f32, cx: &Cx<'_, Self>) -> f32 {
         let sizes = &cx.style.sizes;
-        match (sizes.card && !sizes.text.centred(), cx.flow.is_rtl()) {
+        match ((sizes.card && !sizes.text.centred()) || sizes.inline, cx.flow.is_rtl()) {
             (false, _) => rect.center().x - width / 2.0,
             (true, false) => rect.left(),
             (true, true) => rect.right() - width,
@@ -1443,6 +1492,9 @@ impl Tile<'_> {
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
+        if let (Some(color), Some(rect)) = (self.label_color, placed.swatch) {
+            draw.data_fill(&PaintShape::Rect(rect, style.plate_radius), DataColor::new(Color32::from(color)));
+        }
         if !self.renaming
             && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed)
         {

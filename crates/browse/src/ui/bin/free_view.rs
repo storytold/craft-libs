@@ -57,7 +57,7 @@ where
         request_rename(ui.ctx(), id, &key);
     }
     let drop_into = |key: &K| model.is_bin(key);
-    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref() };
+    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: craft_ui::runtime::env::Env::of(ui) };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let bin = FreeBin::<K>::new(words.freeform_view.clone(), cards)
         .id(id)

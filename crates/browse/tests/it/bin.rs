@@ -178,7 +178,8 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
         let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut *selected)).show(ui);
     });
     fixture.room(vec2(600.0, 700.0)).settle();
-    let first = fixture.by_label("Footage").expect("the first tile").rect;
+    // A bin's tile is named by the bin and its item count.
+    let first = fixture.by_label("Footage, 1 item").expect("the first tile").rect;
     let from = first.left_top() - vec2(2.0, 2.0);
     fixture.drag_at(from, first.center() - from).settle();
     let selected = selection.borrow();
@@ -324,7 +325,8 @@ fn a_bin_opens_as_the_host_rule_says() {
             events.borrow_mut().extend(bin.show(ui).events);
         });
         fixture.room(vec2(600.0, 400.0)).settle();
-        let at = fixture.by_label("Footage").expect("the bin").center();
+        // The List view's row is named by the bin; a tile by the bin and its item count.
+        let at = fixture.by_label("Footage").or_else(|| fixture.by_label("Footage, 1 item")).expect("the bin").center();
         if enter {
             fixture.click_at(at);
             seen.borrow_mut().clear();

@@ -185,6 +185,20 @@ fn tile_start_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// An inline caption (`CaptionPlace::BelowInline`), as a media bin's clip cards set it: the label's swatch and the
+/// name at the reading start, the duration at the end, the name cut to leave the duration room.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_inline_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .label_color(Srgba::rgb(0.31, 0.47, 0.86))
+        .label_name("Iris")
+        .detail("00:01:12:05")
+        .show(ui)
+        .into()
+}
+
 /// A disabled tile: its picture, badge, stars and label colour fade with it.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
