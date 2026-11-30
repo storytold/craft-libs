@@ -2291,15 +2291,6 @@ pub(crate) fn begin(ctx: &Context) {
                 .is_some_and(|chord| TypingRule::CommandKeysOnly.fires(chord, keys.keymap.platform()));
         shortcuts.typing && !shortcut.canvas && !command_key
     };
-    // Momentary and tool keys stay for their release. Edit keys remain available to host widgets that handle raw
-    // clipboard and editing shortcuts; framework text components take their own keys in the earlier routing step.
-    let keeps_press = |command: &CommandRef| {
-        with(ctx, |board| {
-            board.registry.edit_of(&command.id).is_some()
-                || board.def(command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. }))
-        })
-    };
-    let mut ran_presses: Vec<(usize, Option<craft_keymap::Key>)> = Vec::new();
     let (mut fired, mut dimmed) = (Vec::new(), Vec::new());
     let mut changes = shortcuts.mods.iter().map(|(index, _)| *index).peekable();
     for (index, shortcut) in shortcuts.keys.iter().enumerate() {
@@ -2330,11 +2321,6 @@ pub(crate) fn begin(ctx: &Context) {
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
-                    if let Some(place) = shortcut.egui_press
-                        && !keeps_press(&repeated.command)
-                    {
-                        ran_presses.push((place, key));
-                    }
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
                     // key, else left over, as a declined press is.
@@ -2376,11 +2362,6 @@ pub(crate) fn begin(ctx: &Context) {
                     }
                     (None, Some(tap)) => {
                         if let Some(pressed) = press(tap, key, time, Some(shortcut.place)) {
-                            if let Some(place) = shortcut.egui_press
-                                && !keeps_press(&pressed.command)
-                            {
-                                ran_presses.push((place, key));
-                            }
                             // A host that reads the keys nothing took (`keys::leftover_events`) leaves this press to the command.
                             keys::note_fired(ctx, &shortcut.input, false);
                             fired.push(pressed);
@@ -2405,7 +2386,6 @@ pub(crate) fn begin(ctx: &Context) {
     for _ in changes {
         fired.extend(settle(wait.take(), now, None));
     }
-    keys::withdraw_fired(ctx, &ran_presses);
     // The key's release goes to another window: a momentary command ends and a wait drops.
     if shortcuts.focus_lost {
         wait = None;
