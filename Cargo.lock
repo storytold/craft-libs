@@ -3051,6 +3051,8 @@ version = "0.1.0"
 name = "craft-i18n"
 version = "0.1.0"
 dependencies = [
+ "brotli 9.1.1",
+ "brotli-decompressor 6.3.1",
  "chrono",
  "fixed_decimal",
  "icu_calendar",
@@ -3513,6 +3515,7 @@ dependencies = [
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
+ "uds_windows",
  "winsafe",
 ]
 
@@ -4367,7 +4370,9 @@ name = "craft-testkit"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "log",
  "png 0.18.1",
+ "proptest",
  "rustix 1.1.6",
  "serde_json",
  "sha2 0.10.9",

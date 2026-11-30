@@ -39,6 +39,9 @@ pub struct Lazy {
     key: u64,
     estimate: f32,
     reveal: bool,
+    /// Out of view in a scroll area it takes its remembered extent in place of running; a memoized view shown out of
+    /// view ([`MemoView::shown_out_of_view`](super::MemoView::shown_out_of_view)) does not.
+    pub(super) culls: bool,
 }
 
 impl Lazy {
@@ -48,7 +51,7 @@ impl Lazy {
         use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
-        Lazy { key: hasher.finish(), estimate, reveal: false }
+        Lazy { key: hasher.finish(), estimate, reveal: false, culls: true }
     }
 
     /// When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the
@@ -115,7 +118,7 @@ impl Lazy {
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
-        if let Some(view) = view {
+        if let Some(view) = view.filter(|_| self.culls) {
             // A run around this child decides it by the scroll view: it replays only while the view is the same.
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let at = |size: Vec2| Rect::from_min_size(at_start(available, rtl, size), size);
