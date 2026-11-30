@@ -87,7 +87,7 @@ pub use script::{
     ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget, ScriptView, ScriptWords,
 };
 pub use slip::{SlipFrame, SlipMonitor, SlipWords};
-pub use stack::{HeaderColumns, SOURCE_PATCH, TrackRow, TrackStack};
+pub use stack::{HeaderColumns, SOURCE_PATCH, SwitchFaces, TrackRow, TrackStack};
 pub use timecode::{
     TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
     TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,

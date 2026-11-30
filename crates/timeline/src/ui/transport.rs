@@ -6,7 +6,7 @@ pub(crate) mod stories;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{EditEvents, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_ui::bars::{Bar, BarKind, BarWords};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, WordSetCx as _};
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
@@ -299,6 +299,13 @@ struct TransportItems {
     button_prefix: Option<std::sync::Arc<str>>,
 }
 
+/// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
+/// Record in its own tone (`SwitchTones::Status`) shows it so.
+fn toggle_face(entry: &TransportEntry, on: bool) -> ToggleButton<'static> {
+    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only();
+    if entry.button == TransportButton::Record { face.meaning(SwitchMeaning::Record) } else { face }
+}
+
 impl TransportItems {
     /// Keys the node of the button `id`: under the button prefix as a whole key, else relative to the items' key.
     fn key_button(&self, node: &mut craft_ui::runtime::access::SubNode, id: &str) {
@@ -315,7 +322,7 @@ impl TransportItems {
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
         let entry = &self.entries[at];
         if let Some(on) = entry.toggle {
-            cx.face(ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only())
+            cx.face(toggle_face(entry, on))
         } else {
             cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()))
         }
@@ -432,7 +439,7 @@ impl Component for TransportItems {
         for &(at, _) in &self.shown {
             let entry = &self.entries[at];
             if let Some(on) = entry.toggle {
-                ui.face(TRANSPORT_ITEM.at(at as u64), ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only());
+                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on));
             } else {
                 ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()));
             }

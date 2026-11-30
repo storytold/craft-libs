@@ -21,7 +21,7 @@ use craft_behavior::{
     Mixed, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::{ControlSize, Opacity};
-use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::buttons::{IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, ContentAlign,
     Cx, Edit as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor,
@@ -76,6 +76,19 @@ enum SwitchFace {
     Text,
     /// An icon while on and one while off.
     Icons(&'static str, &'static str),
+}
+
+/// How a track header shows its Mute and Solo switches, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwitchFaces {
+    /// A crossed speaker and headphones.
+    #[default]
+    Icons,
+    /// Their letters, M and S (`timeline.muteLetter`, `timeline.soloLetter`), on small buttons, as video editors letter
+    /// them; each keeps its full name as its accessible name.
+    Letters,
 }
 
 /// The switch columns in header order, each with its face.
@@ -172,6 +185,9 @@ pub struct HeaderColumns {
     pub switch: f32,
     /// The source patch column's width: its widest pill with its label, and at least a switch's.
     pub patch: f32,
+    /// The Mute and Solo columns' width: under `SwitchFaces::Letters` their widest lettered face, and at least a
+    /// switch's; else a switch's.
+    pub letters: f32,
     /// The host's action columns after the switches, one for each id some track has.
     pub actions: Vec<ActionId>,
     /// The host's own automation part for a switch column's cells ([`Timeline::switch_parts`](super::Timeline::switch_parts));
@@ -208,7 +224,19 @@ impl HeaderColumns {
             .enumerate()
             .map(|(at, patch)| patch_face(patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
             .fold(switch, f32::max);
-        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, actions, switch_parts: Vec::new() };
+        // The lettered Mute and Solo faces, as wide as their letter with the button's sides.
+        let letters = match env.get::<SwitchFaces>() {
+            SwitchFaces::Letters => {
+                let words = env.words::<TimelineWords>();
+                [SwitchMeaning::Mute, SwitchMeaning::Solo]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, meaning)| letter_face(&words, meaning, false).id_salt(("header.letter", at)).measure_in(ui, Proposal::Ideal).x)
+                    .fold(switch, f32::max)
+            }
+            _ => switch,
+        };
+        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, letters, actions, switch_parts: Vec::new() };
         header.name = match dragged {
             Some(width) => (width - header.extent()).max(0.0),
             None => tracks
@@ -231,7 +259,11 @@ impl HeaderColumns {
 
     /// The width of the switch column `key`: the source patch's own, else one switch.
     pub fn switch_width(&self, key: &ColumnKey) -> f32 {
-        if *key == SOURCE_PATCH { self.patch } else { self.switch }
+        match () {
+            _ if *key == SOURCE_PATCH => self.patch,
+            _ if *key == MUTE || *key == SOLO => self.letters,
+            _ => self.switch,
+        }
     }
 
     /// The width of the headers: the colour strip, the name, the switches and the host's action columns, each action
@@ -267,6 +299,25 @@ fn switch_name(words: &TimelineWords, column: &ColumnKey) -> Label {
         _ if *column == OUTPUT => words.output.clone(),
         _ if *column == MUTE => words.mute.clone(),
         _ => words.solo.clone(),
+    }
+}
+
+/// The lettered face of the Mute or Solo switch (`SwitchFaces::Letters`): a small button with the letter, its full name
+/// spoken, lit in its meaning's tone where the app asks for that.
+fn letter_face(words: &TimelineWords, meaning: SwitchMeaning, on: bool) -> ToggleButton<'static> {
+    let (letter, name) = match meaning {
+        SwitchMeaning::Mute => (words.mute_letter.clone(), words.mute.clone()),
+        _ => (words.solo_letter.clone(), words.solo.clone()),
+    };
+    ToggleButton::new(letter, Bind::given(on)).spoken(name).meaning(meaning).size(ControlSize::Sm)
+}
+
+/// What the switch in `column` means where that has a tone of its own: Mute and Solo.
+fn switch_meaning(column: &ColumnKey) -> Option<SwitchMeaning> {
+    match () {
+        _ if *column == MUTE => Some(SwitchMeaning::Mute),
+        _ if *column == SOLO => Some(SwitchMeaning::Solo),
+        _ => None,
     }
 }
 
@@ -705,14 +756,15 @@ impl Component for TrackRow<'_> {
         let line = cx.style.sizes.least;
         self.two_lines = self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
         let side = cx.tokens.size.control.sm;
+        let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let cell = self.first_line(cell, line);
-            let face = match look {
-                // The source's name needs the cell's width; an icon sits in a square.
-                SwitchFace::Text => Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell),
-                SwitchFace::Icons(..) => Self::face_in(cell, side),
-            };
+            let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
+            // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
+            // square.
+            let face =
+                if text { Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell) } else { Self::face_in(cell, side) };
             let flags = if on { Flags::CHECKED } else { Flags::empty() };
             let _ = cx.part(SWITCH.at(at as u64), face).flags(flags);
         }
@@ -904,11 +956,24 @@ impl Component for TrackRow<'_> {
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = match *look {
                 SwitchFace::Text => patch_face(self.track.source_patch.map_or("", |patch| patch.source), on),
-                SwitchFace::Icons(on_icon, off_icon) => ToggleButton::new(switch_name(&words, key), Bind::given(on))
-                    .icon(IconSpec::svg(IconId::new(off_icon)))
-                    .on_icon(IconSpec::svg(IconId::new(on_icon)))
-                    .icon_only()
-                    .size(ControlSize::Sm),
+                // Under the lettered look Mute and Solo show their letter, the switch's name still spoken.
+                SwitchFace::Icons(..)
+                    if cx.env.get::<SwitchFaces>() == SwitchFaces::Letters
+                        && let Some(meaning) = switch_meaning(key) =>
+                {
+                    letter_face(&words, meaning, on)
+                }
+                SwitchFace::Icons(on_icon, off_icon) => {
+                    let face = ToggleButton::new(switch_name(&words, key), Bind::given(on))
+                        .icon(IconSpec::svg(IconId::new(off_icon)))
+                        .on_icon(IconSpec::svg(IconId::new(on_icon)))
+                        .icon_only()
+                        .size(ControlSize::Sm);
+                    match switch_meaning(key) {
+                        Some(meaning) => face.meaning(meaning),
+                        None => face,
+                    }
+                }
             };
             ui.face(SWITCH.at(at as u64), face);
         }

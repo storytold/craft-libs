@@ -403,6 +403,11 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
     };
+    icon_face_on(cx, &on)
+}
+
+/// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
+pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let off = cx.variant_look();
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
@@ -432,6 +437,39 @@ pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let fill = cx.color(colors.accent.soft);
     let ink = cx.color(colors.accent.on_soft);
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
+}
+
+/// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid
+/// variant of that tone writes on it, with no edge.
+pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
+    let soft = on_parts(cx);
+    let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
+    let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
+    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The icon face of an icon-only switch lit in a status `tone` (a transport's Record under `SwitchTones::Status`): no
+/// plate, the glyph in the tone's quieter step at rest (its edge colour) and in its solid while on, as players light their
+/// record dot.
+pub(crate) fn tone_icon_face(cx: &StyleCx<'_>, tone: Tone) -> IconFace {
+    let off = cx.variant_look();
+    let colors = match tone {
+        Tone::Good => &cx.tokens.color.status.good,
+        Tone::Warn => &cx.tokens.color.status.warn,
+        Tone::Info => &cx.tokens.color.status.info,
+        _ => &cx.tokens.color.status.bad,
+    };
+    let (rest, lit) = (cx.color(colors.border), cx.color(colors.solid));
+    let on = VariantParts {
+        fill: off.fill.clone(),
+        text: Stateful::new(lit).off(States::new(lit, lit, lit, off.text.off.disabled)),
+        edge: None,
+        ..off.clone()
+    };
+    let mut face = icon_face_on(cx, &on);
+    face.glyph.color.off.rest = rest;
+    face.glyph.color.off.hover = rest;
+    face
 }
 
 /// The on look under `ActiveLook::Pressed` and `ActiveLook::Control`: `fill` with no edge, the normal text colour.

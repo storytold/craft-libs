@@ -1,6 +1,7 @@
 //! `ToggleButton`: a button that stays pressed while on.
 
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
+use super::{SwitchMeaning, SwitchTones};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, Pointer as _, Props, Role,
 };
@@ -73,6 +74,11 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// What the button switches (Mute, Solo, Record), for an app that lights those in their own tones
+    /// (`SwitchTones::Status`); elsewhere it changes nothing.
+    #[style_key]
+    #[prop]
+    meaning: Option<SwitchMeaning>,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -89,6 +95,7 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
         }
         .label(label)
     }
@@ -106,6 +113,7 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -143,11 +151,17 @@ impl Component for ToggleButton<'_> {
         // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
         // the on plate while on.
+        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`).
         let cx = &if key.icon_only { cx.with_variant(Variant::GHOST) } else { super::placed(cx) };
-        let (off, on) = (cx.variant_look(), face::on_parts(cx));
+        let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        let (off, on) = (cx.variant_look(), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
-            let face = face::icon_face(cx);
+            // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
+            let face = match tone {
+                Some(tone) => face::tone_icon_face(cx, tone),
+                None => face::icon_face(cx),
+            };
             icon = face.glyph;
             (face.surface, face.metrics)
         } else {
