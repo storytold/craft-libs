@@ -1,7 +1,7 @@
 //! Bounding volume hierarchy over a mesh's triangles: closest-hit and any-hit ray casts, and
 //! box queries (used by picking, baking and brush stamps).
 
-use glam::{DVec3, Vec3, Vec3A};
+use glam::{Vec3, Vec3A};
 
 use crate::Mesh;
 
@@ -41,20 +41,20 @@ const LEAF: usize = 4;
 
 /// Traversal stack of (node, ray parameter at entry): inline for typical depths (no allocation per
 /// ray), spilling to the heap for degenerate trees.
-struct Stack<D = f32> {
-    inline: [(u32, D); 64],
+struct Stack {
+    inline: [(u32, f32); 64],
     len: usize,
-    spill: Vec<(u32, D)>,
+    spill: Vec<(u32, f32)>,
 }
 
-impl<D: Copy + Default> Default for Stack<D> {
+impl Default for Stack {
     fn default() -> Self {
-        Stack { inline: [(0, D::default()); 64], len: 0, spill: Vec::new() }
+        Stack { inline: [(0, 0.0); 64], len: 0, spill: Vec::new() }
     }
 }
 
-impl<D: Copy> Stack<D> {
-    fn push(&mut self, v: (u32, D)) {
+impl Stack {
+    fn push(&mut self, v: (u32, f32)) {
         match self.inline.get_mut(self.len) {
             Some(slot) if self.spill.is_empty() => {
                 *slot = v;
@@ -64,7 +64,7 @@ impl<D: Copy> Stack<D> {
         }
     }
 
-    fn pop(&mut self) -> Option<(u32, D)> {
+    fn pop(&mut self) -> Option<(u32, f32)> {
         self.spill.pop().or_else(|| {
             self.len = self.len.checked_sub(1)?;
             self.inline.get(self.len).copied()
@@ -97,13 +97,8 @@ impl Bvh {
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
         let centroids: Vec<Vec3> = tris.iter().map(|t| (t[0] + t[1] + t[2]) / 3.0).collect();
 
-        // No triangles: no nodes, not a root whose count of 0 would read as an inner node.
-        let mut nodes = Vec::new();
-        let mut stack = Vec::new();
-        if !tris.is_empty() {
-            nodes.push(Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first: 0, count: tris.len() as u32 });
-            stack.push(0usize);
-        }
+        let mut nodes = vec![Node { lo: Vec3A::ZERO, hi: Vec3A::ZERO, first: 0, count: tris.len() as u32 }];
+        let mut stack = vec![0usize];
 
         while let Some(node_index) = stack.pop() {
             let Node { first, count, .. } = nodes[node_index];
@@ -251,55 +246,31 @@ impl Bvh {
         (&self.tris, &self.order)
     }
 
-    /// The ray's origin and the reciprocal of its direction in f64, computed once per ray for
-    /// [`Self::slab`]. The reciprocal of a subnormal f32 component is finite in f64, and a zero
-    /// component gives an infinite one.
-    fn slab_ray(o: Vec3, d: Vec3) -> (DVec3, DVec3) {
-        (o.as_dvec3(), 1.0 / d.as_dvec3())
-    }
-
-    fn slab(lo: Vec3A, hi: Vec3A, (o, inv): (DVec3, DVec3), tmax: f32) -> Option<f32> {
-        // In f64, where the differences and products of finite f32 input do not overflow.
-        let (lo, hi) = (Vec3::from(lo).as_dvec3(), Vec3::from(hi).as_dvec3());
+    fn slab(lo: Vec3A, hi: Vec3A, o: Vec3A, inv: Vec3A, tmax: f32) -> Option<f32> {
         let t0 = (lo - o) * inv;
         let t1 = (hi - o) * inv;
-        // A ray lying in a slab plane gives 0/0 = NaN: it is inside that slab, so the axis does
+        // A ray lying in a slab plane gives 0·∞ = NaN: it is inside that slab, so the axis does
         // not bound the hit.
         let open = t0.is_nan_mask() | t1.is_nan_mask();
-        let tn = DVec3::select(open, DVec3::NEG_INFINITY, t0.min(t1)).max_element().max(0.0);
-        let tf = DVec3::select(open, DVec3::INFINITY, t0.max(t1)).min_element().min(f64::from(tmax));
-        // Each product is within 2 ulps of the exact quotient, so an entry and an exit that meet
-        // exactly may round 4 ulps apart. A ray parallel to a slab outside it gives tf = -inf and a
-        // NaN sum, which is rejected too.
-        let bound = tf + 4.0 * f64::EPSILON * tf.abs();
-        if bound.is_nan() || tn > bound {
-            return None;
-        }
-        // Rounded down, so a node is never skipped for entering just past a closer hit.
-        let entry = tn as f32;
-        Some(if f64::from(entry) > tn { entry.next_down() } else { entry })
+        let tn = Vec3A::select(open, Vec3A::NEG_INFINITY, t0.min(t1)).max_element().max(0.0);
+        let tf = Vec3A::select(open, Vec3A::INFINITY, t0.max(t1)).min_element().min(tmax);
+        (tn <= tf).then_some(tn)
     }
 
     /// Möller–Trumbore, double sided.
     fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
-        // Every intermediate is computed in f64, where the products, the determinant and its
-        // reciprocal neither overflow nor underflow for finite f32 input.
-        let (a, d) = (t[0].as_dvec3(), d.as_dvec3());
-        let e1 = t[1].as_dvec3() - a;
-        let e2 = t[2].as_dvec3() - a;
+        let e1 = t[1] - t[0];
+        let e2 = t[2] - t[0];
         let p = d.cross(e2);
         let det = e1.dot(p);
-        let terms = e1.x.abs() * ((d.y * e2.z).abs() + (d.z * e2.y).abs())
-            + e1.y.abs() * ((d.z * e2.x).abs() + (d.x * e2.z).abs())
-            + e1.z.abs() * ((d.x * e2.y).abs() + (d.y * e2.x).abs());
-        if det.abs() <= 8.0 * f64::EPSILON * terms {
+        if det.abs() < 1e-12 {
             return None;
         }
         let inv = 1.0 / det;
-        let s = o.as_dvec3() - a;
+        let s = o - t[0];
         // A little slack on the edges: rays through a shared edge must not slip between its
         // two triangles to a surface behind.
-        const EDGE: f64 = 1e-5;
+        const EDGE: f32 = 1e-5;
         let u = s.dot(p) * inv;
         if !(-EDGE..=1.0 + EDGE).contains(&u) {
             return None;
@@ -309,16 +280,16 @@ impl Bvh {
         if v < -EDGE || u + v > 1.0 + EDGE {
             return None;
         }
-        let tt = (e2.dot(q) * inv) as f32;
-        (tt > 0.0).then_some((tt, u as f32, v as f32))
+        let tt = e2.dot(q) * inv;
+        (tt > 0.0).then_some((tt, u, v))
     }
 
     fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
-        let ray = Self::slab_ray(o, d);
+        let (oa, inv) = (Vec3A::from(o), Vec3A::ONE / Vec3A::from(d));
         let mut best = None;
         let mut stack = Stack::default();
-        stack.push((0, Self::slab(root.lo, root.hi, ray, tmax)?));
+        stack.push((0, Self::slab(root.lo, root.hi, oa, inv, tmax)?));
         // Entries carry their ray parameter at entry: nodes behind a closer hit are skipped unopened.
         while let Some((ni, tn)) = stack.pop() {
             let Some(n) = self.nodes.get(ni as usize).filter(|_| tn <= tmax) else { continue };
@@ -340,8 +311,8 @@ impl Bvh {
             } else {
                 // Visit the nearer child first.
                 let (l, r) = (n.first, n.first + 1);
-                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, ray, tmax));
-                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, ray, tmax));
+                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, inv, tmax));
+                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, inv, tmax));
                 match (dl, dr) {
                     (Some(a), Some(b)) if a <= b => {
                         stack.push((r, b));
@@ -379,10 +350,8 @@ impl Bvh {
     /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         let root = self.nodes.first().filter(|_| !self.tris.is_empty() && p.is_finite())?;
-        // Squared distances in f64, where they neither overflow nor underflow for finite input.
-        let pd = p.as_dvec3();
-        let box_d2 = |n: &Node| (Vec3::from(n.lo).as_dvec3() - pd).max(pd - Vec3::from(n.hi).as_dvec3()).max(glam::DVec3::ZERO).length_squared();
-        let max_dist = f64::from(max_dist);
+        let pa = Vec3A::from(p);
+        let box_d2 = |n: &Node| (n.lo - pa).max(pa - n.hi).max(Vec3A::ZERO).length_squared();
         let (mut best_d2, mut best) = (max_dist * max_dist, None);
         let mut stack = Stack::default();
         stack.push((0, box_d2(root)));
@@ -394,11 +363,11 @@ impl Bvh {
                     if !filter(orig) {
                         continue;
                     }
-                    let (q, u, v) = closest_on_triangle_f64(pd, [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()]);
-                    let dd = (q - pd).length_squared();
+                    let (q, u, v) = closest_on_triangle(p, tri);
+                    let dd = (q - p).length_squared();
                     if dd < best_d2 {
                         best_d2 = dd;
-                        best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
+                        best = Some(Hit { t: dd.sqrt(), tri: orig, u, v });
                     }
                 }
             } else {
@@ -438,24 +407,12 @@ impl Bvh {
     }
 }
 
-/// [`closest_on_triangle_f64`] for f32 input.
-#[cfg(test)]
-fn closest_on_triangle(p: Vec3, t: &[Vec3; 3]) -> (Vec3, f32, f32) {
-    let (q, v, w) = closest_on_triangle_f64(p.as_dvec3(), [t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3()]);
-    (q.as_vec3(), v as f32, w as f32)
-}
-
 /// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
-/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5), in f64, where the region
-/// products of tiny edges do not underflow. Degenerate triangles give a non-finite distance and
-/// are never nearest.
-fn closest_on_triangle_f64(p: glam::DVec3, t: [glam::DVec3; 3]) -> (glam::DVec3, f64, f64) {
-    let [a, b, c] = t;
+/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5). Degenerate triangles give
+/// a non-finite distance and are never nearest.
+fn closest_on_triangle(p: Vec3, t: &[Vec3; 3]) -> (Vec3, f32, f32) {
+    let [a, b, c] = *t;
     let (ab, ac, ap) = (b - a, c - a, p - a);
-    // Checked before the Voronoi regions, whose early returns would give a finite point.
-    if ab.cross(ac) == glam::DVec3::ZERO {
-        return (glam::DVec3::NAN, 0.0, 0.0);
-    }
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
         return (a, 0.0, 0.0);
@@ -592,127 +549,6 @@ mod tests {
         assert!(!found.is_empty() && found.len() <= 8, "{found:?}");
         let empty = Bvh::new(&Mesh::default());
         assert!(empty.closest(Vec3::ZERO, Vec3::X, 1.0).is_none());
-        assert_eq!(empty.nodes().len(), 0);
-        assert!(empty.nearest(Vec3::ZERO, f32::MAX, &|_| true).is_none());
-        let mut found = 0;
-        empty.query_box(Vec3::splat(-1.0), Vec3::splat(1.0), |_| found += 1);
-        assert_eq!(found, 0);
-    }
-
-    #[test]
-    fn shallow_rays_hit_large_triangles() {
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X * 100.0, Vec3::Y * 100.0], indices: vec![0, 1, 2], ..Mesh::default() };
-        let bvh = Bvh::new(&mesh);
-        let origin = Vec3::new(25.0, 25.0, 1e-13);
-        let direction = Vec3::new(1.0, 0.0, -1e-13);
-        let hit = bvh.closest(origin, direction, 2.0).unwrap();
-        assert!((hit.t - 1.0).abs() < 1e-6);
-        assert!(bvh.occluded(origin, direction, 2.0));
-    }
-
-    #[test]
-    fn rays_hit_tiny_triangles() {
-        let s = 1e-7;
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(0.0, s, 0.0)], indices: vec![0, 1, 2], ..Mesh::default() };
-        let bvh = Bvh::new(&mesh);
-        let hit = bvh.closest(Vec3::new(s * 0.25, s * 0.25, 1.0), Vec3::NEG_Z, 10.0).unwrap();
-        assert!((hit.t - 1.0).abs() < 1e-6, "{}", hit.t);
-        assert!(bvh.occluded(Vec3::new(s * 0.25, s * 0.25, 1.0), Vec3::NEG_Z, 10.0));
-        let s = 1e10;
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(0.0, s, 0.0)], indices: vec![0, 1, 2], ..Mesh::default() };
-        let hit = Bvh::new(&mesh).closest(Vec3::new(s * 0.25, s * 0.25, 1.0), Vec3::NEG_Z, 10.0).unwrap();
-        assert!((hit.t - 1.0).abs() < 1e-6, "{}", hit.t);
-        // 1/det overflows f32 at this scale.
-        let s = 1e-20;
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(0.0, s, 0.0)], indices: vec![0, 1, 2], ..Mesh::default() };
-        let bvh = Bvh::new(&mesh);
-        let hit = bvh.closest(Vec3::new(s * 0.25, s * 0.25, 1.0), Vec3::NEG_Z, 10.0).unwrap();
-        assert!((hit.t - 1.0).abs() < 1e-6, "{}", hit.t);
-        assert!(bvh.occluded(Vec3::new(s * 0.25, s * 0.25, 1.0), Vec3::NEG_Z, 10.0));
-        // A subnormal direction component whose reciprocal is infinite in f32.
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
-        let hit = Bvh::new(&mesh).closest(Vec3::new(-1e-39, 0.25, 1.0), Vec3::new(1e-39, 0.0, -1.0), 10.0).unwrap();
-        assert!((hit.t - 1.0).abs() < 1e-6, "{}", hit.t);
-    }
-
-    #[test]
-    fn rays_hit_across_extreme_coordinates() {
-        let mesh = Mesh {
-            positions: vec![Vec3::new(2e38, 0.0, 0.0), Vec3::new(2e38, 1.0, 0.0), Vec3::new(2e38, 0.0, 1.0)],
-            indices: vec![0, 1, 2],
-            ..Mesh::default()
-        };
-        let bvh = Bvh::new(&mesh);
-        let o = Vec3::new(-2e38, 0.25, 0.25);
-        let d = Vec3::new(2e38, 0.0, 0.0);
-        let hit = bvh.closest(o, d, 3.0).unwrap();
-        assert!((hit.t - 2.0).abs() < 1e-6, "{}", hit.t);
-        assert!(bvh.occluded(o, d, 3.0));
-    }
-
-    #[test]
-    fn slab_entry_rounds_down() {
-        let lo = Vec3A::new(1.0, 0.0, 0.0);
-        let hi = Vec3A::new(1.0, 1.0, 1.0);
-        let ray = Bvh::slab_ray(Vec3::new(0.0, 0.25, 0.25), Vec3::new(3.0, 0.0, 0.0));
-        let entry = Bvh::slab(lo, hi, ray, 1.0).unwrap();
-        assert!(f64::from(entry) <= 1.0 / 3.0);
-        assert!(f64::from(entry.next_up()) > 1.0 / 3.0);
-        assert!(Bvh::slab(lo, hi, ray, entry).is_none());
-    }
-
-    #[test]
-    fn slab_keeps_a_ray_whose_entry_meets_its_exit() {
-        // The ray enters x = 273 and leaves y = 3 at exactly t = 3; 273 * (1 / 91) rounds above 3.
-        let ray = Bvh::slab_ray(Vec3::ZERO, Vec3::new(91.0, 1.0, 0.0));
-        assert!(Bvh::slab(Vec3A::new(273.0, -1.0, -1.0), Vec3A::new(274.0, 3.0, 1.0), ray, 10.0).is_some());
-    }
-
-    #[test]
-    fn slab_misses_a_parallel_ray_outside_it() {
-        let ray = Bvh::slab_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::X);
-        assert!(Bvh::slab(Vec3A::new(1.0, -1.0, -1.0), Vec3A::new(2.0, 1.0, 1.0), ray, 10.0).is_none());
-    }
-
-    #[test]
-    fn nearest_point_inside_a_tiny_triangle() {
-        // The region products underflow f32 at this scale.
-        let s = 1e-12;
-        let tri = [Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(0.0, s, 0.0)];
-        let p = Vec3::new(s * 0.25, s * 0.25, 0.0);
-        let (q, u, v) = closest_on_triangle(p, &tri);
-        assert!((q - p).length() <= s * 1e-3, "{q}");
-        assert!((u - 0.25).abs() < 1e-4 && (v - 0.25).abs() < 1e-4, "{u} {v}");
-        let mesh = Mesh { positions: tri.to_vec(), indices: vec![0, 1, 2], ..Mesh::default() };
-        let hit = Bvh::new(&mesh).nearest(p, s / 8.0, &|_| true).unwrap();
-        assert!(hit.t <= s * 1e-3, "{}", hit.t);
-        // Squared distances past 1.8e19 overflow f32.
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
-        let hit = Bvh::new(&mesh).nearest(Vec3::new(0.0, 0.0, 1e20), 2e20, &|_| true).unwrap();
-        assert!((hit.t / 1e20 - 1.0).abs() < 1e-6, "{}", hit.t);
-    }
-
-    #[test]
-    fn degenerate_triangles_are_never_nearest() {
-        // Collinear corners: the points lie in vertex and edge regions of this triangle.
-        let line = [Vec3::ZERO, Vec3::X, Vec3::X * 2.0];
-        for p in [Vec3::new(-1.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0), Vec3::new(3.0, 0.5, 0.0)] {
-            let (q, ..) = closest_on_triangle(p, &line);
-            assert!(!q.is_finite(), "{p} -> {q}");
-        }
-        let mesh = Mesh { positions: line.to_vec(), indices: vec![0, 1, 2], ..Mesh::default() };
-        assert!(Bvh::new(&mesh).nearest(Vec3::new(-1.0, 0.5, 0.0), f32::MAX, &|_| true).is_none());
-        // A tiny triangle that is not degenerate is still found.
-        let tiny = [Vec3::ZERO, Vec3::new(1e-23, 0.0, 0.0), Vec3::new(0.0, 1e-23, 0.0)];
-        assert_eq!(closest_on_triangle(Vec3::new(-1.0, -1.0, 0.0), &tiny).0, Vec3::ZERO);
-    }
-
-    #[test]
-    fn grazing_rays_still_hit() {
-        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: vec![0, 1, 2], ..Mesh::default() };
-        let d = Vec3::new(1.0, 0.0, -1e-7).normalize();
-        let hit = Bvh::new(&mesh).closest(Vec3::new(0.25, 0.25, 1e-8), d, 10.0).unwrap();
-        assert!((hit.t - 0.1).abs() < 1e-3, "{}", hit.t);
     }
 
     #[test]
@@ -748,7 +584,6 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
-            tangent_splits: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);
@@ -796,7 +631,6 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
-            tangent_splits: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);
