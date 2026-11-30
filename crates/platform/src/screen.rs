@@ -494,60 +494,66 @@ mod backend {
 #[cfg(target_os = "macos")]
 mod backend {
     use super::{Arc, AtomicBool, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, checked_stride, pixel_count, unpack_rgba};
-    use core_graphics2::{display::get_active_display_list, image::CGImageAlphaInfo as Alpha, window};
+    use craft_appkit::display::{active_displays, with_image_bytes};
+    use objc2_core_graphics::{
+        CGColorSpace, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsMain, CGDisplayMode, CGImage, CGImageAlphaInfo as Alpha,
+        CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowImageOption, CGWindowListOption, kCGNullWindowID,
+    };
 
     /// Captures each display's composed image at native resolution. Without the Screen Recording
     /// permission the system prompt is shown once; a refusal is `Denied`.
     pub fn capture(stop: &AtomicBool) -> Result<Vec<ScreenImage>, ScreenError> {
         let failed = |m: &str| ScreenError::Failed(m.into());
-        if !window::preflight_screen_capture_access() && !window::request_screen_capture_access() {
+        if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
             return Err(ScreenError::Denied);
         }
-        let mut displays = get_active_display_list(MAX_MONITORS + 1).ok_or_else(|| failed("could not enumerate the displays"))?;
+        let mut displays = active_displays(MAX_MONITORS + 1).ok_or_else(|| failed("could not enumerate the displays"))?;
         if displays.is_empty() || displays.len() > MAX_MONITORS {
             return Err(failed("no supported screen is available"));
         }
-        displays.sort_by_key(|d| !d.is_main());
+        displays.sort_by_key(|&d| !CGDisplayIsMain(d));
         let mut total = 0usize;
-        for display in &displays {
-            let mode = display.copy_display_mode().ok_or_else(|| failed("the display mode is unavailable"))?;
-            total = add_to_budget(total, mode.pixel_width(), mode.pixel_height())?;
+        for &display in &displays {
+            let mode = CGDisplayCopyDisplayMode(display).ok_or_else(|| failed("the display mode is unavailable"))?;
+            total = add_to_budget(total, CGDisplayMode::pixel_width(Some(&mode)), CGDisplayMode::pixel_height(Some(&mode)))?;
         }
         let mut images = Vec::new();
         for (n, display) in displays.into_iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return Err(ScreenError::Cancelled);
             }
-            let bounds = display.bounds();
+            let bounds = CGDisplayBounds(display);
             let (w, h) = (bounds.size.width, bounds.size.height);
             let (x, y) = (bounds.origin.x, bounds.origin.y);
             if ![w, h, x, y].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
                 return Err(failed("invalid display geometry"));
             }
-            let image = window::new_image(
+            #[allow(deprecated, reason = "deprecated in favor of ScreenCaptureKit")]
+            let retained = objc2_core_graphics::CGWindowListCreateImage(
                 bounds,
-                window::CGWindowListOption::OnScreenOnly,
-                window::kCGNullWindowID,
-                window::CGWindowImageOption::BestResolution | window::CGWindowImageOption::ShouldBeOpaque,
+                CGWindowListOption::OptionOnScreenOnly,
+                kCGNullWindowID,
+                CGWindowImageOption::BestResolution | CGWindowImageOption::ShouldBeOpaque,
             )
             .ok_or(ScreenError::Denied)?;
-            let (width, height) = (image.width(), image.height());
+            let image = Some(&*retained);
+            let (width, height) = (CGImage::width(image), CGImage::height(image));
             pixel_count(width, height)?;
-            let profile = image.color_space().and_then(|space| space.copy_icc_data());
+            let profile = CGColorSpace::icc_data(CGImage::color_space(image).as_deref());
             if profile.as_ref().is_some_and(|p| p.len() > 1024 * 1024) {
                 return Err(failed("the display profile exceeds the memory budget"));
             }
-            let info = image.bitmap_info().bits();
-            if image.bits_per_component() != 8 || image.bits_per_pixel() != 32 || info & (1 << 8) != 0 {
+            let info = CGImage::bitmap_info(image).0;
+            if CGImage::bits_per_component(image) != 8 || CGImage::bits_per_pixel(image) != 32 || info & (1 << 8) != 0 {
                 return Err(failed("unsupported screen capture pixel format"));
             }
-            let (first, premultiplied, opaque) = match image.alpha_info() {
-                Alpha::AlphaPremultipliedFirst => (true, true, false),
-                Alpha::AlphaPremultipliedLast => (false, true, false),
-                Alpha::AlphaFirst => (true, false, false),
-                Alpha::AlphaLast => (false, false, false),
-                Alpha::AlphaNoneSkipFirst => (true, false, true),
-                Alpha::AlphaNoneSkipLast => (false, false, true),
+            let (first, premultiplied, opaque) = match CGImage::alpha_info(image) {
+                Alpha::PremultipliedFirst => (true, true, false),
+                Alpha::PremultipliedLast => (false, true, false),
+                Alpha::First => (true, false, false),
+                Alpha::Last => (false, false, false),
+                Alpha::NoneSkipFirst => (true, false, true),
+                Alpha::NoneSkipLast => (false, false, true),
                 _ => return Err(failed("unsupported screen capture alpha layout")),
             };
             let little = match info & 0x7000 {
@@ -562,18 +568,18 @@ mod backend {
                 (false, true) => [3, 2, 1, 0],
                 (false, false) => [0, 1, 2, 3],
             };
-            let stride = image.bytes_per_row();
+            let stride = CGImage::bytes_per_row(image);
             checked_stride(width, height, stride)?;
-            let bytes = image.data_provider().and_then(|p| p.copy_data()).ok_or_else(|| failed("the screen image has no pixels"))?;
-            let rgba = unpack_rgba(bytes.bytes(), width, height, stride, order, premultiplied, opaque)?;
+            let rgba = with_image_bytes(&retained, |bytes| unpack_rgba(bytes, width, height, stride, order, premultiplied, opaque))
+                .ok_or_else(|| failed("the screen image has no pixels"))??;
             let scale = width as f32 / w as f32;
             images.push(ScreenImage {
                 origin: [(x as f32 * scale).round() as i32, (y as f32 * scale).round() as i32],
                 size: [width as u32, height as u32],
                 scale,
                 rgba: Arc::new(rgba),
-                icc_profile: profile.map(|p| Arc::new(p.bytes().to_vec())),
-                name: if display.is_main() { "Main Display".into() } else { format!("Display {}", n + 1) },
+                icc_profile: profile.map(|p| Arc::new(p.to_vec())),
+                name: if CGDisplayIsMain(display) { "Main Display".into() } else { format!("Display {}", n + 1) },
             });
         }
         Ok(images)
