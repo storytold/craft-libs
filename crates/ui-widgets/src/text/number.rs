@@ -21,8 +21,8 @@ use crate::runtime::frame;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
 use craft_behavior::{
-    Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense, ValueDrag,
-    decimals_for_step, wheel_step,
+    Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense,
+    ValueDrag, decimals_for_step, wheel_step,
 };
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -200,10 +200,20 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// A typed value is cut toward zero to the commit decimals instead of rounded: with `commit_decimals(0)`, 2.5 is 2
+    /// and -2.5 is -2. The range alert still reports the number as typed.
+    #[prop(flag)]
+    truncate_typed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
+    /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
+    /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
+    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// field, so an enclosing dialog's default button waits until the host has shown its alert.
+    #[prop]
+    whole_only: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -315,10 +325,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            truncate_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
             commit_decimals: None,
+            whole_only: false,
             fixed_decimals: None,
             explicit_plus: false,
             name_number: None,
@@ -506,6 +518,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
     }
 
+    /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
+    fn commit_places(&self) -> Option<usize> {
+        if self.whole_only { Some(0) } else { self.commit_decimals }
+    }
+
     /// Whether the field counts percent: it shows its sign right after the number.
     fn is_percent(&self) -> bool {
         self.codec.is_none() && self.unit_kind == Some(UnitKind::Percent)
@@ -516,7 +533,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// (`commit_decimals(0)`).
     fn percent_decimals(&self) -> Option<usize> {
         (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
-            NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
+            NumberPrecision::Standard => self.commit_places().unwrap_or(1).min(1),
             NumberPrecision::Measured => 0,
         })
     }
@@ -586,7 +603,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed,
-            decimals: self.commit_decimals,
+            truncate: self.truncate_typed,
+            decimals: self.commit_places(),
+            whole_only: self.whole_only,
             mixed,
             positive_only: self.positive_only,
             names,
@@ -696,7 +715,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_decimals == Some(0) || self.decimals() == 0,
+            whole: self.commit_places() == Some(0) || self.decimals() == 0,
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
             decimals: self.shown_decimals(),
@@ -886,7 +905,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
         // moves by a share of it.
-        let decimals = self.decimals().max(decimals_for_step(step));
+        let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
         // The rounded value is kept in the range after the rounding: a drag that runs into a range end finer than the
         // decimals it rounds to carries the value past it (0.005 to 0.01), and the range holds the write at its end,
@@ -975,6 +994,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 cx.commit();
             }
             cx.set(V::of_number(self.to_stored(rule.settle(next))));
+        }
+        // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
+        // its default button.
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+            cx.intents().take(Intent::Submit);
         }
     }
 
