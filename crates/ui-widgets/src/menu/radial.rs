@@ -195,8 +195,10 @@ pub fn hit(center: Pos2, pointer: Pos2, count: usize, inner: f32, outer: f32) ->
 pub fn fit_center(at: Pos2, reach: f32, screen: Rect) -> Pos2 {
     let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
     let at = if at.is_finite() { at } else { screen.center() };
+    // The bounds themselves are compared: rounding can pass a width test while they cross.
     let axis = |value: f32, low: f32, high: f32| {
-        if high - low < 2.0 * reach { (low + high) / 2.0 } else { value.clamp(low + reach, high - reach) }
+        let (from, to) = (low + reach, high - reach);
+        if from > to { (low + high) / 2.0 } else { value.clamp(from, to) }
     };
     Pos2::new(axis(at.x, screen.min.x, screen.max.x), axis(at.y, screen.min.y, screen.max.y))
 }
@@ -491,7 +493,7 @@ impl Component for RadialMenu<'_> {
         let style = cx.style.clone();
         let fresh = self.fresh;
         let shown = ui.show_container(popup, RingLayer::new(overlay), |ui, _| {
-            Ring { common: Common::new(), items, size, style: style.clone(), close: close.as_str().to_owned(), pick: None, closing: false, fresh }
+            Ring { common: Common::new(), items, size, style: style.clone(), close: close.as_str().to_owned(), pick: None, closing: None, fresh }
                 .label(menu.clone())
                 .show(ui)
         });
@@ -502,8 +504,8 @@ impl Component for RadialMenu<'_> {
             if let Some(index) = ring.pick {
                 self.picked = items.get(index).map(|item| item.id.clone());
                 popup.close(cx);
-            } else if ring.close {
-                self.closed.get_or_insert(CloseReason::Requested);
+            } else if let Some(why) = ring.close {
+                self.closed.get_or_insert(why);
                 popup.close(cx);
             }
         }
@@ -605,7 +607,7 @@ struct RingMemory {
 struct RingOutput {
     response: Response,
     pick: Option<usize>,
-    close: bool,
+    close: Option<CloseReason>,
 }
 
 impl Outcome for RingOutput {
@@ -627,7 +629,7 @@ struct Ring<'a> {
     style: RadialMenuStyle,
     close: String,
     pick: Option<usize>,
-    closing: bool,
+    closing: Option<CloseReason>,
     /// The ring opened in this pass: its memory starts over.
     fresh: bool,
 }
@@ -721,12 +723,14 @@ impl Component for Ring<'_> {
             memory.highlight = first;
         }
         let moved_on = moved_on || restored;
-        if crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO {
+        // The pointer coming onto an enabled item, or moving over it after the keys moved the highlight, makes it the
+        // highlight, so the caption and Enter name one command.
+        let hovered = (0..self.items.len()).find(|at| enabled[*at] && cx.part(Self::item(*at)).hovered);
+        let pointer_moved = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
+        if pointer_moved {
             memory.keyed = false;
         }
-        // The pointer coming onto an enabled item makes it the highlight, so the caption and Enter name one command.
-        let hovered = (0..self.items.len()).find(|at| enabled[*at] && cx.part(Self::item(*at)).hovered);
-        if hovered != memory.hovered {
+        if hovered != memory.hovered || (pointer_moved && hovered.is_some()) {
             if hovered.is_some() {
                 memory.highlight = hovered;
                 memory.keyed = false;
@@ -737,12 +741,12 @@ impl Component for Ring<'_> {
         // was aimed at the command drawn before.
         let same = |at: usize| memory.ids.get(at) == ids.get(at);
         let mut pick = None;
-        let mut close = false;
+        let mut close = None;
         if let PressPhase::Down { start, .. } = cx.press().phase {
             memory.pressed = None;
             // The layer is the ring's square; a press in a corner past the disc is a press outside the ring.
             if start.origin.distance(cx.rect.center()) > self.size.outer_radius() {
-                close = true;
+                close = Some(CloseReason::Outside);
             }
         }
         for (index, on) in enabled.iter().enumerate() {
@@ -760,7 +764,7 @@ impl Component for Ring<'_> {
             }
         }
         if cx.part_activated(CLOSE).is_some() {
-            close = true;
+            close = Some(CloseReason::Requested);
         }
         while let Some((mv, mods)) = cx.intents().take_move() {
             if mods.fine || mods.lead {
@@ -791,7 +795,7 @@ impl Component for Ring<'_> {
             pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
         }
         memory.ids = ids;
-        if pick.is_some() || close {
+        if pick.is_some() || close.is_some() {
             memory = RingMemory::default();
         }
         *cx.memory::<RingMemory>() = memory;

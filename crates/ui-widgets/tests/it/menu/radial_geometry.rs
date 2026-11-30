@@ -42,6 +42,9 @@ fn a_ring_opened_near_an_edge_stays_on_screen() {
     let small = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
     assert_eq!(fit_center(pos2(10.0, 90.0), reach, small), small.center(), "too small a screen centers the ring");
     assert_eq!(fit_center(pos2(f32::NAN, 0.0), reach, screen), screen.center());
+    let exact = Rect::from_min_max(pos2(0.00002, 0.00002), pos2(1000.0, 1000.0));
+    let center = fit_center(pos2(10.0, 10.0), 500.0, exact);
+    assert!((center.x - 500.0).abs() < 0.01 && (center.y - 500.0).abs() < 0.01, "a ring as wide as the screen is centered: {center:?}");
 }
 
 #[trial]
