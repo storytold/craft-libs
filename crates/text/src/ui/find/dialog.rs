@@ -663,7 +663,7 @@ impl StackDialog for FindReplaceDialog {
                 'options: {
                     if !word {
                         check(ui, &words.match_case.clone(), &mut options.match_case, true);
-                        check(ui, &words.whole_words.clone(), &mut options.whole_word, true);
+                        check(ui, &words.find_whole_words_only.clone(), &mut options.whole_word, true);
                         break 'options;
                     }
                     if clicked(&Button::new(words.search_options.clone()).show(ui)) {
