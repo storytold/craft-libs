@@ -1427,6 +1427,7 @@ pub struct HostedParamDialog {
     previews: bool,
     /// The Preview check box's value: bound to the dialog's `preview_on` prop, so it is known before the first pass.
     preview_on: bool,
+    preview_changed: Option<Box<dyn FnMut(bool) + Send>>,
     /// The preview picture the host last gave (`set_preview`).
     picture: Option<PreviewState>,
     /// The pager row under the preview pane the host last gave (`set_preview_pager`).
@@ -1539,6 +1540,7 @@ impl HostedParamDialog {
             range_alert: None,
             previews,
             preview_on: true,
+            preview_changed: None,
             picture: None,
             pager: None,
             overlay: None,
@@ -1695,6 +1697,21 @@ impl HostedParamDialog {
     pub fn preview_off(mut self) -> Self {
         self.preview_on = false;
         self
+    }
+
+    /// Reports changes to the Preview check box so the host can remember its last choice across OK and Cancel.
+    #[must_use]
+    pub fn on_preview_changed(mut self, report: impl FnMut(bool) + Send + 'static) -> Self {
+        self.preview_changed = Some(Box::new(report));
+        self
+    }
+
+    fn report_preview_change(&mut self, previous: bool) {
+        if previous != self.preview_on
+            && let Some(report) = self.preview_changed.as_mut()
+        {
+            report(self.preview_on);
+        }
     }
 
     /// The ids of the actions the custom rows requested since the last call (`CustomContext::request_action`).
@@ -1967,6 +1984,7 @@ impl StackDialog for HostedParamDialog {
         let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
         self.previews = dialog.previews;
+        let preview_before = self.preview_on;
         dialog = dialog
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
@@ -2026,6 +2044,9 @@ impl StackDialog for HostedParamDialog {
         }
         self.shown = ShownState { comparing: shown.comparing, centre: shown.preview_centre };
         self.preset_events.extend(shown.presets);
+        if !measuring {
+            self.report_preview_change(preview_before);
+        }
         match (shown.result, shown.closed) {
             (Some(mut result), _) => {
                 result.id = self.id;
@@ -2085,7 +2106,8 @@ impl StackDialog for HostedParamDialog {
         }
         self.requests.request_set(&params, &self.fields, &staged);
         self.fields = staged;
-        self.preview_on = preview;
+        let previous = std::mem::replace(&mut self.preview_on, preview);
+        self.report_preview_change(previous);
         Ok(())
     }
 
