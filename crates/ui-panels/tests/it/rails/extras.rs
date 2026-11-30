@@ -23,7 +23,8 @@ struct Rig {
 }
 
 fn rig(extra: &[u8]) -> Rig {
-    let (current, selected, edit_rows, edit_clicks) = (Rc::new(Cell::new(UNDO)), Rc::default(), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (current, selected, edit_rows, edit_clicks) =
+        (Rc::new(Cell::new(UNDO)), Rc::<RefCell<Vec<u8>>>::default(), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (now, seen, rows, clicks) = (Rc::clone(&current), Rc::clone(&selected), Rc::clone(&edit_rows), Rc::clone(&edit_clicks));
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
     let extras = Tracked::new(ToolSlot::new(9, tools(extra)));
