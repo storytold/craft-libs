@@ -82,7 +82,8 @@ pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers,
+    RulersOutput, StepLadder, TickRule,
 };
 pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput};
 
@@ -259,6 +260,8 @@ pub struct Canvas<'a> {
     settled: Option<Settled>,
     /// The Menu key or Shift+F10 reached the focused canvas this pass.
     context_key: bool,
+    /// The text of the paste the editor part takes this pass, taken in `update` with its inputs.
+    pasted: Option<Arc<str>>,
     /// The ease the app asked for from the view it drew ([`ease_from`](Self::ease_from)).
     ease: Option<Steer>,
     /// The app's tool moves the view with the pointer this pass (an image-moving crop slides the view by fractional
@@ -302,6 +305,7 @@ struct Settled {
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
     wheel: Option<Wheel>,
+    wheel_token: Option<crate::runtime::wheel::ClaimToken>,
     /// A middle-button autoscroll or a held middle pan runs.
     auto_scrolling: bool,
     /// The mark of a running middle-button autoscroll, in screen points.
@@ -342,6 +346,7 @@ impl<'a> Canvas<'a> {
             snap: None,
             settled: None,
             context_key: false,
+            pasted: None,
             ease: None,
             follows_pointer: false,
             tool_regions: Vec::new(),
@@ -476,7 +481,15 @@ impl<'a> Canvas<'a> {
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
-        if let Some(wheel) = &wheel {
+        // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
+        // the motion the eased wheel and the eased wheel zoom still owe is dropped.
+        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+            motion.glide.stop();
+            cx.stop_wheel_ease();
+            motion.wheel_zoom.stop_if(true);
+            motion.wheel = WheelNavigation::default();
+        }
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;
@@ -614,7 +627,8 @@ impl<'a> Canvas<'a> {
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
-        Settled { target, shown, easing, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
+        let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
+        Settled { target, shown, easing, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -774,6 +788,7 @@ impl<'a> Canvas<'a> {
             .with_precise(self.precise_cursors != caps_lock)
             .with_zoom_scheme(scheme)
             .with_wheel(wheel)
+            .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))
             .with_canvas(id);
         Some(match self.picture {
             Some(slot) => space.with_picture(slot),
@@ -827,7 +842,9 @@ impl<'a> Canvas<'a> {
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
         let caps_lock = lock_keys::caps_lock(&cx.response.ctx);
         let scheme = Env::of_root(&cx.response.ctx).view().get::<ZoomScheme>();
-        let space = self.space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme);
+        let space = self
+            .space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme)
+            .map(|space| space.with_space_held(tool_host::space_held(&cx.response.ctx)));
         ToolPass {
             id: cx.response.id,
             rect: cx.response.rect,
@@ -839,6 +856,7 @@ impl<'a> Canvas<'a> {
             navigation: self.navigation,
             editor_input: self.editor_input.clone(),
             editor: cx.editor_handle(),
+            pasted: self.pasted.clone(),
         }
     }
 
@@ -912,6 +930,11 @@ pub struct ToolPass {
     pub editor_input: Arc<[EditorInput]>,
     /// The editor part of this pass, through which the body reports its editor state; `None` without an editor.
     pub editor: Option<EditorHandle>,
+    /// The text of the paste the editor part takes this pass (its [`EditorInput::Edit`] of
+    /// [`EditCommand::Paste`](craft_behavior::EditCommand::Paste)), as the platform's paste event carried it: Ctrl+V's,
+    /// or the one a Paste command asks the platform for. The framework takes that event out of egui's input, and the
+    /// platform's read can succeed where the installed clipboard can't be opened. `None` in a pass without one.
+    pub pasted: Option<Arc<str>>,
 }
 
 impl ToolPass {
@@ -950,7 +973,7 @@ impl ToolPass {
     /// in each pass the pointer should stay hidden, and stops asking when it moves. A measuring run publishes no pass,
     /// so only the real run asks.
     pub fn hide_pointer(&self, ui: &egui::Ui) {
-        if ui.ctx().pointer_hover_pos().is_some_and(|at| self.rect.contains(at)) {
+        if crate::runtime::pointer::hover_point_in(ui.ctx(), self.rect).is_some() {
             let hidden = craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Hidden);
             crate::runtime::cursor::request(ui.ctx(), hidden, CursorPriority::Hidden);
         }
@@ -1031,6 +1054,10 @@ impl Component for Canvas<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
+        self.pasted = match cx.clipboard().paste() {
+            crate::runtime::pending::Pending::Ready(content) => content.text.clone(),
+            _ => None,
+        };
         // Left untaken: the canvas's generic context request is recorded as for a secondary click.
         self.context_key = cx.intents().untaken(&Intent::ContextMenu);
         // The canvas is no value component: it reads and writes its view's binding itself, as a container does.
