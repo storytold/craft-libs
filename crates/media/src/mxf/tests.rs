@@ -773,6 +773,19 @@ fn damaged_link_frame_wrapped_picture_keeps_the_slots_around_its_only_picture() 
 }
 
 #[test]
+fn damaged_link_picture_whose_only_picture_is_truncated_is_not_kept() {
+    let mut bytes = build_with_packages(2, |i| if i == 1 { prores_like(i) } else { Vec::new() }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 2, umid(3), 2), &source_clip(31, PICTURE_DEF, 2, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let second_picture = bytes.windows(16).rposition(|v| v == PIC_KEY).unwrap();
+    bytes.truncate(second_picture + 35);
+
+    let file = open(&bytes).unwrap();
+    assert_eq!(file.track_of_kind(TrackKind::Picture), None);
+    assert!(file.warnings.iter().any(|w| w.contains("no verified edit-unit boundaries")), "{:?}", file.warnings);
+}
+
+#[test]
 fn damaged_link_single_picture_ignores_a_leading_empty_element() {
     let mut bytes = build_with_packages(1, prores_like, &[], &[], Some(&umid(2)), true);
     replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, umid(3), 2), &source_clip(31, PICTURE_DEF, 1, [0; 32], 2));
