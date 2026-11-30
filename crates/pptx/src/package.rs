@@ -90,6 +90,9 @@ impl Package {
         if !doc.root.is(craft_xml::Local("Relationships")) {
             return None;
         }
+        if doc.root.children(craft_xml::Local("Relationship")).any(|r| r.attr("Id").is_none() || r.attr("Target").is_none()) {
+            return None;
+        }
         Some(self.pkg.rels(part))
     }
     pub fn content_type(&self, part: &str) -> Option<String> {

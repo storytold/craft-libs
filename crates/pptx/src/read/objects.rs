@@ -11,7 +11,6 @@ use std::sync::Arc;
 /// Validate the whole graph before retaining media, and undo any failed data-part conversion.
 pub(super) fn capture(imp: &mut Imp, part: &Part, el: &El) -> Option<KeptParts> {
     let mut planned = Vec::new();
-    let mut diagram_bytes = imp.diagram_xml_bytes;
     for id in xmlx::rel_refs(el) {
         if planned.len() >= MAX_OBJECT_RELS {
             return None;
@@ -24,13 +23,7 @@ pub(super) fn capture(imp: &mut Imp, part: &Part, el: &El) -> Option<KeptParts> 
             planned.push((id, rel.ty.clone(), rel.target_raw.clone(), Keep::Link));
         } else {
             let target = kept_target(&part.name, &rel.target_raw)?;
-            let bytes = imp.pkg.get(&target)?;
-            if rel.kind().starts_with("diagram") && !imp.media_by_part.contains_key(&craft_opc::normalize(&target)) {
-                diagram_bytes = diagram_bytes.checked_add(bytes.len())?;
-                if bytes.len() > 4 << 20 || diagram_bytes > 32 << 20 {
-                    return None;
-                }
-            }
+            imp.pkg.get(&target)?;
             let keep = if rel.kind() == "diagramData" { Keep::Data } else { Keep::Part };
             planned.push((id, rel.ty.clone(), target, keep));
         }
@@ -42,8 +35,6 @@ pub(super) fn capture(imp: &mut Imp, part: &Part, el: &El) -> Option<KeptParts> 
         imp.media.truncate(count);
         imp.media_by_part.retain(|_, id| id.0 <= next);
         imp.kept_sidecar_bytes = retained;
-    } else {
-        imp.diagram_xml_bytes = diagram_bytes;
     }
     result
 }
@@ -84,6 +75,9 @@ struct Graph {
     cost: usize,
     /// The parts whose bytes are in `cost`, by normalized name.
     charged: HashSet<String>,
+    /// Newly retained diagram definitions, counted once across direct and nested references.
+    diagrams: HashSet<String>,
+    diagram_cost: usize,
 }
 
 /// Copy what `planned` (relationship id, type, target, how) reaches, with the parts those reach
@@ -92,8 +86,9 @@ struct Graph {
 /// `None` when any of it can't be kept.
 fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Option<KeptParts> {
     let mut g = Graph::default();
-    for (_, _, target, keep) in &planned {
+    for (_, ty, target, keep) in &planned {
         if !matches!(keep, Keep::Link) {
+            diagram_part(imp, &mut g, target, ty)?;
             walk(imp, target, &mut g, 0)?;
         }
     }
@@ -144,7 +139,27 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
         };
         rels.push(PartRel { from: item(from)?, id, rel_type, target });
     }
+    imp.diagram_xml_bytes += g.diagram_cost;
     Some((parts, rels))
+}
+
+/// Check every diagram definition before copying, including definitions reached from other parts.
+fn diagram_part(imp: &Imp, g: &mut Graph, target: &str, ty: &str) -> Option<()> {
+    if !ty.rsplit('/').next()?.starts_with("diagram") {
+        return Some(());
+    }
+    let len = imp.pkg.get(target)?.len();
+    if len > 4 << 20 {
+        return None;
+    }
+    let key = craft_opc::normalize(target);
+    if !imp.media_by_part.contains_key(&key) && g.diagrams.insert(key) {
+        g.diagram_cost = g.diagram_cost.checked_add(len)?;
+        if imp.diagram_xml_bytes.checked_add(g.diagram_cost)? > 32 << 20 {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Visit `part` and, through its relationships, the parts it reaches in turn, without copying
@@ -168,8 +183,15 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
     g.seen.insert(key.clone(), i);
     g.parts.push(part.to_string());
     let pkg = imp.pkg;
-    let Some(rels) =
-        imp.part_rels.entry(key).or_insert_with(|| pkg.rels_checked(part).filter(|r| r.list.len() <= MAX_OBJECT_RELS).map(Arc::new)).clone()
+    let Some(rels) = imp
+        .part_rels
+        .entry(key)
+        .or_insert_with(|| {
+            pkg.rels_checked(part)
+                .filter(|r| r.list.len() <= MAX_OBJECT_RELS && r.list.iter().all(|r| safe_rel(&r.id, &r.ty, &r.target_raw)))
+                .map(Arc::new)
+        })
+        .clone()
     else {
         log::warn!("pptx: the relationships of {part} can't be read or are too many to keep");
         return None;
@@ -187,7 +209,7 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
         if !ids.insert(r.id.as_str()) {
             continue;
         }
-        if g.rels.len() >= MAX_OBJECT_RELS || !safe_rel(&r.id, &r.ty, &r.target_raw) {
+        if g.rels.len() >= MAX_OBJECT_RELS {
             log::warn!("pptx: relationship {} of {part} can't be kept", r.id);
             return None;
         }
@@ -199,6 +221,7 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
                 log::warn!("pptx: relationship {} of {part} points outside what an object may keep", r.id);
                 return None;
             };
+            diagram_part(imp, g, &name, &r.ty)?;
             let to_key = craft_opc::normalize(&name);
             if !g.seen.contains_key(&to_key) {
                 let Some(bytes) = pkg.get(&name) else {
@@ -420,6 +443,86 @@ mod tests {
         assert!(imp.media.is_empty());
         assert_eq!(imp.next, 0);
         assert_eq!(imp.kept_sidecar_bytes, 0);
+        assert_eq!(imp.diagram_xml_bytes, 0);
+    }
+
+    #[test]
+    fn missing_relationship_fields_refuse_the_whole_object() {
+        for attributes in [
+            r#"Type="hyperlink" Target="https://example.com/missing-id" TargetMode="External""#,
+            r#"Id="bad" Type="hyperlink" TargetMode="External""#,
+            r#"Id="bad" Target="https://example.com/missing-type" TargetMode="External""#,
+        ] {
+            let valid = String::from_utf8(rels(&[("good", "hyperlink", "https://example.com/", true)])).unwrap();
+            let bad = valid.replace("</Relationships>", &format!("<Relationship {attributes}/></Relationships>"));
+            let pkg = package(&[("ppt/embeddings/a.bin", vec![1]), ("ppt/embeddings/_rels/a.bin.rels", bad.into_bytes())]);
+            let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+            assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none(), "{attributes}");
+            assert!(imp.media.is_empty());
+            assert!(matches!(imp.part_rels.get("ppt/embeddings/a.bin"), Some(None)));
+        }
+    }
+
+    #[test]
+    fn unsafe_relationship_fields_cache_only_the_refusal() {
+        let long = "x".repeat(4097);
+        for (id, ty, target) in [
+            (long.as_str(), "hyperlink", "https://example.com/"),
+            ("rId1", long.as_str(), "https://example.com/"),
+            ("rId1", "hyperlink", long.as_str()),
+            ("bad&quot;id", "hyperlink", "https://example.com/"),
+            ("rId1", "hyperlink", "https://example.com/&quot;"),
+        ] {
+            let pkg = package(&[("ppt/embeddings/a.bin", vec![1]), ("ppt/embeddings/_rels/a.bin.rels", rels(&[(id, ty, target, true)]))]);
+            let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+            assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none());
+            assert!(matches!(imp.part_rels.get("ppt/embeddings/a.bin"), Some(None)), "the invalid fields aren't retained");
+            assert!(imp.media.is_empty());
+        }
+    }
+
+    fn nested_diagram(size: usize) -> crate::package::Package {
+        let mut definition = vec![b' '; size];
+        definition[..8].copy_from_slice(b"<layout>");
+        definition[size - 9..].copy_from_slice(b"</layout>");
+        package(&[
+            ("ppt/embeddings/a.bin", vec![1]),
+            (
+                "ppt/embeddings/_rels/a.bin.rels",
+                rels(&[("rId1", "diagramLayout", "../diagrams/layout1.xml", false), ("rId2", "diagramQuickStyle", "../diagrams/layout1.xml", false)]),
+            ),
+            ("ppt/diagrams/layout1.xml", definition),
+        ])
+    }
+
+    #[test]
+    fn nested_diagram_definitions_obey_both_budgets() {
+        for (size, used) in [(5 << 20, 0), (1024, (32 << 20) - 512)] {
+            let pkg = nested_diagram(size);
+            let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+            imp.diagram_xml_bytes = used;
+            assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none());
+            assert!(imp.media.is_empty(), "refused definitions aren't copied");
+            assert_eq!(imp.kept_sidecar_bytes, 0);
+            assert_eq!(imp.diagram_xml_bytes, used);
+        }
+        let pkg = nested_diagram(1024);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+        assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_some());
+        assert_eq!(imp.diagram_xml_bytes, 1024, "two references retain the definition only once");
+        assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_some());
+        assert_eq!(imp.diagram_xml_bytes, 1024, "an already retained definition isn't copied again");
+    }
+
+    #[test]
+    fn a_previously_read_media_part_still_obeys_the_diagram_part_limit() {
+        let pkg = nested_diagram(5 << 20);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, usize::MAX);
+        imp.media_for("ppt/diagrams/layout1.xml").unwrap();
+        let before = imp.next;
+        assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none());
+        assert_eq!(imp.media.len(), 1, "only the earlier plain-media item remains");
+        assert_eq!(imp.next, before);
         assert_eq!(imp.diagram_xml_bytes, 0);
     }
 }
