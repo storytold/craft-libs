@@ -606,10 +606,13 @@ fn parse_members(c: &mut Cursor<'_>, names: &mut Names<'_>, warnings: &mut Vec<S
             break;
         };
         let mut m = Member { access, name: names.utf8(name_idx), descriptor: names.utf8(desc_idx), ..Default::default() };
-        let (attrs, _) = read_attrs(c, pool);
+        let (attrs, complete) = read_attrs(c, pool);
+        if !complete {
+            warnings.push(format!("{what} attribute table ended early"));
+        }
         for a in attrs {
             match a.name {
-                "Code" => m.code = parse_code(a.info, names),
+                "Code" => m.code = parse_code(a.info, names, warnings),
                 "ConstantValue" => {
                     if let Some(i) = Reader::new(a.info).u16_be(0) {
                         m.constant_value = Some(names.constant(i, const_display));
@@ -631,7 +634,7 @@ fn parse_members(c: &mut Cursor<'_>, names: &mut Names<'_>, warnings: &mut Vec<S
     Ok(out)
 }
 
-fn parse_code(info: &[u8], names: &mut Names<'_>) -> Option<Code> {
+fn parse_code(info: &[u8], names: &mut Names<'_>, warnings: &mut Vec<String>) -> Option<Code> {
     let pool = names.pool;
     let mut c = Cursor::new(info);
     let max_stack = c.u16()?;
@@ -645,7 +648,10 @@ fn parse_code(info: &[u8], names: &mut Names<'_>) -> Option<Code> {
         exceptions.push(ExceptionEntry { start_pc, end_pc, handler_pc, catch_type: (catch != 0).then(|| names.class(catch)) });
     }
     let mut line_numbers = Vec::new();
-    let (attrs, _) = read_attrs(&mut c, pool);
+    let (attrs, complete) = read_attrs(&mut c, pool);
+    if !complete {
+        warnings.push("Code attribute table ended early".into());
+    }
     for a in attrs {
         if a.name == "LineNumberTable" {
             let mut lc = Cursor::new(a.info);
