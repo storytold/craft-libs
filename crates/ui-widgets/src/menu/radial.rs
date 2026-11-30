@@ -458,6 +458,9 @@ impl Component for RadialMenu<'_> {
         let now = popup.bind_open(cx, Bind::bound(&mut open).reborrow());
         self.fresh = now && popup.changed(cx);
         if !now && let Some(at) = at {
+            // The ring's own closes clear the binding in the pass they happen; a close the runtime made (a command run
+            // from a key closes the open popups) is reported here.
+            self.closed.get_or_insert(CloseReason::Requested);
             if !self.write_closed(cx) {
                 cx.memory::<Dismissed>().0 = Some(at);
             }
@@ -712,6 +715,12 @@ impl Component for Ring<'_> {
         if moved_on {
             memory.highlight = memory.highlight.and_then(|at| self.stepped(Some(at), true));
         }
+        // A ring that had no enabled item highlights the first one the app enables, for the next key.
+        let restored = memory.highlight.is_none() && first.is_some();
+        if restored {
+            memory.highlight = first;
+        }
+        let moved_on = moved_on || restored;
         if crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO {
             memory.keyed = false;
         }
@@ -739,7 +748,7 @@ impl Component for Ring<'_> {
         for (index, on) in enabled.iter().enumerate() {
             let part = cx.part(Self::item(index));
             if matches!(part.press.phase, PressPhase::Down { .. }) {
-                memory.pressed = on.then(|| ids[index].clone());
+                memory.pressed = (*on && same(index)).then(|| ids[index].clone());
             }
             // A click picks only the command its press went down on; an AccessKit click has no press.
             if let Some(activation) = cx.part_activated(Self::item(index))
