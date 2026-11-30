@@ -8,8 +8,10 @@
 //! answers only when its exact label is the last line zenity writes, and a zenity that cannot start answers
 //! [`Answer::Unavailable`] where rfd answers Cancel.
 //!
-//! The parent: zenity 4 cannot be attached to another program's window (its `--attach` does nothing), so the box is a
-//! window of its own, marked modal; zenity 3 attaches to an X11 parent, which it is given.
+//! The parent: zenity 4 cannot be attached to another program's window (its `--attach` does nothing). With an X11
+//! parent the crate makes the box a dialog of the app window itself ([`owner`]), which the window manager places over
+//! the app window, keeps over it and leaves off the taskbar. zenity 3 also takes `--attach`. On Wayland nothing can
+//! name another program's window as the parent, so the box stays a window of its own, marked modal.
 
 use crate::{Answer, Message, MessageButtons, MessageLevel, MessageResult};
 
@@ -84,7 +86,8 @@ pub(crate) fn answer(buttons: &MessageButtons, status: Option<i32>, output: &str
 }
 
 /// Shows `m` with zenity and waits for the answer; `closed` set from outside closes the box (its answer is then
-/// `Unavailable`, which nobody reads).
+/// `Unavailable`, which nobody reads). With an X11 parent the box becomes a dialog of the parent if it maps within
+/// [`OWN_WITHIN`]; after that it stays a window of its own.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &std::sync::atomic::AtomicBool) -> Answer {
     use std::io::Read as _;
@@ -106,13 +109,25 @@ pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &s
             text
         })
     });
+    let mut owner = parent_xid.and_then(|parent| u32::try_from(parent).ok()).and_then(|parent| owner::Owner::new(parent, child.id()));
     let status = loop {
         if closed.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             return Answer::Unavailable("the box was closed by the app".into());
         }
+        if let Some(waiting) = &mut owner {
+            if waiting.own() {
+                owner = None;
+            } else if started.elapsed() > OWN_WITHIN {
+                log::warn!("zenity's box did not map within {OWN_WITHIN:?}: it stays a window of its own");
+                owner = None;
+            }
+        }
         match child.try_wait() {
+            // While the crate watches for the box, a short wait: the window manager takes the box on right after zenity
+            // creates it.
+            Ok(None) if owner.is_some() => std::thread::sleep(Duration::from_millis(1)),
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return Answer::Unavailable(format!("zenity couldn't be waited for: {e}")),
@@ -120,6 +135,117 @@ pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &s
     };
     let output = reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
     answer(&m.buttons, status.code(), &output, started.elapsed() < crate::portal::TOO_QUICK)
+}
+
+/// How long after zenity starts the crate looks for its box to make it the parent's own.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+const OWN_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The box made the app window's own on X11, through a connection of the crate's own to the app's X server
+/// (`DISPLAY`): zenity's window gets the hints of a dialog of the app window, `WM_TRANSIENT_FOR` (the app window) and
+/// the dialog window type. The crate watches the root for new windows and gives the hints as soon as zenity's window
+/// exists, before the window manager takes it on, and again if zenity's toolkit writes them over before the box maps:
+/// a window manager reads them as it takes the window on, to place the box over the app window, keep it over it and
+/// leave it off the taskbar and dock (GNOME's does all three for a dialog, and keeps zenity's own type, a normal
+/// window's, out on the screen's centre with an entry of its own). If the box maps without them, the crate sets them
+/// then, which keeps the box over the app window at least.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+mod owner {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, MapState, PropMode, Window};
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    pub(super) struct Owner {
+        connection: RustConnection,
+        root: Window,
+        /// `_NET_WM_PID`, `_NET_WM_WINDOW_TYPE` and `_NET_WM_WINDOW_TYPE_DIALOG`.
+        atoms: [Atom; 3],
+        /// The app window.
+        parent: Window,
+        /// zenity's process.
+        pid: u32,
+        /// zenity's windows, each given the hints as it appears.
+        windows: Vec<Window>,
+    }
+
+    impl Owner {
+        /// Watches for zenity's window; `None` without an X server to reach.
+        pub(super) fn new(parent: Window, pid: u32) -> Option<Self> {
+            let (connection, screen) = x11rb::connect(None).ok()?;
+            let root = connection.setup().roots.get(screen)?.root;
+            let atom = |name: &[u8]| connection.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom);
+            let atoms = [atom(b"_NET_WM_PID")?, atom(b"_NET_WM_WINDOW_TYPE")?, atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?];
+            let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+            connection.change_window_attributes(root, &watch).ok()?.check().ok()?;
+            Some(Owner { connection, root, atoms, parent, pid, windows: Vec::new() })
+        }
+
+        /// Takes the X events since the last call and gives zenity's windows the hints; answers whether the box is mapped
+        /// with them. Call it often: the window manager takes the box on as soon as zenity maps it.
+        pub(super) fn own(&mut self) -> bool {
+            let [pid_atom, type_atom, _] = self.atoms;
+            while let Ok(Some(event)) = self.connection.poll_for_event() {
+                match event {
+                    Event::CreateNotify(created) if created.parent == self.root && !created.override_redirect => self.consider(created.window),
+                    Event::PropertyNotify(changed) if self.windows.contains(&changed.window) => {
+                        if changed.atom == u32::from(AtomEnum::WM_TRANSIENT_FOR) || changed.atom == type_atom {
+                            self.mark(changed.window);
+                        }
+                    }
+                    Event::PropertyNotify(changed) if changed.atom == pid_atom => self.consider(changed.window),
+                    _ => {}
+                }
+            }
+            let _ = self.connection.flush();
+            let Some(window) = self.windows.iter().copied().find(|&window| self.mapped(window)) else { return false };
+            if self.value(window, AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW.into()) == Some(self.parent) {
+                return true;
+            }
+            // The box mapped without them: set them now, for the stacking at least.
+            self.mark(window);
+            false
+        }
+
+        /// A window created on the root: zenity's when its `_NET_WM_PID` is zenity's. Either way the crate hears its
+        /// property changes, as zenity's toolkit names the process just after it creates the window and may write the
+        /// hints again.
+        fn consider(&mut self, window: Window) {
+            let hear = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+            let _ = self.connection.change_window_attributes(window, &hear);
+            if self.value(window, self.atoms[0], AtomEnum::CARDINAL.into()) == Some(self.pid) && !self.windows.contains(&window) {
+                self.windows.push(window);
+                self.mark(window);
+            }
+        }
+
+        /// Gives `window` the hints it lacks.
+        fn mark(&self, window: Window) {
+            let [_, type_atom, dialog] = self.atoms;
+            if self.value(window, AtomEnum::WM_TRANSIENT_FOR.into(), AtomEnum::WINDOW.into()) != Some(self.parent) {
+                let _ = self.connection.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[self.parent]);
+            }
+            if self.value(window, type_atom, AtomEnum::ATOM.into()) != Some(dialog) {
+                let _ = self.connection.change_property32(PropMode::REPLACE, window, type_atom, AtomEnum::ATOM, &[dialog]);
+            }
+            let _ = self.connection.flush();
+        }
+
+        /// The first value of a 32-bit property.
+        fn value(&self, window: Window, property: Atom, kind: Atom) -> Option<u32> {
+            let reply = self.connection.get_property(false, window, property, kind, 0, 1).ok()?.reply().ok()?;
+            reply.value32()?.next()
+        }
+
+        fn mapped(&self, window: Window) -> bool {
+            self.connection
+                .get_window_attributes(window)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+        }
+    }
 }
 
 #[cfg(test)]
