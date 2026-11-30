@@ -258,6 +258,24 @@ impl<'a> BrowserTools<'a> {
     }
 }
 
+type BrowserBandFn<'a, K> = Box<dyn FnMut(&mut Ui) -> Vec<PresetEvent<K>> + 'a>;
+
+/// The host's content between the toolbar and the presets (a picker's row of recently used presets); the events it
+/// returns join the browser's, before the presets' own.
+pub struct BrowserBand<'a, K>(BrowserBandFn<'a, K>);
+
+impl<'a, K> BrowserBand<'a, K> {
+    /// The content that `show` adds, reporting its events.
+    pub fn new(show: impl FnMut(&mut Ui) -> Vec<PresetEvent<K>> + 'a) -> Self {
+        BrowserBand(Box::new(show))
+    }
+
+    /// Adds the content and returns its events: how a picker hands its own to the browser it opens.
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Vec<PresetEvent<K>> {
+        (self.0)(ui)
+    }
+}
+
 /// A library of named presets shown as thumbnails.
 ///
 /// - **Rows.** The host's flat display list: groups with their depth, then presets. The grid view shows each group as
@@ -330,6 +348,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Off by default, preserving the existing toolbar order.
     #[prop]
     tools_at_start: bool,
+    /// The host's content between the toolbar and the presets, whose events join the browser's.
+    #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
+    band: Option<BrowserBand<'a, K>>,
     /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_items` alone, or
     /// nothing.
     #[prop]
@@ -361,7 +382,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     drops: Vec<PresetDrop<'a, K>>,
     /// The host's payloads a preset drag carries beside its `ListDrag<K>`.
     payloads: Vec<DragPayload>,
-    /// The version of what the host's closures read ([`host_version`](Self::host_version)).
+    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
+    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
+    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
+    /// its last run; without a version a browser with any of those closures runs its view in every pass.
+    #[prop]
     host_version: Option<u64>,
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
@@ -408,6 +433,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             search: true,
             tools: None,
             tools_at_start: false,
+            band: None,
             row_menu: PresetRowMenu::Standard,
             row_items: None,
             drags: false,
@@ -439,15 +465,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// the `ListDrag<K>` the browser's own targets take. Presets the map gives a payload for drag without `drags`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey<K>>| map(&app_drag(drag)?)));
-        self
-    }
-
-    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
-    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
-    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
-    /// its last run; without a version a browser with any of those closures runs its view in every pass.
-    pub fn host_version(mut self, version: u64) -> Self {
-        self.host_version = Some(version);
         self
     }
 
@@ -757,6 +774,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             search,
             mut tools,
             tools_at_start,
+            mut band,
             row_menu,
             row_items,
             drags,
@@ -835,6 +853,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             if toolbar && !search {
                 local.filter.clear();
             }
+            let band_events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
             // Under `Rule` every group is open and the state's open groups are not read.
             let open: Vec<bool> = if group_heads == GroupHeads::Rule {
                 vec![true; rows.len()]
@@ -881,7 +900,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
-            let mut events = Vec::new();
+            let mut events = band_events;
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
             for run in sent {
                 for event in run.events {
