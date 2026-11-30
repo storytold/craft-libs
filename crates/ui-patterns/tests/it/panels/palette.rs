@@ -3,6 +3,7 @@
 //! remembers what it ran.
 
 use craft_ui::buttons::Button;
+use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft_ui::patterns::panels::{CommandPalette, PaletteFace};
@@ -626,4 +627,36 @@ fn the_dialog_face_keeps_a_readable_width_while_the_query_changes_its_rows() {
     assert!(least.get() > window * 0.6, "the wide least width {} is wider than the share of {window}", least.get());
     let kept = width(&wide.fixture);
     assert!(kept <= window * 0.6 + 0.5, "a least width wider than the share gives way to it: {kept} in {window}");
+}
+
+/// The dialog face's top edge and its field hold still while a query changes how many rows it lists: the box is
+/// centered across the window with its top 15% of the window's height down, and only its bottom edge moves. Guards
+/// against a box centered on both axes, whose field jumped up and down with each query.
+#[trial]
+fn the_dialog_face_keeps_its_top_and_field_in_place_while_the_query_changes_its_rows() {
+    let entries = ["Cut", "Copy", "Paste", "Paste Inside", "Delete", "Duplicate", "Group", "Ungroup", "Lock", "Unlock", "Hide", "Show"]
+        .iter()
+        .map(|label| entry(&label.to_lowercase().replace(' ', ""), label))
+        .collect();
+    let (mut fixture, _open, _picked) = palette(entries, false);
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let placed = |fixture: &Fixture| {
+        let frame = fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect;
+        let field = fixture.by_role(Role::TEXT_INPUT).first().expect("the search field shows").rect;
+        (frame, field)
+    };
+    let (opened, opened_field) = placed(&fixture);
+    let window = layer_room(fixture.ctx());
+    assert!((opened.center().x - window.center().x).abs() <= 1.0, "the box is centered across the window: {opened:?} in {window:?}");
+    assert!(
+        (opened.top() - (window.top() + window.height() * 0.15)).abs() <= 1.0,
+        "the box's top is 15% of the window's height down: {opened:?} in {window:?}"
+    );
+
+    fixture.type_text("cut").settle();
+    assert_eq!(names(&fixture).len(), 1, "the query lists one row: {:?}", names(&fixture));
+    let (typed, typed_field) = placed(&fixture);
+    assert!(typed.height() < opened.height() - 1.0, "one row makes a shorter box: {typed:?} against {opened:?}");
+    assert!((typed.top() - opened.top()).abs() <= 0.5, "the box's top stays put: {typed:?} against {opened:?}");
+    assert!((typed_field.top() - opened_field.top()).abs() <= 0.5, "the field stays put: {typed_field:?} against {opened_field:?}");
 }

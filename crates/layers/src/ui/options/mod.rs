@@ -43,8 +43,11 @@ impl Default for LayersSettings {
 #[serde(default)]
 #[non_exhaustive]
 pub struct LayersOptions {
-    /// Thumbnail Size: [`ThumbSize::None`], `Small`, `Medium` (default) or `Large`; the row
-    /// height follows the size's `size.thumb.*` token.
+    /// Thumbnail Size: [`ThumbSize::None`], `Small`, `Medium` (default) or `Large`, whose row
+    /// height follows the size's `size.thumb.*` token, or [`ThumbSize::Custom`], a row height
+    /// the app sets in whole points (see [`ThumbPoints`](craft_ui::list::ThumbPoints) for the
+    /// range). The dialog's radio group offers the named sizes; it keeps a custom size while none
+    /// of them is picked.
     pub thumbnail_size: ThumbSize,
     /// Thumbnail Contents: Layer Bounds or Entire Document (default). The panel menu's Clip
     /// Thumbnails to Layer Bounds is the same setting; it is part of every
