@@ -199,7 +199,7 @@ where
     if at_once(&answer, start) { Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()) } else { answer }
 }
 
-/// The X11 window behind `parent`, for zenity 3's `--attach`.
+/// The X11 window behind `parent`: zenity 3's `--attach`, and the window zenity's box becomes a dialog of.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 fn x11_window<W: HasWindowHandle>(parent: &W) -> Option<std::ffi::c_ulong> {
     use raw_window_handle::RawWindowHandle;

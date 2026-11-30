@@ -164,8 +164,8 @@ struct NativeState {
 }
 
 /// The pass's outcome of the platform's own alert, where the app's file service shows one (`Files::alert`; on Linux
-/// and the BSDs, zenity's message box). `None` draws the prompt instead: the service shows no alert (none on this
-/// platform or none installed, a scripted service, the web), a native alert cannot carry the prompt (a list of lines,
+/// and the BSDs, zenity's message box as a dialog of an X11 app window). `None` draws the prompt instead: the service
+/// shows no alert (none on this platform or none installed, a Wayland app window, a scripted service, the web), a native alert cannot carry the prompt (a list of lines,
 /// a details section, the caller's own content such as Apply to All, an unavailable answer, an Escape answer other
 /// than Cancel, buttons it cannot place), or the alert could not show. The alert carries the title, the message, the
 /// tone line, paragraphs and note as text under it, and each answer on a button placed by its role: Enter's answer as

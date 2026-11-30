@@ -310,6 +310,13 @@ struct Inner {
     alerts: crate::alerts::Alerts,
 }
 
+/// Whether `parent` is a Wayland window.
+fn on_wayland<W: HasWindowHandle>(parent: Option<&W>) -> bool {
+    parent
+        .and_then(|parent| parent.window_handle().ok())
+        .is_some_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
+}
+
 /// Whether the framework's prompts show as the platform's own alert: on Linux and the BSDs, zenity's message box, when
 /// zenity is installed and a display is there to show it on. Elsewhere, without zenity and without a display (a test
 /// run), a prompt draws itself.
@@ -446,7 +453,7 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        self.queue_alert();
+        self.queue_alert(on_wayland(parent));
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
         // answer is left to settle.
         loop {
@@ -472,9 +479,21 @@ impl FilePanels {
 
     /// Puts the next native alert asked for in the dialog queue when the queue is empty: one alert at a time, never
     /// beside a file dialog. Also counts the pump, so an alert whose asker stopped polling is closed.
-    fn queue_alert(&mut self) {
+    ///
+    /// With a Wayland parent (`on_wayland`) no alert shows: the box would be a window of its own, which in a GNOME
+    /// session opened at the screen's centre whatever the app window's place and fell behind the app window at a
+    /// click on it. The prompts then stay in the window: later alerts are refused when asked, and any asked before
+    /// this pump are answered `Unavailable`, which the prompt answers by drawing itself.
+    fn queue_alert(&mut self, on_wayland: bool) {
         let mut inner = lock(&self.inner);
         inner.alerts.pump();
+        inner.alerts.in_window = on_wayland;
+        if on_wayland {
+            while let Some((id, _)) = inner.alerts.next_to_show() {
+                inner.alerts.answered(id, AlertAnswer::Unavailable);
+            }
+            return;
+        }
         if self.alert.is_some() || self.dialogs.is_open() || self.dialogs.queued() > 0 {
             return;
         }
@@ -525,7 +544,7 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        self.queue_alert();
+        self.queue_alert(on_wayland(parent));
         loop {
             self.dialogs.show_pending(parent);
             let answers = self.dialogs.take_answers();

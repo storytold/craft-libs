@@ -112,7 +112,7 @@ self.dialogs.show_pending(Some(frame));
 | --- | --- | --- |
 | Open, Folder | free-standing panel that doesn't block the window | modal owned by the parent |
 | Save | sheet on the parent window | modal owned by the parent |
-| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's own window, marked modal |
+| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's box, a dialog of an X11 parent; with a Wayland parent a window of its own, marked modal |
 
 On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
 shows a panel the user can move away from the window, and the window keeps working. A sheet stays
@@ -132,10 +132,20 @@ passes, because rfd takes any text on zenity's output for the extra button's lab
 debug output on (`G_MESSAGES_DEBUG`), Escape and even the default button answer the extra button.
 Here the extra button answers only when zenity's last line is its exact label, and a zenity that
 can't start answers `Unavailable`. zenity 4 can't be attached to another program's window (its
-`--attach` does nothing), so the box is a window of its own, marked modal; zenity 3 attaches to an
-X11 parent, which it is given. The framework's prompts ask through `Files::alert`: the service
-shows each as a message box, one at a time behind any dialog asked before it, where zenity is
-installed and the box can carry it, and the prompt draws itself otherwise.
+`--attach` does nothing). With an X11 parent the crate watches for zenity's window and gives it,
+before the window manager takes it on, the hints of a dialog of the parent: `WM_TRANSIENT_FOR` and
+the dialog window type. The window manager then places the box over the parent, keeps it there and
+leaves it off the taskbar (GNOME on Xorg did all three, where `WM_TRANSIENT_FOR` alone, or set after
+the box mapped, left zenity's normal window on the screen's centre with a dash entry of its own).
+With a Wayland parent no protocol names another program's window as the parent, so the box is a
+window of its own, marked modal.
+
+The framework's prompts ask through `Files::alert`: the service shows each as a message box, one at
+a time behind any dialog asked before it, where zenity is installed, the parent is an X11 window
+and the box can carry it, and the prompt draws itself otherwise. While the box waits, the prompt
+holds the window's input with a layer that draws nothing. With a Wayland parent the prompts stay in
+the window: in a GNOME session the box opened at the screen's centre wherever the app window was,
+and fell behind the app window at a click on it.
 
 A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the

@@ -1,5 +1,5 @@
 //! Native alerts: the platform's own alert for the framework's prompts, where the service can show one (on Linux and
-//! the BSDs, zenity's message box). A prompt asks through `Files::alert` and polls `Files::take_alert` every pass while
+//! the BSDs, zenity's message box, a dialog of an X11 app window). A prompt asks through `Files::alert` and polls `Files::take_alert` every pass while
 //! it waits. The panels queue one alert at a time as a message box, behind any dialog already asked for, and close an
 //! open one whose asker stopped polling (the prompt was answered or closed from outside, by automation).
 
@@ -17,6 +17,9 @@ pub(crate) struct Alerts {
     /// Whether the service shows native alerts: on Linux and the BSDs with zenity installed, unless the panels are
     /// scripted.
     pub(crate) native: bool,
+    /// The app window can't own a box: a Wayland window, which no protocol lets another program's window name as its
+    /// parent. The prompts then stay in the window (set at each pump, from the parent).
+    pub(crate) in_window: bool,
     next: u64,
     queued: VecDeque<(AlertId, NativeAlert)>,
     answers: HashMap<AlertId, AlertAnswer>,
@@ -33,10 +36,10 @@ impl Alerts {
         Alerts { native, ..Alerts::default() }
     }
 
-    /// Queues `alert` and returns its ticket, or `None` where the service shows no native alerts or a message box
-    /// cannot carry this one.
+    /// Queues `alert` and returns its ticket, or `None` where the service shows no native alerts, the app window can't
+    /// own the box, or a message box cannot carry this one.
     pub(crate) fn ask(&mut self, alert: NativeAlert) -> Option<AlertId> {
-        if !self.native || message_for(&alert).is_none() {
+        if !self.native || self.in_window || message_for(&alert).is_none() {
             return None;
         }
         let id = AlertId(self.next);

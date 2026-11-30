@@ -11,7 +11,8 @@
 //! The parent: zenity 4 cannot be attached to another program's window (its `--attach` does nothing). With an X11
 //! parent the crate makes the box a dialog of the app window itself ([`owner`]), which the window manager places over
 //! the app window, keeps over it and leaves off the taskbar. zenity 3 also takes `--attach`. On Wayland nothing can
-//! name another program's window as the parent, so the box stays a window of its own, marked modal.
+//! name another program's window as the parent, so a message box asked there is a window of its own, marked modal; the
+//! framework's prompts stay in the window there instead (`service`).
 
 use crate::{Answer, Message, MessageButtons, MessageLevel, MessageResult};
 
