@@ -438,7 +438,7 @@ impl Shown<'_> {
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         if self.layout == AboutLayout::Column {
-            self.column(ui, link, dark);
+            self.column(ui, dark);
             return;
         }
         // Four blocks set apart by the section gap: the blurb and version at the start edge, the community button and
@@ -490,7 +490,7 @@ impl Shown<'_> {
     }
 
     /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
-    fn column(&self, ui: &mut Ui, link: &RefCell<Option<String>>, dark: bool) {
+    fn column(&self, ui: &mut Ui, dark: bool) {
         let (words, info) = (self.words, self.info);
         let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
@@ -521,7 +521,7 @@ impl Shown<'_> {
                 for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                     centred(ui, &mut |ui| {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            open_link(ui, &item.url);
                         }
                     });
                 }
