@@ -62,6 +62,24 @@ fn a_keyed_manager_names_its_rows_actions_and_close_under_its_key() {
     }
 }
 
+/// An entry with a key tail names its row `<key>.<tail>` in place of its position; an entry without one keeps
+/// `row.<index>`.
+#[trial]
+fn an_entry_key_tail_names_its_row_in_place_of_its_position() {
+    let mut fixture = Fixture::new(|ui| {
+        let entries = vec![ListManagerEntry::new("1", "1. Alpha").key_tail("preset.1"), ListManagerEntry::new("2", "Beta")];
+        let _ = ListManager::new("Marks", "Name:", entries, Vec::<ListManagerAction>::new()).automation_key("marks").show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    for (key, label) in [("marks.preset.1", "1. Alpha"), ("marks.row.1", "Beta")] {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        let named = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} row"));
+        assert_eq!(found[0], named.node, "{key} names {label}");
+    }
+    assert!(fixture.tree().find_key("marks.row.0").is_empty(), "the tail replaces the positional key");
+}
+
 // `OnValidName` follows the name check even for a name an entry has, where `OnNewName` refuses it; `Never` stays off
 // with its reason; `cancel_label` replaces Cancel; the `under_list` content is above the description.
 #[trial]

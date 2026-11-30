@@ -60,6 +60,30 @@ fn a_keyed_run_keys_each_word_by_its_own_key() {
     assert!(fixture.tree().find_key("transcript.run.1.word.1").is_empty(), "no word is keyed by its place");
 }
 
+/// With `word_keys`, two runs over one list of words key each word `<prefix>.<word key>`, the same across both runs
+/// and not under either run's key.
+#[trial]
+fn word_keys_key_the_words_of_several_runs_under_one_prefix() {
+    let mut fixture = Fixture::new(|ui| {
+        for (run, keys) in [(0, 0..3), (1, 3..6)] {
+            let words: Vec<RunWord<usize>> =
+                keys.map(|key| RunWord { key, text: WORDS[key].to_owned(), state: WordState::Normal }).collect();
+            let mut value = None;
+            let _ = WordRun::new("Recognised text", &words, Bind::bound(&mut value))
+                .automation_key(format!("transcript.run.{run}"))
+                .word_keys("transcript.word")
+                .show(ui);
+        }
+    });
+    fixture.settle();
+    for key in [1, 4] {
+        let found = fixture.tree().find_key(&format!("transcript.word.{key}"));
+        assert_eq!(found.len(), 1, "word {key} has one key across the runs");
+        assert_eq!(fixture.tree().name_of(found[0]), Some(WORDS[key]), "the key names the word with that key");
+    }
+    assert!(fixture.tree().find_key("transcript.run.1.word.4").is_empty(), "the word is not keyed under its run");
+}
+
 /// The word that holds focus, by its position in the run.
 fn lead(fixture: &Fixture) -> Option<u64> {
     fixture.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index)
