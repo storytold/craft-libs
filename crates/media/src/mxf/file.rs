@@ -352,6 +352,11 @@ const MAX_META_VALUE: u64 = 64 << 20;
 const MAX_META_TOTAL: u64 = 256 << 20;
 /// Samples (frames x channels) of zero padding `read_pcm` will produce past the stored essence.
 const PCM_PAD_FRAMES_LIMIT: usize = 1 << 24;
+/// Pictures a clip-wrapped element split by a constant EditUnitByteCount may hold
+/// (about 46 hours at 25 frames per second).
+pub(super) const MAX_CLIP_EDIT_UNITS: u64 = 1 << 22;
+/// The start of the warning a picture past [`MAX_CLIP_EDIT_UNITS`] leaves.
+const CLIP_LIMIT_WARNING: &str = "clip-wrapped picture elements in this file split into more than";
 
 /// Read size of a `Window` refill while the KLVs are small.
 const WINDOW_LARGE: usize = 64 << 10;
@@ -919,6 +924,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         return Err(Error::Invalid("no essence tracks in the header metadata".into()));
     }
     let mut tracks = Vec::new();
+    let mut remaining_clip_edit_units = MAX_CLIP_EDIT_UNITS;
     let mut claimed: Vec<[u8; 4]> = Vec::new();
     let all_numbers: Vec<[u8; 4]> = {
         let mut v: Vec<[u8; 4]> = w.elements.iter().map(|e| e.key.0[12..16].try_into().unwrap_or([0; 4])).collect();
@@ -988,12 +994,17 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         if elements.is_empty() {
             continue;
         }
-        let track = build_track(src, &r, &elements, key4, &w.index, &mut warnings)?;
+        let track = build_track(src, &r, &elements, key4, &w.index, &mut remaining_clip_edit_units, &mut warnings)?;
         if r.require_unclaimed_element && track.kind == TrackKind::Picture && track.samples.is_empty() {
             continue;
         }
         claimed.push(key4);
         tracks.push(track);
+    }
+    if tracks.iter().all(|t| t.samples.is_empty() && (t.sound_format == SoundFormat::Other || t.stored_sample_frames() == 0))
+        && let Some(limit) = warnings.iter().find(|w| w.starts_with(CLIP_LIMIT_WARNING))
+    {
+        return Err(Error::Unsupported(limit.clone()));
     }
     if tracks.is_empty() {
         return Err(Error::Unsupported("no essence of the material package is stored in this file".into()));
@@ -1045,6 +1056,7 @@ fn build_track(
     elements: &[Element],
     key4: [u8; 4],
     index: &[IndexSegment],
+    remaining_clip_edit_units: &mut u64,
     warnings: &mut Vec<String>,
 ) -> Result<EssenceTrack> {
     let desc = r.descriptor.as_ref();
@@ -1102,7 +1114,7 @@ fn build_track(
             }
             t.codec = codec;
             t.picture = Some(pi);
-            build_pictures(src, &mut t, elements, index, r.require_unclaimed_element.then_some(r.body_sid), warnings)?;
+            build_pictures(src, &mut t, elements, index, r.require_unclaimed_element.then_some(r.body_sid), remaining_clip_edit_units, warnings)?;
         }
         TrackKind::Sound => {
             let si = desc.map(|d| sound_info(d)).unwrap_or(SoundInfo { channels: 1, bits: 16, ..Default::default() });
@@ -1180,6 +1192,7 @@ fn build_pictures(
     elements: &[Element],
     index: &[IndexSegment],
     required_body: Option<u32>,
+    remaining_clip_edit_units: &mut u64,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
     let (entries, eubc) = index_entries(index, t.index_sid, required_body);
@@ -1194,9 +1207,19 @@ fn build_pictures(
         return Ok(());
     }
     let clip = single_element.filter(|_| expected.is_none_or(|n| n > 1) && (eubc > 0 || entries.len() > 1));
+    if clip.is_some() {
+        t.wrapping = Wrapping::Clip;
+    }
+    if let Some(e) = clip.filter(|_| eubc > 0) {
+        let n = e.size / u64::from(eubc);
+        if n > *remaining_clip_edit_units {
+            warnings.push(format!("{CLIP_LIMIT_WARNING} {MAX_CLIP_EDIT_UNITS} edit units"));
+            return Ok(());
+        }
+        *remaining_clip_edit_units -= n;
+    }
     let mut samples: Vec<Sample> = Vec::new();
     if let Some(e) = clip {
-        t.wrapping = Wrapping::Clip;
         if eubc > 0 {
             let n = e.size / eubc as u64;
             for i in 0..n {
