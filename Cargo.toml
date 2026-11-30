@@ -292,7 +292,7 @@ smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 typeid = "1"
-proptest = "1"
+proptest = "1.7"
 # Character sets of the WHATWG Encoding Standard (craft-mime). (Apache-2.0 OR MIT) AND BSD-3-Clause.
 encoding_rs = "0.8"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md).
@@ -344,7 +344,7 @@ egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "53b0a18c
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "53b0a18ce145e6fb934c4a457da6511b4141a259" }
 # egui-winit at the egui rev above calls `with_tool_window`, which this winit rev adds. Move the two
 # pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
-winit = { git = "https://github.com/storytold/winit.git", rev = "82db9597dea1d3242d5a9cc4af681685737f1655" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "7bc36ccb47735daea6f3ad60979812eb58bc9a7c" }
 
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
 # 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build

@@ -159,7 +159,15 @@ mod hdr {
 fn hdr_values_survive_float_formats() {
     let vals: Vec<f32> = (0..16 * 8 * 3).map(|i| (i as f32 - 40.0) * 0.37).collect();
     let img = Image::from_f32(16, 8, ChannelLayout::Rgb, &vals).unwrap();
-    for f in [Format::Tiff, Format::OpenExr, Format::Pnm] {
+    let formats = [
+        #[cfg(feature = "tiff")]
+        Format::Tiff,
+        #[cfg(feature = "exr")]
+        Format::OpenExr,
+        #[cfg(feature = "pnm")]
+        Format::Pnm,
+    ];
+    for f in formats {
         let back = decode(&encode(&img, f, &EncodeOptions::default()).unwrap()).unwrap();
         assert_eq!(back.to_f32_samples().unwrap(), vals, "{f:?}");
     }
@@ -180,6 +188,7 @@ fn hdr_format_keeps_bright_values_approximately() {
     }
 }
 
+#[cfg(feature = "exr")]
 #[test]
 fn f16_exr_is_bit_exact() {
     let vals: Vec<f16> = (0..20 * 10 * 4).map(|i| f16::from_f32(i as f32 * 0.013 - 1.0)).collect();
@@ -192,6 +201,7 @@ fn f16_exr_is_bit_exact() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_all_compressions_lossless() {
     for layout in ChannelLayout::ALL {
         for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -214,6 +224,7 @@ fn tiff_all_compressions_lossless() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn compressed_tiff_does_not_keep_the_uncompressed_reservation() {
     // The encoder reserves the uncompressed size up front for an uncompressed file (#6607). A
     // smooth image compresses to a fraction of it, and no returned file holds much spare room.
@@ -302,6 +313,7 @@ fn jpeg_format_options_round_trip() {
     }
 }
 
+#[cfg(feature = "webp")]
 #[test]
 fn webp_lossy_request_is_a_lossy_file() {
     let img = test_image(ChannelLayout::Rgb, SampleType::U8);
@@ -347,7 +359,7 @@ fn feature_config_empty_image_rejected() {
 #[test]
 fn larger_image_png_tiff_exact() {
     let img = synth(513, 257, ChannelLayout::Rgba, SampleType::U16, 99, 1.0);
-    for f in [Format::Png, Format::Tiff, Format::Pnm] {
+    for f in [Format::Png, Format::Tiff, Format::Pnm].into_iter().filter(|f| caps(*f).read && caps(*f).write) {
         let back = decode(&encode(&img, f, &EncodeOptions::default()).unwrap()).unwrap();
         assert_eq!(back.data(), img.data(), "{f:?}");
     }
