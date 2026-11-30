@@ -262,8 +262,8 @@ impl<T: Settings> SettingsStore<T> {
         std::mem::take(&mut self.moved_aside)
     }
 
-    /// True once a save merged another instance's changes into [`SettingsStore::get`]; drains
-    /// the flag. Apply the new value where it shows (for a preferences window, `reload` it).
+    /// True once a save changed [`SettingsStore::get`] by merging another instance's changes or
+    /// applying [`Settings::normalize_for_save`]. Drains the flag so callers can refresh their view.
     pub fn take_merged_change(&mut self) -> bool {
         std::mem::take(&mut self.merged_change)
     }
@@ -471,11 +471,13 @@ impl<T: Settings> SettingsStore<T> {
         let mut doc = self.doc.clone();
         merge_into(&mut doc, &self.value).map_err(|e| SettingsError::Serialize(e.to_string()))?;
         set_schema_version(&mut doc, T::SCHEMA_VERSION);
-        let theirs = theirs.map(|mut theirs| {
+        let mut theirs = theirs.map(|mut theirs| {
             merge_changes::<T>(&self.base, &doc, &mut theirs);
             theirs
         });
-        let text = document::render(theirs.as_ref().unwrap_or(&doc));
+        let persisted = theirs.as_mut().unwrap_or(&mut doc);
+        let normalized = T::normalize_for_save(persisted);
+        let text = document::render(persisted);
         // A file over the limit would not be read back at the next start; keep the old file.
         if text.len() as u64 > MAX_CONFIG_BYTES {
             return Err(SettingsError::Io(too_large()));
@@ -487,17 +489,13 @@ impl<T: Settings> SettingsStore<T> {
         }
         self.files.write(&path, &text)?;
         drop(lock);
-        self.doc = doc;
-        if let Some(theirs) = theirs {
-            let (ours, _) = document::deserialize_sections::<T>(&self.doc);
-            self.doc = theirs;
-            // The merged document is what is on disk now. Taking the value from it keeps the next
-            // save from writing this store's old values over the other instance's keys.
-            let (merged, _) = document::deserialize_sections::<T>(&self.doc);
-            if merged != ours {
-                self.merged_change = true;
-            }
-            self.value = merged;
+        let before = if theirs.is_some() { Some(document::deserialize_sections::<T>(&doc).0) } else { normalized.then(|| self.value.clone()) };
+        self.doc = theirs.unwrap_or(doc);
+        if let Some(before) = before {
+            // Reuse the value that was written so the next edit starts from the same baseline.
+            let (saved, _) = document::deserialize_sections::<T>(&self.doc);
+            self.merged_change |= saved != before;
+            self.value = saved;
         }
         self.base = self.doc.clone();
         self.seen_text = Some(text);

@@ -3,6 +3,7 @@
 use super::common;
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,84 @@ use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_c
 use craft_settings::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use craft_settings::testing::MemoryFiles;
 use craft_settings::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct DisclosureSettings {
+    collapsed: BTreeMap<String, bool>,
+    language: String,
+}
+
+impl craft_settings::Settings for DisclosureSettings {
+    const APP_ID: &'static str = "disclosure-test";
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn normalize_for_save(doc: &mut craft_settings::DocumentMut) -> bool {
+        let Some(collapsed) = doc.get_mut("collapsed").and_then(toml_edit::Item::as_table_like_mut) else { return false };
+        let open: Vec<_> = collapsed.iter().filter(|(_, item)| item.as_bool() == Some(false)).map(|(name, _)| name.to_owned()).collect();
+        for name in &open {
+            collapsed.remove(name);
+        }
+        !open.is_empty()
+    }
+}
+
+#[test]
+fn normalization_keeps_explicit_edits_until_after_the_concurrent_merge() {
+    let dir = Path::new("/memory");
+    let path = config_path(dir);
+    let files = Arc::new(MemoryFiles::default());
+    files.write(&path, "schema_version = 1\n# future setting\nunknown = false\n").unwrap();
+    let options = || OpenOptions::new(Location::Dir(dir.into())).probe(empty_probe()).files(files.clone());
+    let (mut expander, _) = SettingsStore::<DisclosureSettings>::open_with(options());
+    let (mut collapser, _) = SettingsStore::<DisclosureSettings>::open_with(options());
+
+    collapser.update(|p| p.collapsed.extend([("Retouch.Set".into(), true), ("Other.Set".into(), true)]));
+    collapser.flush().unwrap();
+    expander.update(|p| {
+        p.collapsed.insert("Retouch.Set".into(), false);
+    });
+    expander.flush().unwrap();
+
+    let expected = BTreeMap::from([("Other.Set".to_owned(), true)]);
+    assert_eq!(expander.get().collapsed, expected);
+    assert!(expander.take_merged_change());
+    assert!(!expander.take_merged_change());
+    let text = files.read(&path).unwrap().unwrap();
+    assert!(!text.contains("Retouch.Set"), "{text}");
+    assert!(text.contains("# future setting\nunknown = false"), "{text}");
+
+    // The earlier writer must not resurrect the removed key on its next unrelated save.
+    collapser.update(|p| p.language = "fr".into());
+    collapser.flush().unwrap();
+    let (reopened, _) = SettingsStore::<DisclosureSettings>::open_with(options());
+    assert_eq!(reopened.get().collapsed, expected);
+    assert_eq!(reopened.get().language, "fr");
+}
+
+#[test]
+fn normalization_without_a_concurrent_edit_is_adopted_only_after_commit() {
+    let dir = Path::new("/memory");
+    let path = config_path(dir);
+    let files = Arc::new(MemoryFiles::default());
+    let options = OpenOptions::new(Location::Dir(dir.into())).probe(empty_probe()).files(files.clone());
+    let (mut store, _) = SettingsStore::<DisclosureSettings>::open_with(options);
+    store.update(|p| {
+        p.collapsed.insert("Retouch.Set".into(), false);
+    });
+    files.fail_writes(true);
+    assert!(store.flush().is_err());
+    assert_eq!(store.get().collapsed.get("Retouch.Set"), Some(&false));
+    assert!(!store.take_merged_change());
+    assert!(store.is_dirty());
+
+    files.fail_writes(false);
+    store.flush().unwrap();
+    assert!(store.get().collapsed.is_empty());
+    assert!(store.take_merged_change());
+    assert!(!files.read(&path).unwrap().unwrap().contains("Retouch.Set"));
+    assert!(!store.is_dirty());
+}
 
 #[test]
 fn comments_unknown_keys_and_order_survive_a_save() {
