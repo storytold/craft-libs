@@ -313,14 +313,23 @@ impl Mesh {
     /// Remap the UVs of material `m`'s triangles with `f`. Vertices they share with other
     /// materials are duplicated first, so the other triangles keep their UVs.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) {
-        self.map_material_uvs_with(m, |_, uv| f(uv));
+        self.remap_material_uvs(m, false, |_, uv| f(uv));
     }
 
-    /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the first of the
-    /// material's triangles using the vertex: piecewise maps (UV tiles of different sizes) then
-    /// place a vertex on a tile border with its own triangle's tile.
+    /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
+    /// belongs to: piecewise maps (UV tiles of different sizes) then place a corner on a tile
+    /// border with its own triangle's tile. A vertex whose corners map to different UVs is split.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) {
-        let material_triangles: Vec<usize> = self.triangles_of(m).collect();
+        self.remap_material_uvs(m, true, f);
+    }
+
+    /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
+    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) {
+        let mut material_triangles: Vec<usize> = self.triangles_of(m).collect();
+        if per_corner {
+            material_triangles.sort_unstable();
+            material_triangles.dedup();
+        }
         let mut in_material = vec![false; self.triangle_count()];
         for t in &material_triangles {
             if let Some(x) = in_material.get_mut(*t) {
@@ -350,19 +359,58 @@ impl Mesh {
             }
         }
 
-        // (vertex, centroid of its first triangle), each vertex once
-        let mut vertices = Vec::with_capacity(material_triangles.len() * 3);
+        if !per_corner {
+            // Each vertex once; a map without the centroid cannot split a vertex.
+            let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
+            vertices.sort_unstable();
+            vertices.dedup();
+            for v in vertices {
+                if let Some(uv) = self.uvs.get_mut(v) {
+                    *uv = f(Vec2::ZERO, *uv);
+                }
+            }
+            return;
+        }
+
+        // Each corner is mapped from the UVs before any is replaced: new UVs are written at the
+        // end. A vertex whose corners map to different UVs (a tile border under a piecewise map)
+        // gets one copy per distinct result. Signed zeros compare equal.
+        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+        let mut first_uvs = vec![None; self.positions.len()];
+        let mut splits: std::collections::HashMap<(usize, [u32; 2]), u32> = std::collections::HashMap::new();
+        let mut new_uvs = Vec::new();
         for t in &material_triangles {
             let Some(tri) = self.tri(*t) else { continue };
             let centroid = tri.iter().map(|v| self.uvs.get(*v).copied().unwrap_or_default()).sum::<Vec2>() / 3.0;
-            vertices.extend(tri.map(|v| (v, centroid)));
+            for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
+                let uv = f(centroid, self.uvs.get(v).copied().unwrap_or_default());
+                let uv_key = key(uv);
+                let target = match first_uvs.get(v).copied().flatten() {
+                    Some((first_key, _)) if first_key == uv_key => v as u32,
+                    Some(_) => match splits.get(&(v, uv_key)) {
+                        Some(&i) => i,
+                        None => {
+                            let i = self.duplicate_vertex(v);
+                            splits.insert((v, uv_key), i);
+                            new_uvs.push((i, uv));
+                            i
+                        }
+                    },
+                    None => {
+                        if let Some(first) = first_uvs.get_mut(v) {
+                            *first = Some((uv_key, uv));
+                        }
+                        v as u32
+                    }
+                };
+                if let Some(i) = self.indices.get_mut(k) {
+                    *i = target;
+                }
+            }
         }
-
-        vertices.sort_by_key(|(v, _)| *v);
-        vertices.dedup_by_key(|(v, _)| *v);
-        for (v, centroid) in vertices {
-            if let Some(uv) = self.uvs.get_mut(v) {
-                *uv = f(centroid, *uv);
+        for (i, uv) in first_uvs.into_iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v as u32, uv))).chain(new_uvs) {
+            if let Some(x) = self.uvs.get_mut(i as usize) {
+                *x = uv;
             }
         }
     }
@@ -705,5 +753,29 @@ mod tests {
         }
         assert_eq!(m.uv_tiles(1).into_iter().collect::<Vec<_>>(), vec![(1, 0)]);
         assert_eq!(m.uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn material_uvs_split_vertices_on_a_tile_border() {
+        // Two triangles share the edge at u = 1; the first lies in tile 0, the second in tile 1.
+        let positions = vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.5, 0.0, 0.0)];
+        let uvs = vec![Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(1.5, 0.0)];
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        // Tile 0 packs into 0..0.5 and tile 1 into 0.6..1.1.
+        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv * 0.5 } else { (uv - Vec2::X) * 0.5 + Vec2::new(0.6, 0.0) });
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), 6, "the two border vertices are split");
+        let u = |t: usize| m.tri(t).unwrap().map(|v| m.uvs[v].x);
+        assert_eq!(u(0), [0.25, 0.5, 0.5]);
+        assert_eq!(u(1), [0.6, 0.85, 0.6]);
+    }
+
+    #[test]
+    fn material_uvs_keep_vertices_shared_when_the_map_agrees() {
+        let mut m = quad();
+        let count = m.vertex_count();
+        m.map_material_uvs_with(0, |_, uv| uv * 0.5);
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), count);
     }
 }
