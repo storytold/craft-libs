@@ -59,6 +59,9 @@ pub enum ScrollBounds {
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
     /// [`ViewFit::EdgeToEdge`] leaves no room.
     FitMargin,
+    /// Up to the room fitting the whole document edge to edge leaves past each edge (a slide show's letterbox), so a
+    /// zoomed-in document always covers the picture the fitted one filled and never leaves its edge inside it.
+    Fitted,
 }
 
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to
@@ -119,11 +122,17 @@ impl ViewTarget {
         self
     }
 
-    /// The room, in points, a view with Overscroll off scrolls past each edge of a document larger than it.
-    pub(crate) fn scroll_margin(&self) -> f64 {
+    /// The room, in points across and down, a view of `room` points with Overscroll off scrolls past each edge of a
+    /// document larger than it.
+    pub(crate) fn scroll_margin(&self, room: (f64, f64)) -> (f64, f64) {
+        let (w, h) = (self.document.width, self.document.height);
         match (self.scroll, self.fit) {
-            (ScrollBounds::FitMargin, ViewFit::Editor) => self.fit_margin,
-            _ => 0.0,
+            (ScrollBounds::FitMargin, ViewFit::Editor) => (self.fit_margin, self.fit_margin),
+            (ScrollBounds::Fitted, _) if w > 0.0 && h > 0.0 && room.0 > 0.0 && room.1 > 0.0 => {
+                let fit = (room.0 / w).min(room.1 / h);
+                (((room.0 - w * fit) / 2.0).max(0.0), ((room.1 - h * fit) / 2.0).max(0.0))
+            }
+            _ => (0.0, 0.0),
         }
     }
 

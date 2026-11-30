@@ -1261,12 +1261,19 @@ impl<'p> Pass<'p> {
     }
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
-    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
-    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
+    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side; where the form's
+    /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
+    /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
-        let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline && self.radios == RadioLayout::Line;
+        let env = Env::of(ui);
+        let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
+        let inline = scheme == LabelScheme::Inline && self.radios == RadioLayout::Line;
         if line.param.option().options_in_row() {
-            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            if shared && !line.bare && !line.compact {
+                line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
+            } else {
+                line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            }
             return;
         }
         if line.param.option().stacked_options() {

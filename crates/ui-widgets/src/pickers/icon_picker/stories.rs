@@ -6,7 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::layout_components::Stack;
 use crate::popover::Popover;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use crate::tile_grid::GlyphLayout;
+use crate::tile_grid::{GlyphLayout, PictureEdge};
 use craft_behavior::IconId;
 use egui::Ui;
 
@@ -130,6 +130,22 @@ fn icon_picker_wide_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ],
     )];
     opened_picker(ui, data, &groups, IconPickerSearch::None)
+}
+
+/// Bullet styles as a grid of cells without a search field, the chosen one under the selection fill
+/// (`PictureEdge::Fill`) instead of a ring.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_filled_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = vec![IconPickerGroup::new(
+        "",
+        ["•", "○", "■", "□", "◆", "★"].iter().zip(1u8..).map(|(glyph, key)| IconPickerItem::new(key, *glyph).glyph(*glyph)).collect(),
+    )];
+    IconPicker::new("Bullets", data.bind("bullet", Some(1u8)), &groups)
+        .search(IconPickerSearch::None)
+        .columns(3)
+        .picture_edge(PictureEdge::Fill)
+        .show(ui)
+        .into()
 }
 
 /// A picker whose host supplies the context without a search field.

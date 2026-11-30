@@ -209,6 +209,27 @@ fn a_framed_selection_ring_stands_off_the_picture_without_a_halo() {
     assert!(framed.len() < open.len(), "a framed ring has no halo: {} rings against an open picture's {}", framed.len(), open.len());
 }
 
+/// A selected tile under `PictureEdge::Fill` shows its choice as a fill across the cell, with no ring round its glyph,
+/// where an open tile rings it.
+#[trial]
+fn a_filled_tile_shows_its_selection_as_a_fill_not_a_ring() {
+    use craft_ui::tile_grid::PictureEdge;
+    let painted = |edge: PictureEdge, selected: bool| {
+        let rects: Vec<_> = tile_shapes(|| Tile::new("Bullet").glyph("•").picture_edge(edge).selected(selected))
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .collect();
+        let rings = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).count();
+        let fills = rects.iter().filter(|rect| rect.fill.a() > 0).count();
+        (rings, fills)
+    };
+    let ((open_rings, _), (rings, fills), (_, rest_fills)) =
+        (painted(PictureEdge::Open, true), painted(PictureEdge::Fill, true), painted(PictureEdge::Fill, false));
+    assert!(open_rings > 0, "an open tile rings its selection");
+    assert_eq!(rings, 0, "a filled tile draws no ring");
+    assert!(fills > rest_fills, "the selected filled tile adds a fill: {fills} against {rest_fills} at rest");
+}
+
 /// A hidden framed picture fades into the surface under it, lighter than the scrim that veils an open one.
 #[trial]
 fn a_hidden_framed_picture_fades_instead_of_going_under_the_scrim() {
