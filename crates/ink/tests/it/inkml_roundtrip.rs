@@ -321,3 +321,24 @@ fn a_part_written_at_raised_limits_reads_at_them() {
     let back = craft_ink::inkml::read(text.as_bytes(), &limits).expect("reads");
     assert_eq!(back.strokes.len(), 2_000);
 }
+
+#[test]
+fn a_brush_property_name_is_matched_trimmed() {
+    // A foreign writer's padded names still set what they name, and the brush they produce can be
+    // written back; a missing height follows the width.
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name=" width " value="0.5"/><inkml:brushProperty name=" colour" value="#112233"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0,!1000 0</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    let brush = &ink.strokes[0].brush;
+    assert_eq!(brush.width_cm, 0.5);
+    assert_eq!(brush.height_cm, 0.5, "an absent height follows the width");
+    assert_eq!(brush.extra, vec![("colour".to_string(), "#112233".to_string())]);
+    let text = craft_ink::inkml::write(&ink, &Limits::default()).expect("writes");
+    assert_eq!(craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads"), ink);
+}
+
+#[test]
+fn a_brush_without_a_height_is_round() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="1.5"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!((ink.strokes[0].brush.width_cm, ink.strokes[0].brush.height_cm), (1.5, 1.5));
+}

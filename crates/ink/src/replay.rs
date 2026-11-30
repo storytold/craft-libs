@@ -57,11 +57,11 @@ impl Options {
     pub fn sanitized(self) -> Options {
         let fallback = Options::default();
         let speed = if self.speed.is_finite() && self.speed > 0.0 { self.speed.clamp(1e-6, 1e12) } else { fallback.speed };
-        let gap = if self.gap.is_finite() && self.gap >= 0.0 { self.gap.min(MAX_GAP) } else { fallback.gap };
-        let min_duration =
-            if self.min_duration.is_finite() && self.min_duration >= 0.0 { self.min_duration.min(MAX_DURATION) } else { fallback.min_duration };
-        let max_duration =
-            if self.max_duration.is_finite() && self.max_duration >= 0.0 { self.max_duration.min(MAX_DURATION) } else { fallback.max_duration };
+        // A finite value keeps its meaning but is clamped into range: a negative gap or duration
+        // is zero, not the default.
+        let gap = if self.gap.is_finite() { self.gap.clamp(0.0, MAX_GAP) } else { fallback.gap };
+        let min_duration = if self.min_duration.is_finite() { self.min_duration.clamp(0.0, MAX_DURATION) } else { fallback.min_duration };
+        let max_duration = if self.max_duration.is_finite() { self.max_duration.clamp(0.0, MAX_DURATION) } else { fallback.max_duration };
         let (min_duration, max_duration) = if min_duration <= max_duration { (min_duration, max_duration) } else { (max_duration, min_duration) };
         Options { speed, gap, min_duration, max_duration, max_strokes: self.max_strokes.min(MAX_STROKES) }
     }
@@ -212,7 +212,11 @@ impl Replay {
         if self.clock < timing.start {
             return Vec::new();
         }
-        let fraction = if timing.duration > 0.0 { ((self.clock - timing.start) / timing.duration).clamp(0.0, 1.0) } else { 1.0 };
+        // Compare against the stroke's recorded end rather than dividing: `clock - start` can
+        // round just below the duration at the replay's end, which would show a partial stroke
+        // whose head copies the previous point's pressure.
+        let end = timing.start + timing.duration;
+        let fraction = if timing.duration > 0.0 && self.clock < end { ((self.clock - timing.start) / timing.duration).clamp(0.0, 1.0) } else { 1.0 };
         if fraction <= 0.0 {
             return Vec::new();
         }
@@ -379,5 +383,29 @@ mod tests {
         let mut replay = Replay::new(&strokes, Options { min_duration: 1.0, max_duration: 1.0, ..Options::default() }).expect("a replay");
         replay.seek(1.0);
         assert!(replay.visible(0, &strokes[0].points).is_empty(), "the only finite point is past the examined limit");
+    }
+
+    #[test]
+    fn finite_negative_options_become_zero() {
+        let options = Options { gap: -1.0, min_duration: -2.0, max_duration: -3.0, ..Options::default() }.sanitized();
+        assert_eq!((options.gap, options.min_duration, options.max_duration), (0.0, 0.0, 0.0));
+        let options = Options { gap: f64::NAN, min_duration: f64::INFINITY, ..Options::default() }.sanitized();
+        assert_eq!(options.gap, DEFAULT_GAP);
+        assert_eq!(options.min_duration, MIN_STROKE_SECS);
+    }
+
+    #[test]
+    fn the_end_of_the_replay_returns_every_point_of_the_last_stroke() {
+        let strokes: Vec<Stroke> = (0..5)
+            .map(|i| {
+                let points = vec![StrokePoint::new(0.0, 0.0).with_pressure(0), StrokePoint::new(1.0, 0.0).with_pressure(u16::try_from(i).unwrap())];
+                Stroke { order: i, ..Stroke::new(points, Brush::default(), Color::BLACK) }
+            })
+            .collect();
+        let mut replay = Replay::new(&strokes, Options::default()).expect("a replay");
+        replay.seek(replay.total_duration());
+        for (index, stroke) in strokes.iter().enumerate() {
+            assert_eq!(replay.visible(index, &stroke.points), stroke.points, "stroke {index}");
+        }
     }
 }

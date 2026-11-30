@@ -161,3 +161,47 @@ fn the_tree_budget_scales_with_the_byte_limit() {
     assert!(body.len() <= limits.max_bytes);
     assert!(matches!(read(body.as_bytes(), &limits), Err(InkmlError::Xml(_))), "{:?}", read(body.as_bytes(), &limits));
 }
+
+fn brush_part(properties: &str, traces: &str) -> String {
+    format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b">{properties}</inkml:brush></inkml:definitions>{traces}</inkml:ink>"##
+    )
+}
+
+#[test]
+fn a_brush_cloned_into_many_traces_is_charged_against_the_byte_budget() {
+    // One ~260 KB brush referenced by 100 traces would retain ~26 MB from a ~270 KB part.
+    let mut properties = String::new();
+    for i in 0..64 {
+        properties.push_str(&format!(r##"<inkml:brushProperty name="v{i}" value="{}"/>"##, "x".repeat(4096)));
+    }
+    let traces = r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##.repeat(100);
+    let part = brush_part(&properties, &traces);
+    assert!(part.len() < Limits::default().max_bytes);
+    let result = read(part.as_bytes(), &Limits::default());
+    assert!(matches!(result, Err(InkmlError::TooLarge { .. })), "{result:?}");
+}
+
+#[test]
+fn the_seventeenth_channel_is_refused_before_the_property_scan() {
+    const EXTRA: [&str; 15] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o"];
+    let mut format = String::new();
+    for i in 0..17 {
+        let name = match i {
+            0 => "X",
+            1 => "Y",
+            other => EXTRA[other - 2],
+        };
+        format.push_str(&format!(r#"<inkml:channel name="{name}" type="integer"/>"#));
+    }
+    let part = format!(
+        r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat>{format}</inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+    );
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "channel count", .. })));
+}
+
+#[test]
+fn a_blank_brush_property_name_is_refused() {
+    let part = brush_part(r##"<inkml:brushProperty name="  " value="1"/>"##, r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##);
+    assert!(matches!(read(part.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "brush property", .. })));
+}

@@ -220,9 +220,17 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
     collect_traces(&root, None, None, 0, limits, &mut traces)?;
     let mut strokes = Vec::with_capacity(traces.len());
     let mut total = 0usize;
+    // A brush is cloned into every stroke that references it, and a brush may carry ~260 KB of
+    // extra properties. The clones are charged against the byte budget so a small part that
+    // names one large brush a thousand times cannot retain far more than its own size.
+    let mut retained = 0usize;
     for trace in traces {
         let context = definitions.context(trace.context)?;
         let (brush, color, order) = definitions.brush(trace.brush)?;
+        retained = retained.saturating_add(brush.extra.iter().map(|(name, value)| name.len().saturating_add(value.len())).sum::<usize>());
+        if retained > limits.max_bytes {
+            return Err(Error::TooLarge { size: retained, max: limits.max_bytes });
+        }
         let allowance = limits.max_points.saturating_sub(total);
         let cap = allowance.min(MAX_POINTS);
         let points = decode_trace(trace.element, context, cap).map_err(|error| match error {
@@ -440,6 +448,11 @@ fn read_context(el: &El) -> Result<Context, Error> {
         if !seen.insert(name) {
             return Err(Error::BadValue { what: "duplicate channel", value: name.to_owned() });
         }
+        // Refuse the seventeenth channel before the property scan runs for it: the scan is over
+        // every `channelProperty`, so a later check would still pay it for every extra channel.
+        if channels.len() == MAX_CHANNELS {
+            return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
+        }
         let resolution = properties
             .and_then(|p| {
                 p.children("inkml:channelProperty")
@@ -451,7 +464,7 @@ fn read_context(el: &El) -> Result<Context, Error> {
             .unwrap_or(DEFAULT_RESOLUTION);
         channels.push(ChannelDef { name: name.to_owned(), resolution });
     }
-    if channels.is_empty() || channels.len() > MAX_CHANNELS {
+    if channels.is_empty() {
         return Err(Error::BadValue { what: "channel count", value: channels.len().to_string() });
     }
     let position = |name: &str| channels.iter().position(|c| c.name == name);
@@ -468,12 +481,18 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
     let mut explicit_tool: Option<Tool> = None;
     let mut pencil = false;
     let mut mask_pen = false;
+    let mut height: Option<f32> = None;
     for property in el.children("inkml:brushProperty") {
-        let name = property.attr("name").ok_or(Error::BadValue { what: "brush property", value: String::new() })?;
+        // A name is matched trimmed, so a foreign part's `" width"` sets the width rather than
+        // becoming an extra property this crate would refuse to write back.
+        let name = property.attr("name").ok_or(Error::BadValue { what: "brush property", value: String::new() })?.trim();
+        if name.is_empty() {
+            return Err(Error::BadValue { what: "brush property", value: String::new() });
+        }
         let value = property.attr("value").ok_or(Error::BadValue { what: "brush property value", value: name.to_owned() })?;
         match name {
             "width" => brush.width_cm = brush_cm(value)?,
-            "height" => brush.height_cm = brush_cm(value)?,
+            "height" => height = Some(brush_cm(value)?),
             "color" => color = Color::from_hex(value).ok_or_else(|| Error::BadValue { what: "brush colour", value: value.to_owned() })?,
             "tip" => mask_pen |= value.trim() == "rectangle",
             "rasterOp" => mask_pen |= value.trim() == "maskPen",
@@ -501,9 +520,8 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
             }
         }
     }
-    if brush.height_cm <= 0.0 {
-        brush.height_cm = brush.width_cm;
-    }
+    // A brush without a `height` is round: its height is its width, not the default.
+    brush.height_cm = height.unwrap_or(brush.width_cm);
     brush.tool = match explicit_tool {
         Some(tool) => tool,
         None if pencil => Tool::Pencil,

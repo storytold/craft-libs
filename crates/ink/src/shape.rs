@@ -20,7 +20,11 @@
 /// stroke is not classified at all, rather than from a prefix of its points.
 const MAX_POINTS: usize = 4_000;
 
-/// A shape recognised in a stroke, in the stroke's own coordinates.
+/// A shape recognised in a stroke, in 96 dpi sheet points (the unit [`recognise`] takes).
+///
+/// A [`crate::stroke::Stroke`] stores centimetres: convert its points with
+/// [`crate::stroke::cm_to_px`] before [`recognise`], and map these coordinates back with
+/// [`crate::stroke::px_to_cm`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum InkShape {
     /// A straight line from `a` to `b`.
@@ -61,17 +65,34 @@ impl InkShape {
     }
 }
 
-/// Smallest stroke (its longer side, points) that is turned into a shape: a tap or a tick stays ink.
+/// Smallest stroke (its longer side, 96 dpi sheet points) that is turned into a shape: a tap or
+/// a tick stays ink.
 const MIN_SIZE: f32 = 6.0;
+/// Largest coordinate magnitude the recogniser accepts, in sheet points.
+const MAX_COORD: f32 = 1e6;
 /// Most corners a polygon may have.
 pub const MAX_CORNERS: usize = 8;
 
 /// The shape `pts` draws, if it is one.
+///
+/// `pts` are 96 dpi sheet points, the unit of [`InkShape`]: a stroke's longer side must reach
+/// 6 points to be a shape. A [`crate::stroke::Stroke`] stores centimetres, so convert its points
+/// with [`crate::stroke::cm_to_px`] before calling and map the result back with
+/// [`crate::stroke::px_to_cm`]. Non-finite points are skipped; a finite point outside ±1e6 makes
+/// the whole stroke unrecognisable rather than being dropped.
 pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
-    // Finite points only, without repeats. A stroke above the bound stays ink: classifying the
-    // points that fitted would read a prefix that may have closed on itself halfway.
+    // Repeat-free points, within the coordinate range. A stroke above the point bound stays ink:
+    // classifying the points that fitted would read a prefix that may have closed on itself
+    // halfway.
     let mut p: Vec<[f32; 2]> = Vec::with_capacity(pts.len().min(MAX_POINTS + 1));
-    for q in pts.iter().filter(|[x, y]| x.is_finite() && y.is_finite() && x.abs() < 1e6 && y.abs() < 1e6) {
+    for q in pts {
+        let [x, y] = *q;
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        if x.abs() >= MAX_COORD || y.abs() >= MAX_COORD {
+            return None;
+        }
         if p.last() != Some(q) {
             p.push(*q);
         }
@@ -418,6 +439,11 @@ mod tests {
         junk.extend(std::iter::repeat_n([1.0, 1.0], MAX_POINTS * 3));
         assert_eq!(recognise(&junk), None);
         assert_eq!(recognise(&[]), None);
+        // A finite point outside the range is refused, not dropped: dropping it would turn this
+        // bent stroke into the straight line its remaining points describe.
+        assert_eq!(recognise(&[[0.0, 0.0], [1e6, 1e6], [100.0, 0.0]]), None);
+        assert_eq!(recognise(&[[0.0, 0.0], [-1e7, 0.0], [100.0, 0.0]]), None);
+        assert!(recognise(&[[0.0, 0.0], [999_999.0, 0.0], [999_999.0, 10.0]]).is_some(), "just inside the range still works");
     }
 
     /// A stroke drawn as a shaft from `tail` to `tip`, then both barbs of a head (back to the
