@@ -11,12 +11,10 @@
 //!     |ui, body, _| { TextMarks::new(body.pages, &marks).show_at(ui, body.rect); });
 //! ```
 
-mod pager;
 pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use self::pager::wheel_turn;
 use self::pictures::{PageMetrics, PagePictures, page_stores, picture_options};
 use super::access::AccessDescriber;
 use crate::layout::{
@@ -28,7 +26,7 @@ use craft_behavior::{Axis, CanvasView, NavMove, PressPhase, ZoomScheme};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     BodyKeys, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
-    PasteboardOutput, Rulers, Snap, ToolPass, ToolRegion, canvas_space, pixel_aligned, tool_pass, with_canvas_space,
+    PasteboardOutput, Rulers, ShownBars, Snap, ToolPass, ToolRegion, TurnAxis, canvas_space, pixel_aligned, tool_pass, wheel_turn, with_canvas_space,
 };
 use craft_ui::contract::{Bind, BodyCx, Held, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::textures::{Priority, TextureState, TextureStatistics, ThumbRequest, ThumbSource};
@@ -478,6 +476,7 @@ pub struct PageView<'a> {
     go_to_place: GoToPlace,
     fill_screen: bool,
     floating_scrollbars: bool,
+    pixel_aligned_pages: bool,
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
@@ -509,6 +508,7 @@ impl<'a> PageView<'a> {
             go_to_place: GoToPlace::AfterRowAbove,
             fill_screen: false,
             floating_scrollbars: false,
+            pixel_aligned_pages: false,
         }
     }
 
@@ -533,6 +533,13 @@ impl<'a> PageView<'a> {
     #[must_use]
     pub fn floating_scrollbars(mut self) -> Self {
         self.floating_scrollbars = true;
+        self
+    }
+
+    /// Place each page raster and its hit geometry on a physical pixel boundary without resizing it.
+    #[must_use]
+    pub fn pixel_aligned_pages(mut self) -> Self {
+        self.pixel_aligned_pages = true;
         self
     }
 
@@ -705,6 +712,7 @@ impl<'a> PageView<'a> {
             go_to_place,
             fill_screen,
             floating_scrollbars,
+            pixel_aligned_pages,
         } = self;
         let mut spacing = PageMetrics::new().show_at(ui, Rect::from_min_size(rect.min, Vec2::ZERO)).spacing;
         // Filling the screen, the pages keep no margin above or below and no gutter beside them, and draw no border.
@@ -773,6 +781,7 @@ impl<'a> PageView<'a> {
                 keep,
                 reach,
                 floating_scrollbars,
+                pixel_aligned_pages,
                 strips: strips_clip.map(|_| full),
             };
             let (mut next, pending) = run_pass(ui, cx, &mut held, &inputs, |ui, page| before(ui, page, session))?;
@@ -839,6 +848,7 @@ struct Inputs<'a> {
     /// `PageView::picture_reach`.
     reach: f32,
     floating_scrollbars: bool,
+    pixel_aligned_pages: bool,
     /// With `PageView::rulers`, the view's whole rect, strips included; the canvas shows inside the strips.
     strips: Option<Rect>,
 }
@@ -951,6 +961,15 @@ impl Frame {
         )
     }
 
+    fn screen_rect(&self, r: &DocRect, view: &CanvasView, pixel_scale: Option<f32>) -> Rect {
+        let r = self.document_rect(r);
+        let rect = Rect::from_min_max(view.to_screen(Point::new(r.x0, r.y0)), view.to_screen(Point::new(r.x1, r.y1)));
+        match pixel_scale {
+            Some(ppp) => Rect::from_min_size(egui::pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp), rect.size()),
+            None => rect,
+        }
+    }
+
     /// A document point as a layout point.
     fn layout_point(&self, p: Point) -> Point {
         Point::new(p.x * self.zoom + self.origin.x, p.y * self.zoom + self.origin.y)
@@ -1008,7 +1027,8 @@ fn run_pass(
     inputs: &Inputs<'_>,
     mut before: impl FnMut(&mut Ui, &PageBody<'_>) -> Option<CanvasView>,
 ) -> Option<(Seen, Pending)> {
-    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, floating_scrollbars, strips: _ } = *inputs;
+    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, floating_scrollbars, pixel_aligned_pages, strips: _ } =
+        *inputs;
     let mut state = held.read(cx)?;
     let started = state.clone();
     state.normalise();
@@ -1114,9 +1134,9 @@ fn run_pass(
     // Not continuous, the wheel turns the page at the row's edge. The edge is read at the offset the pass started
     // with, not at `want.1`: the share that pans a long page to its edge has not been marked moved yet, and must not
     // also turn.
-    let wheel_turned = wheel
-        .filter(|_| !state.continuous)
-        .and_then(|wheel| wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line)));
+    let wheel_turned = wheel.filter(|_| !state.continuous).and_then(|wheel| {
+        wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line), TurnAxis::Vertical)
+    });
 
     let preliminary_view = shown.visible();
     let preliminary_view = DocRect::new(
@@ -1125,6 +1145,7 @@ fn run_pass(
         preliminary_view.x1 * drawn_frame.zoom + drawn_frame.origin.x,
         preliminary_view.y1 * drawn_frame.zoom + drawn_frame.origin.y,
     );
+    let pixel_scale = pixel_aligned_pages.then(|| ui.ctx().pixels_per_point());
     let preliminary: Vec<PlacedPage> = drawn
         .row
         .clone()
@@ -1132,8 +1153,7 @@ fn run_pass(
             if !overlaps(band_rect(&drawn.layout, page), preliminary_view) {
                 return None;
             }
-            let r = drawn_frame.document_rect(&drawn.layout.rects[page]);
-            let rect = Rect::from_min_max(shown.to_screen(Point::new(r.x0, r.y0)), shown.to_screen(Point::new(r.x1, r.y1)));
+            let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale);
             let ratio = shown.zoom / drawn_frame.zoom;
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
             Some(PlacedPage::new(page, rect, drawn.scale * ratio, band))
@@ -1177,10 +1197,6 @@ fn run_pass(
             (Some(&first), Some(&last)) => first..last + 1,
             _ => 0..0,
         };
-        let to_screen = |r: &DocRect| {
-            let r = drawn_frame.document_rect(r);
-            Rect::from_min_max(shown.to_screen(Point::new(r.x0, r.y0)), shown.to_screen(Point::new(r.x1, r.y1)))
-        };
         // Each page's picture state is asked of the page store before the pages are listed, once per page per pass,
         // then the pages near what shows (ahead of the travel) and the pages the app keeps, at their side in this
         // layout. Sharp renders of the page store wait while a pointer zoom runs.
@@ -1192,7 +1208,7 @@ fn run_pass(
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {
-                let rect = to_screen(&drawn.layout.rects[page]);
+                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale);
                 let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
                 let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
@@ -1234,7 +1250,7 @@ fn run_pass(
         // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
         // decides, as the bars measure it.
         let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
-        let bars = if x_lo >= x_hi { bars.vertical_only() } else { bars };
+        let bars = if x_lo >= x_hi { bars.bars(ShownBars::Vertical) } else { bars };
         // Full screen's edge-to-edge view (`PageView::fill_screen`) has no scroll bars: nothing is drawn and nothing takes a press
         // along the window's edges.
         let bar_moved = if build.fill_screen {

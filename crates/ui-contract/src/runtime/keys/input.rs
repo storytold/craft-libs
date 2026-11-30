@@ -20,6 +20,8 @@ struct Strip<'a> {
     os: Os,
     layout: &'a Layout,
     keeps_tab: bool,
+    /// The focused stop keeps plain Tab but lets Shift+Tab move the focus (`KeyUse::shift_tab_leaves`).
+    shift_tab_leaves: bool,
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
@@ -395,7 +397,7 @@ impl Strip<'_> {
             || egui_edit
         {
             PressUse::Egui
-        } else if bare_tab && !self.keeps_tab {
+        } else if bare_tab && (!self.keeps_tab || (mods.shift && self.shift_tab_leaves)) {
             PressUse::Tab
         } else if ctrl_tab {
             PressUse::CtrlTab
@@ -748,6 +750,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             os,
             layout: &stage.layout,
             keeps_tab: keys.is_some_and(|keys| keys.keep == focus::KeepKeys::Tab),
+            shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             press_captured,

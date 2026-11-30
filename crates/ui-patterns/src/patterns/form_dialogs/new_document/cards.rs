@@ -12,7 +12,7 @@ use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
 use crate::tabs::{Tab, TabKind, TabStrip};
-use crate::tile_grid::{CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CardText, ColumnRule, GridZoom, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
 use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, vec2};
 use std::borrow::Cow;
@@ -190,7 +190,7 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
                 PresetCardLook::Page => CardText::Page,
                 PresetCardLook::PageTile => CardText::PageTile,
             })
-            .fill_row()
+            .column_rule(ColumnRule::FillRow)
             .aspect(2.0);
         if items {
             // Four smaller cards to a row, about the room three preset cards take.
