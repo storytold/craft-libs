@@ -603,6 +603,8 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
+    /// A radio row's options are keyed under the dialog's key, not the row's ([`Param::options_keyed_by_dialog`]).
+    options_keyed_by_dialog: bool,
     /// The option of the radio row before this one that the row stands under ([`Param::under_option`]).
     under_option: Option<String>,
     not_remembered: bool,
@@ -1371,6 +1373,15 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row: each option is keyed `<dialog key>.<option id>` instead of
+    /// `<dialog key>.<row id>.<option id>`, for a dialog whose options name the rows under them (production's Audio
+    /// Gain: `audioGain.normalizeMax` beside its field `audioGain.normalizeMax.value`). Other kinds are unchanged.
+    #[must_use]
+    pub fn options_keyed_by_dialog(mut self) -> Self {
+        self.options.get_or_insert_default().options_keyed_by_dialog = true;
+        self
+    }
+
     /// The row belongs to the option `id` of the radio row it follows: it stands under that option, one indent step in
     /// (production's Pages per file under Number of pages), or right after the option, with no caption of its own,
     /// when the radio row's options stand in a row ([`options_in_row`](Param::options_in_row); production's colour
@@ -1640,6 +1651,11 @@ impl RowOptions {
     /// Whether a radio row's options stand in a column with no caption.
     pub(crate) fn stacked_options(&self) -> bool {
         self.stacked_options
+    }
+
+    /// Whether a radio row's options are keyed under the dialog's key.
+    pub(crate) fn options_keyed_by_dialog(&self) -> bool {
+        self.options_keyed_by_dialog
     }
 
     /// The lines of a multi-line text row; `None` for a single line.
