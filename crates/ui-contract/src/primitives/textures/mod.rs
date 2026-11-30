@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
         let ctx = Context::default();
-        let _output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             crate::runtime::replay::open(&ctx);
             let id = TextureCache::texture(&ctx, "recorded", || ColorImage::filled([2, 2], Color32::WHITE));
             let record = crate::runtime::replay::close(&ctx, ui.layer_id());
@@ -174,5 +174,6 @@ mod tests {
             drop(record);
             assert!(ctx.tex_manager().read().meta(id).is_none());
         });
+        output.textures_delta.clear();
     }
 }
