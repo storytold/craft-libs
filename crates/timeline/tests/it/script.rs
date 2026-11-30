@@ -425,6 +425,39 @@ fn arrows_the_script_leaves_reach_a_scoped_command_and_alt_up_moves_the_take() {
     assert_eq!(*runs.borrow(), 1, "and ran no command");
 }
 
+/// An AccessKit click on a part is a press there: it picks the part in its own pass and focuses the script, so an
+/// arrow the script leaves runs the command scoped around it next.
+#[trial]
+fn an_access_click_on_a_part_picks_it_and_focuses_the_script() {
+    let doc = Doc::of(&["One.", "Two.", "Three."]).setup(1, 1, vec![take(1, 1, 2, &[])]);
+    let runs = Rc::new(RefCell::new(0));
+    let (mut fixture, _, events) = host(doc, vec2(700.0, 400.0), Some(runs.clone()));
+    assert!(fixture.focused().is_none(), "nothing holds the focus before the click");
+    let thumbnail = target_at(&fixture, "script.slate.1.thumbnail", must(&fixture, "script.slate.1.thumbnail").center());
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &thumbnail).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, ScriptEvent::ClickSetup { setup: 1, .. })), "the click picked the setup");
+    assert!(fixture.focused().is_some(), "the click focused the script");
+    fixture.key(egui::Key::ArrowRight, Modifiers::SHIFT).settle();
+    assert_eq!(*runs.borrow(), 1, "Shift+Right ran the scoped command");
+}
+
+/// An AccessKit click on the open editor goes to its field: the field keeps the focus and the typing, and no row
+/// under it is picked.
+#[trial]
+fn an_access_click_on_the_open_editor_stays_in_its_field() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three."]);
+    doc.edit = Some(Edit { row: 1, text: String::from("Two."), focus: true });
+    let (mut fixture, doc, events) = script(doc, vec2(600.0, 400.0));
+    let key = format!("script.line.{}.edit", row_id(1));
+    let field = target_at(&fixture, &key, must(&fixture, &key).center());
+    events.borrow_mut().clear();
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &field).settle();
+    assert!(events.borrow().is_empty(), "the click picked nothing under the field: {:?}", events.borrow());
+    fixture.type_text(" More").settle();
+    let text = doc.borrow().edit.as_ref().map(|edit| edit.text.clone()).unwrap_or_default();
+    assert!(text.contains("More"), "the field kept the focus and the typing: {text:?}");
+}
+
 /// A take's end lies over a thumbnail that covers it: a Cmd drag from where the two overlap moves the end, not the
 /// setup.
 #[trial]

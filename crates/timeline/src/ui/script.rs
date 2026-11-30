@@ -1232,8 +1232,10 @@ impl<'a> LinedScript<'a> {
             if cx.part_context_menu(*part).is_some() {
                 menu = self.target(*kind, rows).or(menu);
             }
-            if cx.part_activated(*part) == Some(FireSource::Access) {
-                self.accessed(*kind, rows, events);
+            // An AccessKit click stands for a press on the part: it acts as one, in this pass, and focuses the body as
+            // a press does, so the keys scoped around the script reach it next.
+            if cx.part_activated(*part) == Some(FireSource::Access) {                self.accessed(*kind, rows, events);
+                cx.focus_own();
             }
             let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
             match press.phase {

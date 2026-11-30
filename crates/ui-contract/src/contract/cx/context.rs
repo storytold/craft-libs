@@ -375,10 +375,11 @@ impl<C: Component> Cx<'_, C> {
         self.core.sync_focus();
     }
 
-    /// Moves focus to the component's own stop (not a part), under the rule of `focus_part`.
+    /// Moves focus to the component's own stop (not a part), under the rule of `focus_part`; an AccessKit click on
+    /// one of its parts this pass counts as its press, since it stands for a click there.
     pub fn focus_own(&mut self) {
         debug_assert!(
-            self.core.focus.focused || self.core.press_held(),
+            self.core.focus.focused || self.core.press_held() || self.core.part_clicked,
             "`focus_own` is for a component that holds focus or was just pressed; `update` never steals focus"
         );
         focus::request(&self.core.ctx, focus::FocusTarget::Id(self.core.id));
