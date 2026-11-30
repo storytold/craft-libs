@@ -762,7 +762,40 @@ fn const_display(pool: &[Const], idx: u16) -> String {
         Some(Const::Double(v)) => v.to_string(),
         Some(Const::String(s)) => format!("{:?}", utf8_of(pool, *s)),
         Some(Const::Class(n)) => format!("{}.class", internal_to_dotted(utf8_of(pool, *n))),
-        Some(Const::MethodHandle(k, _)) => format!("MethodHandle(kind {k})"),
+        Some(Const::MethodHandle(k, target)) => {
+            let kind_name = match k {
+                1 => "REF_getField",
+                2 => "REF_getStatic",
+                3 => "REF_putField",
+                4 => "REF_putStatic",
+                5 => "REF_invokeVirtual",
+                6 => "REF_invokeStatic",
+                7 => "REF_invokeSpecial",
+                8 => "REF_newInvokeSpecial",
+                9 => "REF_invokeInterface",
+                _ => return format!("MethodHandle(kind {k})"),
+            };
+            let resolved = match pool.get(*target as usize) {
+                Some(Const::FieldRef(c, n)) | Some(Const::MethodRef(c, n)) | Some(Const::InterfaceMethodRef(c, n)) => {
+                    let owner = class_name_at(pool, *c);
+                    match pool.get(*n as usize) {
+                        Some(Const::NameAndType(name_idx, desc_idx)) => {
+                            Some((owner, utf8_of(pool, *name_idx).to_string(), utf8_of(pool, *desc_idx).to_string()))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match resolved {
+                Some((owner, name, desc)) => {
+                    let owner = internal_to_dotted(&owner);
+                    let ty = if desc.starts_with('(') { desc } else { field_type(&desc) };
+                    format!("MethodHandle({kind_name} {owner}.{name}:{ty})")
+                }
+                None => format!("MethodHandle(kind {k})"),
+            }
+        }
         Some(Const::MethodType(d)) => format!("MethodType({})", utf8_of(pool, *d)),
         _ => format!("#{idx}"),
     }
@@ -1171,5 +1204,21 @@ mod tests {
                 walk(&cf);
             }
         }
+    }
+    #[test]
+    fn methodhandle_constant_resolves_target() {
+        let hex = "cafebabe00000037000c010007702f4d484d696e0700010100106a6176612f6c616e672f4f626a656374070003010006746172676574010003282956010001680c000500060a000200080f060009010004436f64650021000200040000000000020009000500060001000b0000000d0000000000000001b1000000000009000700060001000b000000100001000000000004120a57b1000000000000";
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        for i in (0..hex.len()).step_by(2) {
+            bytes.push(u8::from_str_radix(&hex[i..i + 2], 16).unwrap());
+        }
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        let h = cf.methods.iter().find(|m| m.name == "h").unwrap();
+        let code = h.code.as_ref().unwrap();
+        let (ins, complete) = java_ops::decode(&code.bytecode, 1000);
+        assert!(complete, "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        assert!(text.iter().any(|t| t.contains("MethodHandle(REF_invokeStatic") && t.contains("p.MHMin.target:()V")), "{text:?}");
     }
 }
