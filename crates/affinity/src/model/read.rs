@@ -148,6 +148,9 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     /// QR outline paths built so far.
     #[cfg(test)]
     pub(crate) qr_paths_built: usize,
+    /// Compound operand slots scanned so far.
+    #[cfg(test)]
+    pub(crate) compound_slots_scanned: usize,
 }
 
 /// Mask accounting records charged and refused QR points, slot starvation from prepaid points,
@@ -155,6 +158,8 @@ pub(crate) struct Reader<'s, 'a, 'b> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MaskCharge {
     pub(crate) paid: usize,
+    /// Prepaid points spent on operand slots after the work left ran out (at most `paid`).
+    pub(crate) borrowed: usize,
     pub(crate) refused: bool,
     pub(crate) refused_points: usize,
     pub(crate) starved: bool,
@@ -181,6 +186,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             mask_charge: None,
             #[cfg(test)]
             qr_paths_built: 0,
+            #[cfg(test)]
+            compound_slots_scanned: 0,
         }
     }
 
@@ -595,8 +602,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                         mask.get_or_insert_with(Path::default).subpaths.extend(p.transformed(local).subpaths);
                     }
                     outlined => {
-                        // An omitted mask returns its prepaid QR points to the work budget.
-                        self.budget.work += charge.paid;
+                        // An omitted mask returns the prepaid QR points that no operand slot used.
+                        self.budget.work += charge.paid - charge.borrowed;
                         // An outline that could not be built at all leaves the later masks in, as
                         // before QR points were charged first.
                         if (charge.starved && !charge.invalid) || outlined.is_some() {
@@ -1200,11 +1207,112 @@ mod budget_tests {
         let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
         // The two attached slots, the outer compound's two operand slots and the QR points: the
         // inner compound's slot does not fit, and the refunded points would fit the later ellipse.
+        // The inner compound's one slot keeps one prepaid point.
         r.budget.work = 2 + 2 + vertices;
         let (mask, _) = r.attached_masks(group, Affine::IDENTITY, None)?;
         assert!(mask.is_none());
-        assert_eq!(r.budget.work, vertices);
+        assert_eq!(r.budget.work, vertices - 1);
         assert!(r.warnings.contains_key("attached masks beyond the geometry work limit (left out)"), "{:?}", r.warnings);
+        Ok(())
+    }
+
+    #[test]
+    fn attached_masks_charge_every_operand_slot_a_starved_compound_scans() -> Result<(), Error> {
+        let qr = F::Def(
+            100,
+            vec![tag(b"ShpN")],
+            vec![
+                (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("HELLO".to_owned()))])),
+            ],
+        );
+        let ellipse = |id| {
+            F::Def(
+                id,
+                vec![tag(b"ShpN")],
+                vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), F::Def(id + 1, vec![tag(b"ShpE"), tag(b"Shpe")], vec![]))],
+            )
+        };
+        // Probe the QR outline's point count with a reader of its own.
+        let probe = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"AdCh"), F::Shared(vec![qr.clone()]))]))]);
+        let probe_bytes = synth::container(&[("doc.dat", &probe, Method::Zlib)], None);
+        let mut probe_archive = Archive::open(&probe_bytes, Limits::default())?;
+        let ps = stream::parse(&probe)?;
+        let probe_group = ps.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let probe_qr = ps.objs(probe_group, b"AdCh")[0];
+        let mut pr = Reader::new(&ps, &mut probe_archive, Affine::IDENTITY, 0);
+        let Kind::Shape { path, .. } = pr.kind(probe_qr, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test QR outline"));
+        };
+        let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        assert!(vertices > 8);
+        // A shared compound of eight operands, referenced once per QR point: each reference fits
+        // the prepaid points on its own, but all of them together are far past them.
+        let leaf = F::Def(110, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared((0..8).map(|i| ellipse(200 + 2 * i)).collect()))]);
+        let refs: Vec<_> = std::iter::once(leaf).chain((1..vertices).map(|_| F::Ref(110))).collect();
+        let wide = F::Def(104, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(refs))]);
+        let outer = F::Def(105, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![qr, wide]))]);
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"AdCh"), F::Shared(vec![outer]))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        // The attached slot, the outer compound's two operand slots and the QR points.
+        let work_before = 1 + 2 + vertices;
+        r.budget.work = work_before;
+        let (mask, _) = r.attached_masks(group, Affine::IDENTITY, None)?;
+        assert!(mask.is_none());
+        // Every slot scanned was paid for, and the prepaid points it used are not returned.
+        assert!(r.compound_slots_scanned < work_before, "{} slots scanned with {} work", r.compound_slots_scanned, work_before);
+        assert_eq!(r.budget.work, 0);
+        assert!(r.warnings.contains_key("compound outlines exceeding the geometry work limit"), "{:?}", r.warnings);
+        Ok(())
+    }
+
+    #[test]
+    fn attached_masks_keep_a_later_mask_when_a_starved_compound_passes_its_own_limit() -> Result<(), Error> {
+        let qr = F::Def(
+            100,
+            vec![tag(b"ShpN")],
+            vec![
+                (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("HELLO".to_owned()))])),
+            ],
+        );
+        let ellipse = F::Def(
+            106,
+            vec![tag(b"ShpN")],
+            vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), F::Def(107, vec![tag(b"ShpE"), tag(b"Shpe")], vec![]))],
+        );
+        // A curve that declares more subpaths than one outline may count.
+        let curve = F::Def(
+            108,
+            vec![tag(b"PCrv")],
+            vec![(tag(b"Crvs"), F::Def(109, vec![tag(b"PCvD")], vec![(tag(b"Data"), F::Pos(vec![F::U8(0), F::U32(u32::MAX)]))]))],
+        );
+        let inner = F::Def(104, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![curve]))]);
+        let outer = F::Def(105, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![qr, inner]))]);
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"AdCh"), F::Shared(vec![outer, ellipse]))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let outer = s.objs(group, b"AdCh")[0];
+        let qr = s.objs(outer, b"Chld")[0];
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let Kind::Shape { path, .. } = r.kind(qr, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test QR outline"));
+        };
+        let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        // The inner compound's slot starves on the prepaid points, then the curve passes the
+        // outline's own limit, which it would have without the QR points too.
+        r.budget.work = 2 + 2 + vertices;
+        r.warnings.clear();
+        let (mask, _) = r.attached_masks(group, Affine::IDENTITY, None)?;
+        assert_eq!(mask.ok_or(Error::Malformed("test mask"))?.subpaths.len(), 1);
+        assert!(r.warnings.contains_key("compound outlines exceeding the geometry work limit"), "{:?}", r.warnings);
+        assert!(!r.warnings.contains_key("attached masks beyond the geometry work limit (left out)"), "{:?}", r.warnings);
         Ok(())
     }
 

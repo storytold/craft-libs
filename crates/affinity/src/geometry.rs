@@ -36,6 +36,10 @@ impl OutlineBudget {
 
     fn spend(&mut self, r: &mut Reader, work: usize) -> Option<()> {
         if work > self.work {
+            // This outline's own limit, which the QR points charged first do not change.
+            if let Some(charge) = r.mask_charge.as_mut() {
+                charge.starved = false;
+            }
             return self.fail(r, GEOMETRY_WORK_LIMIT);
         }
         self.work -= work;
@@ -104,13 +108,26 @@ fn outline_inner(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &
             let slots = s.array_len(id, b"Chld").unwrap_or(0);
             if r.budget.spend(slots).is_err() {
                 // Inside an attached mask, slots that would have fit without the QR points charged
-                // first ran out on the mask itself, so the mask counts as past the work limit.
-                let work = r.budget.work;
-                if let Some(charge) = r.mask_charge.as_mut().filter(|charge| charge.paid > 0 && slots <= work.saturating_add(charge.paid)) {
+                // first ran out on the mask itself, so the mask counts as past the work limit. The
+                // slots are still scanned, to find independent failures, so they take the work left
+                // and then the prepaid points, which the mask no longer returns. Past both, the
+                // outline stops, and since it would have stopped without the QR points as well, the
+                // mask no longer counts as starved.
+                let short = slots.saturating_sub(r.budget.work);
+                if let Some(charge) = r.mask_charge.as_mut().filter(|charge| charge.paid > 0 && short <= charge.paid - charge.borrowed) {
+                    charge.borrowed += short;
                     charge.starved = true;
+                    r.budget.work = 0;
                 } else {
+                    if let Some(charge) = r.mask_charge.as_mut() {
+                        charge.starved = false;
+                    }
                     budget.fail(r, GEOMETRY_WORK_LIMIT)?;
                 }
+            }
+            #[cfg(test)]
+            {
+                r.compound_slots_scanned += slots;
             }
             for c in s.objs(id, b"Chld") {
                 let local = s.floats::<6>(c, b"Xfrm").map(Affine::from_xfrm).unwrap_or(Affine::IDENTITY);
