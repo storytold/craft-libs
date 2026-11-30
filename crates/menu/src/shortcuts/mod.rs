@@ -441,6 +441,7 @@ pub struct ShortcutsDialog<'a> {
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
     holds: Option<&'a mut HoldSetting>,
+    under_sets: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
@@ -453,7 +454,15 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// A dialog editing `keymap`; without further builder calls it has no sets and default options.
     pub fn new(keymap: &'a mut Keymap) -> Self {
-        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None }
+        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None, under_sets: None }
+    }
+
+    /// The app's own controls under the set row, drawn by `draw` on each pass of the shortcuts page: a setting about
+    /// the keys that the dialog does not edit itself (one the app reads at its next launch, say). They are not drawn
+    /// on an app tab, during an import review or in [`Layout::CommandLists`]. The app keeps and saves what they change.
+    pub fn under_sets(mut self, draw: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.under_sets = Some(Box::new(draw));
+        self
     }
 
     /// Shows and edits named sets.
@@ -566,8 +575,15 @@ impl<'a> ShortcutsDialog<'a> {
                 &fallback
             }
         };
-        let mut env =
-            Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say, holds: self.holds };
+        let mut env = Env {
+            keymap: self.keymap,
+            sets: self.sets,
+            options,
+            tabs: self.tabs.as_deref_mut().map(pages::shorten),
+            text: say,
+            holds: self.holds,
+            under_sets: self.under_sets.as_deref_mut().map(state::shorten_draw),
+        };
         f(&mut env)
     }
 

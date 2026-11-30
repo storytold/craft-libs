@@ -27,6 +27,13 @@ pub(crate) struct Env<'e> {
     pub text: &'e Say,
     /// The app's Hold Shortcuts setting; `None`: the dialog has no hold parts.
     pub holds: Option<&'e mut HoldSetting>,
+    /// The app's own controls under the set row ([`ShortcutsDialog::under_sets`](super::ShortcutsDialog::under_sets)).
+    pub under_sets: Option<&'e mut dyn FnMut(&mut egui::Ui)>,
+}
+
+/// `draw` with the closure's lifetime cut to the borrow: `Env` is invariant in its lifetime.
+pub(crate) fn shorten_draw<'s, 'a: 's>(draw: &'s mut (dyn FnMut(&mut egui::Ui) + 'a)) -> &'s mut (dyn FnMut(&mut egui::Ui) + 's) {
+    draw
 }
 
 impl Env<'_> {
