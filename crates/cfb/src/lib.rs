@@ -90,7 +90,21 @@ pub fn sniff(head: &[u8]) -> bool {
     head.starts_with(&SIGNATURE)
 }
 
+/// One UTF-16 code unit as [MS-CFB] §2.6.4 compares it: the default case conversion
+/// algorithm's **simple** uppercase mapping. `char::to_uppercase` gives the full mapping; most
+/// two-character expansions are ligatures and the like whose simple mapping is the character
+/// itself, but the Greek iota-subscript letters have a precomposed capital instead. Surrogate
+/// code units have no uppercase mapping and are left alone (the specification uppercases one
+/// code unit at a time, so a surrogate pair is never folded).
 fn upper(u: u16) -> u16 {
+    match u {
+        // Simple uppercase is the corresponding titlecase letter.
+        0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => return u + 8,
+        0x1FB3 => return 0x1FBC,
+        0x1FC3 => return 0x1FCC,
+        0x1FF3 => return 0x1FFC,
+        _ => {}
+    }
     if (b'a' as u16..=b'z' as u16).contains(&u) {
         return u - 32;
     }
