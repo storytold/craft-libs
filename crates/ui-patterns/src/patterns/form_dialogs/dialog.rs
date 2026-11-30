@@ -1093,6 +1093,15 @@ pub(super) fn accepts_button(button: &FooterButton) -> bool {
     button.role() != DialogRole::Cancel && button.closes()
 }
 
+/// Whether `button` is the `Accept` extra `original` installed, not a caller's replacement in its place; such an extra
+/// is disabled while OK is.
+fn installed_accept_extra(button: &FooterButton, original: &FooterButton) -> bool {
+    original.role() == DialogRole::Accept
+        && button.role() == DialogRole::Accept
+        && button.label() == original.label()
+        && button.tag() == original.tag()
+}
+
 /// An extra footer button as a form dialog shows it: it keeps the dialog open, except an `Alternative` without
 /// `stays_open(true)`, which closes and accepts the values, and a `Cancel`, which closes and cancels
 /// (`FooterButton::closes`).
@@ -1160,7 +1169,7 @@ impl ResetFooter {
             for (button, original) in buttons.iter_mut().zip(&originals) {
                 if accepts_button(original) {
                     button.set_enabled(original.is_enabled() && ok);
-                } else if original.role() == DialogRole::Accept && button.role() == DialogRole::Accept {
+                } else if installed_accept_extra(button, original) {
                     button.set_enabled(button.is_enabled() && ok);
                 }
             }
@@ -1212,7 +1221,7 @@ impl ResetFooter {
                 for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
                     if accepts_button(original) {
                         button.set_enabled(original.is_enabled() && footing.ok.unwrap_or(true));
-                    } else if original.role() == DialogRole::Accept && button.role() == DialogRole::Accept {
+                    } else if installed_accept_extra(button, original) {
                         button.set_enabled(button.is_enabled() && footing.ok.unwrap_or(true));
                     }
                 }
