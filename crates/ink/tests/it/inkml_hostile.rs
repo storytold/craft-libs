@@ -149,3 +149,15 @@ fn a_flood_of_input_is_bounded_not_fatal() {
     let part = trace("!0 0,'9223372036854775807 0,\"9223372036854775807 0");
     assert!(read(part.as_bytes(), &Limits::default()).is_err());
 }
+
+#[test]
+fn the_tree_budget_scales_with_the_byte_limit() {
+    // Compact unknown elements: the byte limit admits them, but not the node budget derived from
+    // it, so the reader refuses them before it would report the unknown element.
+    let mut body = String::from(r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML">"##);
+    body.push_str(&"<a/>".repeat(1_000));
+    body.push_str("</inkml:ink>");
+    let limits = Limits { max_bytes: 4_096, ..Limits::default() };
+    assert!(body.len() <= limits.max_bytes);
+    assert!(matches!(read(body.as_bytes(), &limits), Err(InkmlError::Xml(_))), "{:?}", read(body.as_bytes(), &limits));
+}

@@ -304,3 +304,20 @@ fn one_trace_may_not_exceed_the_stroke_point_limit() {
     assert_eq!(ink.strokes.len(), 2);
     assert_eq!(ink.strokes[0].points.len(), craft_ink::stroke::MAX_POINTS);
 }
+
+#[test]
+fn a_part_written_at_raised_limits_reads_at_them() {
+    // Raising max_bytes and max_strokes raises the reader's XML node and attribute budgets with
+    // them, so a part `write` accepts at these limits is still one `read` accepts.
+    let mut strokes = Vec::new();
+    for i in 0..2_000u32 {
+        let mut brush = Brush::new(Tool::Pencil);
+        brush.extra.push((format!("vendor{i}"), "1".into()));
+        strokes.push(Stroke { order: i, ..Stroke::new(vec![point(0.0, 0.0), point(1.0, 0.0)], brush, Color::BLACK) });
+    }
+    let limits = Limits { max_bytes: 2 * 1024 * 1024, max_strokes: 4_000, ..Limits::default() };
+    let text = craft_ink::inkml::write(&ink(strokes), &limits).expect("writes");
+    assert!(text.len() <= limits.max_bytes);
+    let back = craft_ink::inkml::read(text.as_bytes(), &limits).expect("reads");
+    assert_eq!(back.strokes.len(), 2_000);
+}

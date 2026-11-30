@@ -36,7 +36,8 @@
 //! traces, more than [`Limits::max_points`] points in the part or [`MAX_POINTS`] in one stroke,
 //! and trace groups nested deeper than [`Limits::max_depth`]. [`write`] applies the same byte,
 //! stroke and point limits to its output, so a part it saves is one it reads back. The XML reader
-//! ([`craft_xml`]) additionally bounds nesting, node and attribute counts. Coordinates, brush
+//! ([`craft_xml`]) additionally bounds nesting, node and attribute counts to budgets derived from
+//! [`Limits::max_bytes`], so raising the byte limit raises the tree budget with it. Coordinates, brush
 //! dimensions, texture phase, timestamps and pressure are range-checked, arithmetic is checked or
 //! saturating, and nothing here panics on hostile input.
 
@@ -58,6 +59,14 @@ const MAX_CHANNELS: usize = 16;
 const DEFAULT_RESOLUTION: f64 = 1000.0;
 /// Longest timestamp text read or written.
 const MAX_TIMESTAMP: usize = 1024;
+/// Input bytes one XML tree node is budgeted at. The reader's own default of 2,000,000 nodes
+/// assumes a 256 MiB input; this codec's budget is [`Limits::max_bytes`], so its tree caps scale
+/// with it. `write` emits at least 20 bytes per node (fixed, unindented element names), so a part
+/// it saves at a given limit always parses at that limit.
+const BYTES_PER_NODE: usize = 8;
+/// Input bytes one XML attribute is budgeted at. An attribute occupies at least five bytes of
+/// markup, so this is permissive for any producer.
+const BYTES_PER_ATTRIBUTE: usize = 4;
 
 /// Limits for one InkML part. [`Limits::default`] is the set Office ink is read under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +186,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         ..Options::canonical(&CANONICAL).strict().with_limits(craft_xml::Limits {
             max_input: limits.max_bytes,
             max_depth: limits.max_depth.saturating_add(16).max(16),
+            max_nodes: limits.max_bytes / BYTES_PER_NODE + 1,
+            max_attrs_total: limits.max_bytes / BYTES_PER_ATTRIBUTE + 1,
             ..craft_xml::Limits::default()
         })
     };
