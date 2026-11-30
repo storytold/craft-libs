@@ -39,7 +39,7 @@ fn read_bounded_reads_one_byte_past_its_cap() {
 }
 
 #[test]
-fn max_pixels_enforced_for_every_format() {
+fn feature_config_max_pixels_enforced_for_every_format() {
     for f in rw_formats() {
         let b = encoded(f);
         let l = Limits { max_pixels: 1000, ..Limits::default() };
@@ -50,7 +50,7 @@ fn max_pixels_enforced_for_every_format() {
 }
 
 #[test]
-fn max_width_enforced_for_every_format() {
+fn feature_config_max_width_enforced_for_every_format() {
     for f in rw_formats() {
         let l = Limits { max_width: 63, ..Limits::default() };
         assert!(is_limit(decode_with(&encoded(f), &opts(l))), "{f:?}");
@@ -58,7 +58,7 @@ fn max_width_enforced_for_every_format() {
 }
 
 #[test]
-fn max_height_enforced_for_every_format() {
+fn feature_config_max_height_enforced_for_every_format() {
     for f in rw_formats() {
         let l = Limits { max_height: 47, ..Limits::default() };
         assert!(is_limit(decode_with(&encoded(f), &opts(l))), "{f:?}");
@@ -66,7 +66,7 @@ fn max_height_enforced_for_every_format() {
 }
 
 #[test]
-fn max_alloc_enforced_for_every_format() {
+fn feature_config_max_alloc_enforced_for_every_format() {
     for f in rw_formats() {
         let l = Limits { max_alloc: 64 * 48, ..Limits::default() };
         assert!(decode_with(&encoded(f), &opts(l)).is_err(), "{f:?}");
@@ -74,7 +74,7 @@ fn max_alloc_enforced_for_every_format() {
 }
 
 #[test]
-fn limits_none_accepts() {
+fn feature_config_limits_none_accepts() {
     for f in rw_formats() {
         assert!(decode_with(&encoded(f), &opts(Limits::none())).is_ok(), "{f:?}");
     }
@@ -400,6 +400,7 @@ fn png_invalid_optional_text_does_not_spend_an_exhausted_budget() {
     assert_eq!(image.meta.text[0].1.len(), PNG_TEXT_BUDGET - 1);
 }
 
+#[cfg(feature = "pnm")]
 #[test]
 fn pnm_bomb_header_rejected() {
     assert!(is_limit(decode(b"P6\n200000 200000\n255\n\0\0\0")));
@@ -442,6 +443,7 @@ fn pnm_header_sizes_that_overflow_usize_are_errors_without_limits() {
     }
 }
 
+#[cfg(feature = "pnm")]
 #[test]
 fn ascii_pnm_with_the_tightest_layout_still_decodes() {
     // The capacity bound for #1110 must not cut off files with no slack: PBM digits need no
@@ -460,6 +462,7 @@ fn jpeg_bomb_header_rejected() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_bomb_header_rejected() {
     // Minimal little-endian TIFF claiming 1_000_000 x 1_000_000 8-bit gray.
     let mut b = b"II*\0\x08\0\0\0".to_vec();
@@ -639,6 +642,7 @@ fn pcx_header_declaring_gigabytes_needs_a_plausible_file_size() {
     }
 }
 
+#[cfg(feature = "xpm")]
 #[test]
 fn xpm_rows_shorter_than_the_header_declares_are_refused_before_allocating() {
     let b = b"/* XPM */\nstatic char *x[] = {\n\"30000 30000 1 1\",\n\". c #000000\",\n\".\",\n};\n".to_vec();
@@ -648,6 +652,7 @@ fn xpm_rows_shorter_than_the_header_declares_are_refused_before_allocating() {
     }
 }
 
+#[cfg(feature = "exr")]
 #[test]
 fn exr_header_declaring_gigabytes_needs_a_plausible_file_size() {
     let mut b = encoded(Format::OpenExr);
@@ -658,6 +663,7 @@ fn exr_header_declaring_gigabytes_needs_a_plausible_file_size() {
     refused_as_implausible(Format::OpenExr, &b);
 }
 
+#[cfg(feature = "exr")]
 #[test]
 fn a_dwab_exr_gets_a_looser_file_size_bound() {
     // DWA passes 2^16:1 (a flat 8K frame with 12 alpha-scheme mattes is about 30 KB), so a DWAB
@@ -688,7 +694,13 @@ fn a_dwab_exr_gets_a_looser_file_size_bound() {
 fn highly_compressible_jpeg_and_gif_still_decode() {
     let side = 2048usize;
     let img = Image::from_u8(side as u32, side as u32, ChannelLayout::Rgba, vec![255u8; side * side * 4]).unwrap();
-    for f in [Format::Jpeg, Format::Gif, Format::Qoi, Format::OpenExr] {
+    for f in [
+        Format::Jpeg,
+        Format::Gif,
+        Format::Qoi,
+        #[cfg(feature = "exr")]
+        Format::OpenExr,
+    ] {
         let b = encode(&img, f, &EncodeOptions::default()).unwrap();
         eprintln!("DIAG ratio {f:?}: {} bytes file, {} declared, {}:1", b.len(), side * side * 4, side * side * 4 / b.len());
         assert_eq!(decode(&b).unwrap().width() as usize, side, "{f:?}");
