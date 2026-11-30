@@ -928,3 +928,31 @@ fn a_transition_handle_follows_the_clips_speed_and_direction() {
     let back = second(take(2, (-1, 200), (1000, 1104), &format!("{TAKES_REF}{reverse}")));
     assert_eq!(back, (96, 994, 1.0, true), "reversed");
 }
+
+/// filmcraft#1687, the other way of writing a clip under a transition: `in` .. `out` runs over
+/// the whole transition, as in the format's own example (Final Cut Pro XML Interchange Format,
+/// "Basics", a transition between video clips: a 123..153 centred dissolve between a clip with
+/// `end` -1, `in` 74, `out` 227 and one with `start` -1, `end` 243, `in` 36, `out` 156). Both
+/// clips meet at the cut, 138, at normal speed, and the second starts on source frame 51. A
+/// reversed clip written that way keeps the source frame it starts on.
+#[trial]
+fn a_source_span_over_the_whole_transition_is_no_change_of_speed() {
+    let wide = |s: i64| dissolve(s).replace(&format!("<end>{}</end>", s + 12), &format!("<end>{}</end>", s + 30));
+    let track = [take(1, (0, -1), (74, 227), TAKES_FILE), wide(123), take(2, (-1, 243), (36, 156), TAKES_REF)].concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    assert!(!rep.mentions("skipped"), "{rep}");
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let one = FrameRate::FPS_30.tick_of(1).0;
+    let got: Vec<_> = s.video_tracks[0].items.iter().map(|c| (c.start.0 / one, c.end().0 / one, c.source_in.0 / one, c.speed)).collect();
+    assert_eq!(got, [(0, 138, 74, 1.0), (138, 243, 51, 1.0)]);
+
+    // Reversed, 102 source frames over 0..102 with a centred dissolve from 90: the clip ends at
+    // the cut, 96, and still starts on its top frame, so its low end is 1006.
+    let reverse = r#"<filter><effect><name>Time Remap</name><effectid>timeremap</effectid><parameter><parameterid>speed</parameterid><value>-100</value></parameter></effect></filter>"#;
+    let track = [take(1, (0, -1), (1000, 1102), &format!("{TAKES_FILE}{reverse}")), dissolve(90), take(2, (-1, 200), (0, 104), TAKES_REF)].concat();
+    let (imp, rep) = fcp7_import(&takes_doc(&track), None);
+    assert!(!rep.mentions("skipped"), "{rep}");
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let c = &s.video_tracks[0].items[0];
+    assert_eq!((c.end().0 / one, c.source_in.0 / one, c.speed, c.reverse), (96, 1006, 1.0, true));
+}
