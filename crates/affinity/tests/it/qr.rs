@@ -590,6 +590,20 @@ fn contact_names_escape_line_breaks() {
 }
 
 #[test]
+fn contact_names_trim_leading_and_trailing_line_breaks() {
+    for newline in ["\r", "\n", "\r\n"] {
+        for (tag, structured) in [(b"pref", ";;;name;"), (b"fnam", ";name;;;"), (b"lnam", "name;;;;"), (b"suff", ";;;;name")] {
+            for value in [format!("{newline}name"), format!("name{newline}"), format!("{newline}name{newline}")] {
+                carries(
+                    &read(Some(b"QRCA"), vec![(tag, s(&value))]),
+                    &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:name\r\nN:{structured}\r\nEND:VCARD\r\n"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn contact_cards() {
     let empty6 = || strs(&[""; 6]);
     let mut phones = [""; 13];

@@ -404,9 +404,10 @@ fn vcard(r: &Reader, p: ObjId, warning: &mut Option<&'static str>) -> Option<Str
 
     // FN (section 6.2.1) is the name parts joined with spaces; N (section 6.2.2) is family name,
     // given name, additional names, prefix and suffix.
-    let names = [f(b"pref"), f(b"fnam"), f(b"lnam"), f(b"suff")];
+    let names = [f(b"pref"), f(b"fnam"), f(b"lnam"), f(b"suff")].map(|name| name.trim_matches([' ', '\t', '\r', '\n']));
+    let [prefix, given, family, suffix] = names;
     line("FN:", &text(&names.iter().filter(|n| !n.is_empty()).copied().collect::<Vec<_>>().join(" "))?)?;
-    line("N:", &format!("{};{};;{};{}", text(f(b"lnam"))?, text(f(b"fnam"))?, text(f(b"pref"))?, text(f(b"suff"))?))?;
+    line("N:", &format!("{};{};;{};{}", text(family)?, text(given)?, text(prefix)?, text(suffix)?))?;
 
     // TEL (section 6.4.1), as a text value, one line for each number.
     for i in 0..PHONE_SLOTS {
