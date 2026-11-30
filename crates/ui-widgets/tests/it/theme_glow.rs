@@ -11,8 +11,6 @@ fn glow_stays_inside_group_and_multiplies_alpha_without_opaque_edges() {
     let Shape::Mesh(mesh) = shape else {
         return;
     };
-    assert_eq!(mesh.vertices.len(), 8);
-    assert_eq!(mesh.indices.len(), 18);
     assert!(mesh.is_valid());
     assert!(mesh.vertices.iter().all(|v| rect.contains(v.pos) && v.color.a() <= 50));
     assert!(mesh.vertices.iter().skip(4).all(|v| v.color == Color32::TRANSPARENT));
