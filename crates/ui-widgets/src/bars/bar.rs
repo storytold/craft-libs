@@ -156,7 +156,10 @@ impl<'a> Bar<'a> {
     #[must_use]
     pub fn rows(mut self, rows: NonZeroU8) -> Self {
         if rows.get() > 1 {
+            // Each row fits the bar's width, its members shrinking as a one-row bar's do, so a row that fills the bar
+            // spans it: a bar that scrolled along x would offer its rows no width and each would take its content's.
             self.props = self.props.layout(BodyLayout::stack());
+            self.props.scroll = None;
         }
         self
     }

@@ -37,7 +37,7 @@ use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, Entry, ListDrag, NoValue,
-    OpenChange, Outcome, Pattern, Props as _, ReorderMove, Show as _, ShowContainer as _, Sizing, clicked,
+    OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -914,24 +914,27 @@ where
                         events.push(BinEvent::Navigate(target));
                     }
                 });
-                Row::new().fill_width().show(ui, |ui, _| {
-                    let typed = local.search.clone();
-                    // The host's search actions after the field carry the search glyph.
-                    let bound = Bind::bound(&mut local.search);
-                    let search = if search_actions.is_empty() {
-                        TextField::search(words.search.clone(), bound)
-                    } else {
-                        TextField::search_beside(words.search.clone(), bound)
-                    };
-                    let search = search.placeholder(words.search.clone()).drives(list_id).sizing(Sizing::FillWidth);
-                    let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
-                    search.show(ui);
-                    if local.search != typed {
-                        events.push(BinEvent::Search(local.search.clone()));
-                    }
-                    for (icon, command) in &search_actions {
-                        IconButton::command(icon.clone(), command.clone()).show(ui);
-                    }
+                // The field at the field length with the host's search actions after it, the count at the end edge.
+                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        let typed = local.search.clone();
+                        // The host's search actions after the field carry the search glyph.
+                        let bound = Bind::bound(&mut local.search);
+                        let search = if search_actions.is_empty() {
+                            TextField::search(words.search.clone(), bound)
+                        } else {
+                            TextField::search_beside(words.search.clone(), bound)
+                        };
+                        let search = search.placeholder(words.search.clone()).drives(list_id);
+                        let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
+                        search.show(ui);
+                        if local.search != typed {
+                            events.push(BinEvent::Search(local.search.clone()));
+                        }
+                        for (icon, command) in &search_actions {
+                            IconButton::command(icon.clone(), command.clone()).show(ui);
+                        }
+                    });
                     Text::new(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 });
             });
