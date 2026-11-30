@@ -7,9 +7,11 @@ use crate::contract::{
     Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
 use crate::contract::{NoValue, Outcome};
+use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleRow};
+use crate::style::Ink;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, Sense};
 use egui::{Response, Ui};
@@ -136,10 +138,18 @@ pub struct FooterHost<'s, 'a> {
     pub settle: &'s mut Option<ButtonState<'a>>,
 }
 
-/// Fills the header region: the title and, for a closable shell, the close action.
+/// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
+/// close action.
 #[doc(hidden)]
-pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction]) {
-    let shown = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).actions(actions.iter().copied()).show(ui);
+pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: Option<&Label>, icon: Option<&craft_behavior::IconId>) {
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL);
+    if let Some(icon) = icon {
+        row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
+    }
+    if let Some(note) = note {
+        row = row.note(note.clone());
+    }
+    let shown = row.actions(actions.iter().copied()).show(ui);
     if shown.action == Some(HeaderAction::Close) {
         cx.request_close();
     }
@@ -152,11 +162,19 @@ pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction]) {
 /// Enter the focused part left untaken picks the default button, so it takes the way of a click on it, guard included.
 #[doc(hidden)]
 pub fn footer(ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, buttons: &[FooterButton], enter: bool, host: FooterHost<'_, '_>) {
-    footer_in(ui, cx, content, buttons, enter, host, false);
+    let _shown = footer_in(ui, cx, content, buttons, enter, host, FooterLayout::default());
+}
+
+/// How [`footer_in`] lays out the buttons: in a `column` beside the body, and whether it returns the labels it showed
+/// (`record_labels`, for side buttons whose fit keys on them).
+#[derive(Default)]
+pub(crate) struct FooterLayout {
+    pub column: bool,
+    pub record_labels: bool,
 }
 
 /// [`footer`], with the buttons in a `column` beside the body when asked: the buttons on top, each as wide as the
-/// widest, and the content closure under them.
+/// widest, and the content closure under them. Returns the labels after `settle` when `record_labels` is set.
 pub(crate) fn footer_in(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
@@ -164,8 +182,9 @@ pub(crate) fn footer_in(
     buttons: &[FooterButton],
     enter: bool,
     host: FooterHost<'_, '_>,
-    column: bool,
-) {
+    layout: FooterLayout,
+) -> Vec<Label> {
+    let FooterLayout { column, record_labels } = layout;
     let FooterHost { picked, guard, on_pick, settle } = host;
     let mut settled;
     let buttons = match settle.as_mut() {
@@ -176,20 +195,29 @@ pub(crate) fn footer_in(
         }
         None => buttons,
     };
+    let shown = if record_labels { buttons.iter().map(|button| button.label().clone()).collect() } else { Vec::new() };
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
-            let bar = if column { FooterBar::body().column() } else { FooterBar::body() };
+            // Under side buttons that stand in a row, the content stays stacked as it is under their column.
+            let stacked = column || cx.footer_across();
+            let bar = if stacked { FooterBar::body().column() } else { FooterBar::body() };
+            let bar = bar.id(cx.resolved.id.with("footer content"));
             bar.show(ui, |ui, bar| content(ui, &mut FooterCx { bar, dialog: cx, close }));
         }
     };
     if buttons.is_empty() {
         show_content(ui, cx, content, &mut close);
     } else {
-        let bar = FooterBar::buttons(buttons.iter().cloned()).enter_activates(enter);
+        let bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
+        // Side buttons that stand in a row in a short window (`BodyCx::footer_across`) keep their content under them,
+        // in the place and scope it has under their column, so its controls keep their state and focus.
+        let across = cx.footer_across();
+        // Their row stays on one line, so it measures as wide as it stands and is not taken when it does not fit.
+        let bar = if across { bar.one_line() } else { bar };
         *picked = if column {
             bar.column().show_footer(ui).picked
-        } else if content.is_some() {
+        } else if content.is_some() && !across {
             // The content stands at the start of the buttons' line.
             bar.show_footer_leading(ui, |ui, bar| {
                 if let Some(content) = content.as_mut() {
@@ -214,14 +242,35 @@ pub(crate) fn footer_in(
                 }
             }
         }
-        if column {
+        if column || across {
             show_content(ui, cx, content, &mut close);
         }
     }
     if let Some(why) = close {
         cx.request_close_as(why);
     }
+    shown
 }
+
+/// Whether dialogs show the close x in their title row (true until an app turns it off).
+pub fn close_button(ctx: &egui::Context) -> bool {
+    !crate::runtime::memory::with_session(ctx, close_button_id(), |hidden: &mut CloseButtonHidden| hidden.0)
+}
+
+/// Turns the close x of every dialog's title row on or off, as an app's look decides; Escape and the footer buttons
+/// still close a dialog. Call it every pass or once at start.
+pub fn set_close_button(ctx: &egui::Context, on: bool) {
+    crate::runtime::memory::with_session(ctx, close_button_id(), |hidden: &mut CloseButtonHidden| hidden.0 = !on);
+}
+
+/// The session slot of the app's close-x choice.
+fn close_button_id() -> egui::Id {
+    crate::runtime::memory::unique(("craft_ui::dialog", "close button"))
+}
+
+/// The app turned the dialogs' close x off; the default shows it.
+#[derive(Clone, Copy, Default)]
+struct CloseButtonHidden(bool);
 
 /// The header actions of a shell: the close action when it has one.
 #[doc(hidden)]
@@ -248,7 +297,7 @@ pub const SIDE_BUTTONS: EndRegion = EndRegion::new().gap(REGION_GAP);
 /// `size.dialog.least` with paragraphs wrapping at `size.dialog.wrap`. A layer scrolls its body vertically unless the
 /// body is a collection; a frame in a parent's flow asks for the scroll itself.
 pub(crate) fn chrome_props() -> ContainerProps {
-    ContainerProps::new().surface(SurfaceKind::Dialog).pad(Pad::Regular).header(HEADER).least_width(LeastWidth::Dialog).wrap_width(WrapWidth::Dialog)
+    ContainerProps::new().surface(SurfaceKind::Dialog).pad(Pad::Dialog).header(HEADER).least_width(LeastWidth::Dialog).wrap_width(WrapWidth::Dialog)
 }
 
 /// The style of a dialog frame: the surface and padding come from the container.
@@ -283,7 +332,7 @@ impl<'a> DialogFrame<'a> {
     /// The larger frame margin.
     #[must_use]
     pub fn roomy(mut self, on: bool) -> Self {
-        self.props = self.props.pad(if on { Pad::Roomy } else { Pad::Regular });
+        self.props = self.props.pad(if on { Pad::Roomy } else { Pad::Dialog });
         self
     }
 
@@ -318,7 +367,7 @@ impl Component for DialogFrame<'_> {
 
 impl Container for DialogFrame<'_> {
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        header(ui, cx, close_action(self.closable));
+        header(ui, cx, close_action(self.closable && close_button(ui.ctx())), None, None);
     }
 
     fn footer(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {

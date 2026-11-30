@@ -1,5 +1,5 @@
 //! `TableSizePicker`: Insert > Table's hover grid. Hover a rows-by-columns square to size the table, click to insert;
-//! the label above reads "rows × columns" or Insert Table, and the page shows a live preview of the hovered table
+//! the label above reads "columns x rows Table" or Insert Table, and the page shows a live preview of the hovered table
 //! (Word).
 
 use craft_behavior::{Metrics, NavShape, PartKey, PartRef, Roving, Sense};
@@ -24,8 +24,8 @@ craft_ui::words! {
     /// The picker's words.
     #[non_exhaustive]
     pub struct TableSizePickerWords {
-        /// The size under the pointer: rows, then columns.
-        size: template "tableSizePicker.size" = "{rows} × {columns}";
+        /// The size under the pointer: columns, then rows, and the word Table (Word and PowerPoint).
+        size: template "tableSizePicker.size" = "{columns}x{rows} Table";
     }
 }
 
@@ -186,7 +186,7 @@ impl Component for TableSizePicker {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let pointer = (0..ROWS * COLUMNS).find(|&index| cx.hover_pos(Self::part(index)).is_some());
+        let pointer = (0..ROWS * COLUMNS).find(|&index| cx.part_if_declared(Self::part(index)).is_some_and(|result| result.hovered));
         let focused = cx.active_part().and_then(|part| (0..ROWS * COLUMNS).find(|&index| Self::part(index) == part)).filter(|_| cx.focus_visible());
         self.lead = pointer.or(focused).or_else(|| self.preset_index());
         self.picked = (0..ROWS * COLUMNS).find(|&index| cx.part_activated(Self::part(index)).is_some());

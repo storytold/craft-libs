@@ -1,16 +1,19 @@
 //! The window host's fixtures: install inputs that open no OS windows, and the scripted system.
 
 use crate::runtime::InstallSpec;
+use craft_host::InlineJobs;
 use craft_host::target::ShellInfo;
 use std::sync::Arc;
 
 pub use crate::runtime::egui::fixture::{FullOutput, RawInput, dragged_id, record_input_hooks};
 
-pub use craft_window::system::{FakeSystem, NoWindows};
+pub use craft_window::system::{FakeSystem, HeldButtons, NoWindows};
 
 /// An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
+/// Background work runs inline, so what a pass asks for lands in the next pass on every machine and a settled frame
+/// is the same on every run.
 pub fn install_spec() -> InstallSpec {
-    InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories()
+    InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs))
 }
 
 /// Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome,
@@ -39,4 +42,18 @@ pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id) {
 /// Shows (or removes) the mark of a drop target in another window over the running drag.
 pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>) {
     crate::runtime::drag::show_mark(ctx, over.map(crate::contract::DropMark::Into));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_dialog_opens_on_its_owners_monitor() {
+    use egui::{Rect, pos2, vec2};
+
+    let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+    let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+    let size = vec2(600.0, 480.0);
+    let place = |saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), saved);
+    assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
+    assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
+    assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
 }

@@ -111,8 +111,19 @@ struct LeastRuns {
     runs: Vec<(Id, u32)>,
 }
 
-/// Runs `f` as a measuring run. Nested calls are fine.
+/// Runs `f` as a measuring run, for code outside the framework that measures before it shows (an app that sizes a rect
+/// by `Show::measure_in` and then shows the component with `show_at`). Nested calls are fine.
+///
+/// What `f` measures is its own: it joins no kept transcript of the body around it, in that body's measuring run or in
+/// its real run alike. Otherwise the body's measuring run would keep it as one of the body's components while the
+/// real run, measuring outside every transcript, never asks it, and the body would read as changed every frame.
 pub fn run<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    measuring(ctx, || super::layout_memory::boundary(ctx, true, f))
+}
+
+/// Runs `f` as a measuring run whose measures join the transcript of the body whose measuring run is open around it:
+/// the framework's own measuring runs. Nested calls are fine.
+pub(crate) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     /// Restores the depth when the run ends, by a panic too: a context used after a caught panic is not measuring.
     struct Open<'a>(&'a Context, u32);
     impl Drop for Open<'_> {
@@ -409,6 +420,18 @@ pub fn last_pass_resolves(ctx: &Context, what: Resolve) -> u32 {
     last_totals(ctx, |log| log.resolves[what as usize], 0)
 }
 
+/// Counts a reader's read of a command's state in this pass, kept or resolved.
+#[cfg(feature = "testing")]
+pub(crate) fn count_command_read(ctx: &Context) {
+    totals(ctx, |log| log.command_reads += 1);
+}
+
+/// The reads of command states the readers of the last pass made, kept or resolved.
+#[cfg(feature = "testing")]
+pub fn last_pass_command_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.command_reads, 0)
+}
+
 /// Counts a kept resolution a wake walked to compare its key.
 #[cfg(feature = "testing")]
 pub(crate) fn count_wake_walk(ctx: &Context) {
@@ -524,6 +547,7 @@ pub(crate) struct Totals {
     access_builds: u32,
     tip_texts: u32,
     resolves: [u32; 3],
+    command_reads: u32,
     wake_walks: u32,
     asks: Vec<(&'static str, u32)>,
 }

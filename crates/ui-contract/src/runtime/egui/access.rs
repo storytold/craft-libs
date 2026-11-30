@@ -1,12 +1,12 @@
 //! AccessKit node building, `register_accesskit_parent` and `set_accesskit_focus`: the one place that names
 //! AccessKit's node API. `node` writes a decided node, `patch` applies the label scope and the status node, `tree`
-//! reads a finished tree update. What a node says is decided in `runtime::access`.
+//! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
+//! `runtime::access`.
 
 mod node;
 mod patch;
 mod roles;
 mod text;
-#[cfg(feature = "testing")]
 mod tree;
 
 use crate::runtime::pass_state;
@@ -19,10 +19,9 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunLink, RunNode, TextNode, fold_widget, is_text_request, requested_selection, requested_value, write_run, write_selection, write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_selection, requested_value, write_run, write_selection, write_text,
 };
-#[cfg(feature = "testing")]
-pub use tree::{AccessTree, Declared, NodeKey};
+pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
 /// The rect `id`'s response had in the last finished pass, converted as the node's bounds are; `None` when absent,
 /// without area, or behind the open modal. The ids it answers are component and item widget ids; parts have none.
@@ -84,8 +83,8 @@ pub(crate) fn note_pass_end(ctx: &Context) {
 /// ending viewport's, or forgets that viewport's update while AccessKit is off.
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     settle_focus(output);
-    // A closed window never runs again to replace or drop its entry, so the frame's end hook prunes the store to the
-    // viewports that are open.
+    // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
+    // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
     let update = output.platform_output.accesskit_update.clone();
     memory::with::<Settled, _>(ctx, |settled| {
@@ -141,6 +140,11 @@ pub(crate) fn create_node(ctx: &Context, id: Id) -> bool {
     ctx.accesskit_node_builder(id, |_| ()).is_some()
 }
 
+/// Whether this pass builds AccessKit nodes: AccessKit was on when the pass began. Reads only, unlike `create_node`.
+pub(crate) fn builds_nodes(ctx: &Context) -> bool {
+    ctx.with_accesskit_parents(|_| ()).is_some()
+}
+
 /// Whether AccessKit is running and the widget `id` is visible: nodes are built only then. Creates the node of `id`.
 pub(crate) fn enabled(ctx: &Context, id: Id) -> bool {
     create_node(ctx, id)
@@ -178,8 +182,24 @@ pub(crate) fn set_modal(ctx: &Context, id: Id) {
 /// holds focus replays while nothing reaches it.
 pub(crate) fn set_focus(ctx: &Context, id: Id) {
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| set_focus(ctx, id));
-    with_emitted(ctx, |emitted| emitted.focus_set = true);
+    with_emitted(ctx, |emitted| emitted.focus = Some(id));
     ctx.set_accesskit_focus(id);
+}
+
+/// The node of the last finished pass of `viewport` that holds key focus.
+#[derive(Clone, Copy)]
+struct FocusedNode(Id);
+
+fn focused_node_key(viewport: ViewportId) -> Id {
+    memory::unique(("craft access focused node", viewport))
+}
+
+/// The node that held key focus at the end of the running viewport's last finished pass, the one reported to
+/// assistive technology: a focused part's node ([`sub_node_id`](crate::runtime::access::sub_node_id)), the shown item
+/// of a list that holds focus, else the focused component's own; `None` when nothing holds focus.
+pub fn focused_node(ctx: &Context) -> Option<Id> {
+    let viewport = pass::current_viewport(ctx);
+    memory::peek_copy::<FocusedNode>(ctx, focused_node_key(viewport)).map(|node| node.0)
 }
 
 /// The runtime's nodes of a pass in the order it emitted them: the first time each node was reported as a child or
@@ -191,8 +211,12 @@ struct Emitted {
     written: IdSet,
     /// Text widgets whose node folds into their owner's node, each with its owner.
     folded: IdMap<Id>,
-    /// Whether the runtime reported a focused node this pass.
-    focus_set: bool,
+    /// The focused node the runtime reported this pass.
+    focus: Option<Id>,
+    /// Components that offer a context menu this pass (a `Trigger::Context` opener on them).
+    context: IdSet,
+    /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
+    context_parts: IdMap<Vec<Id>>,
 }
 
 impl Emitted {
@@ -205,11 +229,16 @@ impl Emitted {
 /// One store per viewport: every viewport's pass ends with its own `order_children`, and a nested viewport's pass
 /// runs inside its parent's.
 #[derive(Default)]
-pub(crate) struct Reported(HashMap<ViewportId, Emitted>);
+pub(crate) struct Reported {
+    emitted: HashMap<ViewportId, Emitted>,
+    /// The viewport whose pass ended last. egui leaves a viewport before it runs the output hook of its pass, and a
+    /// nested viewport's output hook runs before its parent's pass ends, so this names the pass an output came from.
+    ended: Option<ViewportId>,
+}
 
 fn with_emitted<R>(ctx: &Context, f: impl FnOnce(&mut Emitted) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
-    pass_state::with::<Reported, _>(ctx, |reported| f(reported.0.entry(viewport).or_default()))
+    pass_state::with::<Reported, _>(ctx, |reported| f(reported.emitted.entry(viewport).or_default()))
 }
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
@@ -277,11 +306,22 @@ pub(crate) fn note_written(ctx: &Context, id: Id) {
 /// (the active item of a list the field drives).
 pub(crate) fn order_children(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
-    let emitted = pass_state::with::<Reported, _>(ctx, |reported| reported.0.remove(&viewport)).unwrap_or_default();
-    if !emitted.focus_set
-        && let Some(owner) = ctx.memory(|memory| memory.focused()).and_then(|widget| emitted.folded.get(&widget))
+    let emitted = pass_state::with::<Reported, _>(ctx, |reported| {
+        reported.ended = Some(viewport);
+        reported.emitted.remove(&viewport)
+    })
+    .unwrap_or_default();
+    let widget = ctx.memory(|memory| memory.focused());
+    let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
+    if emitted.focus.is_none()
+        && let Some(owner) = folded
     {
-        ctx.set_accesskit_focus(*owner);
+        ctx.set_accesskit_focus(owner);
+    }
+    let focused = widget.map(|widget| emitted.focus.or(folded).unwrap_or(widget));
+    match focused {
+        Some(node) => memory::put(ctx, focused_node_key(viewport), FocusedNode(node)),
+        None => drop(memory::take::<FocusedNode>(ctx, focused_node_key(viewport))),
     }
     hide_behind_modal(ctx, viewport, &emitted.written);
     for parent in emitted.written {
@@ -306,6 +346,66 @@ fn hide_behind_modal(ctx: &Context, viewport: ViewportId, written: &IdSet) {
             hide(ctx, *id);
         }
     }
+}
+
+/// Records that the component `id` has a `Trigger::Context` opener in this pass, so its node declares the context
+/// menu action. An opener that runs after the component reported (a context menu hung on its response after `show`)
+/// adds the action to the node written already: only the node's own write clears its actions, and that ran.
+pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
+    let (written, parts) = with_emitted(ctx, |emitted| {
+        emitted.context.insert(id);
+        (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())
+    });
+    if written {
+        ctx.accesskit_node_builder(id, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
+    for part in parts {
+        ctx.accesskit_node_builder(part, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
+}
+
+/// Records that the sub-node `node` of the component `owner` belongs to a part that takes context requests: a
+/// request on the part is one on `owner`, so the sub-node offers `owner`'s context menu, whether the opener runs
+/// before or after the component reports. A sub-node the runtime did not write offers nothing.
+pub(crate) fn offer_part_context_menu(ctx: &Context, owner: Id, node: Id) {
+    let offered = with_emitted(ctx, |emitted| {
+        if !emitted.written.contains(&node) {
+            return false;
+        }
+        emitted.context_parts.entry(owner).or_default().push(node);
+        emitted.context.contains(&owner)
+    });
+    if offered {
+        ctx.accesskit_node_builder(node, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
+    crate::runtime::replay::journal(ctx, || (owner, node), |ctx, &(owner, node)| offer_part_context_menu(ctx, owner, node));
+}
+
+/// Whether `id` has a `Trigger::Context` opener recorded in this pass.
+pub(crate) fn offers_context_menu(ctx: &Context, id: Id) -> bool {
+    with_emitted(ctx, |emitted| emitted.context.contains(&id))
+}
+
+/// The move an AccessKit increment (forward) or decrement (back) asks of a numeric part; `None` for any other action.
+pub(crate) fn step_move(action: accesskit::Action) -> Option<craft_behavior::NavMove> {
+    match action {
+        accesskit::Action::Increment => Some(craft_behavior::NavMove::Forward),
+        accesskit::Action::Decrement => Some(craft_behavior::NavMove::Back),
+        _ => None,
+    }
+}
+
+/// Turns AccessKit output on, so every viewport's pass settles an update ([`settle_output`]) that automation reads
+/// ([`kept_tree`]).
+pub(crate) fn keep_trees(ctx: &Context) {
+    ctx.enable_accesskit();
+}
+
+/// The settled update of `viewport`'s last pass as a tree to walk; `None` before its first pass or while AccessKit is
+/// off.
+pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTree> {
+    settled_tree(ctx, viewport).map(AccessTree::new)
 }
 
 /// The tree update of a finished frame.
