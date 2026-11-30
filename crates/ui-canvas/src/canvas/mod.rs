@@ -119,8 +119,8 @@ use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, S
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{
-    CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent, Metrics, Mixed,
-    MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
+    Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
+    Metrics, Mixed, MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
 };
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::MiddleAutoscroll;
@@ -551,22 +551,10 @@ impl<'a> Canvas<'a> {
         if let Some(delta) = drag {
             pan(&mut view, delta);
             jumped = true;
-        } else if !middle && self.view.is_some() && self.middle_pans(false) && !measure::active(&ctx) {
-            // A middle drag that began over what is drawn on the canvas (a node graph's nodes, which take the press
-            // for their own clicks and drags) pans the view too, as a node editor's does: the press never reached the
-            // background, so the pan reads the pointer.
-            let rect = cx.response.rect;
-            let held = ctx.input(|input| {
-                let pointer = &input.pointer;
-                (pointer.button_down(egui::PointerButton::Middle) && pointer.press_origin().is_some_and(|origin| rect.contains(origin)))
-                    .then(|| pointer.delta())
-            });
-            if let Some(delta) = held.filter(|delta| *delta != Vec2::ZERO) {
-                let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-                pan(&mut view, delta * sign);
-                jumped = true;
-                cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
-            }
+        } else if let Some(delta) = (!middle).then(|| self.middle_drag_over_content(cx)).flatten() {
+            pan(&mut view, delta);
+            jumped = true;
+            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let mut swallowing = false;
         if !measure::active(&ctx) {
@@ -843,6 +831,19 @@ impl<'a> Canvas<'a> {
     fn snapped(&self, os: craft_keymap::Platform) -> Option<Snap> {
         let view = self.settled.map(|settled| settled.shown).or(self.given)?;
         self.snap.clone().map(|snap| snap.at(&view, os))
+    }
+
+    /// The pan of a middle drag that began over what the canvas draws (a node graph's nodes, which take the press for
+    /// their own clicks and drags), as a node editor's middle drag pans over its nodes: the press never reached the
+    /// background, so the pan follows the held middle button's movement over the canvas, from the pointer frame.
+    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>) -> Option<Vec2> {
+        if self.view.is_none() || !self.middle_pans(false) || measure::active(&cx.response.ctx) {
+            return None;
+        }
+        let input = crate::runtime::pointer::frame(&cx.response.ctx);
+        let over = input.pos.is_some_and(|pos| cx.response.rect.contains(pos));
+        let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
+        (input.buttons.contains(Buttons::MIDDLE) && over && input.delta != Vec2::ZERO).then_some(input.delta * sign)
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
