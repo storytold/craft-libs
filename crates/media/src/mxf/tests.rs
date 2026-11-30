@@ -757,6 +757,22 @@ fn damaged_link_frame_wrapped_picture_keeps_the_slot_of_an_empty_element() {
 }
 
 #[test]
+fn damaged_link_frame_wrapped_picture_keeps_the_slots_around_its_only_picture() {
+    let mut bytes = build_with_packages(3, |i| if i == 1 { prores_like(i) } else { Vec::new() }, &[], &[], Some(&umid(2)), true);
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 3, umid(3), 2), &source_clip(31, PICTURE_DEF, 3, [0; 32], 2));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+
+    let file = open(&bytes).unwrap();
+    let track = file.track_of_kind(TrackKind::Picture).expect("the recovered picture track is kept");
+    let picture = &file.tracks[track];
+    assert_eq!(picture.wrapping, Wrapping::Frame);
+    assert_eq!(picture.samples.iter().map(|s| s.size > 0).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(picture.samples[1].pts, 1);
+    assert_eq!(picture.sample_at(1), Some(1));
+    assert_eq!(file.read_sample(&bytes, track, 1).unwrap(), prores_like(1));
+}
+
+#[test]
 fn damaged_link_single_picture_ignores_a_leading_empty_element() {
     let mut bytes = build_with_packages(1, prores_like, &[], &[], Some(&umid(2)), true);
     replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, umid(3), 2), &source_clip(31, PICTURE_DEF, 1, [0; 32], 2));
