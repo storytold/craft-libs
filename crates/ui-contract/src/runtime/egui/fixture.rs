@@ -718,6 +718,8 @@ fn flatten_owned(
                             glyph.uv_rect.size *= transform.scaling;
                             if transform.scaling < 0.0 {
                                 let rect = glyph.logical_rect();
+                                let uv_from = glyph.pos + glyph.uv_rect.offset;
+                                let uv = Rect::from_two_pos(uv_from, uv_from + glyph.uv_rect.size);
                                 glyph.advance_width = glyph.advance_width.abs();
                                 glyph.line_height = glyph.line_height.abs();
                                 glyph.font_ascent = glyph.font_ascent.abs();
@@ -725,6 +727,8 @@ fn flatten_owned(
                                 glyph.font_face_ascent = glyph.font_face_ascent.abs();
                                 glyph.font_face_height = glyph.font_face_height.abs();
                                 glyph.pos = Rect::from_two_pos(rect.min, rect.max).min + egui::vec2(0.0, glyph.font_ascent);
+                                glyph.uv_rect.offset = uv.min - glyph.pos;
+                                glyph.uv_rect.size = uv.size();
                             }
                         }
                         if transform.scaling < 0.0 {
