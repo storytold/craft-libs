@@ -1203,7 +1203,7 @@ fn build_pictures(
         && let Some(element) = single_element
         && !has_recovered_boundaries(element, expected, &entries, eubc)
     {
-        if elements.len() == 1 {
+        if elements.len() == 1 || !elements.iter().any(|e| e.size > 0 && !e.truncated) {
             warnings.push("recovered picture element has no verified edit-unit boundaries".into());
             return Ok(());
         }
