@@ -910,6 +910,8 @@ pub struct RowItemStyle {
     name: TextLook,
     /// A group's icon.
     icon: StyleColor,
+    /// The name of a group whose switch is off (a bypassed effect): dimmed, beside its struck-out switch.
+    bypassed: StyleColor,
     /// A selected row's fill.
     selected: StyleColor,
     /// The rule above a row that starts a section.
@@ -971,6 +973,7 @@ impl Component for RowItem<'_> {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             icon: cx.color(color.text.muted),
+            bypassed: cx.color(color.text.muted),
             selected: cx.color(color.accent.soft),
             accent: cx.color(color.accent.solid),
             rule: cx.tokens.stroke.thin,
@@ -1047,7 +1050,10 @@ impl Component for RowItem<'_> {
         }
         if let Some(name) = places.name {
             let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
-            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).elide());
+            let run = TextRun::new(self.info.label.as_str()).role(role).elide();
+            // A bypassed effect's name is dimmed as well as its switch struck out, so the state is not the glyph alone.
+            let run = if matches!(self.info.kind, RowKind::Group { gate: Some(false), .. }) { run.color(style.bypassed) } else { run };
+            draw.text(name, &run);
         }
     }
 

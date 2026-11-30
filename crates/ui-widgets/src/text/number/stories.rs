@@ -26,7 +26,7 @@ fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A row of the states story, in the group's form rows.
-fn row(label: &'static str) -> Field {
+fn row(label: &'static str) -> Field<'static> {
     Field::new(label).id_salt(label)
 }
 
