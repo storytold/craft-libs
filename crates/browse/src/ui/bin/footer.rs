@@ -2,8 +2,7 @@
 
 use craft_behavior::{ColumnKey, IconId};
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, Entry, ListDrag, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _, Trigger};
-use craft_ui::layout_components::Row;
+use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, Entry, ListDrag, PopupKind, Props as _, Show as _, Trigger};
 use craft_ui::menu::Menu;
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::sections::{FooterAction, FooterBar};
@@ -56,21 +55,21 @@ pub(super) fn footer<K: TextureKey>(
         Entry::new(BinView::Icon, words.icon_view.clone()).icon(IconId::new("grid")).key("Icon"),
         Entry::new(BinView::Freeform, words.freeform_view.clone()).icon(IconId::new("layout_grid")).key("Freeform"),
     ];
-    let row = Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+    // One bar under one rule: the view switch and the slider lead at the start edge, the actions sit at the end.
+    let bar = FooterBar::actions(all.clone());
+    let bar = if let Some(prefix) = prefix { bar.automation_key(prefix.to_owned()) } else { bar };
+    let (bar, edit) = bar.show_footer_leading(ui, |ui, _| {
         let segmented = Segmented::new(words.views.clone(), Bind::bound(&mut view), &modes);
         let segmented = if let Some(key) = super::key(prefix, "view") { segmented.automation_key(key) } else { segmented };
         segmented.show(ui);
         // The zoom reaches the bin's state only through the slider's events, so the slider is given it: a host that
         // keeps its own zoom until the drag commits does not change it under the drag.
-        let slider = ThumbnailSlider::new(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom)
-            .enabled(view != BinView::List || list_thumb_zoom);
+        let slider =
+            ThumbnailSlider::new(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom).enabled(view != BinView::List || list_thumb_zoom);
         let slider = if let Some(key) = super::key(prefix, "iconSize") { slider.automation_key(key) } else { slider };
-        let edit = slider.show(ui);
-        let bar = FooterBar::actions(all.clone());
-        let bar = if let Some(prefix) = prefix { bar.automation_key(prefix.to_owned()) } else { bar };
-        (edit, bar.show_footer(ui))
+        slider.show(ui)
     });
-    let Some((edit, bar)) = row.inner else { return (events, Vec::new()) };
+    let Some(edit) = edit else { return (events, Vec::new()) };
     let hosted = bar.responses.iter().skip(NEW_BIN + 1).take(actions.len()).cloned().collect();
     if view != state.settings.view {
         events.push(BinEvent::View(view));

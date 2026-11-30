@@ -1,8 +1,8 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark, TilePartEvent,
-    TileStatus, TileZoom,
+    BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark,
+    TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
@@ -195,6 +195,23 @@ fn tile_inline_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .label_color(Srgba::rgb(0.31, 0.47, 0.86))
         .label_name("Iris")
         .detail("00:01:12:05")
+        .show(ui)
+        .into()
+}
+
+/// Glyph badges on plates (`BadgeLook::Plate`), as a media bin marks a clip's kinds: small, side by side along the
+/// picture's bottom edge from its end corner, beside a text badge in the top corner.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plate_badges(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let glyph = |icon: &str, tip: &str| TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(icon)), Tone::Neutral, Some(tip.into()));
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .detail("00:01:12:05")
+        .badge(glyph("film", "Video"))
+        .badge(glyph("audio", "Audio"))
+        .badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy attached".into())))
+        .badge_look(BadgeLook::Plate)
         .show(ui)
         .into()
 }

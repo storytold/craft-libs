@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub use grid::{GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
 pub use layout::{Around, ArrangeSpacing, GridLayout, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
-pub use tile::{StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
+pub use tile::{BadgeLook, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
 pub use words::TileWords;
 
 /// Where a tile's caption goes.

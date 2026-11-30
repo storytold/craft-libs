@@ -57,6 +57,11 @@ fn key(prefix: Option<&str>, part: &str) -> Option<Arc<str>> {
     prefix.map(|prefix| craft_ui::runtime::access::part_key(prefix, part))
 }
 
+/// The zoom of a bin's folder glyph on its tile, a factor on the tile's face size times the view's zoom: the folder
+/// fills most of its picture at every zoom, as a media bin's folders do, so a bin reads apart from a clip's picture.
+/// A host that draws folder tiles of its own (a file browser beside the bin) gives them the same.
+pub const FOLDER_ZOOM: f32 = 2.0;
+
 /// The default zoom: the card thumbnail.
 const ZOOM_DEFAULT: f64 = 1.0;
 
@@ -93,8 +98,14 @@ pub struct BinItem {
     pub icon: Option<IconId>,
     /// The label chip's colour (the app's).
     pub label_color: Option<Srgba>,
+    /// The colour of a bin's folder glyph in the Icon and Freeform views, as data (the app's); the face ink when
+    /// `None`.
+    pub hue: Option<Srgba>,
     /// Corner badges in the Icon view; in the List view they follow the name, a glyph as an icon.
     pub badges: Vec<TileBadge>,
+    /// Corner badges only the Icon and Freeform views show, after `badges`: marks a List row already shows another
+    /// way (a clip's kinds, which its row icon shows).
+    pub tile_badges: Vec<TileBadge>,
     /// Offline or unreadable: the name in the failure colour with the glyph and text (never colour
     /// alone).
     pub status: TileStatus,
@@ -905,10 +916,14 @@ where
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
                     let typed = local.search.clone();
-                    let search = TextField::search(words.search.clone(), Bind::bound(&mut local.search))
-                        .placeholder(words.search.clone())
-                        .drives(list_id)
-                        .sizing(Sizing::FillWidth);
+                    // The host's search actions after the field carry the search glyph.
+                    let bound = Bind::bound(&mut local.search);
+                    let search = if search_actions.is_empty() {
+                        TextField::search(words.search.clone(), bound)
+                    } else {
+                        TextField::search_beside(words.search.clone(), bound)
+                    };
+                    let search = search.placeholder(words.search.clone()).drives(list_id).sizing(Sizing::FillWidth);
                     let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
                     search.show(ui);
                     if local.search != typed {

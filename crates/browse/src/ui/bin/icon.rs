@@ -11,11 +11,12 @@ use craft_ui::contract::{
 use craft_ui::list::ThumbAspect;
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails};
-use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
-use egui::{Rect, Ui};
+use craft_ui::style::DataColor;
+use craft_ui::tile_grid::{BadgeLook, CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
+use egui::{Color32, Rect, Ui};
 
 use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sort_entries, stack_event};
-use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, ThumbPair, ViewIn, ViewOut};
+use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, FOLDER_ZOOM, ThumbPair, ViewIn, ViewOut};
 use craft_ui::runtime::env::Env;
 
 /// The tiles' picture is 16:9.
@@ -38,6 +39,8 @@ pub(super) struct TileFacts<'a, K: TextureKey, M: ?Sized> {
     /// The words of a bin tile's item count, and the environment that formats the number.
     pub words: &'a BinWords,
     pub env: Env,
+    /// The view's zoom, which a bin's folder glyph follows.
+    pub zoom: f32,
 }
 
 /// The tile of `key`: folder and item count for a bin; the picture, duration, label, badges, status and In and Out
@@ -48,20 +51,24 @@ where
     M: BinModel<K> + ?Sized,
 {
     let item = item_of(facts.model, key);
-    let mut tile = Tile::new(item.name.clone()).status(item.status.clone());
+    let mut tile = Tile::new(item.name.clone()).status(item.status.clone()).badge_look(BadgeLook::Plate);
     if let Some(tip) = item.status_tip.clone() {
         tile = tile.status_tip(tip);
     }
     if let Some(color) = item.label_color {
         tile = tile.label_color(color).label_name(item.label_name.clone().unwrap_or_default());
     }
-    for badge in item.badges {
+    for badge in item.badges.into_iter().chain(item.tile_badges) {
         tile = tile.badge(badge);
     }
     if facts.model.is_bin(key) {
         if let Some(icon) = item.icon {
             tile = tile.icon(icon);
         }
+        if let Some(hue) = item.hue {
+            tile = tile.hue(DataColor::new(Color32::from(hue)));
+        }
+        tile = tile.icon_zoom(facts.zoom * FOLDER_ZOOM);
         let count = facts.model.count(key) as u64;
         return tile.folder().detail(facts.words.items.text(count, &facts.env.format().integer(count)));
     }
@@ -194,7 +201,7 @@ where
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
     };
-    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: Env::of(ui) };
+    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: Env::of(ui), zoom: state.settings.zoom as f32 };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let grid = TileGrid::<K>::new(words.icon_view.clone())
         .id(id)
