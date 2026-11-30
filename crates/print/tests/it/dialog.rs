@@ -505,7 +505,8 @@ fn a_document_print_preview_fits_horizontally_in_a_narrow_window() {
     let printers = vec![Printer::new("A long network printer destination name")];
     let mut fixture = Fixture::new(move |ui| {
         let sheet = PrintSheet::message(LETTER, "Preview".into(), "Letter".into());
-        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields), &sheet).layout(PrintLayout::Document).show(ui);
+        let _ =
+            PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).layout(PrintLayout::Document).show(ui);
     });
     for width in [700.0, 1000.0, 1400.0] {
         fixture.room(Vec2::new(width, 800.0)).settle();
