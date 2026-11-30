@@ -163,7 +163,81 @@ fn utf8_string(r: &Reader<'_>, at: usize, end: usize, recovery_left: &mut usize,
         bytes = bytes.checked_add(0x8000)?;
     }
     let b = r.slice(start, bytes.min(MAX_STRING * 4))?;
-    Some(String::from_utf8_lossy(b).into_owned())
+    Some(cesu8_to_string(b))
+}
+
+fn cesu8_to_string(bytes: &[u8]) -> String {
+    // AOSP decodes the UTF-8 string pool as CESU-8: astral characters are
+    // serialised as two 3-byte surrogate encodings, and every reader joins
+    // the pair into one character. Decode leniently, combining surrogate
+    // halves, while replacing any other invalid byte sequence like
+    // `String::from_utf8_lossy` would.
+    fn is_cont(b: u8) -> bool {
+        b & 0xc0 == 0x80
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            out.push(b0 as char);
+            i += 1;
+            continue;
+        }
+        // 2-byte sequence.
+        if (0xc2..=0xdf).contains(&b0) && i + 1 < bytes.len() && is_cont(bytes[i + 1]) {
+            let cp = ((b0 & 0x1f) as u32) << 6 | (bytes[i + 1] & 0x3f) as u32;
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                i += 2;
+                continue;
+            }
+        }
+        // 3-byte sequence (possibly one CESU-8 surrogate half).
+        if (0xe0..=0xef).contains(&b0) && i + 2 < bytes.len() && is_cont(bytes[i + 1]) && is_cont(bytes[i + 2]) {
+            let cp = ((b0 & 0x0f) as u32) << 12 | ((bytes[i + 1] & 0x3f) as u32) << 6 | (bytes[i + 2] & 0x3f) as u32;
+            if (0xd800..=0xdbff).contains(&cp) && i + 6 <= bytes.len() {
+                let b3 = bytes[i + 3];
+                if (0xe0..=0xef).contains(&b3) && is_cont(bytes[i + 4]) && is_cont(bytes[i + 5]) {
+                    let cp2 = ((b3 & 0x0f) as u32) << 12 | ((bytes[i + 4] & 0x3f) as u32) << 6 | (bytes[i + 5] & 0x3f) as u32;
+                    if (0xdc00..=0xdfff).contains(&cp2) {
+                        let scalar = 0x10000 + ((cp - 0xd800) << 10) + (cp2 - 0xdc00);
+                        if let Some(c) = char::from_u32(scalar) {
+                            out.push(c);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (0xd800..=0xdfff).contains(&cp) {
+                // Lone surrogate half: nothing to combine with.
+                out.push('\u{fffd}');
+                i += 3;
+                continue;
+            }
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                i += 3;
+                continue;
+            }
+        }
+        // 4-byte sequence.
+        if (0xf0..=0xf4).contains(&b0) && i + 3 < bytes.len() && is_cont(bytes[i + 1]) && is_cont(bytes[i + 2]) && is_cont(bytes[i + 3]) {
+            let cp = ((b0 & 0x07) as u32) << 18
+                | ((bytes[i + 1] & 0x3f) as u32) << 12
+                | ((bytes[i + 2] & 0x3f) as u32) << 6
+                | (bytes[i + 3] & 0x3f) as u32;
+            if let Some(c) = char::from_u32(cp) {
+                out.push(c);
+                i += 4;
+                continue;
+            }
+        }
+        out.push('\u{fffd}');
+        i += 1;
+    }
+    out
 }
 
 fn utf16_string(r: &Reader<'_>, at: usize, end: usize) -> Option<String> {
@@ -741,6 +815,14 @@ mod tests {
             assert_eq!(parsed.get(1), Some("ok"));
             assert_eq!(parsed.recovery_omitted, usize::from(length == 0));
         }
+    }
+
+    #[test]
+    fn cesu8_surrogate_pairs_decode_to_astral_characters() {
+        let data = pool_with_offsets(&[0], b"\x04\x08a\xed\xa0\xbd\xed\xb8\x80b\x00");
+        let pool = StringPool::parse(&data, 0).unwrap();
+        assert_eq!(pool.get(0), Some("a😀b"));
+        assert_eq!(pool.get(0).map(str::chars).map(Iterator::count), Some(3));
     }
 
     #[test]
