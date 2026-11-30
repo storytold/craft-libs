@@ -1245,14 +1245,14 @@ fn run_pass(
         // drag handed it back would differ from the drag's own value and cancel it.
         let mut document = drawn_frame.document(&drawn);
         let mut bar_view = target;
-        let rows = &drawn.scroll_rows;
-        let discrete = rows.len() > 1;
-        let row_index = rows.partition_point(|row| row.page <= state.current).saturating_sub(1);
+        let scroll_rows = &drawn.scroll_rows;
+        let discrete = scroll_rows.len() > 1;
+        let row_index = scroll_rows.partition_point(|row| row.page <= state.current).saturating_sub(1);
         if discrete {
-            let row = &rows[row_index];
+            let row = &scroll_rows[row_index];
             let (lo, hi) = drawn.y_range(vh);
             let top = drawn_frame.offset_of(target.center, vw, vh).1.clamp(lo, hi);
-            let last = rows.last().expect("multiple spreads");
+            let last = scroll_rows.last().expect("multiple spreads");
             document.height = (last.start + last.overflow + vh) / bar_view.zoom;
             let aligned = row.start + top - lo;
             // On a fitted page the content stands still between turns; the thumb keeps travelling.
@@ -1267,9 +1267,9 @@ fn run_pass(
         let destination = |moved: &CanvasView| {
             let top = moved.center.y * moved.zoom - vh / 2.0;
             // Each spread owns the nearest half of the gap to the next.
-            let next = rows.partition_point(|r| r.start <= top).saturating_sub(1);
-            let index = if next + 1 < rows.len() && top > rows[next].start + rows[next].overflow + vh / 2.0 { next + 1 } else { next };
-            let row = &rows[index];
+            let next = scroll_rows.partition_point(|r| r.start <= top).saturating_sub(1);
+            let index = if next + 1 < scroll_rows.len() && top > scroll_rows[next].start + scroll_rows[next].overflow + vh / 2.0 { next + 1 } else { next };
+            let row = &scroll_rows[index];
             let fraction = if row.overflow > 0.0 { ((top - row.start) / row.overflow).clamp(0.0, 1.0) } else { 0.0 };
             (row, fraction, top)
         };
