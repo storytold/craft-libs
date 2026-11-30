@@ -836,7 +836,6 @@ pub struct RowsCollection {
     items: CollectionProps,
     /// The height of each row that is not the control height: a detail row's.
     heights: Vec<Option<f32>>,
-    /// The row to scroll into view this pass.
 }
 
 impl RowsCollection {
