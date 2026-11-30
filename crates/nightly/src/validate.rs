@@ -133,13 +133,19 @@ fn check_portable_markers(spec: &AppProfileSpec, exe_path: Option<&Path>) -> Res
     let Some(exe_dir) = exe_path.and_then(Path::parent) else {
         return Ok(());
     };
-    for &marker in spec.portable_markers {
-        if marker.is_empty() {
-            continue;
-        }
-        let candidate = exe_dir.join(marker);
-        if candidate.exists() {
-            return Err(ProfileError::PortableModeUnsupported { marker, path: candidate });
+    let bundle_parent = exe_dir
+        .ancestors()
+        .find(|dir| dir.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("app")))
+        .and_then(Path::parent);
+    for dir in std::iter::once(exe_dir).chain(bundle_parent) {
+        for &marker in spec.portable_markers {
+            if marker.is_empty() {
+                continue;
+            }
+            let candidate = dir.join(marker);
+            if candidate.exists() {
+                return Err(ProfileError::PortableModeUnsupported { marker, path: candidate });
+            }
         }
     }
     Ok(())
@@ -816,6 +822,24 @@ mod tests {
             validate_and_prepare_root_with(&profile, &spec, &env_ok, Some(&fake_exe)),
             Err(ProfileError::PortableModeUnsupported { marker: "portable.marker", .. })
         ));
+    }
+
+    #[test]
+    fn rejects_marker_beside_running_app_bundle() {
+        let tmp = TempDir::new("bundle-marker");
+        let install = tmp.path().join("install");
+        let exe_dir = install.join("PhotoCraft.app").join("Contents").join("MacOS");
+        fs::create_dir_all(&exe_dir).expect("create bundle");
+        let marker = install.join("portable.marker");
+        fs::write(&marker, b"").expect("write bundle marker");
+        let spec = test_spec(Vec::new());
+        let env = test_env_with_home(&tmp.path().join("home"));
+        let profile = tmp.path().join("profile");
+        assert!(matches!(
+            validate_and_prepare_root_with(&profile, &spec, &env, Some(&exe_dir.join("photocraft"))),
+            Err(ProfileError::PortableModeUnsupported { marker: "portable.marker", path }) if path == marker
+        ));
+        assert!(!profile.exists());
     }
 
     #[test]
