@@ -3521,4 +3521,42 @@ mod tests {
         m.validate().unwrap();
         assert_eq!(m.vertex_count(), count);
     }
+
+    #[test]
+    fn per_corner_uv_remap_turns_the_tangents_with_the_uvs() {
+        // The per-corner path rebuilds tangents as the per-vertex path does: (u, v) -> (v, 1 - u)
+        // turns the U axis down the quad.
+        let mut m = quad();
+        m.map_material_uvs_with(0, |_, uv| Vec2::new(uv.y, 1.0 - uv.x));
+        let mut fresh = m.clone();
+        fresh.compute_tangents();
+        for (v, (t, expected)) in m.tangents.iter().zip(&fresh.tangents).enumerate() {
+            assert!(t.truncate().abs_diff_eq(Vec3::NEG_Y, 1e-5), "vertex {v}: tangent {t}");
+            assert!(t.abs_diff_eq(*expected, 1e-5), "vertex {v}: {t} differs from recomputed {expected}");
+        }
+
+        // A tile split: the tiles are turned opposite ways into their own regions, and the split
+        // border vertices get tangents from their own tile's triangle.
+        let positions = vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.5, 0.0, 0.0)];
+        let uvs = vec![Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(1.5, 0.0)];
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        m.compute_tangents();
+        m.map_material_uvs_with(0, |c, uv| {
+            if c.x < 1.0 { Vec2::new(uv.y, 1.0 - uv.x) * 0.5 } else { Vec2::new(1.0 - uv.y, uv.x - 1.0) * 0.5 + Vec2::new(0.6, 0.0) }
+        });
+        m.validate().unwrap();
+        assert_eq!(m.vertex_count(), 6, "the two border vertices are split");
+        // Here V runs along +Y: the first tile's new U axis follows +V and the second's -V.
+        for (t, want) in [(0, Vec3::Y), (1, Vec3::NEG_Y)] {
+            for v in m.tri(t).unwrap() {
+                let tangent = m.tangents[v];
+                assert!(tangent.truncate().abs_diff_eq(want, 1e-5), "triangle {t}, vertex {v}: tangent {tangent}");
+            }
+        }
+        let mut fresh = m.clone();
+        fresh.compute_tangents();
+        for (v, (t, expected)) in m.tangents.iter().zip(&fresh.tangents).enumerate() {
+            assert!(t.abs_diff_eq(*expected, 1e-5), "vertex {v}: {t} differs from recomputed {expected}");
+        }
+    }
 }
