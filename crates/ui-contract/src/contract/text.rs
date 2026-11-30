@@ -177,7 +177,7 @@ type Resolve<V> = Box<dyn FnOnce(&mut TextState, Option<&V>, bool, bool) -> Reso
 /// this pass: the option alone is not enough, since a part that went read-only or disabled mid-run takes Escape as a
 /// plain field does.
 fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: Rect, fallback: K::Value) -> Resolve<K::Value> {
-    let (live, limit, escape) = (options.live, options.limit, options.escape);
+    let (live, limit, escape, keeps_rejected) = (options.live, options.limit, options.escape, options.keeps_rejected);
     Box::new(move |state, value, commit_now, keep_on_escape| {
         let value = value.unwrap_or(&fallback);
         let mut typing = TypingRun::new(codec).live(live).escape_rule(escape);
@@ -261,6 +261,8 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
                 }
+                // The run stays open on the refused draft, which shows marked invalid.
+                (Ended::Rejected, _) if keeps_rejected => {}
                 (Ended::Rejected, _) => {
                     typing.cancel(&mut run);
                     events.push(TextEvent::Cancel(CancelReason::Blur));

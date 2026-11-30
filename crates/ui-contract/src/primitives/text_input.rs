@@ -114,6 +114,10 @@ pub struct TextOptions {
     /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
     /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
     pub enter_leaves: bool,
+    /// Leaving the field with a draft that is no value keeps the draft, marked invalid with its typing run open, instead
+    /// of putting the value back: a field whose typed text the user must see refused (a timecode in a dialog whose OK
+    /// waits for a time). Escape still puts the value back.
+    pub keeps_rejected: bool,
     /// The component's value is mixed: the part shows no text, whatever its codec, and typing starts from empty text.
     /// The value handed to the part is the start the codec parses against; committing empty text that the codec
     /// rejects leaves the value mixed.
@@ -238,6 +242,7 @@ impl Default for TextOptions {
             select_all: false,
             submits: false,
             enter_leaves: false,
+            keeps_rejected: false,
             mixed: false,
             centred: false,
             end_aligned: false,
