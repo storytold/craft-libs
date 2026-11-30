@@ -304,7 +304,13 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
             let entries: Vec<Entry<Option<FontScript>>> = std::iter::once(Entry::new(None, words.all_scripts.clone()))
                 .chain(scripts.iter().map(|s| Entry::new(Some(*s), script_label(*s, words))))
                 .collect();
-            Select::new(words.script_filter.clone(), Bind::bound(&mut filters.script), &entries).show(ui);
+            // A kept script this host does not offer still narrows the list: the closed select names it.
+            let unlisted = filters.script.filter(|s| !scripts.contains(s));
+            let mut select = Select::new(words.script_filter.clone(), Bind::bound(&mut filters.script), &entries);
+            if let Some(kept) = unlisted {
+                select = select.unlisted_label(script_label(kept, words));
+            }
+            select.show(ui);
         }
         let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
         if clicked(&clear) {
