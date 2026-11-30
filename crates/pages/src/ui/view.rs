@@ -479,6 +479,8 @@ pub struct PageView<'a> {
     fill_screen: bool,
     /// Hide a scroll bar along an axis whose document fits the view, so no scrolling is possible there.
     hide_bars_when_fit: bool,
+    /// Use the theme's floating scroll indicators over the page edges.
+    floating_scrollbars: bool,
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
@@ -510,6 +512,7 @@ impl<'a> PageView<'a> {
             go_to_place: GoToPlace::AfterRowAbove,
             fill_screen: false,
             hide_bars_when_fit: false,
+            floating_scrollbars: false,
         }
     }
 
@@ -534,6 +537,13 @@ impl<'a> PageView<'a> {
     #[must_use]
     pub fn hide_bars_when_fit(mut self, on: bool) -> Self {
         self.hide_bars_when_fit = on;
+        self
+    }
+
+    /// Use the theme's floating scroll indicators over the page edges.
+    #[must_use]
+    pub fn floating_scrollbars(mut self) -> Self {
+        self.floating_scrollbars = true;
         self
     }
 
@@ -706,6 +716,7 @@ impl<'a> PageView<'a> {
             go_to_place,
             fill_screen,
             hide_bars_when_fit,
+            floating_scrollbars,
         } = self;
         let mut spacing = PageMetrics::new().show_at(ui, Rect::from_min_size(rect.min, Vec2::ZERO)).spacing;
         // Filling the screen, the pages keep no margin above or below and no gutter beside them, and draw no border.
@@ -763,8 +774,20 @@ impl<'a> PageView<'a> {
         let mut held = Held::new(Bind::bound(state));
         let mut seen: Option<Seen> = None;
         let mut canvas_body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let inputs =
-                Inputs { source, describer, build: &build, rect, given, paper, navigation, border, keep, reach, strips: strips_clip.map(|_| full) };
+            let inputs = Inputs {
+                source,
+                describer,
+                build: &build,
+                rect,
+                given,
+                paper,
+                navigation,
+                border,
+                keep,
+                reach,
+                floating_scrollbars,
+                strips: strips_clip.map(|_| full),
+            };
             let (mut next, pending) = run_pass(ui, cx, &mut held, &inputs, |ui, page| before(ui, page, session))?;
             let pass = tool_pass(&cx.env);
             if let Some(clip) = strips_clip {
@@ -828,6 +851,7 @@ struct Inputs<'a> {
     keep: &'a [usize],
     /// `PageView::picture_reach`.
     reach: f32,
+    floating_scrollbars: bool,
     /// With `PageView::rulers`, the view's whole rect, strips included; the canvas shows inside the strips.
     strips: Option<Rect>,
 }
@@ -997,7 +1021,7 @@ fn run_pass(
     inputs: &Inputs<'_>,
     mut before: impl FnMut(&mut Ui, &PageBody<'_>) -> Option<CanvasView>,
 ) -> Option<(Seen, Pending)> {
-    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, strips: _ } = *inputs;
+    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, floating_scrollbars, strips: _ } = *inputs;
     let mut state = held.read(cx)?;
     let started = state.clone();
     state.normalise();
@@ -1015,8 +1039,9 @@ fn run_pass(
     // A display, continuous, cover, fit or rotation other than the layout placed last keeps the current page in
     // view. Writing a field to the value it has changes nothing, and the first pass has no layout to differ from.
     let previous = mem.layout.take();
-    if state.go_to.is_none() && previous.as_ref().is_some_and(|(key, _)| key.display_differs(&state)) {
-        state.go_to = Some(GoTo::Top { page: state.current, fraction: 0.0 });
+    let reposition = state.go_to.is_none() && previous.as_ref().is_some_and(|(key, _)| key.display_differs(&state));
+    if reposition {
+        state.go_to(state.current);
     }
     // The layout the canvas was given its view for: what this pass draws, whatever the pass makes of the state.
     let drawn = build.of(&state);
@@ -1038,6 +1063,11 @@ fn run_pass(
         if let Some(offset) = if room == (vw, vh) { centred } else { centred.and_then(top_kept) } {
             state.offset = offset;
         }
+    }
+    // Switching fit or display also places the current page at the top. Use that same
+    // destination for this paint, before the normal go-to processing commits it.
+    if reposition && let Some(top) = state.go_to {
+        state.offset = go_to_offset(top, &geo, state.continuous, state.offset, (vw, vh), &build.spacing, build.go_to_place);
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
@@ -1077,13 +1107,15 @@ fn run_pass(
         }
     }
     let mut scrolled = wheel.is_some_and(|wheel| !zooming && wheel.scroll != Vec2::ZERO);
-    // A zoom that does not ease draws the layout it made in its own pass, through the view of the anchored offset: the
-    // pages reflow and the point under the pointer stays in the pass the zoom happens, and the next pass, given that
-    // view, moves nothing. (Drawing the layout the pass started with, scaled, put the reflow and the spacing that does
-    // not scale one pass late.) An ease draws the layout it started from, scaled, until it lands.
-    let (drawn, drawn_frame, mut shown) = if zooming && !space.easing() {
+    // Wheel zooms and external scale changes both compute an anchored offset above. Paint
+    // through it immediately so the new page size and its placement change in the same frame.
+    // An animated canvas keeps drawing its easing view until it lands.
+    let anchored = state.offset != started.offset;
+    let (drawn, drawn_frame, mut shown) = if (zooming || anchored) && !space.easing() {
         let frame = Frame::of(&geo);
-        let mut view = frame.view(rect, state.offset, geo.scale / SCREEN_POINTS_PER_POINT);
+        let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
+        let offset = (want.0.clamp(xs.0, xs.1), want.1.clamp(ys.0, ys.1));
+        let mut view = frame.view(rect, offset, geo.scale / SCREEN_POINTS_PER_POINT);
         // As the canvas places a given view: in its own rect (inside the rulers), about the same centre.
         view.rect = target.rect;
         let view = if shown == target { view } else { pixel_aligned(view, ui.ctx().pixels_per_point()) };
@@ -1215,6 +1247,7 @@ fn run_pass(
         // Margins can make the document taller than the view while `y_range` still pins the offset:
         // a vertical bar would drag but never scroll. Hide it just as the horizontal one is hidden.
         let bars = if build.hide_bars_when_fit && top_lo >= top_hi { bars.horizontal_only() } else { bars };
+        let bars = if floating_scrollbars { bars.floating() } else { bars };
         // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
         // decides, as the bars measure it.
         let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
