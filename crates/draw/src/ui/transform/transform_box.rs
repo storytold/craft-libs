@@ -151,11 +151,13 @@ pub enum BoxLook {
 
 impl BoxLook {
     /// The handle look of this box look, for the points a host draws beside the box in the same look (a line's ends,
-    /// a connector's sites, edit points): the document looks rim them as their frame.
+    /// a connector's sites, edit points): the document looks rim them as their frame, and fill them with it while the
+    /// box is disabled (a locked shape), so the lock shows on the handles and not only in the missing rotate handle.
     pub fn handle_look(self, cx: &StyleCx<'_>) -> HandleLook {
         let mut look = cx.handle();
         if self != BoxLook::Standard {
             look.stroke = document_ink(cx);
+            look.fill.off.disabled = document_ink(cx);
         }
         look
     }
@@ -347,6 +349,8 @@ pub struct TransformBoxStyle {
     #[style(metrics)]
     metrics: Metrics,
     handle: HandleLook,
+    /// The handle of the document looks ([`BoxLook::handle_look`]).
+    document_handle: HandleLook,
     line: StyleColor,
     halo: StyleColor,
     /// The frame, the handle rims and the rotate handle of the document look.
@@ -1228,18 +1232,18 @@ impl TransformBox<'_> {
 
     /// A handle's `square` (a circle with round handles), filled as the state of `part` shows, or at rest without one.
     fn paint_handle_shape(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, square: PaintShape, part: Option<PartRef>) {
-        let look = &cx.style.handle;
+        let look = self.handle_look(cx.style);
         let fill = match part {
             Some(part) => cx.resolve_part(part, &look.fill),
             None => cx.resolve(&look.fill),
         };
         draw.fill(&square, fill);
-        draw.stroke(&square, StrokeWidth::Thin, self.ink(self.rim(cx.style)));
+        draw.stroke(&square, StrokeWidth::Thin, self.ink(look.stroke));
     }
 
-    /// The colour of a handle's rim in this look.
-    fn rim(&self, style: &TransformBoxStyle) -> StyleColor {
-        if self.look == BoxLook::Standard { style.handle.stroke } else { style.neutral }
+    /// The handle of this look.
+    fn handle_look<'s>(&self, style: &'s TransformBoxStyle) -> &'s HandleLook {
+        if self.look == BoxLook::Standard { &style.handle } else { &style.document_handle }
     }
 
     /// The frame of the box whose corners are `corners` on the screen, as the look draws it.
@@ -1399,6 +1403,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
     TransformBoxStyle {
         metrics: Metrics::new(),
         handle: cx.handle(),
+        document_handle: BoxLook::Document.handle_look(cx),
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
         neutral: document_ink(cx),
