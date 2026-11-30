@@ -178,7 +178,13 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         if d >= best {
             (ti, best) = (i, d);
         } else if d < best - backward {
-            break;
+            // A shaft jitters along its own line: a small collinear reversal is not the head. The
+            // head starts where the stroke also leaves the shaft, by more than 1 % of the reach
+            // (a quarter point at least).
+            let tip_so_far = *p.get(ti)?;
+            if seg_distance(tail, tip_so_far, *q) > (0.01 * best).max(0.25) {
+                break;
+            }
         }
     }
     let tip = *p.get(ti)?;
@@ -471,6 +477,14 @@ mod tests {
         // search must not treat as a return along the shaft.
         let small = [[0.0, 0.0], [20.0, 0.0], [19.4, -2.0], [20.0, 0.0], [19.4, 2.0]];
         assert!(matches!(recognise(&small), Some(InkShape::Arrow { .. })), "{:?}", recognise(&small));
+    }
+
+    #[test]
+    fn a_collinear_shaft_jitter_does_not_end_the_tip_search() {
+        // A half-point reversal along the shaft before the real tip: the search must recover.
+        let jitter = [[0.0, 0.0], [18.0, 0.0], [17.5, 0.0], [20.0, 0.0], [16.0, -4.0], [20.0, 0.0], [16.0, 4.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&jitter) else { panic!("{:?}", recognise(&jitter)) };
+        assert_eq!(b, [20.0, 0.0]);
     }
 
     /// A stroke drawn as a shaft from `tail` to `tip`, then both barbs of a head (back to the
