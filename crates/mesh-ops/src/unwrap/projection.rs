@@ -1,15 +1,58 @@
 use glam::DVec2;
 
 use super::Chart;
-use crate::{
-    Mesh,
-    gbuffer::{exact_sign, orientation},
-};
+use crate::Mesh;
 
 #[cfg(test)]
 thread_local! {
     static QUERY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static OVERLAP_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns the exact sign of `(b - a).perp_dot(p - a)`, or NaN for non-finite input.
+/// Products must neither overflow nor underflow `f64`.
+fn orientation(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let fast = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let magnitude = ((b.x - a.x) * (p.y - a.y)).abs() + ((b.y - a.y) * (p.x - a.x)).abs();
+    if fast.is_nan() || !magnitude.is_finite() {
+        return f64::NAN;
+    }
+    if fast.abs() > 1e-15 * magnitude {
+        return fast.signum();
+    }
+    exact_sign(&[(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)], 0.0)
+}
+
+/// Returns the exact sign of `constant` plus up to six products.
+/// Products must neither overflow nor underflow `f64`.
+fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
+    let mut expansion = [0.0f64; 13];
+    let mut len = 0;
+    let terms = products.iter().take(6).flat_map(|&(x, y)| {
+        let product = x * y;
+        [x.mul_add(y, -product), product]
+    });
+    for term in terms.chain([constant]) {
+        let mut q = term;
+        let mut kept = 0;
+        for k in 0..len {
+            let e = expansion[k];
+            let sum = q + e;
+            let virtual_e = sum - q;
+            let h = (q - (sum - virtual_e)) + (e - virtual_e);
+            if h != 0.0 {
+                expansion[kept] = h;
+                kept += 1;
+            }
+            q = sum;
+        }
+        if q != 0.0 && kept < expansion.len() {
+            expansion[kept] = q;
+            kept += 1;
+        }
+        len = kept;
+    }
+    expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
 struct Cone {
