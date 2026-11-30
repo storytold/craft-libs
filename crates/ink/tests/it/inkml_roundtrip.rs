@@ -365,3 +365,14 @@ fn repeated_references_resolve_through_the_index() {
     assert_eq!(ink.strokes.len(), 100);
     assert!(ink.strokes.iter().all(|stroke| stroke.brush.width_cm == 0.1));
 }
+
+#[test]
+fn every_changed_texture_scale_is_written() {
+    let mut brush = Brush::new(Tool::Pen);
+    brush.scale = 1.0 + f32::EPSILON;
+    let text = craft_ink::inkml::write(&ink(vec![Stroke::new(vec![point(0.0, 0.0), point(1.0, 0.0)], brush, Color::BLACK)]), &Limits::default())
+        .expect("writes");
+    assert!(text.contains("scaleFactor"), "{text}");
+    let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(back.strokes[0].brush.scale, 1.0 + f32::EPSILON);
+}

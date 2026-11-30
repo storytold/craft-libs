@@ -112,16 +112,17 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     }
     let length: f32 = p.windows(2).map(|s| s.first().zip(s.get(1)).map_or(0.0, |(a, b)| dist(*a, *b))).sum();
     let gap = dist(first, last);
+    // An arrow: a shaft and a head with both barbs, drawn in one stroke (either end first). It is
+    // tried before a line because a short arrow's barbs barely leave the chord.
+    if let Some(arrow) = arrow(&p).or_else(|| arrow(&p.iter().rev().copied().collect::<Vec<_>>())) {
+        return Some(arrow);
+    }
     // A line: the stroke barely leaves the chord between its ends and doesn't double back.
     if gap > 0.85 * length && gap >= MIN_SIZE {
         let off = p.iter().map(|q| seg_distance(first, last, *q)).fold(0.0, f32::max);
         if off <= (0.06 * gap).max(1.5) {
             return Some(InkShape::Line { a: first, b: last });
         }
-    }
-    // An arrow: a shaft and a head with both barbs, drawn in one stroke (either end first).
-    if let Some(arrow) = arrow(&p).or_else(|| arrow(&p.iter().rev().copied().collect::<Vec<_>>())) {
-        return Some(arrow);
     }
     // Other shapes are closed: the stroke ends near where it began and goes around.
     if gap > 0.2 * size || length < 2.0 * size {
@@ -132,7 +133,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     // (an octagon's do exactly), so fitting the points alone would call a drawn polygon a circle.
     let corners = corners(&p, diag);
     let fits = corners.len() >= 3 && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
-    let polygonal = fits && straight_sides(&p, &corners);
+    let polygonal = fits && is_proper_ring(&corners) && straight_sides(&p, &corners);
     if polygonal {
         if corners.len() == 4 && upright(&corners) {
             let [x, y, w, h] = bbox(&corners);
@@ -149,7 +150,7 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
     }
-    if fits && corners.len() <= MAX_CORNERS {
+    if fits && is_proper_ring(&corners) && corners.len() <= MAX_CORNERS {
         return Some(InkShape::Polygon(corners));
     }
     // A wobbly round stroke is still an ellipse.
@@ -186,7 +187,13 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
         let d = dist(tail, *q);
         if d >= best {
             (ti, best) = (i, d);
-        } else if seg_distance(tail, *p.get(ti)?, *q) > (0.01 * best).max(0.2) {
+            continue;
+        }
+        let off = seg_distance(tail, *p.get(ti)?, *q);
+        // A point well off the shaft is the head. A point only slightly off is shaft jitter
+        // unless it also comes back toward the tail the way a barb does: jitter runs along the
+        // line, a barb does not.
+        if off > (0.02 * best).max(0.4) || ((best - d) > (0.02 * best).max(0.25) && off > (0.005 * best).max(0.05)) {
             break;
         }
     }
@@ -288,6 +295,38 @@ fn ellipse_rms(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> f32 {
 /// stroke to count as straight-sided. A circle simplified into the same number of corners bulges
 /// from each side by at least a tenth of its length, whatever the sampling.
 const SIDE_STRAIGHTNESS: f32 = 0.05;
+
+/// Whether `corners` is a proper ring: at least three distinct corners, no repeated corner, no
+/// zero-length side, and an area it encloses. A stroke that retraces an L returns corners that
+/// repeat a point and enclose nothing, which no polygon should report.
+fn is_proper_ring(corners: &[[f32; 2]]) -> bool {
+    let n = corners.len();
+    if n < 3 {
+        return false;
+    }
+    if (0..n).any(|i| corners.get((i + 1) % n) == corners.get(i)) {
+        return false;
+    }
+    if (0..n).any(|i| (i + 1..n).any(|j| corners.get(i) == corners.get(j))) {
+        return false;
+    }
+    polygon_area(corners) > 0.0
+}
+
+/// The area the closed path through `p` encloses (shoelace, absolute).
+fn polygon_area(p: &[[f32; 2]]) -> f32 {
+    let n = p.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let twice: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    twice.abs() / 2.0
+}
 
 /// Whether the stroke follows every side of `corners` straight: each point lies within
 /// [`SIDE_STRAIGHTNESS`] of a side's length from the nearest side.
@@ -520,6 +559,26 @@ mod tests {
         // while barely coming back toward the tail.
         let wide = [[0.0, 0.0], [20.0, 0.0], [19.7, -1.0], [20.0, 0.0], [19.7, 1.0]];
         assert!(matches!(recognise(&wide), Some(InkShape::Arrow { .. })), "{:?}", recognise(&wide));
+    }
+
+    #[test]
+    fn a_small_off_shaft_jitter_does_not_end_the_tip_search() {
+        let jitter = [[0.0, 0.0], [18.0, 0.0], [17.9, 0.3], [20.0, 0.0], [16.0, -4.0], [20.0, 0.0], [16.0, 4.0]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&jitter) else { panic!("{:?}", recognise(&jitter)) };
+        assert_eq!(b, [20.0, 0.0]);
+    }
+
+    #[test]
+    fn a_ten_point_arrow_is_an_arrow_not_a_line() {
+        // The barbs sit within the line's chord allowance, so the arrow test has to run first.
+        let short = [[0.0, 0.0], [10.0, 0.0], [9.85, -0.5], [10.0, 0.0], [9.85, 0.5]];
+        assert!(matches!(recognise(&short), Some(InkShape::Arrow { .. })), "{:?}", recognise(&short));
+    }
+
+    #[test]
+    fn a_retraced_ring_is_not_a_polygon() {
+        // It only retraces an L: the reported corners repeat a point and enclose nothing.
+        assert_eq!(recognise(&[[0.0, 0.0], [100.0, 0.0], [0.0, 0.0], [0.0, 100.0], [0.0, 0.0]]), None);
     }
 
     #[test]

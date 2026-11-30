@@ -542,9 +542,11 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
             "anchorX" => brush.anchor[0] = phase(value)?,
             "anchorY" => brush.anchor[1] = phase(value)?,
             "scaleFactor" => brush.scale = scale_factor(value)?,
-            "craftOrder" | "gridcraftOrder" => order = value.trim().parse::<u32>().unwrap_or(0),
+            "craftOrder" | "gridcraftOrder" => {
+                order = value.trim().parse::<u32>().map_err(|_| Error::BadValue { what: "craftOrder", value: value.to_owned() })?
+            }
             "craftTool" | "gridcraftTool" => {
-                explicit_tool = Some(Tool::from_name(value).unwrap_or(Tool::Pen));
+                explicit_tool = Some(Tool::from_name(value).ok_or_else(|| Error::BadValue { what: "craftTool", value: value.to_owned() })?);
             }
             other => {
                 if brush.extra.len() == MAX_EXTRA_PROPS || other.len() > MAX_EXTRA_NAME || value.len() > MAX_EXTRA_VALUE {
@@ -831,7 +833,7 @@ fn brush_xml(id: &str, stroke: &Stroke) -> String {
         out.push_str(effect.inkml_name());
         out.push_str("\"/>");
     }
-    let phase = brush.anchor != [0.0, 0.0] || (brush.scale - 1.0).abs() > f32::EPSILON;
+    let phase = brush.anchor != [0.0, 0.0] || brush.scale != 1.0;
     if brush.effect.is_some() || phase {
         out.push_str("<inkml:brushProperty name=\"anchorX\" value=\"");
         out.push_str(&brush.anchor[0].to_string());

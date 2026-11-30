@@ -241,3 +241,15 @@ fn nested_elements_in_leaf_properties_are_refused() {
         read(property.as_bytes(), &Limits::default())
     );
 }
+
+#[test]
+fn malformed_private_brush_properties_are_refused() {
+    for (property, value) in [("craftOrder", "abc"), ("craftTool", "marker")] {
+        let part = brush_part(
+            &format!(r##"<inkml:brushProperty name="{property}" value="{value}"/>"##),
+            r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##,
+        );
+        let error = read(part.as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{property}: {error:?}");
+    }
+}
