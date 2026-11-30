@@ -109,8 +109,9 @@ pub enum MarkerDialogAction {
 
 /// Premiere's Marker dialog on the dialog host: Name, Time and Duration (timecode fields), Comments (multi-line),
 /// Marker Color (the label swatches, one radio group), Delete, Previous and Next, and OK / Cancel. Enter in a
-/// single-line field is OK; Escape is Cancel; Tab walks the fields in the order they show. Result: a
-/// [`MarkerDialogResult`].
+/// single-line field is OK; Escape is Cancel; Tab walks the fields in the order they show. While the Time or Duration
+/// field holds text that is not a time, OK is off and Previous and Next keep the dialog open on its marker, the text
+/// still in the field. Result: a [`MarkerDialogResult`].
 ///
 /// With [`MarkerFields::Review`] it adds the owner line, Author, a Range check box (off saves a duration of zero and
 /// keeps the duration shown; checked on a point marker it starts one frame long), the Type group, URL with Open Link
@@ -369,7 +370,10 @@ impl StackDialog for MarkerDialog {
         }
         let (custom_colors, owner, error, link_rule) = (&self.custom_colors, &self.owner, &self.error, &self.link_rule);
         let mut add_color = false;
+        // A time or duration field holding text that is not a time: OK is off, and Previous and Next keep the dialog.
+        let mut unparsed = false;
         let shown = dialog.show(ui, |ui, form, draft| {
+            unparsed = false;
             let timeline_words = Env::of(ui).words::<TimelineWords>();
             let palette = label_palette(&form.env);
             FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
@@ -385,7 +389,8 @@ impl StackDialog for MarkerDialog {
                     });
                 }
                 Field::new(words.time.clone()).show(ui, |ui, _| {
-                    let _ = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                    let time = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                    unparsed |= time.error.is_some();
                 });
                 if review {
                     // Checking Range on a point marker makes it one frame long at the format's rate; unchecking keeps
@@ -397,7 +402,7 @@ impl StackDialog for MarkerDialog {
                 }
                 Field::new(words.duration.clone()).show(ui, |ui, _| {
                     let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(!review || draft.range);
-                    let _ = keyed(field, fields.duration.clone()).show(ui);
+                    unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
                 });
                 if review {
                     Field::new(words.kind.clone()).show(ui, |ui, _| {
@@ -463,7 +468,7 @@ impl StackDialog for MarkerDialog {
                     Text::new(error.clone()).tone(Tone::Bad).show(ui);
                 }
             });
-            true
+            !unparsed
         });
         if add_color {
             self.add_color = true;
@@ -472,6 +477,7 @@ impl StackDialog for MarkerDialog {
         if let Some((extra, ..)) = shown.picked.and_then(|at| extras.get(at.checked_sub(2)?)) {
             return match extra {
                 Extra::Delete => answer(MarkerDialogAction::Delete),
+                Extra::Previous | Extra::Next if unparsed => None,
                 Extra::Previous => answer(MarkerDialogAction::SaveAndPrevious(self.saved(self.draft.clone()))),
                 Extra::Next => answer(MarkerDialogAction::SaveAndNext(self.saved(self.draft.clone()))),
             };

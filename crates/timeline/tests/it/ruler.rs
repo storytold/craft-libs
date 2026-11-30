@@ -710,6 +710,32 @@ fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_ope
     assert!(empty.fixture.opened().is_empty(), "Open Link asks for nothing with no URL");
 }
 
+/// Text in the Time field that is not a time keeps the dialog on its marker: Next and OK answer nothing and the text
+/// stays in the field; once the text is a time, Next saves it and moves on. Guards against Previous / Next saving the
+/// marker's last good time over the user's unparsed text and moving to the neighbour.
+#[trial]
+fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(5), start: secs(1.0), ..Marker::default() };
+    let mut dialog = dialog(MarkerDialog::new(&point, format));
+    let words = MarkerWords::default();
+    let time = words.time.as_str().to_owned();
+    dialog.press(&time);
+    dialog.fixture.type_text("invalid").settle();
+    dialog.press(words.next.as_str());
+    dialog.press("OK");
+    assert!(dialog.answers.borrow().is_empty(), "Next and OK answer nothing while the time is unparsed: {:?}", dialog.answers.borrow());
+    assert!(dialog.fixture.texts().iter().any(|run| run.text == "invalid"), "the unparsed text stays in the field");
+
+    dialog.press(&time);
+    dialog.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("00:00:02:00").settle();
+    dialog.press(words.next.as_str());
+    match dialog.answers.borrow().last() {
+        Some(Some(MarkerDialogAction::SaveAndNext(draft))) => assert!(draft.start > point.start, "Next saves the typed time: {draft:?}"),
+        other => panic!("with a time in the field Next saves and moves on, the dialog answered {other:?}"),
+    }
+}
+
 /// A keyed Marker dialog's OK is `<key>.apply`, as the apps' automation has always named it, not the form's generic
 /// `<key>.ok`; the keyed button is the one that saves.
 #[trial]

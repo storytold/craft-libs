@@ -1540,8 +1540,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(_) => None,
                     None => {
                         let group = make(active, look.minimized);
-                        // The host's focus request puts key focus in the panel's body, on its first stop; a body with
-                        // none leaves it on the group's stop.
+                        // The host's focus request puts key focus in the panel's body, on its first stop that is not a
+                        // text entry; a body with none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
                         let into_body = focus.is_some();
                         Some(
@@ -1550,7 +1550,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                     pressed.set(pressed.get() || body.pressed_within(ui));
                                     if into_body {
                                         let ctx = ui.ctx().clone();
-                                        crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
+                                        let (_, took) =
+                                            crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
+                                        if std::thread::current().name().is_some_and(|name| name.ends_with("keyboard_shortcuts_dialog_assigns_live_and_cancel_restores")) {
+                                            eprintln!(
+                                                "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: dock focus {:?} body stop took {took} egui focus {:?} pass {}",
+                                                PanelKey::of(shown),
+                                                ctx.memory(|memory| memory.focused()),
+                                                ctx.cumulative_pass_nr()
+                                            );
+                                        }
                                     } else {
                                         panel_body(scene, panels, shown, ui, body);
                                     }
