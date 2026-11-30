@@ -91,7 +91,8 @@ pub struct DesktopHints<'a> {
     pub lxqt_wm: Option<&'a str>,
 }
 
-/// Compositors and window managers that tile, matched against the session's desktop names.
+/// Compositors and window managers that tile, matched against the session's desktop names and the X11 window manager's
+/// EWMH name.
 const TILING: &[&str] = &["sway", "hyprland", "i3", "niri", "river", "bspwm", "awesome", "dwl", "qtile", "herbstluftwm", "leftwm", "xmonad", "dwm"];
 
 impl LayoutDesktop {
@@ -156,9 +157,10 @@ impl LayoutDesktop {
         }
     }
 
-    /// The window manager an EWMH `_NET_WM_NAME` names, where its setting is known. Muffin is checked before Mutter,
-    /// whose name it may carry; a GNOME-family window manager keeps the session's own default (Pantheon, Budgie), and
-    /// KWin and xfwm4 are their desktops' only in those desktops' sessions.
+    /// The window manager an EWMH `_NET_WM_NAME` names, where its setting is known. A tiling one, named exactly as
+    /// `TILING` lists it, is [`LayoutDesktop::Tiling`]. Muffin is checked before Mutter, whose name it may carry; a
+    /// GNOME-family window manager keeps the session's own default (Pantheon, Budgie), and KWin and xfwm4 are their
+    /// desktops' only in those desktops' sessions.
     fn of_window_manager(name: &str, session: &[String]) -> Option<LayoutDesktop> {
         let name = name.to_ascii_lowercase();
         let has = |part: &str| name.contains(part);
@@ -172,7 +174,9 @@ impl LayoutDesktop {
                 LayoutDesktop::Gnome
             }
         };
-        Some(if has("openbox") {
+        Some(if TILING.contains(&name.trim()) {
+            LayoutDesktop::Tiling
+        } else if has("openbox") {
             LayoutDesktop::Openbox
         } else if has("xfwm") {
             if in_session(&["xfce"]) { LayoutDesktop::Xfce } else { LayoutDesktop::Xfwm }
@@ -346,11 +350,13 @@ pub const MAX_LAYOUT_BYTES: usize = 4096;
 ///
 /// - Within a file the last entry wins, and a more important file's entry wins over a less important one's; lines
 ///   starting with `#` are comments, and an entry localised with a language (`Key[de]`) is not read.
-/// - A lock keeps more important files out: `[$i]` behind a key locks that entry, behind the group name the group
-///   (each of its entries is then locked as it is read), and a `[$i]` line the whole file; that line also ends the
-///   group it stands in. A locked group or file keeps out every entry of the files after it, of keys it does not set
-///   too, while the entries of less important files stay; a header with other options (`[Group][$d]`) names another
-///   group.
+/// - A lock keeps more important files out: `[$i]` behind a key locks that entry, behind the group name the group,
+///   and a `[$i]` line the whole file; under a locked group, and after a file's `[$i]` line, each entry is then locked
+///   as it is read, so the file's first entry of a key stays. The line also ends the group it stands in. A locked
+///   group or file keeps out every entry of the files after it, of keys it does not set too, while the entries of
+///   less important files stay; a header with other options (`[Group][$d]`) names another group. One form reads
+///   otherwise than with KDE: in the user's own file `kreadconfig6` also locks a deletion under such a lock, so a later
+///   entry of that key there does not replace it, while here it does, as in a system file.
 /// - `[$d]` behind a key deletes it: what less important files and earlier lines set is gone, so the key is unset. A
 ///   deletion is locked only by its own `[$i]`. It counts in the key's first bracket only, whose letters after it are
 ///   not read: `[$id]` and `[$d][$i]` delete and lock, `[$di]` only deletes, and an entry with a deletion in a later
@@ -425,7 +431,7 @@ pub fn kwin_layout(files: &[&str]) -> RawLayout {
             *entry = if options.deleted {
                 Entry { value: None, locked: options.locked }
             } else {
-                Entry { value: Some(value.trim().to_owned()), locked: options.locked || header_locks }
+                Entry { value: Some(value.trim().to_owned()), locked: options.locked || header_locks || locks_file }
             };
         }
         group_locked |= locks_group;

@@ -52,6 +52,7 @@ fn lxqt_and_other_sessions_follow_the_window_manager_that_runs() {
     assert_eq!(lxqt(Some("xfwm4"), None), LayoutDesktop::Xfwm);
     assert_eq!(lxqt(Some("fluxbox"), None), LayoutDesktop::Unknown, "a window manager with no known setting");
     assert_eq!(lxqt(Some("openbox"), Some("KWin")), LayoutDesktop::Kwin, "the running window manager decides");
+    assert_eq!(lxqt(Some("openbox"), Some("awesome")), LayoutDesktop::Tiling, "a tiling one too");
     assert_eq!(lxqt(None, Some("Openbox")), LayoutDesktop::Openbox);
 
     let x11 = |names: &str, wm: &str| detect(&[("XDG_CURRENT_DESKTOP", names)], DesktopHints { x11_wm: Some(wm), lxqt_wm: None });
@@ -182,6 +183,11 @@ fn a_locked_group_or_file_keeps_out_later_entries_of_keys_it_does_not_set() {
         "until the group's header comes again"
     );
     assert_eq!(kwin_layout(&[&format!("{GROUP}[$i] # mine\nButtonsOnLeft=X\n"), &right]), kwin(None, Some("IA")), "with text after it, no lock");
+
+    // After a file's `[$i]` line its own entries are locked as they are read, as under a locked group: the first of
+    // the key's entries stays. The entries before the line are not locked.
+    assert_eq!(kwin_layout(&[&format!("[$i]\n{GROUP}ButtonsOnRight=IA\nButtonsOnRight=X\n")]), kwin(None, Some("IA")), "after a lock line");
+    assert_eq!(kwin_layout(&[&format!("{GROUP}ButtonsOnRight=IA\nButtonsOnRight=X\n[$i]\n")]), kwin(None, Some("X")), "before it");
 }
 
 // `[$d]` deletes a key: what less important files and earlier lines set is gone and KWin's default applies, which is
