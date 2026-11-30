@@ -198,11 +198,11 @@ impl DeviceBacking {
         self.pending = remaining;
     }
 
-    fn collect_mapped_reads_except(&mut self, outcomes: &mut Vec<ReadOutcome>, excluded: &[ReadRequest]) {
+    fn collect_readable_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
         let mut remaining = Vec::with_capacity(self.pending.len());
         for pending in std::mem::take(&mut self.pending) {
             let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
-            if mapped && !excluded.contains(&pending.request) {
+            if mapped {
                 let outcome = resolve_pending(&pending);
                 if outcome.result.is_ok() {
                     outcomes.push(outcome);
@@ -236,7 +236,12 @@ impl DeviceBacking {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(self.allocation_fault(error, "request_read: device reported an allocation error copying the buffer"));
         }
-        self.check_device_valid()?;
+        // An out-of-memory error recorded by the probe's poll is reported before a validation
+        // error recorded in the same poll.
+        self.check_device_valid().map_err(|fault| match fault {
+            GpuFault::DeviceLost(_) => fault,
+            _ => self.health.fault().map(GpuFault::from).unwrap_or(fault),
+        })?;
         Ok(submission)
     }
 
@@ -440,18 +445,12 @@ impl WgpuContext {
                         if !d.pending.iter().any(|p| p.request == request) {
                             return false;
                         }
-                        let mapped_before_check: Vec<_> = d
-                            .pending
-                            .iter()
-                            .filter(|p| p.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false))
-                            .map(|p| p.request)
-                            .collect();
                         let validity = d.check_device_valid();
                         let valid = validity.is_ok();
                         if valid {
                             d.collect_mapped_reads(&mut self.ready);
                         } else if matches!(validity, Err(GpuFault::DeviceLost(_))) && !d.health.has_non_oom_error() {
-                            d.collect_mapped_reads_except(&mut self.ready, &mapped_before_check);
+                            d.collect_readable_mapped_reads(&mut self.ready);
                         }
                         waited = valid && d.pending.iter().any(|p| p.request == request);
                         waited
@@ -581,11 +580,16 @@ impl GpuContext for WgpuContext {
                     return Err(d.allocation_fault(err, "upload_buffer: device reported an allocation error writing the buffer"));
                 }
                 // Loss bypasses error scopes and its callback can wait for pending queue work.
-                d.check_device_valid()?;
-                // The probe's poll can run queue callbacks that record an out-of-memory error.
+                let validity = d.check_device_valid();
+                if let Err(loss @ GpuFault::DeviceLost(_)) = validity {
+                    return Err(loss);
+                }
+                // The probe's poll can run queue callbacks that record an out-of-memory error,
+                // which is reported before a validation error recorded in the same poll.
                 if let Some(fault) = d.health.fault() {
                     return Err(fault.into());
                 }
+                validity?;
                 let id = u32::try_from(d.buffers.len()).map_err(|_| GpuFault::Operation("too many buffers".into()))?;
                 d.buffers.push(Some((buffer, true_len)));
                 Ok(HandleId(id))
@@ -746,6 +750,9 @@ impl GpuContext for WgpuContext {
         #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
         if let Backing::Device(d) = &mut self.backing {
             let mut disqualified = false;
+            // A loss recorded before this call fails every pending read. A loss first seen by
+            // this call's polls keeps the bytes of reads whose map already succeeded.
+            let lost_at_entry = d.health.device_status().is_err();
             // The first pass polls and collects completed reads. A validity check runs on the
             // first pass when nothing is pending, and on a second pass for reads still waiting.
             for check_validity in [d.pending.is_empty(), true] {
@@ -755,13 +762,15 @@ impl GpuContext for WgpuContext {
                     d.health.probe(&d.device);
                     Ok(())
                 };
-                let polling_fault = d.health.polling_fault();
+                // The error slot is never cleared, so reading it first means an error recorded
+                // between the two reads is also seen by `polling_fault`.
                 disqualified |= d.health.has_non_oom_error();
+                let polling_fault = d.health.polling_fault();
                 let fault = polling_fault.map(GpuFault::from).or_else(|| validity.err());
                 if let Some(fault) = fault {
                     let fault = d.prefer_device_loss(fault);
                     for pending in d.pending.drain(..) {
-                        let completed = check_validity
+                        let completed = !lost_at_entry
                             && !disqualified
                             && matches!(&fault, GpuFault::DeviceLost(_))
                             && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
