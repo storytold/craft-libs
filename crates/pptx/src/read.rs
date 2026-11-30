@@ -154,6 +154,11 @@ impl Part {
     pub fn keep(&self, el: &El) -> String {
         keep_with(el, &[&self.ns], Some(&self.ns_budget))
     }
+    /// Like [`Part::keep`] for a child of a list that declares `list_ns` itself, charging those
+    /// declarations to the same budget.
+    pub fn keep_listed(&self, el: &El, list_ns: &[(String, String)]) -> String {
+        keep_with(el, &[list_ns, &self.ns], Some(&self.ns_budget))
+    }
     /// Like [`Part::keep`], also declaring prefixes that only an enclosing wrapper binds.
     pub fn keep_inner(&self, el: &El) -> String {
         keep_with(el, &[&self.ns, &self.inner_ns], Some(&self.ns_budget))
@@ -181,6 +186,9 @@ impl Source for Src<'_, '_> {
     }
     fn keep_inner(&self, el: &El) -> String {
         self.1.keep_inner(el)
+    }
+    fn keep_listed(&self, el: &El, list_ns: &[(String, String)]) -> String {
+        self.1.keep_listed(el, list_ns)
     }
 }
 

@@ -37,6 +37,14 @@ pub trait Source {
     fn keep_inner(&self, el: &El) -> String {
         self.keep(el)
     }
+    /// [`Source::keep`] for a child of a list that makes the declarations `list_ns` itself (an
+    /// `a:extLst`): those it needs are declared too, ahead of the root's, since the list's scope
+    /// is nearer. A source with a namespace budget charges them to it, like the root's.
+    fn keep_listed(&self, el: &El, list_ns: &[(String, String)]) -> String {
+        let mut with = el.clone();
+        with.attrs.extend(crate::xmlx::copied_decls(el, &[list_ns], None));
+        self.keep(&with)
+    }
 }
 
 /// A [`Source`] for a fragment with no package around it: no relationships, no media.

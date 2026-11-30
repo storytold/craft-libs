@@ -178,3 +178,40 @@ fn a_deck_without_kept_extensions_writes_no_extension_list_in_its_text_or_tables
     let xml = common::part(&common::export(&p), SLIDE);
     assert!(!xml.contains("a:extLst"), "{xml}");
 }
+
+#[test]
+fn declarations_copied_from_extension_lists_stay_within_the_parts_namespace_budget() {
+    // Each run's list declares many long namespaces once, and every extension in it uses all of
+    // them, so copying them onto each kept extension multiplies the list's size.
+    const PREFIXES: usize = 48;
+    const EXTS: usize = 16;
+    const RUNS: usize = 24;
+    let long = format!("urn:{}", "n".repeat(2000));
+    let mut p = common::deck();
+    let mut para = Paragraph::default();
+    for _ in 0..RUNS {
+        para.runs.push(Run::with("x", RunProps { raw_ext: Some(ext("run").into()), ..Default::default() }));
+    }
+    let mut text = TextBody::from_text("");
+    text.paragraphs = vec![para];
+    add(&mut p, Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 50.0)), text: Some(text), ..Default::default() });
+    let decls: String = (0..PREFIXES).map(|i| format!(r#" xmlns:u{i}="{long}{i}""#)).collect();
+    let uses: String = (0..PREFIXES).map(|i| format!("<u{i}:x/>")).collect();
+    let more = format!(r#"<a:ext uri="{{11111111-2222-3333-4444-555555555555}}">{uses}</a:ext>"#).repeat(EXTS);
+    let doc = common::rewrite(
+        &common::export(&p),
+        |n, data| {
+            if n != SLIDE {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            Some(xml.replace("<a:extLst>", &format!("<a:extLst{decls}>")).replace("</a:extLst>", &format!("{more}</a:extLst>")).into_bytes())
+        },
+        &[],
+    );
+    let back = common::import(&doc);
+    let para = &back.slides[0].shapes.iter().find_map(|s| s.text.as_ref()).unwrap().paragraphs[0];
+    let copied: usize = para.runs.iter().filter_map(|r| r.props.raw_ext.as_deref()).map(|r| r.matches(long.as_str()).count() * long.len()).sum();
+    assert!(copied > 0, "some declarations are copied");
+    assert!(copied <= craft_drawingml::xmlx::MAX_COPIED_NS_BYTES, "{copied} bytes of declarations copied");
+}

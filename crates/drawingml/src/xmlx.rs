@@ -183,10 +183,21 @@ pub fn keep_xml(el: &El, ns: &[(String, String)]) -> String {
     keep_with(el, &[ns], None)
 }
 
-/// [`keep_xml`] over several declaration lists (the root's, then an enclosing wrapper's), taking
-/// the bytes of the declarations it copies from `budget` when there is one (see
-/// [`MAX_COPIED_NS_BYTES`]).
+/// [`keep_xml`] over several declaration lists, nearest scope first (an enclosing extension
+/// list's, then the root's, then a wrapper's that binds prefixes the root doesn't), taking the
+/// bytes of the declarations it copies from `budget` when there is one (see
+/// [`MAX_COPIED_NS_BYTES`]). The first list that declares a name decides it: when that
+/// declaration is too long or over budget, none is copied, so a farther list cannot bind the
+/// prefix to another namespace.
 pub fn keep_with(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize>>) -> String {
+    let extra = copied_decls(el, decls, budget);
+    let mut el = el.clone();
+    el.attrs.extend(extra);
+    el.to_xml()
+}
+
+/// The declarations [`keep_with`] adds to `el`.
+pub(crate) fn copied_decls(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize>>) -> Vec<(String, String)> {
     let used = used_prefixes(el);
     let default = uses_outer_default(el);
     let mut have: HashSet<&str> = el.attrs.iter().map(|(a, _)| a.as_str()).collect();
@@ -196,21 +207,19 @@ pub fn keep_with(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<us
             Some(p) => !p.is_empty() && used.contains(p),
             None => k == "xmlns" && default,
         };
-        if wanted && v.len() <= MAX_NS_VALUE && !have.contains(k.as_str()) {
-            let cost = k.len() + v.len();
-            if let Some(b) = budget {
-                if b.get() < cost {
-                    continue;
-                }
-                b.set(b.get() - cost);
-            }
-            have.insert(k);
-            extra.push((k.clone(), v.clone()));
+        if !wanted || !have.insert(k) || v.len() > MAX_NS_VALUE {
+            continue;
         }
+        let cost = k.len() + v.len();
+        if let Some(b) = budget {
+            if b.get() < cost {
+                continue;
+            }
+            b.set(b.get() - cost);
+        }
+        extra.push((k.clone(), v.clone()));
     }
-    let mut el = el.clone();
-    el.attrs.extend(extra);
-    el.to_xml()
+    extra
 }
 
 /// Is this attribute a relationship id (`r:id`, `r:embed`, `r:dm`…)?
@@ -495,5 +504,18 @@ mod tests {
         assert!(budget.get() < 15);
         let again = keep_with(&el, &[&ns], Some(&budget));
         assert!(!again.contains("xmlns:a"), "budget spent, no further declarations: {again}");
+    }
+
+    #[test]
+    fn the_nearest_declaration_of_a_prefix_decides_it_even_when_it_is_not_copied() {
+        let mut el = parse(br#"<t:x xmlns:t="urn:near"/>"#).unwrap();
+        el.attrs.clear();
+        let near = vec![("xmlns:t".to_string(), format!("urn:near{}", "n".repeat(100)))];
+        let far = vec![("xmlns:t".to_string(), "urn:far".to_string())];
+        let out = keep_with(&el, &[&near, &far], None);
+        assert!(out.contains("urn:near") && !out.contains("urn:far"), "{out}");
+        let fits_far_only = Cell::new(20);
+        let out = keep_with(&el, &[&near, &far], Some(&fits_far_only));
+        assert!(!out.contains("urn:far"), "over budget, the prefix is not bound to the farther namespace: {out}");
     }
 }
