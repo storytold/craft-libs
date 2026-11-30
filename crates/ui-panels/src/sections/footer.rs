@@ -773,7 +773,7 @@ impl FooterBar {
                     // beside them. The actions take their ids from the bar, so they keep them when the end group wraps.
                     let base = Some(bar.id);
                     if let Some(leading) = leading.as_mut() {
-                        let ran = leading(ui, bar);
+                        let ran = run_leading(ui, bar, end, leading);
                         if matches!(end, EndGroup::Show { .. }) {
                             led = Some(ran);
                         }
@@ -862,7 +862,7 @@ impl FooterBar {
                     // the end edge and continue on a new line when they do not fit beside the leading controls at their
                     // least. The buttons take their ids from the bar, so they keep them when they wrap.
                     let base = Some(bar.id);
-                    let ran = leading(ui, bar);
+                    let ran = run_leading(ui, bar, end, leading);
                     let probe = !matches!(end, EndGroup::Show { .. });
                     if !probe {
                         led = Some(ran);
@@ -938,8 +938,10 @@ impl FooterBar {
         // the body, in this pass or a later one, brings back the answer it found.
         let wraps_id = placement_id.with("wraps");
         let ran_past = Cell::new(None);
+        // The leading controls read the memory of the body of the bar shown under `owner`.
+        let state = crate::runtime::memory::sub(owner, "body");
         probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-            body(ui, bar, EndGroup::Probe(&ran_past));
+            body(ui, bar, EndGroup::Probe(&ran_past, state));
             hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
         let ctx = ui.ctx();
@@ -949,7 +951,7 @@ impl FooterBar {
             let ran_past = Cell::new(None);
             probe = probe.id(id.with("wrapped"));
             probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-                body(ui, bar, EndGroup::WrappedProbe(&ran_past));
+                body(ui, bar, EndGroup::WrappedProbe(&ran_past, state));
                 hand_forward(ui.ctx(), below_id, ran_past.get());
             });
             ran_past.get().or_else(|| found(ctx, below_id)).unwrap_or(false)
@@ -979,8 +981,9 @@ impl FooterBar {
 enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
-    Probe(&'a Cell<Option<bool>>),
-    WrappedProbe(&'a Cell<Option<bool>>),
+    /// The id is the body id of the bar shown next, whose memory the leading controls read (`run_leading`).
+    Probe(&'a Cell<Option<bool>>, Id),
+    WrappedProbe(&'a Cell<Option<bool>>, Id),
     /// The bar shown: the group continues on a new line when `wraps`.
     Show {
         wraps: bool,
@@ -1025,12 +1028,25 @@ fn member_id(base: Id, at: usize) -> Id {
     base.with(("footer.member", at))
 }
 
+/// Runs a bar's `leading` controls with its body context. In a probe, the context reads the memory of the bar shown
+/// next, so the controls show the state they show in its real run, while the probe keeps its own id, layout records
+/// and member ids. The probe is a measuring run, so its stage writes nothing back.
+fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading: &mut impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> R {
+    let (EndGroup::Probe(_, state) | EndGroup::WrappedProbe(_, state)) = end else {
+        return leading(ui, bar);
+    };
+    let own = bar.read_memory_of(Some(state));
+    let ran = leading(ui, bar);
+    bar.read_memory_of(own);
+    ran
+}
+
 /// Shows the end group of a bar with leading controls, `body`, in a row that fills the rest of the bar's line and sits
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: impl FnMut(&mut Ui)) {
     match end {
-        EndGroup::Probe(ran_past) => {
+        EndGroup::Probe(ran_past, _) => {
             let room = ui.max_rect();
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
@@ -1042,7 +1058,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
                 ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
             }
         }
-        EndGroup::WrappedProbe(ran_past) => {
+        EndGroup::WrappedProbe(ran_past, _) => {
             let room = ui.max_rect();
             Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
                 body(ui);
