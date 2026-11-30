@@ -14,7 +14,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
-use craft_theme::Variant;
+use craft_theme::{Flags, Variant};
 use egui::{Rect, Response, Vec2, pos2};
 
 const ITEM: PartKey = PartKey::new("item");
@@ -439,7 +439,11 @@ impl Component for BarItems {
             } else {
                 None
             };
-            let part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
+            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
+            // A toggle item's face paints on, and its node reads on, from the part's state.
+            if present[index].resolved.checked == Some(true) {
+                part = part.flags(Flags::CHECKED);
+            }
             if let Some(tooltip) = tooltip {
                 part.tooltip(tooltip);
             }
