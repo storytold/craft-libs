@@ -108,7 +108,7 @@ use crate::contract::{
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::Label;
-use crate::runtime::focus::{self, EditSet, FocusRequest, KeyUse, NudgeMods};
+use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
 use crate::runtime::measure;
@@ -239,6 +239,10 @@ pub struct Canvas<'a> {
     /// while typing. The editor keeps its text editing chords. Ignored without [`editor`](Self::editor).
     #[prop]
     editor_command_keys: bool,
+    /// While the canvas has the keyboard (without an editor part) it keeps Tab, as a node graph's `keeps_tab` does:
+    /// the app's Tab binding in a scope around the canvas (a node search) runs instead of the focus moving on.
+    #[prop]
+    keeps_tab: bool,
     /// The editor part's inputs of this pass, taken once in `update`: `tool_pass` is built from a shared `Cx`.
     editor_input: Arc<[EditorInput]>,
     /// The wheel share of a canvas without a view, taken once in `update` for its tool ([`CanvasTool::wheel`]), as
@@ -358,6 +362,7 @@ impl<'a> Canvas<'a> {
             editor: None,
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
+            keeps_tab: false,
             editor_input: Arc::from([]),
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
@@ -1115,7 +1120,10 @@ impl Component for Canvas<'_> {
                 let keys = KeyUse::of(Input::Editor).with_chrome_key(true).with_moves().with_inactive(self.inactive_edits);
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
-            None => Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges)),
+            None => {
+                let keys = Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges));
+                if self.keeps_tab { keys.with_keep(KeepKeys::Tab) } else { keys }
+            }
         }
     }
 
