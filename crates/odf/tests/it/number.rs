@@ -152,6 +152,20 @@ fn a_short_date_in_the_callers_order_keeps_its_colour() {
 }
 
 #[test]
+fn a_short_date_with_a_label_keeps_its_written_order() {
+    let plain = r##"<number:day/><number:text>.</number:text><number:month/><number:text>.</number:text><number:year/>"##;
+    for body in [
+        format!("<number:text>As of </number:text>{plain}"),
+        format!("{plain}<number:text> (est.)</number:text>"),
+        r##"<number:day/><number:text> of </number:text><number:month/><number:text>.</number:text><number:year/>"##.to_string(),
+    ] {
+        let d = read(&format!(r##"<number:date-style style:name="N1" number:automatic-order="true">{body}</number:date-style>"##));
+        let written = d.format_code("N1");
+        assert_eq!(d.format_code_with("N1", DateOrder::MonthDayYear), written, "{body}");
+    }
+}
+
+#[test]
 fn blank_integer_padding_is_not_the_standard_format() {
     let general = code(r##"<number:number-style style:name="N1"><number:number number:min-integer-digits="1"/></number:number-style>"##);
     let padded = code(

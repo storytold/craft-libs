@@ -427,12 +427,20 @@ fn is_standard(n: &El) -> bool {
 }
 
 /// A short date in the locale's order (`number:automatic-order`) of day, month and year only:
-/// whether each is long.
+/// whether each is long. Reordering writes only the fields and `/`, so a date with text other
+/// than separators between its fields (a label such as "As of ") keeps its written order.
 fn short_date(style: &El) -> Option<[bool; 3]> {
     if !flag(style, "automatic-order") {
         return None;
     }
-    let fields: Vec<&El> = style.elements().filter(|e| local(e).is_some_and(|n| n != "text")).collect();
+    let parts: Vec<&El> = style.elements().filter(|e| local(e).is_some()).collect();
+    let is_text = |e: &El| local(e) == Some("text");
+    let ends_are_fields = parts.first().zip(parts.last()).is_some_and(|(a, b)| !is_text(a) && !is_text(b));
+    let only_separators = parts.iter().filter(|e| is_text(e)).all(|e| e.text().chars().all(|c| !c.is_alphanumeric()));
+    if !ends_are_fields || !only_separators {
+        return None;
+    }
+    let fields: Vec<&El> = parts.iter().copied().filter(|e| local(e) != Some("text")).collect();
     let long = |e: &El| attr(e, "style") == Some("long");
     let find = |n: &str| fields.iter().find(|e| local(e) == Some(n)).copied();
     let (Some(d), Some(m), Some(y)) = (find("day"), find("month"), find("year")) else { return None };
