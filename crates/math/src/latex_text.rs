@@ -199,7 +199,139 @@ fn known_math_command(name: &str) -> bool {
 }
 
 fn math_symbol(name: &str) -> Option<char> {
-    MATH_SYMBOLS.iter().find(|(_, n)| *n == name).map(|(c, _)| *c).or_else(|| MATH_ALIASES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c))
+    MATH_SYMBOLS
+        .iter()
+        .find(|(_, n)| *n == name)
+        .map(|(c, _)| *c)
+        .or_else(|| MATH_ALIASES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c))
+        .or_else(|| table_symbols().find(|(n, _)| *n == name && !NOT_FROM_TABLE.contains(n)).map(|(_, c)| *c).filter(|c| !c.is_ascii()))
+}
+
+/// The command for a symbol character: the text path's own name, else craft-math's.
+fn symbol_name(c: char) -> Option<&'static str> {
+    MATH_SYMBOLS.iter().find(|(s, _)| *s == c).map(|(_, n)| *n).or_else(|| {
+        if c.is_ascii() {
+            return None;
+        }
+        // Only a command that reads back as the same character: `\mid` is ASCII `|` here, so `∣`
+        // stays a character rather than turning into `|` on the next save.
+        table_symbols().find(|(_, s)| *s == c).map(|(n, _)| *n).filter(|n| !NOT_FROM_TABLE.contains(n) && math_symbol(n) == Some(c))
+    })
+}
+
+/// The symbols of craft-math's table ([`crate::math_symbols::SYMBOLS`]) that are characters in
+/// their own right: the entries before its spaces, linear-format operators and accents, and of
+/// the other spellings after them, those amssymb defines as symbols ([`FROM_TABLE_TAIL`]).
+fn table_symbols() -> impl Iterator<Item = &'static (&'static str, char)> {
+    let symbols = &crate::math_symbols::SYMBOLS;
+    symbols.iter().take_while(|(n, _)| *n != "quad").chain(symbols.iter().filter(|(n, _)| FROM_TABLE_TAIL.contains(n)))
+}
+
+/// The names after the table's accents that are LaTeX symbols. The rest there are delimiters
+/// (`lvert`), which the text path reads itself, or not LaTeX (`infinity`, `cross`).
+const FROM_TABLE_TAIL: &[&str] = &["nparallel", "backprime"];
+
+/// Names in that part of the table the text path doesn't use. The export's preamble (amsmath,
+/// amssymb) doesn't define the first group, so a document using them defines them itself, and
+/// they stay its own commands. `\square` and `\blacksquare` are □ and ■, which the linear
+/// format reads as its box and matrix operators.
+const NOT_FROM_TABLE: &[&str] = &[
+    "omicron",
+    "Alpha",
+    "Beta",
+    "Epsilon",
+    "Zeta",
+    "Eta",
+    "Iota",
+    "Kappa",
+    "Mu",
+    "Nu",
+    "Omicron",
+    "Rho",
+    "Tau",
+    "Chi",
+    "coloneq",
+    "defeq",
+    "nequiv",
+    "nsubset",
+    "nsupset",
+    "oiint",
+    "oiiint",
+    "lbbrack",
+    "rbbrack",
+    "norm",
+    "qed",
+    "adots",
+    "dprime",
+    "trprime",
+    "dd",
+    "Dd",
+    "ee",
+    "ii",
+    "jj",
+    "Angstrom",
+    "rightangle",
+    "square",
+    "blacksquare",
+];
+
+/// The accent command for a combining mark the linear format puts after its base (`x̂`).
+fn accent_command(c: char) -> Option<&'static str> {
+    Some(match c {
+        '\u{300}' => "grave",
+        '\u{301}' => "acute",
+        '\u{302}' => "hat",
+        '\u{303}' => "tilde",
+        '\u{304}' | '\u{305}' => "bar",
+        '\u{306}' => "breve",
+        '\u{307}' => "dot",
+        '\u{308}' => "ddot",
+        '\u{30C}' => "check",
+        '\u{20D7}' => "vec",
+        '\u{20DB}' => "dddot",
+        _ => return None,
+    })
+}
+
+/// The base an accent after `i` would sit on: a `(…)` or `〖…〗` group (its content), a control
+/// word or one character. The base's range in `chars`, and the index after it.
+fn accent_base(chars: &[char], parens: &[Option<usize>], brackets: &[Option<usize>], i: usize) -> Option<(usize, usize, usize)> {
+    let c = *chars.get(i)?;
+    match c {
+        '(' => parens.get(i).copied().flatten().map(|close| (i + 1, close, close + 1)),
+        '〖' => brackets.get(i).copied().flatten().map(|close| (i + 1, close, close + 1)),
+        '\\' => {
+            let n = chars.get(i + 1..).unwrap_or_default().iter().take_while(|c| c.is_ascii_alphabetic()).count();
+            (n > 0).then_some((i, i + 1 + n, i + 1 + n))
+        }
+        c if c.is_whitespace() || c.is_control() || accent_command(c).is_some() || matches!(c, '^' | '_' | '/' | '√' | ')' | '〗' | '&') => None,
+        _ => Some((i, i + 1, i + 1)),
+    }
+}
+
+/// An accent's argument as the base its mark follows: a single character the mark can sit on as
+/// it is, anything else grouped. The group is `(…)` unless the argument's own parentheses don't
+/// pair up (`a)`), which would close it early; then `〖…〗`.
+fn accent_group(arg: &str) -> String {
+    let mut chars = arg.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && accent_base(&[c], &[None], &[None], 0).is_some()
+    {
+        return arg.to_string();
+    }
+    let balanced = |l: char, r: char| {
+        let mut depth = 0usize;
+        arg.chars().all(|c| {
+            if c == l {
+                depth += 1;
+            } else if c == r {
+                let Some(d) = depth.checked_sub(1) else { return false };
+                depth = d;
+            }
+            true
+        }) && depth == 0
+    };
+    if balanced('(', ')') || !balanced('〖', '〗') { format!("({arg})") } else { format!("〖{arg}〗") }
 }
 
 /// For every `l` in `chars`, the index of the `r` that closes it, found in one stack pass.
@@ -221,6 +353,35 @@ pub fn closers(chars: &[char], l: char, r: char) -> Vec<Option<usize>> {
     out
 }
 
+/// [`closers`] for `(` and `)` that keeps them inside the `〖…〗` groups `brackets` pairs: a `)`
+/// in `〖a)〗` (an accent's argument whose parenthesis doesn't pair) can't close a `(` before
+/// the group, as a script's `x^(〖a)〗̂)` does. Still one pass.
+fn parens_within(chars: &[char], brackets: &[Option<usize>]) -> Vec<Option<usize>> {
+    let mut out = vec![None; chars.len()];
+    // The open parentheses at each depth of `〖…〗`, and where each group open here ends.
+    let mut open: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut ends: Vec<usize> = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if ends.last() == Some(&i) {
+            ends.pop();
+            open.pop();
+        } else if let Some(Some(close)) = brackets.get(i) {
+            ends.push(*close);
+            open.push(Vec::new());
+        } else if *c == '(' {
+            if let Some(level) = open.last_mut() {
+                level.push(i);
+            }
+        } else if *c == ')'
+            && let Some(o) = open.last_mut().and_then(Vec::pop)
+            && let Some(slot) = out.get_mut(o)
+        {
+            *slot = Some(i);
+        }
+    }
+    out
+}
+
 /// The balanced group opening at `open` (see [`closers`]): its content and the index after it.
 pub fn balanced(chars: &[char], closers: &[Option<usize>], open: usize) -> Option<(String, usize)> {
     let close = (*closers.get(open)?)?;
@@ -234,8 +395,8 @@ pub fn linear_to_latex(linear: &str) -> String {
 
 fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     let chars: Vec<char> = linear.chars().collect();
-    let parens = closers(&chars, '(', ')');
     let brackets = closers(&chars, '〖', '〗');
+    let parens = parens_within(&chars, &brackets);
     let mut o = String::new();
     // Where the output ended after the last plain letter written below: while it still ends
     // there, its trailing letters are plain text, not a control word, and needn't be scanned.
@@ -253,6 +414,33 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
             && let Some((den, end)) = balanced(&chars, &parens, after + 1)
         {
             o.push_str(&format!("\\frac{{{}}}{{{}}}", sub(&num), sub(&den)));
+            i = end;
+            continue;
+        }
+        // An accent (a combining mark after its base: `x̂`, `(a+b)̂`) is its command around the
+        // whole base. TeX reads no combining marks: pdfLaTeX stops on them.
+        if let Some((from, to, mut end)) = accent_base(&chars, &parens, &brackets, i)
+            && chars.get(end).copied().and_then(accent_command).is_some()
+        {
+            let base = sub(&chars.get(from..to).unwrap_or_default().iter().collect::<String>());
+            let start = end;
+            while chars.get(end).copied().and_then(accent_command).is_some() {
+                end += 1;
+            }
+            // A script takes one token: the accent and its argument are a group.
+            let grouped = o.ends_with(['^', '_']);
+            if grouped {
+                o.push('{');
+            }
+            // Stacked marks nest, the last outermost: `x̂̃` is `\tilde{\hat{x}}`.
+            for &mark in chars[start..end].iter().rev() {
+                o.push_str(&format!("\\{}{{", accent_command(mark).unwrap_or_default()));
+            }
+            o.push_str(&base);
+            o.push_str(&"}".repeat(end - start));
+            if grouped {
+                o.push('}');
+            }
             i = end;
             continue;
         }
@@ -326,8 +514,14 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
             '{' => o.push_str("\\{"),
             '}' => o.push_str("\\}"),
             '~' => o.push_str("\\sim "),
-            c => match MATH_SYMBOLS.iter().find(|(s, _)| *s == c) {
-                Some((_, name)) => {
+            // An accent with no base before it.
+            c if let Some(cmd) = accent_command(c) => {
+                o.push('\\');
+                o.push_str(cmd);
+                o.push_str("{}");
+            }
+            c => match symbol_name(c) {
+                Some(name) => {
                     o.push('\\');
                     o.push_str(name);
                     // A control word needs a space only before a letter.
@@ -553,16 +747,29 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                             o.push_str(&a);
                         }
                     }
-                    "overline" | "bar" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
-                    "hat" | "widehat" => o.push_str(&format!("{}̂", math_arg(t, pos, depth))),
-                    "tilde" | "widetilde" => o.push_str(&format!("{}̃", math_arg(t, pos, depth))),
-                    "vec" => o.push_str(&format!("{}⃗", math_arg(t, pos, depth))),
-                    "dot" => o.push_str(&format!("{}̇", math_arg(t, pos, depth))),
-                    "ddot" => o.push_str(&format!("{}̈", math_arg(t, pos, depth))),
-                    "acute" => o.push_str(&format!("{}́", math_arg(t, pos, depth))),
-                    "grave" => o.push_str(&format!("{}̀", math_arg(t, pos, depth))),
-                    "breve" => o.push_str(&format!("{}̆", math_arg(t, pos, depth))),
-                    "check" => o.push_str(&format!("{}̌", math_arg(t, pos, depth))),
+                    "overline" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
+                    // An accent follows its whole argument, which is parenthesised unless it is one
+                    // symbol (`\hat{AB}` → `(AB)̂`).
+                    "hat" | "widehat" | "tilde" | "widetilde" | "bar" | "vec" | "dot" | "ddot" | "dddot" | "acute" | "grave" | "breve" | "check" => {
+                        let mark = match name {
+                            "hat" | "widehat" => '\u{302}',
+                            "tilde" | "widetilde" => '\u{303}',
+                            "bar" => '\u{305}',
+                            "vec" => '\u{20D7}',
+                            "dot" => '\u{307}',
+                            "ddot" => '\u{308}',
+                            "dddot" => '\u{20DB}',
+                            "acute" => '\u{301}',
+                            "grave" => '\u{300}',
+                            "breve" => '\u{306}',
+                            _ => '\u{30C}',
+                        };
+                        // Not `wrap_part`, which leaves a number bare: the mark would then
+                        // follow only its last digit.
+                        let arg = math_arg(t, pos, depth);
+                        o.push_str(&accent_group(arg.trim()));
+                        o.push(mark);
+                    }
                     "pmod" => {
                         let a = math_arg(t, pos, depth);
                         o.push_str(&format!(" (mod {a})"));
@@ -579,6 +786,7 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                     "!" | "limits" | "nolimits" | "nonumber" | "notag" => {}
                     "\\" | "cr" => o.push(' '),
                     "{" | "}" | "%" | "#" | "&" | "$" | "_" => o.push_str(name),
+                    "|" => o.push('‖'),
                     "label" | "tag" => {
                         let _ = math_arg(t, pos, depth);
                     }
@@ -644,6 +852,19 @@ mod tests {
         ] {
             assert_eq!(linear_to_latex(linear), tex, "{linear}");
         }
+    }
+
+    /// The text path takes symbols from craft-math's table up to its spaces: never a space, a
+    /// linear-format operator or an accent.
+    #[test]
+    fn symbols_from_the_shared_table_stop_before_its_operators() {
+        let names: Vec<&str> = table_symbols().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"star") && names.contains(&"spadesuit"), "{names:?}");
+        for n in ["quad", "sqrt", "matrix", "over", "begin", "left", "hat", "vec", "bar"] {
+            assert!(!names.contains(&n), "{n}");
+        }
+        assert_eq!((math_symbol("star"), symbol_name('⋆')), (Some('⋆'), Some("star")));
+        assert_eq!((math_symbol("qed"), symbol_name('∎')), (None, None));
     }
 
     /// Unmatched and deeply nested groups convert in linear time; nothing the text says becomes a
