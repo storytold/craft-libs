@@ -269,8 +269,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.takes_room = false;
         self.flow_unbounded = false;
         let fit_id = sub(id, "footer fit");
-        let labels = comp.footer_reflow_labels();
-        let reflow = footer_in_end(&props) && labels.is_some();
+        let reflow = footer_in_end(&props) && comp.footer_reflow_labels().is_some();
         let mut cached = if reflow { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
         self.squeezed = cached.as_ref().is_some_and(|fit| fit.squeezed);
         let mut column = Vec2::ZERO;
@@ -306,8 +305,8 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 self.measured_controls = took(sub(id, "controls"));
                 let extent = self.extent(comp, at.ui, at.place, at.at, id, at.scx);
                 let frame = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
-                fit = labels.as_ref().filter(|_| reflow).map(|labels| FooterFit {
-                    labels: labels.clone(),
+                fit = comp.footer_reflow_labels().filter(|_| reflow).map(|labels| FooterFit {
+                    labels,
                     key: self.measure_key(at.env, at.width),
                     room: self.room,
                     screen: ctx.content_rect().size(),
