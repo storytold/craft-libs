@@ -194,6 +194,20 @@ fn view_commands_run_with_their_facts_and_are_disabled_without() {
     }
 }
 
+/// A document with no edges has no size for Fill Screen to cover: the command is disabled and leaves the view as it is.
+#[trial]
+fn fill_screen_is_disabled_on_a_document_with_no_edges() {
+    let ppp = 2.0;
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)), Point::new(2000.0, 1500.0), 0.1);
+    let open = ViewTarget::unbounded(Rect::new(0.0, 0.0, 4000.0, 3000.0));
+    let mut view = start;
+    assert!(!ViewCommands::FillScreen.available(&start, &open, None, ppp, &scheme), "Fill Screen needs a document with edges");
+    assert!(!ViewCommands::FillScreen.apply(&mut view, &open, None, ppp, &scheme) && view == start, "Fill Screen leaves the view");
+    let edged = ViewTarget::from(Size::new(4000.0, 3000.0));
+    assert!(ViewCommands::FillScreen.available(&start, &edged, None, ppp, &scheme), "a document with edges still fills");
+}
+
 /// Fit on Screen with no margin fills the view edge to edge on the fitted side; the default leaves room around it.
 #[trial]
 fn fit_on_screen_with_no_margin_fills_the_view_edge_to_edge() {
