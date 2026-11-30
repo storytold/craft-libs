@@ -1,5 +1,6 @@
 //! `ParamRows`: a form with one `Field` per visible parameter of a [`Param`] list, over a [`DialogFields`] value.
 
+use super::dialog::FormLook;
 use super::fields::{DialogFields, FieldValue};
 use super::file_list::{FileList, FileListMode, FileListPicker};
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendKeys, BlendShortcut, BlendStep, blend_entries};
@@ -16,7 +17,7 @@ use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
     Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
-use crate::display::Text;
+use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
@@ -767,12 +768,12 @@ impl<'p> Pass<'p> {
         match head.option().head() {
             // A document dialog's option group: a caption over its rows on a card.
             Head::Fixed if self.shaded => {
-                Section::fixed(title).id_salt(head.key.as_str()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
+                Section::fixed(title).id_salt(head.key.as_str()).strength(heading(ui, HeaderStrength::Caption)).show(ui, |ui, _| {
                     Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Control).show(ui, |ui, _| self.body(ui, body));
                 });
             }
             Head::Fixed => {
-                Section::fixed(title).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
+                Section::fixed(title).id_salt(head.key.as_str()).strength(heading(ui, HeaderStrength::Section)).show(ui, |ui, _| self.body(ui, body));
             }
             Head::Group { open } => {
                 Section::new(title).initially_open(open).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
@@ -1300,7 +1301,8 @@ impl<'p> Pass<'p> {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             return;
         }
-        if line.param.option().stacked_options() {
+        // A row with no name has no title to show: a title row would stand empty over its options.
+        if line.param.option().stacked_options() || plain(&line.name).as_str().is_empty() {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
             return;
         }
@@ -1316,7 +1318,7 @@ impl<'p> Pass<'p> {
             });
             return;
         }
-        Section::fixed(line.name.clone()).strength(HeaderStrength::Caption).id_salt(line.key).show(ui, |ui, _| {
+        Section::fixed(line.name.clone()).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
@@ -1698,15 +1700,25 @@ impl<'p> Pass<'p> {
 
 /// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text.
 fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
-    let shown = Env::of(ui).view().resolve(text);
+    let env = Env::of(ui);
+    let shown = env.view().resolve(text);
+    // A note is a read-only text no caption names.
+    let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
     line.show_body(ui, |ui| {
-        let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline().field_inset();
+        let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
+        let text = if note { text.shade(Shade::Muted) } else { text.field_inset() };
         match &line.automation_key {
             Some(key) => text.automation_key(key.clone()),
             None => text,
         }
         .show(ui);
     });
+}
+
+/// The strength of a form heading that takes `standard` under [`FormLook::Standard`]: plain label text under
+/// [`FormLook::Plain`].
+fn heading(ui: &Ui, standard: HeaderStrength) -> HeaderStrength {
+    if Env::of(ui).get::<FormLook>() == FormLook::Plain { HeaderStrength::Subheading } else { standard }
 }
 
 /// A custom row's control event as an edit of the whole values: they stood at `before` until the row drew and at

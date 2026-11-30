@@ -84,6 +84,27 @@ fn param_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamRows::new("Filter", &params, fields_at.bind(fields)).patterns(&patterns).show(ui).into()
 }
 
+/// The rows of an app that sets `FormLook::Plain` at its root: the section headings plain label text with no rule,
+/// and the note no caption names in the muted ink at the row's start.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Plain form prose")]
+fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let params = vec![
+        Param::section("Video Attributes"),
+        Param::new("motion", "Motion", ParamKind::bool(true)),
+        Param::new("opacity", "Opacity", ParamKind::bool(true)),
+        Param::section("Effects"),
+        Param::read_only_text("noEffects", "", "No effects"),
+    ];
+    let (fields, fields_at) = data.value_at("fields", DialogFields::new());
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::patterns::form_dialogs::FormLook::Plain);
+        },
+        |ui| ParamRows::new("Paste", &params, fields_at.bind(fields)).show(ui).into(),
+    )
+}
+
 /// Number, int and range rows with unit text no `UnitKind` names (`kbps`, `s`, `MiB`) beside a row in milliseconds.
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never)]
 fn param_rows_unit_labels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
