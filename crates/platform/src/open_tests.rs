@@ -149,3 +149,31 @@ fn open_with_reports_a_missing_application_and_refuses_what_is_not_one() {
     assert_eq!(kind(&doc), ErrorKind::InvalidInput);
     assert_eq!(kind(dir), ErrorKind::InvalidInput);
 }
+
+/// The sandbox command changes to the browser's folder on the host, so a sandbox-only folder never becomes the host's
+/// working directory. This drives `host_command` directly because `open_url_with` would spawn the real
+/// `flatpak-spawn`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_sandbox_command_changes_to_the_browser_folder_on_the_host() {
+    let command = crate::open::host_command(std::path::Path::new("/usr/bin/browser"), "https://x.test/?a=1&b=2");
+    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(command.get_program().to_string_lossy(), "flatpak-spawn");
+    assert_eq!(args, ["--host", "--directory=/usr/bin", "/usr/bin/browser", "https://x.test/?a=1&b=2"]);
+}
+
+/// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
+/// reports the input rather than `NotFound`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn open_url_with_refuses_input_it_cannot_hand_to_a_browser() {
+    use crate::open::open_url_with;
+    use std::io::ErrorKind;
+    let temp = crate::temp::TempDir::new("craft-open-url-").unwrap();
+    let missing = temp.path().join("missing-browser");
+    let kind = |browser: &std::path::Path, url: &str| open_url_with(browser, url).unwrap_err().kind();
+    assert_eq!(kind(std::path::Path::new("browser"), "https://x.test/"), ErrorKind::InvalidInput, "a relative browser");
+    assert_eq!(kind(&missing, "-rf"), ErrorKind::InvalidInput, "an option-like URL");
+    assert_eq!(kind(&missing, ""), ErrorKind::InvalidInput, "an empty URL");
+    assert_eq!(kind(&missing, "https://x.test/\u{0}"), ErrorKind::InvalidInput, "a URL with a control character");
+}

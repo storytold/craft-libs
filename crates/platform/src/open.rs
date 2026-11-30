@@ -10,7 +10,8 @@
 //! - [`OPEN_FAILED`] and the other [`PlatformText`]s: the open errors every app words the same way.
 //! - [`reveal`], [`open_external`]: show a file in the system file manager; open a file or URL
 //!   with the system's handler.
-//! - [`open_with`], [`is_application`]: open a file in a chosen application; whether a path is one.
+//! - [`open_url_with`], [`open_with`], [`is_application`]: open a URL in a chosen browser or a
+//!   file in a chosen application; whether a path is one.
 //!
 //! No egui: the app converts egui's dropped files into [`DroppedFile`]s itself.
 
@@ -427,6 +428,58 @@ pub fn open_external(target: &str) -> Result<(), String> {
     let mut command = open_command(target);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Opens `url` in the browser at `browser` (an absolute path: a `.app` bundle on macOS, an executable elsewhere),
+/// never through a shell: on macOS `open -a browser url`, waiting at most 2 s for Launch Services to refuse;
+/// elsewhere `browser` runs with `url` as its only argument, without waiting. Inside a Flatpak sandbox the browser
+/// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths.
+///
+/// A relative `browser`, a URL a browser would read as an option, and (outside a sandbox) a path that is not an
+/// application ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
+/// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]; inside a
+/// sandbox the host starts the browser itself, so only a failure to reach the host is reported.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if !browser.is_absolute() {
+        return Err(Error::new(ErrorKind::InvalidInput, "the browser path must be absolute"));
+    }
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return Err(Error::new(ErrorKind::InvalidInput, "the URL can't be passed to a browser"));
+    }
+    if in_flatpak_sandbox() {
+        let mut command = host_command(browser, url);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        return command.spawn().map(|_| ());
+    }
+    std::fs::metadata(browser)?;
+    if !is_application(browser) {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("{} isn't an application URLs can be opened in", browser.display())));
+    }
+    launch(browser, Path::new(url))
+}
+
+/// Whether this process runs inside a Flatpak sandbox (`FLATPAK_ID` is set or `/.flatpak-info` exists). Flatpak is
+/// Linux only; the chosen browser then runs on the host, where its path is the one the user chose.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_flatpak_sandbox() -> bool {
+    cfg!(target_os = "linux") && (std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists())
+}
+
+/// The command that starts `browser` on the host through `flatpak-spawn`, changing to the browser's folder there: a
+/// sandbox folder the host can't see would fail the launch.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn host_command(browser: &Path, url: &str) -> Command {
+    let mut command = Command::new("flatpak-spawn");
+    command.arg("--host");
+    if let Some(dir) = browser.parent() {
+        let mut option = OsString::from("--directory=");
+        option.push(dir);
+        command.arg(option);
+    }
+    command.arg(browser).arg(url);
+    command
 }
 
 /// Opens `target` in the application at `app` (Edit Original's chosen application), never through a shell: on
