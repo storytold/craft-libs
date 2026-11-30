@@ -304,7 +304,8 @@ fn reactions_follow_the_privacy_settings() {
     let reaction = cex.find("cr:reaction").unwrap();
     assert!(reaction.find("cr:user").is_some());
     assert!(cex.descendants().all(|e| e.attr_local("dateUtc").is_none()), "{}", text(&files, "word/commentsExtensible.xml"));
-    // The people who reacted are personal information.
+    // The people who reacted are personal information, with dates kept too.
+    doc.settings.remove_date_time = false;
     doc.settings.remove_personal_info = true;
     let files = save(&doc);
     assert!(written_cex(&files).find("cr:reaction").is_none(), "{}", text(&files, "word/commentsExtensible.xml"));
@@ -324,6 +325,33 @@ fn a_kept_extension_with_a_duplicate_attribute_is_left_out_of_a_save() {
     assert!(comments[0].elements().next().is_none(), "{}", text(&files, "word/commentsExtensible.xml"));
     assert!(comments[0].attr("cex:durableId").is_some() && comments[0].attr("cex:dateUtc").is_some());
     assert_eq!(comments[1].find("cr:reaction").and_then(|r| r.attr("reactionType")), Some("3"));
+}
+
+/// A vendor's ignorable `durableId` ahead of the real one doesn't move the reactions, or the
+/// date, to the comment it names.
+#[test]
+fn reactions_follow_the_cex_durable_id_not_another_namespaces() {
+    let cex = format!(
+        r#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:v="urn:example:vendor" xmlns:r="{CR}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="v r"><x:commentExtensible v:durableId="0F00BA12" v:dateUtc="2026-05-05T05:00:00Z" x:durableId="5A1B2C3D" x:dateUtc="2026-01-02T09:00:00Z"><x:extLst><r:reactions><r:reaction reactionType="1"/></r:reactions></x:extLst></x:commentExtensible><x:commentExtensible x:durableId="0F00BA12" x:dateUtc="2026-01-03T10:00:00Z"/></x:commentsExtensible>"#
+    );
+    let doc = comments_with_cex(&cex);
+    let c: Vec<_> = doc.comments.values().collect();
+    assert!(c[0].extensions.is_some() && c[1].extensions.is_none(), "{c:?}");
+    assert_eq!(c[0].date_utc.as_deref(), Some("2026-01-02T09:00:00Z"));
+    assert_eq!(c[1].date_utc.as_deref(), Some("2026-01-03T10:00:00Z"));
+}
+
+/// A qualified name in kept markup's values keeps its prefix's declaration, though only the part's
+/// root declared it.
+#[test]
+fn kept_extensions_carry_the_namespaces_their_qualified_values_name() {
+    let cex = format!(
+        r#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:r="{CR}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:v="urn:example:vendor"><x:commentExtensible x:durableId="5A1B2C3D"><x:extLst><r:reactions><r:reaction reactionType="1" xsi:type="v:Custom"/></r:reactions></x:extLst></x:commentExtensible></x:commentsExtensible>"#
+    );
+    let files = save(&comments_with_cex(&cex));
+    let written = text(&files, "word/commentsExtensible.xml");
+    assert!(written_cex(&files).find("cr:reaction").is_some(), "{written}");
+    assert!(written.contains(r#"xmlns:v="urn:example:vendor""#), "{written}");
 }
 
 /// Kept markup takes its namespaces along, wherever the file declared them; markup using a prefix

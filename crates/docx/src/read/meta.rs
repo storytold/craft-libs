@@ -260,8 +260,9 @@ impl Reader<'_> {
             }
         }
         // Durable ids (by paragraph id) and UTC dates (by durable id), which the writer
-        // carries over (`write_comment_ids`). Their namespaces (w16cid, w16cex) have no canonical
-        // prefix here, so attributes are found by local name.
+        // carries over (`write_comment_ids`). The w16cid namespace has no canonical prefix here, so
+        // its attributes are found by local name; commentsExtensible's are found by namespace
+        // ([`cex_attr`]), as their extension lists go with them.
         let local = |e: &crate::xml::El, name: &str| -> Option<String> {
             e.attrs.iter().find(|(k, _)| k.rsplit(':').next() == Some(name)).map(|(_, v)| v.clone())
         };
@@ -283,11 +284,15 @@ impl Reader<'_> {
         if let Some(cex) = cex
             && let Ok(Some(x)) = self.pkg.xml_as_written(cex)
         {
-            let mut kept = 0usize;
+            let mut root_scope = Vec::new();
+            declare(&mut root_scope, &x);
             for e in x.elements().filter(|e| e.local() == "commentExtensible") {
-                let Some(cid) = e.attr_local("durableId").and_then(|d| by_durable.get(&d.to_ascii_uppercase()).copied()) else { continue };
+                let mut scope = root_scope.clone();
+                declare(&mut scope, e);
+                let Some(cid) = cex_attr(e, &scope, "durableId").and_then(|d| by_durable.get(&d.to_ascii_uppercase()).copied()) else { continue };
                 let Some(c) = self.doc.comments.get_mut(&cid) else { continue };
-                let date = e.attr_local("dateUtc").filter(|d| d.len() <= 40 && d.chars().all(|c| c.is_ascii_alphanumeric() || ":-.+".contains(c)));
+                let date =
+                    cex_attr(e, &scope, "dateUtc").filter(|d| d.len() <= 40 && d.chars().all(|c| c.is_ascii_alphanumeric() || ":-.+".contains(c)));
                 if let Some(date) = date {
                     c.date_utc = Some(date.to_string());
                 }
@@ -296,8 +301,8 @@ impl Reader<'_> {
                 {
                     // Only a list that is kept is charged, so one over what is left of the budget
                     // does not shut out the smaller ones after it.
-                    if kept + markup.len() <= MAX_COMMENT_EXTENSIONS {
-                        kept += markup.len();
+                    if let Some(left) = self.chunks.extensions.checked_sub(markup.len()) {
+                        self.chunks.extensions = left;
                         c.extensions = Some(markup);
                     }
                 }
@@ -390,18 +395,34 @@ fn read_protection(k: &El, s: &mut craft_wordmodel::Settings) {
         .collect();
 }
 
-/// The most kept comment extension markup, all comments together: many times what a busy
-/// document's reactions take, and a hostile part can't grow a document past it.
-const MAX_COMMENT_EXTENSIONS: usize = 16 << 20;
+/// The most kept comment extension markup, all comments together, those of nested documents
+/// included: many times what a busy document's reactions take, and a hostile part can't grow a
+/// document past it.
+pub(super) const MAX_COMMENT_EXTENSIONS: usize = 16 << 20;
 
 const MCE: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+/// The namespace of `commentExtensible` and its attributes (w16cex).
+const CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
+
+/// The `commentExtensible` attribute `name` in its own namespace, by the declarations in `scope`;
+/// an unqualified one only when there is no such attribute. An attribute of the same local name
+/// in another namespace (one a vendor adds) is never taken for it.
+fn cex_attr<'a>(e: &'a craft_xml::El, scope: &[(&str, &str)], name: &str) -> Option<&'a str> {
+    let qualified = e.attrs.iter().find(|(k, _)| {
+        k.split_once(':')
+            .is_some_and(|(p, local)| local == name && p != "xmlns" && scope.iter().rev().find(|(s, _)| *s == p).is_some_and(|(_, u)| *u == CEX))
+    });
+    qualified.or_else(|| e.attrs.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str())
+}
 
 /// `ext`, a descendant of `parents` (outermost first), as markup that stands on its own: it
 /// gets the parents' namespace declarations for the prefixes it uses (Markup Compatibility's
 /// attributes included, [`compatibility_prefixes`]), and the namespaces they mark ignorable
 /// (`mc:Ignorable`) join its own, each under a prefix that still names it there. `None`
 /// when it uses a prefix nothing declares, which a save could only write as markup no reader
-/// accepts.
+/// accepts, or when the declarations it gets would take it past the attributes a reader takes
+/// on one element ([`crate::xml::MAX_ATTRS`]), which a save could not write either.
 fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String> {
     let mut scope: Vec<(&str, &str)> = Vec::new();
     // Each namespace a parent marks ignorable, with the prefix that named it there: the mark is
@@ -476,7 +497,7 @@ fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String>
             el.attrs.push((key, (*uri).to_string()));
         }
     }
-    Some(el.to_xml())
+    (el.attrs.len() <= crate::xml::MAX_ATTRS).then(|| el.to_xml())
 }
 
 /// A prefix for `uri` that a kept element can declare without changing what any of its names
@@ -537,7 +558,9 @@ fn compatibility_prefixes<'a>(e: &'a craft_xml::El, scope: &[(&str, &str)]) -> V
 /// declarations on the way down) or in `outer`; the ones only `outer` declares are added to
 /// `needed`. The prefixes Markup Compatibility's attributes name count as used
 /// ([`compatibility_prefixes`]). An unprefixed element is in the default namespace, if one is
-/// declared.
+/// declared. An attribute value or text that reads as a qualified name (`xsi:type="v:Shape"`)
+/// keeps the declaration of its prefix when only `outer` has one; one that names no declared
+/// prefix may be plain text, so it doesn't make the markup unusable.
 fn uses<'a>(e: &'a craft_xml::El, outer: &[(&'a str, &'a str)], path: &mut Vec<(&'a str, &'a str)>, needed: &mut Vec<&'a str>) -> bool {
     let mark = path.len();
     path.extend(e.ns_decls());
@@ -549,6 +572,16 @@ fn uses<'a>(e: &'a craft_xml::El, outer: &[(&'a str, &'a str)], path: &mut Vec<(
     if e.local() == "Choice" || e.attrs.iter().any(|(k, _)| mc_attr(k)) {
         let scope: Vec<(&str, &str)> = outer.iter().chain(path.iter()).copied().collect();
         prefixes.extend(compatibility_prefixes(e, &scope));
+    }
+    let values = e.attrs.iter().filter(|(k, _)| k != "xmlns" && !k.starts_with("xmlns:")).map(|(_, v)| v.as_str());
+    let texts = e.children.iter().filter_map(|n| match n {
+        craft_xml::Node::Text(t) => Some(t.as_str()),
+        _ => None,
+    });
+    for p in values.chain(texts).filter_map(qname_prefix) {
+        if p != "xml" && !path.iter().any(|(d, _)| *d == p) && !needed.contains(&p) && outer.iter().any(|(o, _)| *o == p) {
+            needed.push(p);
+        }
     }
     let mut ok = true;
     for p in prefixes {
@@ -564,4 +597,14 @@ fn uses<'a>(e: &'a craft_xml::El, outer: &[(&'a str, &'a str)], path: &mut Vec<(
     ok = ok && e.elements().all(|k| uses(k, outer, path, needed));
     path.truncate(mark);
     ok
+}
+
+/// The prefix of `v` when it reads as a qualified name: `prefix:local`, both names, nothing else.
+fn qname_prefix(v: &str) -> Option<&str> {
+    let (p, local) = v.trim().split_once(':')?;
+    let name = |s: &str| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || "_-.".contains(c))
+    };
+    (name(p) && name(local)).then_some(p)
 }
