@@ -1429,7 +1429,22 @@ struct NativeAlerts {
     answer: craft_host::AlertAnswer,
     asked: std::sync::Mutex<Vec<craft_host::NativeAlert>>,
     polls: std::sync::atomic::AtomicUsize,
+    /// The polls before the box answers.
+    after: std::sync::atomic::AtomicUsize,
     files: craft_host::NoPickFiles,
+}
+
+impl NativeAlerts {
+    fn new(native: bool, answer: craft_host::AlertAnswer, after: usize) -> Self {
+        NativeAlerts {
+            native,
+            answer,
+            asked: std::sync::Mutex::new(Vec::new()),
+            polls: std::sync::atomic::AtomicUsize::new(0),
+            after: std::sync::atomic::AtomicUsize::new(after),
+            files: craft_host::NoPickFiles::default(),
+        }
+    }
 }
 
 impl craft_host::Files for NativeAlerts {
@@ -1469,7 +1484,7 @@ impl craft_host::Files for NativeAlerts {
         self.native.then(|| craft_host::AlertId(asked.len() as u64))
     }
     fn take_alert(&self, _: craft_host::AlertId) -> Option<craft_host::AlertAnswer> {
-        (self.polls.fetch_add(1, Ordering::Relaxed) >= 2).then_some(self.answer)
+        (self.polls.fetch_add(1, Ordering::Relaxed) >= self.after.load(Ordering::Relaxed)).then_some(self.answer)
     }
 }
 
@@ -1480,13 +1495,7 @@ fn ask_unsaved_natively(
     answer: craft_host::AlertAnswer,
     remaining: usize,
 ) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
-    let service = Arc::new(NativeAlerts {
-        native,
-        answer,
-        asked: std::sync::Mutex::new(Vec::new()),
-        polls: std::sync::atomic::AtomicUsize::new(0),
-        files: craft_host::NoPickFiles::default(),
-    });
+    let service = Arc::new(NativeAlerts::new(native, answer, 2));
     let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
     let host_service = Arc::new(craft_host::Host::builder(app).files(service.clone()).build());
     let dialogs = Rc::new(RefCell::new(DialogHost::new()));
@@ -1531,4 +1540,39 @@ fn the_unsaved_question_asks_the_platforms_own_alert() {
         let (_, _, answered, drawn) = ask_unsaved_natively(native, answer, remaining);
         assert!(answered.is_none() && drawn, "{case}: the question is drawn and waits for its own answer");
     }
+}
+
+/// While the platform's alert waits, the window takes no pointer or keys of its own: the box is another program's
+/// window (zenity's), which leaves the app's window live under it. Once the box answers, the window takes its input
+/// again.
+#[trial]
+fn the_window_takes_no_input_while_the_platforms_alert_waits() {
+    let service = Arc::new(NativeAlerts::new(true, craft_host::AlertAnswer::Button(1), usize::MAX));
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let (typed, pressed) = (Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
+    let (shown, field, presses) = (Rc::clone(&dialogs), Rc::clone(&typed), Rc::clone(&pressed));
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+        if craft_ui::buttons::Button::new("Count").show(ui).clicks > 0 {
+            presses.set(presses.get() + 1);
+        }
+        shown.borrow_mut().run(ui);
+    });
+    fixture.host(Arc::new(craft_host::Host::builder(app).files(service.clone()).build())).os(Os::Linux);
+    fixture.settle();
+    let (name, count) = (fixture.by_label("Layer name").expect("the window's field shows"), fixture.by_label("Count").expect("the button shows"));
+    fixture.click(&name).settle();
+    dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+    fixture.idle(3);
+    assert_eq!(service.asked.lock().unwrap_or_else(|e| e.into_inner()).len(), 1, "the question went to the platform's alert");
+    assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty(), "nothing is drawn while the box waits");
+    fixture.type_text("x").idle(2).click(&name).type_text("y").idle(2).click(&count).idle(2);
+    assert_eq!(*typed.borrow(), "", "keys while the box waits reach nothing in the window");
+    assert_eq!(pressed.get(), 0, "a click while the box waits reaches nothing in the window");
+    service.after.store(0, Ordering::Relaxed);
+    fixture.idle(4);
+    assert!(!dialogs.borrow().is_open::<UnsavedChangesDialog>(), "the box's answer closed the question");
+    fixture.click(&name).type_text("z").idle(2).click(&count).idle(2);
+    assert_eq!((typed.borrow().as_str(), pressed.get()), ("z", 1), "after the answer the window takes its keys and clicks again");
 }

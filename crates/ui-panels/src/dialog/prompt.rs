@@ -1,5 +1,6 @@
 //! `Prompt` (24.4): a question with answers on the modal preset of `Dialog`.
 
+use super::BlockingOverlay;
 use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
@@ -12,7 +13,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::Initial;
 use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
-use craft_behavior::{IconId, Mixed};
+use craft_behavior::{CursorIcon, IconId, Mixed};
 use craft_host::{AlertAnswer, AlertButton, AlertId, AlertRole, NativeAlert};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
@@ -168,7 +169,9 @@ struct NativeState {
 /// a details section, the caller's own content such as Apply to All, an unavailable answer, an Escape answer other
 /// than Cancel, buttons it cannot place), or the alert could not show. The alert carries the title, the message, the
 /// tone line, paragraphs and note as text under it, and each answer on a button placed by its role: Enter's answer as
-/// the default, Cancel as the one Escape and closing give. While it waits the prompt draws nothing.
+/// the default, Cancel as the one Escape and closing give. While it waits the prompt draws nothing, but the window
+/// takes no pointer or keys of its own: the box is another program's window, so a modal layer with no look
+/// ([`BlockingOverlay`]) holds the window's input as the drawn prompt would.
 fn native_alert(
     ui: &mut Ui,
     title: &Label,
@@ -246,7 +249,10 @@ fn native_alert(
     };
     let waiting = |ui: &mut Ui| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
     match host.files().take_alert(id) {
-        None => Some(PromptOutput { response: waiting(ui), closed: None, picked: None }),
+        None => {
+            let shown = BlockingOverlay::new(title.clone()).cursor(CursorIcon::Default).show(ui, |_, _| {});
+            Some(PromptOutput { response: shown.output.response, closed: None, picked: None })
+        }
         Some(AlertAnswer::Button(at)) if at < answers.len() => {
             set(&|state| *state = NativeState::default());
             Some(PromptOutput { response: waiting(ui), closed: Some(CloseReason::Activated), picked: Some(at) })
