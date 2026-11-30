@@ -7,7 +7,10 @@
 //! against files written by the OpenEXR library. Deep data permits NONE, RLE, ZIPS and ZIP
 //! compression; all four are read. NONE, RLE and ZIPS store one scan line per block; ZIP
 //! stores up to sixteen, and its count table and sample data are read as one multi-row
-//! block, the way a tile already is.
+//! block, the way a tile already is. The on-disk layout for NONE, RLE and ZIPS was checked
+//! against files written by the OpenEXR library; ZIP16 follows the file-layout specification
+//! and is covered here only by synthetic fixtures. OpenEXR 3.5.2 rejects ZIP16 for deep data,
+//! so ZIP16 interoperability with external writers is not established.
 //!
 //! [`decode_deep`] returns the samples ([`DeepImage`]); [`flatten`] composites them into a flat
 //! picture: samples sorted by Z, front-to-back `over` with premultiplied colour, un-premultiplied

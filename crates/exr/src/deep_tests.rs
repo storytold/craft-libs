@@ -1,5 +1,6 @@
 //! Deep EXR, ported from PhotoCraft's tests: a synthetic generator builds deep chunks per the
-//! OpenEXR file layout specification (NONE, RLE and ZIPS × scan lines and tiles), the oracle
+//! OpenEXR file layout specification (NONE, RLE and ZIPS × scan lines and tiles, plus ZIP16
+//! scanline blocks), the oracle
 //! tests check the compositing against hand-computed values, and malformed inputs must error,
 //! never panic. PhotoCraft's check against the OpenEXR project's deep test images stays with its
 //! corpus.
