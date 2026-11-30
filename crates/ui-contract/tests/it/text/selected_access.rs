@@ -570,6 +570,21 @@ fn typing_before_an_access_selection_applies_at_the_preceding_caret() {
 }
 
 #[trial]
+fn a_surrounding_delete_before_an_access_selection_maps_it_through_the_deletion() {
+    for (before, after, expected) in [(1, 0, "BeoYe"), (0, 1, "BefYe"), (1, 1, "BeYe")] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 3, 3);
+        fixture.frame(events).settle();
+        let mut events = vec![Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: before, after_chars: after })];
+        events.extend(select(&fixture, id, 4, 5));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "deleting {before} before and {after} after the caret, then replacing the original r");
+    }
+}
+
+#[trial]
 fn a_deferred_request_to_a_removed_run_does_not_edit_a_new_target() {
     let (mut fixture, values, target, id) = rebound_field();
     let (mut control, control_values, control_target, _) = rebound_field();
@@ -1151,6 +1166,39 @@ fn a_masked_fields_request_is_dropped_when_its_edit_target_changes() {
         fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text("Wrong"))).settle();
         assert_eq!(&*values[1].borrow(), "New", "the request for the old target does not reach the new binding (mask {mask})");
         assert_eq!(&*values[0].borrow(), "Old", "mask {mask}");
+    }
+}
+
+#[trial]
+fn a_held_request_after_typing_is_dropped_when_its_edit_target_changes() {
+    for mask in [false, true] {
+        let values = [Rc::new(RefCell::new(String::from("Old"))), Rc::new(RefCell::new(String::from("New")))];
+        let target = Rc::new(Cell::new(0));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (held, active, seen) = (values.clone(), target.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let at = active.get();
+            let mut value = held[at].borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *value),
+                options: TextOptions { mask, edit_target: Some(egui::IdSalt::new(at)), ..TextOptions::default() },
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label("Name")
+            .show(ui);
+            seen.set(out.response.id);
+        });
+        fixture.settle();
+        let id = id.get();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        target.set(1);
+        let mut events = vec![Event::Text("X".into())];
+        events.extend(request(id.accesskit_id(), AccessAction::SetValue, text("Wrong")));
+        fixture.frame(events).settle();
+        assert_ne!(&*values[1].borrow(), "Wrong", "the held request for the old target does not reach the new binding (mask {mask})");
+        assert_ne!(&*values[0].borrow(), "Wrong", "mask {mask}");
     }
 }
 

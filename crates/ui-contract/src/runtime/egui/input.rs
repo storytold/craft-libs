@@ -91,6 +91,21 @@ impl HeldInput {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
 
+    /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
+    /// accepts: they were issued for an edit target the owner no longer has.
+    pub(crate) fn discard_reportless_text_edits(&mut self, mut is_owner: impl FnMut(u64) -> bool) {
+        self.events.retain(|arrived| match &arrived.event {
+            Event::AccessKitActionRequest(request) if arrived.reported.is_none() => {
+                let edits = matches!(
+                    (request.action, &request.data),
+                    (egui::accesskit::Action::SetValue | egui::accesskit::Action::ReplaceSelectedText, Some(egui::accesskit::ActionData::Value(_)))
+                );
+                !(edits && is_owner(request.target_node.0))
+            }
+            _ => true,
+        });
+    }
+
     pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
         self.events
             .iter()
