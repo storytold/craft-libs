@@ -250,6 +250,39 @@ fn a_narrow_column_keeps_its_remove_control_in_its_cell() {
     }
 }
 
+/// A column narrower than the remove icon paints the icon inside its remove control, whether it is resizable or not, so
+/// no part of the visible mark lies over the strip that sorts or resizes the column.
+#[trial]
+fn a_narrow_column_keeps_its_remove_icon_inside_its_control() {
+    for resizable in [false, true] {
+        let columns = || {
+            let spec = ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(14.0)).removable("Remove column", true);
+            let spec = if resizable { spec.resizable() } else { spec };
+            CollectionProps::new().columns(vec![spec])
+        };
+        let source = Count(4);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |_, _| Row::new());
+            });
+        };
+        frames.idle(3, &mut show);
+        let tree = frames.platform_tree();
+        let key = tree.with_role(Role::BUTTON).into_iter().find(|key| tree.name_of(*key) == Some("Remove column")).expect("the remove control");
+        let remove = tree.bounds_of(key).expect("the remove control has bounds");
+        let icons: Vec<Rect> = frames
+            .frame_shapes(&mut show)
+            .into_iter()
+            .filter(|shape| shape.texture_id() != egui::TextureId::default())
+            .map(|shape| shape.visual_bounding_rect())
+            .filter(|rect| remove.contains(rect.center()))
+            .collect();
+        assert_eq!(icons.len(), 1, "the remove control {remove:?} paints one icon: {icons:?}");
+        assert!(remove.expand(SAME).contains_rect(icons[0]), "the remove icon {icons:?} fits inside its control {remove:?}");
+    }
+}
+
 /// A narrow sortable column without a resize grip has a header press area outside its remove control.
 #[trial]
 fn a_narrow_non_resizable_column_keeps_a_header_press_area() {

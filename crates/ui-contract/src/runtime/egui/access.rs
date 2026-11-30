@@ -119,12 +119,15 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
 /// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
 /// as much as that edge does and keep each character where it was. Each character's span is then cut to the clipped
-/// run, so a character the clip cuts keeps only its part in view.
+/// run, so a character the clip cuts keeps only its part in view. A node whose bounds and spans the clip leaves as they
+/// are is not written.
 fn clip_bounds(update: &mut accesskit::TreeUpdate, clips: &HashMap<accesskit::NodeId, egui::Rect>) {
     for (id, node) in &mut update.nodes {
         let (Some(clip), Some(bounds)) = (clips.get(id), node.bounds()) else { continue };
         let shown = node::clipped(bounds, *clip);
-        node.set_bounds(shown);
+        if shown != bounds {
+            node.set_bounds(shown);
+        }
         let (moved, length) = match node.text_direction() {
             Some(accesskit::TextDirection::LeftToRight) => (shown.x0 - bounds.x0, shown.x1 - shown.x0),
             Some(accesskit::TextDirection::RightToLeft) => (bounds.x1 - shown.x1, shown.x1 - shown.x0),
@@ -143,6 +146,9 @@ fn clip_bounds(update: &mut accesskit::TreeUpdate, clips: &HashMap<accesskit::No
                 (start, end - start)
             })
             .unzip();
+        if node.character_positions() == Some(&positions[..]) && node.character_widths() == Some(&widths[..]) {
+            continue;
+        }
         node.set_character_positions(positions);
         node.set_character_widths(widths);
     }

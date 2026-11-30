@@ -1016,7 +1016,8 @@ impl HeaderText<'_> {
         let Some(mark) = self.remove else { return };
         let draw = ui.draw();
         let draw = if mark.enabled { draw } else { draw.data(DataMode::Inactive) };
-        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(cx.style.mark)), &IconSpec::svg(IconId::new("close")));
+        let side = cx.style.mark.min(mark.rect.width()).min(mark.rect.height());
+        draw.icon(Rect::from_center_size(mark.rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("close")));
     }
 
     /// The line of the column's end edge, inside the cell `rect`: the grip's line under the pointer and while dragged,
