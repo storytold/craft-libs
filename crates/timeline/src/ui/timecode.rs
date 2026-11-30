@@ -62,8 +62,10 @@ craft_ui::words! {
         remove_row: "timecodePanel.removeRow" = "Remove Row";
         sequence_display: "timecodePanel.sequenceDisplay" = "Sequence Display";
         menu: "timecodePanel.menu" = "Row options";
-        caption: template "timecodePanel.caption" = "{kind} \u{b7} {source}";
-        caption_subject: template "timecodePanel.captionSubject" = "{kind} \u{b7} {source} \u{b7} {subject}";
+        caption: template "timecodePanel.caption" = "{source} \u{b7} {kind}";
+        caption_subject: template "timecodePanel.captionSubject" = "{source} \u{b7} {kind} \u{b7} {subject}";
+        /// An Active row that resolved to no monitor (nothing to read): the kind and what is missing.
+        caption_unresolved: template "timecodePanel.captionUnresolved" = "{kind} \u{b7} {subject}";
         spoken: template "timecodePanel.spoken" = "{caption}: {value}";
     }
 }
@@ -434,12 +436,15 @@ pub struct TimecodeShown {
     pub value: String,
     /// What the value belongs to, for the caption's `{subject}`; none by default.
     pub subject: Option<String>,
+    /// The monitor the app read the row from: `Some(Some(m))` names `m` (an Active row resolved to Program or
+    /// Source), `Some(None)` says an Active row resolved to nothing; `None` names the row's own source.
+    pub monitor: Option<Option<TimecodeSource>>,
 }
 
 impl TimecodeShown {
     /// A value with no subject.
     pub fn new(value: impl Into<String>) -> Self {
-        Self { value: value.into(), subject: None }
+        Self { value: value.into(), subject: None, monitor: None }
     }
 
     /// What the value belongs to.
@@ -447,12 +452,19 @@ impl TimecodeShown {
         self.subject = Some(subject.into());
         self
     }
+
+    /// The monitor the row was read from, `None` when there was nothing to read; the caption names it first.
+    #[must_use]
+    pub fn monitor(mut self, monitor: Option<TimecodeSource>) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
 }
 
 impl From<String> for TimecodeShown {
     /// The same as [`TimecodeShown::new`]: a closure that gives a `String` keeps working.
     fn from(value: String) -> Self {
-        TimecodeShown { value, subject: None }
+        TimecodeShown::new(value)
     }
 }
 
@@ -562,7 +574,7 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
     ran
 }
 
-/// Premiere's Timecode panel: each row's time centred over its caption ("Current Time \u{b7} Program"), the first row
+/// Premiere's Timecode panel: each row's time centred over its caption ("Program \u{b7} Current Time"), the first row
 /// in the accent ink. The app gives each row's text. Rows are read-only readouts, each one Tab stop; a secondary click,
 /// the Menu key or Shift+F10 on a row opens its menu (kind, source, display with "Sequence Display" to follow the
 /// sequence again, Remove Row); a small "+" at the end edge under the rows adds a row.
@@ -605,10 +617,18 @@ impl<'a> TimecodePanel<'a> {
                     let shown = text.of(row);
                     let value = shown.value;
                     let kind = words.kind_name(row.kind);
-                    let source = words.source_name(row.source);
-                    let caption = match shown.subject.as_deref() {
-                        Some(subject) => words.caption_subject.fill(&[("kind", kind), ("source", source), ("subject", subject)]),
-                        None => words.caption.fill(&[("kind", kind), ("source", source)]),
+                    // The caption names the monitor first: the one an Active row resolved to, else the row's own. An
+                    // Active row the app resolved to nothing names no monitor.
+                    let monitor = match (row.source, shown.monitor) {
+                        (_, Some(Some(resolved))) => Some(resolved),
+                        (TimecodeSource::Active, Some(None)) => None,
+                        (source, _) => Some(source),
+                    };
+                    let caption = match (monitor.map(|source| words.source_name(source)), shown.subject.as_deref()) {
+                        (Some(source), Some(subject)) => words.caption_subject.fill(&[("kind", kind), ("source", source), ("subject", subject)]),
+                        (Some(source), None) => words.caption.fill(&[("kind", kind), ("source", source)]),
+                        (None, Some(subject)) => words.caption_unresolved.fill(&[("kind", kind), ("subject", subject)]),
+                        (None, None) => kind.to_owned(),
                     };
                     let spoken = words.spoken.fill(&[("caption", &caption), ("value", &value)]);
                     RowText { value, caption, spoken }
