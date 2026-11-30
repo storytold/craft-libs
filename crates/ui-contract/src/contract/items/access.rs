@@ -77,7 +77,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             rect,
             enabled: enabled && self.source.enabled(at),
             focusable: false,
-            clickable: true,
+            clickable: enabled && self.source.enabled(at),
             context_menu: false,
             active: false,
             face: None,
@@ -87,10 +87,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         access::report_sub(ctx, &decl);
     }
 
-    /// AccessKit requests on an item row's node or on a section row's collection node (`report_section_node`): Focus
-    /// moves the lead to the row and key focus to the collection; Click also picks an item and activates it when the
-    /// collection activates on click, or activates a section it does not select. Expand and Collapse open and
-    /// close rows with children.
+    /// AccessKit requests on an item or section row's collection node (`report_section_node`), while the collection
+    /// and row are enabled: Focus moves the lead to the row and key focus to the collection; Click also picks an item
+    /// and activates it when the collection activates on click, or activates a section it does not select. Expand and
+    /// Collapse open and close rows with children. Scroll Into View brings the row into view without moving the lead or
+    /// focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
     pub(super) fn node_by_access(
         &mut self,
         comp: &C,
@@ -100,6 +101,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
+        if !cx.core.resolved.enabled {
+            return;
+        }
         let (_, built) = self.built(layout, place.rect, place.offset);
         let rows: Vec<(u64, usize)> = built
             .into_iter()
@@ -151,6 +155,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
                     let spot = self.on_screen(rect.left_bottom());
                     self.ask_menu(ContextMenuRequest { key, at: spot, column: None, part: None });
+                }
+                AccessAction::ScrollIntoView => {
+                    self.reveal_with(layout, at);
+                    if self.scrolls {
+                        self.reveal_around = Some(at);
+                    }
                 }
                 AccessAction::Expand | AccessAction::Collapse => {
                     let open = request.action == AccessAction::Expand;

@@ -13,6 +13,9 @@
 //!   where `std::time::Instant::now()` panics on `wasm32`.
 //! * `guards::rust_sources`: directory crawler collecting `.rs` sources while excluding tests, with
 //!   size limits (`guards::rust_sources_with_limits`). It is not built for `wasm32`.
+//! * `image` (feature `image`): RGBA8 and gray views, difference statistics, PSNR for `u8` and
+//!   `u16` planes, tolerances with an optional 3×3 neighborhood, a difference image, PNG reading
+//!   and writing with size limits, golden reference checks and `assert_similar!`.
 //!
 //! On native targets, the `fixtures` module locates generated test fixtures under `<workspace>/target/fixtures`,
 //! generates a missing one into a claimed temporary sibling, publishes it under a per-output lock that
@@ -35,10 +38,19 @@
 //! truncation of it and those copies, one after another on a worker thread with a time limit for
 //! each, and fails the test with the case that panicked or did not finish.
 //!
+//! With the `log` feature, on targets other than `wasm32`, `log::warnings` and `log::records`
+//! capture the records the calling thread logs while a closure runs, and `log::capture_global`
+//! captures the records every thread logs. One test binary uses one of the two modes.
+//!
 //! On targets other than `wasm32`, `serial` holds `serial::TestLock`, a lock that a `static`
 //! can hold and that the thread holding it can take again, and `serial::gpu_lock`, the one lock
 //! for GPU tests. Every GPU test in a process must take this lock, because a test that takes a
 //! different lock can run at the same time as one that takes this one.
+//!
+//! On targets other than `wasm32`, `temp::TempDir` is a new test folder, private to the user on
+//! Unix, that is removed with its contents when dropped, also when the test panics. Removal on drop
+//! is best effort; `temp::TempDir::close` returns the error. The Unix privacy check reads the mode
+//! bits only; it does not read POSIX or NFSv4 access control lists.
 //!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
@@ -49,6 +61,11 @@
 //! With the `corpus` feature, `corpus` (native only) parses pinned-corpus manifests and checks a
 //! corpus folder against them: `corpus::Manifest`, `corpus::verify` and the test gate
 //! `corpus::pinned`, which skips or fails under the rule of `skip`.
+//!
+//! With the `prop` feature, on targets other than `wasm32`, `prop::config` returns a proptest
+//! configuration with a pinned seed and failure persistence off. `PROPTEST_CASES` and
+//! `PROPTEST_RNG_SEED` override the case count and the seed, and `config` panics on a value it cannot
+//! parse.
 //!
 //! With the `mcp` feature, on targets other than `wasm32`, `mcp::McpChild` runs an MCP server as a
 //! child process and talks to it over stdin and stdout, with a deadline on every wait and a length
@@ -79,14 +96,22 @@ pub mod fixtures;
 pub mod fonts;
 pub mod guards;
 pub mod hostile;
+#[cfg(feature = "image")]
+pub mod image;
+#[cfg(all(feature = "log", not(target_arch = "wasm32")))]
+pub mod log;
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]
 pub mod mcp;
+#[cfg(all(feature = "prop", not(target_arch = "wasm32")))]
+pub mod prop;
 pub mod rng;
 pub mod sample_damage;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serial;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod skip;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod temp;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use deadline::{DeadlineLimit, Signal, wait_until, with_deadline};
@@ -94,3 +119,5 @@ pub use guards::{AsFileSource, Finding, predefined_quit, std_instant, wgsl_float
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use guards::{SourceLimits, rust_sources, rust_sources_with_limits};
+#[cfg(not(target_arch = "wasm32"))]
+pub use temp::TempDir;

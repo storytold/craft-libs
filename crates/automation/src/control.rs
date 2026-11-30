@@ -195,8 +195,8 @@ pub enum Reply {
     AfterHeldOk {
         /// The dialog whose OK is held.
         dialog: DialogId,
-        /// Which open of the dialog ([`DialogHost::open_serial`]): a later open of the same dialog
-        /// is not the one the request confirmed.
+        /// Which open of the dialog the request confirmed ([`DialogHost::held_state_with_open_serial`]):
+        /// a later open of the same dialog, or another dialog with its ID, is not that one.
         open: u64,
         /// The app's refusal of the dialog's previous OK, when this confirm filed OK again after it:
         /// the earlier confirms still held for this open are answered with it.
@@ -397,13 +397,12 @@ impl ControlChannel {
     /// dialog the app accepted; calling it more than once in a pass is harmless.
     pub fn poll_held(&mut self, host: &DialogHost) {
         self.held_waiters.retain(|(dialog, open, reply)| {
-            let answer = match host.held_state(*dialog) {
-                _ if host.open_serial(*dialog) != Some(*open) => {
-                    json!({"ok": false, "error": "the dialog closed while its OK waited for the app's answer"})
-                }
-                Some(HeldOk::Waiting) => return true,
-                Some(HeldOk::Accepted) => json!({"ok": true, "result": null}),
-                Some(HeldOk::Refused(reason)) => json!({"ok": false, "error": reason.as_str()}),
+            let current = host.held_state_with_open_serial(*dialog).filter(|(serial, _)| serial == open);
+            let answer = match current {
+                None => json!({"ok": false, "error": "the dialog closed while its OK waited for the app's answer"}),
+                Some((_, Some(HeldOk::Waiting))) => return true,
+                Some((_, Some(HeldOk::Accepted))) => json!({"ok": true, "result": null}),
+                Some((_, Some(HeldOk::Refused(reason)))) => json!({"ok": false, "error": reason.as_str()}),
                 _ => json!({"ok": false, "error": "the app refused OK"}),
             };
             let _ = reply.send(answer);

@@ -38,6 +38,17 @@ pub(crate) fn register_expanded(ctx: &Context, node: Id, expanded: Option<bool>,
     });
 }
 
+/// Marks the node registered by `register_node` as disabled: a request that would act on it (`Action::acts`) reaches
+/// no one, while Focus, the scroll requests and a text selection still go to its owner.
+pub(crate) fn register_disabled(ctx: &Context, node: Id) {
+    crate::runtime::replay::journal(ctx, || node, |ctx, &node| register_disabled(ctx, node));
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.enabled = false;
+        }
+    });
+}
+
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool) {
     crate::runtime::replay::journal(
@@ -47,6 +58,6 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, expanded: None, toggle: None, item: None });
+        stage.nodes.insert(node_key(node), Node { owner, part, focusable, enabled: true, expanded: None, toggle: None, item: None });
     });
 }

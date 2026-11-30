@@ -55,7 +55,7 @@ pub use compare::{CompareSwatch, CompareSwatchOutput, CompareSwatchStyle};
 pub use disc::{ColorDisc, ColorDiscOutput, ColorDiscStyle, ColorDiscWords, DiscHit, DiscLook, DiscMove, DiscRadius, patch_at};
 pub use droppers::{DropperButton, DropperButtonOutput, DropperKind, DropperTool};
 pub use eyedropper::{
-    EyedropperBar, EyedropperBarOutput, EyedropperOptions, EyedropperPick, EyedropperTool, EyedropperWords, SampleSize, SampleSource,
+    EyedropperBar, EyedropperBarOutput, EyedropperOptions, EyedropperPick, EyedropperRing, EyedropperTool, EyedropperWords, SampleSize, SampleSource,
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,
@@ -76,8 +76,8 @@ pub use panel::{
     ColorPanelShown, ColorPanelState, ColorPanelWords, PanelTarget, TintRow,
 };
 pub use picker::{
-    ChannelRow, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords, PanelSession,
-    PickedColor, ScreenPickGesture, SystemPanel, TrackRamp,
+    ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
+    PanelSession, PickedColor, ScreenPickGesture, SystemPanel, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickerLibrary,

@@ -269,6 +269,92 @@ fn accessibility_click_respects_current_toggle_availability() {
     assert_eq!(seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Toggle(_))).count(), 1);
 }
 
+#[trial]
+fn accessibility_actions_respect_a_section_headings_availability() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            ROWS.len()
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let enabled = Rc::new(Cell::new((true, true)));
+    let gates = enabled.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled) = gates.get();
+        let source = Source { heading_enabled };
+        let out = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    let acted = |event: &CollectionEvent<usize, RowEvent>| {
+        matches!(
+            event,
+            CollectionEvent::Activate(_) | CollectionEvent::Open(_) | CollectionEvent::Selection { .. } | CollectionEvent::LeadMoved { .. }
+        )
+    };
+    for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+        enabled.set((true, true));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert!(fixture.tree().declares_key(heading.node, Declared::Click));
+        seen.borrow_mut().clear();
+        enabled.set((list_enabled, heading_enabled));
+        fixture.access(AccessActionKind::Click, &heading).settle();
+        fixture.access(AccessActionKind::Expand, &heading).settle();
+        assert!(!seen.borrow().iter().any(acted), "accessibility acted on the heading of a {denied}: {:?}", seen.borrow());
+        let heading = fixture.by_label("Inks").expect("disabled heading remains visible to accessibility");
+        assert!(!fixture.tree().declares_key(heading.node, Declared::Click), "the heading of a {denied} still offers accessibility Click");
+    }
+    enabled.set((true, true));
+    fixture.settle();
+    let row = fixture.by_label("Cyan").expect("the row");
+    seen.borrow_mut().clear();
+    enabled.set((false, true));
+    fixture.access(AccessActionKind::Click, &row).settle();
+    assert!(!seen.borrow().iter().any(acted), "accessibility acted on a row of a disabled list: {:?}", seen.borrow());
+    enabled.set((true, true));
+    fixture.settle();
+    let heading = fixture.by_label("Inks").expect("the enabled heading");
+    seen.borrow_mut().clear();
+    fixture.access(AccessActionKind::Click, &heading).settle();
+    fixture.access(AccessActionKind::Expand, &heading).settle();
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(0))), "Click activates the enabled heading");
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Open(_))), "Expand opens the enabled heading");
+}
+
 /// The rects of the three rows of a list shown with `rows`.
 fn row_rects(rows: RowHeight) -> Vec<egui::Rect> {
     let mut fixture = Fixture::new(move |ui| {
@@ -2479,5 +2565,134 @@ fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
     }
     for (i, a) in nodes.iter().enumerate() {
         assert!(nodes[i + 1..].iter().all(|b| a != b), "each key names its own part");
+    }
+}
+
+/// How far a row two levels down starts after the one a level down, under `indent` (a leaf inside a group steps one
+/// level past its parent's disclosure column, so two leaves one level apart differ by exactly one indent step).
+fn tree_indent_step(indent: Option<craft_ui::list::TreeIndent>) -> f32 {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).depth(*key));
+    });
+    if let Some(indent) = indent {
+        fixture.root_value(indent);
+    }
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
+    label_x(NAMES[2]) - label_x(NAMES[1])
+}
+
+/// A list whose scope sets `TreeIndent` indents a level by that many points, whatever the size set's own step; with no
+/// value (or `TreeIndent::new(0.0)`) a level keeps the size set's step, so no other list changes.
+#[trial]
+fn a_scope_tree_indent_sets_how_far_a_level_steps_in() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    let unset = tree_indent_step(Some(TreeIndent::new(0.0)));
+    let set = tree_indent_step(Some(TreeIndent::new(10.0)));
+    assert!((unset - own).abs() < 0.01, "a zero value keeps the size set's step ({} with none, {} with zero)", own, unset);
+    assert!((set - 10.0).abs() < 0.01, "a level steps in by the value the scope sets: {set}");
+    assert!(own > set, "the size set's own step ({own}) is wider than the 10 pt the scope sets");
+}
+
+/// A host's step must be a real length: `+inf` (or NaN) is no step, so a level keeps the size set's, and a depth-0 row's
+/// `0 * step` never turns into a NaN that fails the row's own fit.
+#[trial]
+fn a_tree_indent_that_is_not_a_finite_length_keeps_the_size_sets_step() {
+    use craft_ui::list::TreeIndent;
+    let own = tree_indent_step(None);
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -4.0] {
+        let step = tree_indent_step(Some(TreeIndent::new(bad)));
+        assert_eq!(step, own, "TreeIndent({bad}) is no step, so a level keeps the size set's {own}");
+    }
+}
+
+/// Invalid indentation must not make a roomy depth-zero row lose an optional control: `0 * +inf` would be NaN.
+#[trial]
+fn a_roomy_root_row_keeps_its_optional_control_with_infinite_tree_indent() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::TreeIndent;
+
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Folders")
+            .show_items(ui, &source, &mut |_, _| ListRow::new("Root folder").depth(0).optional_field(Button::new("Folder options"), |_| {}));
+    });
+    fixture.room(Vec2::new(600.0, 120.0)).root_value(TreeIndent::new(f32::INFINITY)).settle();
+    assert!(fixture.by_label("Root folder").is_some(), "the depth-zero row is present");
+    assert!(fixture.by_label("Folder options").is_some(), "the optional control fits on the roomy root row");
+}
+
+/// A section heading with children offers Expand while closed and Collapse while open, and neither while its list or
+/// its own row is disabled.
+#[trial]
+fn a_disabled_section_heading_offers_no_expand_or_collapse() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+        open: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            if self.open { ROWS.len() } else { 1 }
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn open(&self, at: usize) -> bool {
+            at == 0 && self.open
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let state = Rc::new(Cell::new((true, true, false)));
+    let shown = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled, open) = shown.get();
+        let source = Source { heading_enabled, open };
+        let _ = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+    });
+    for (open, offered, other) in [(false, Declared::Expand, Declared::Collapse), (true, Declared::Collapse, Declared::Expand)] {
+        state.set((true, true, open));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading reports its open state");
+        assert!(fixture.tree().declares_key(heading.node, offered), "an enabled heading offers {offered:?} (open: {open})");
+        assert!(!fixture.tree().declares_key(heading.node, other), "an enabled heading offers no {other:?} (open: {open})");
+        for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+            state.set((list_enabled, heading_enabled, open));
+            fixture.settle();
+            let heading = fixture.by_label("Inks").expect("a disabled heading stays in the accessibility tree");
+            assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading of a {denied} still reports its open state");
+            for action in [Declared::Expand, Declared::Collapse] {
+                assert!(!fixture.tree().declares_key(heading.node, action), "the heading of a {denied} still offers {action:?} (open: {open})");
+            }
+        }
     }
 }

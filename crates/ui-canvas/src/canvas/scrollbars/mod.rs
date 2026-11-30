@@ -27,15 +27,15 @@ use crate::display::Text;
 use crate::primitives::{Draw, PaintShape, ScrollBar, StrokeWidth};
 use crate::runtime::access::Numeric;
 use crate::runtime::commands::FireSource;
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, CanvasView, Metrics, PartKey, PartRef, PressPhase, PressStart, Sense};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 use std::ops::{Deref, Range};
 
 const HORIZONTAL: PartKey = PartKey::new("horizontal");
@@ -52,6 +52,13 @@ const KEPT_IN_VIEW: f64 = 100.0;
 
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";
+
+/// A bar's thickness and the margin it keeps from the canvas's edges, from `tokens`: the docked bars keep a tight gap,
+/// the document window's bars none.
+fn bar_size(tokens: &UiTokens, document_chrome: bool) -> (f32, f32) {
+    let margin = if document_chrome { 0.0 } else { tokens.space.gap.tight };
+    (tokens.size.icon.md, margin)
+}
 
 /// The thumb part that `PartsCx::scroll` declares for the bar `bar`.
 fn thumb_of(bar: PartKey) -> PartRef {
@@ -474,6 +481,19 @@ impl<'a> CanvasScrollbars<'a> {
         changed
     }
 
+    /// `rect`, a canvas's rect the bars are shown in, without the strips they take: the vertical bar's along the right
+    /// edge and, unless `vertical_only`, the horizontal bar's along the bottom. `document_chrome` is the bars' own flag.
+    /// A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this rect so the bars
+    /// do not cover it.
+    pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, vertical_only: bool) -> Rect {
+        let env = Env::of(ui);
+        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
+        let strip = thickness + margin;
+        let right = (rect.right() - strip).max(rect.left());
+        let bottom = if vertical_only { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
+        Rect::from_min_max(rect.min, pos2(right, bottom))
+    }
+
     fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
         let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
@@ -489,8 +509,8 @@ impl Component for CanvasScrollbars<'_> {
 
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
         let mut look = cx.scroll_bar_of(ScrollBarKind::Docked);
-        look.thickness = cx.tokens.size.icon.md;
-        let margin = if key.document_chrome { 0.0 } else { cx.tokens.space.gap.tight };
+        let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
+        look.thickness = thickness;
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
             look.track = Stateful::new(cx.color(color.surface.sunken));

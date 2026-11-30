@@ -159,6 +159,16 @@ pub(super) struct BodyHooks<'b> {
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
+    /// The container is given both axes in a finite room and is not a share of a scrolling view
+    /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
+    takes_room: bool,
+    /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
+    flow_unbounded: bool,
+    /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
+    content_capped: bool,
+    /// The body's last measuring run counted a child that fills the axis the body shares: the real run gives that child
+    /// the share the record holds.
+    fills_share: bool,
     /// The height the container is given is a fixed extent (`fixed_height`): a rect it is shown at, a pane's, or the
     /// row line it fills.
     fixed_height: bool,
@@ -260,6 +270,10 @@ impl<'b> BodyHooks<'b> {
             reports: Vec::new(),
             fixed: false,
             given: (false, false),
+            takes_room: false,
+            flow_unbounded: false,
+            content_capped: false,
+            fills_share: false,
             fixed_height: false,
             passes: false,
             framed: false,

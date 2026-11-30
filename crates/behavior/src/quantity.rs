@@ -7,7 +7,7 @@ use crate::codec::NotAValue;
 const DIGIT_BLOCKS: [u32; 5] = [0x30, 0x660, 0x6F0, 0x966, 0xFF10];
 
 /// The value of a decimal digit of any supported script.
-fn digit(c: char) -> Option<u32> {
+pub(crate) fn digit(c: char) -> Option<u32> {
     DIGIT_BLOCKS.iter().find_map(|&zero| (zero..zero + 10).contains(&(c as u32)).then(|| c as u32 - zero))
 }
 
@@ -230,36 +230,27 @@ impl Parse<'_> {
     /// A factor; `scaled` says it starts a term, where a number with no unit counts as the reader's bare factor.
     /// Otherwise it is a multiplier, which may be a percentage.
     fn factor(&mut self, scaled: bool) -> Result<f64, NotAValue> {
-        if !matches!(self.peek(), Some('-' | '+' | '(')) {
-            return self.quantity(scaled);
+        let mut negative = false;
+        while let Some(sign @ ('+' | '-')) = self.peek() {
+            negative ^= sign == '-';
+            self.at += 1;
         }
+        let value = if self.peek() == Some('(') { self.grouped()? } else { self.quantity(scaled)? };
+        Ok(if negative { -value } else { value })
+    }
+
+    /// A parenthesised expression; nesting is bounded so hostile text cannot exhaust the stack.
+    fn grouped(&mut self) -> Result<f64, NotAValue> {
         if self.depth >= 64 {
             return Err(NotAValue);
         }
         self.depth += 1;
-        let result = self.signed_or_grouped(scaled);
+        self.at += 1;
+        let value = self.expr();
         self.depth -= 1;
-        result
-    }
-
-    fn signed_or_grouped(&mut self, scaled: bool) -> Result<f64, NotAValue> {
-        match self.peek() {
-            Some('-') => {
-                self.at += 1;
-                self.factor(scaled).map(|value| -value)
-            }
-            Some('+') => {
-                self.at += 1;
-                self.factor(scaled)
-            }
-            Some('(') => {
-                self.at += 1;
-                let value = self.expr()?;
-                (self.peek() == Some(')')).then(|| self.at += 1).ok_or(NotAValue)?;
-                Ok(value)
-            }
-            _ => self.quantity(scaled),
-        }
+        let value = value?;
+        (self.peek() == Some(')')).then(|| self.at += 1).ok_or(NotAValue)?;
+        Ok(value)
     }
 
     /// A number and the longest registered unit spelling at the start of the letters after it, or after a `/` when a
@@ -395,9 +386,11 @@ mod tests {
     #[test]
     fn deep_or_long_input_is_refused_without_overflowing() {
         let reader = Reader::new();
-        for text in ["(".repeat(100_000), format!("{}1", "-".repeat(100_000)), "9".repeat(400)] {
+        for text in ["(".repeat(100_000), "9".repeat(400)] {
             assert_eq!(reader.read(&text, None), Err(NotAValue));
         }
+        // A run of signs is read without recursing: an even count of minus signs leaves the number positive.
+        assert_eq!(reader.read(&format!("{}1", "-".repeat(100_000)), None), Ok(1.0));
     }
 
     #[test]

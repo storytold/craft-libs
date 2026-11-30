@@ -114,10 +114,12 @@ craft-material-graph = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
 craft-mesh = { workspace = true, optional = true }
+craft-mesh-ops = { workspace = true, optional = true }
 craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
 craft-mime = { workspace = true, optional = true }
+craft-nightly = { workspace = true, optional = true }
 craft-odf = { workspace = true, optional = true }
 craft-ods = { workspace = true, optional = true }
 craft-offcrypto = { workspace = true, optional = true }
@@ -236,6 +238,7 @@ craft-shared-vec = { workspace = true, optional = true }
 craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
+craft-raster3d = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -625,6 +628,7 @@ jxl-encode = ["jxl", "craft-jxl/encode"]
 
 keymap = ["dep:craft-keymap"]
 keymap-egui = ["keymap", "craft-keymap/egui"]
+keymap-global = ["keymap", "craft-keymap/global"]
 
 kiwi = ["dep:craft-kiwi"]
 
@@ -680,6 +684,8 @@ mesh-ply = ["mesh", "craft-mesh/ply"]
 mesh-stl = ["mesh", "craft-mesh/stl"]
 mesh-threemf = ["mesh", "craft-mesh/threemf"]
 
+mesh-ops = ["dep:craft-mesh-ops"]
+
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
@@ -690,6 +696,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
+
+nightly = ["dep:craft-nightly"]
 
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
@@ -799,6 +807,8 @@ pst-test-writer = ["pst", "craft-pst/test-writer"]
 quit = ["dep:craft-quit"]
 
 raster-codecs = ["dep:craft-raster-codecs"]
+
+raster3d = ["dep:craft-raster3d"]
 
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]

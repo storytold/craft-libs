@@ -188,6 +188,7 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
+    crate::runtime::overlay::note_sublayer(ctx, layer, parent);
     egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
@@ -230,7 +231,7 @@ pub fn layer_above_background_at(ctx: &Context, point: Pos2) -> Option<LayerKey>
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tier {
-    /// Floating windows and panels.
+    /// Floating windows and panels, and the popups that stand among them.
     Window,
     /// Toasts, popups, modals and their chrome.
     Foreground,

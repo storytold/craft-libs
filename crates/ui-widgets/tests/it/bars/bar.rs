@@ -346,6 +346,69 @@ fn a_wrapping_bar_continues_on_a_new_line() {
     assert!(select.max.x <= 120.0 + SLACK, "a member wider than the bar kept its width: {select:?}");
 }
 
+/// The rects of two buttons, a select showing its short entry beside a long one and a last button in a tool bar
+/// `width` wide that wraps.
+fn select_among_tools(width: f32) -> [Rect; 4] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 4]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Current and Below, No Adjustments"), Entry::new(1, "All Layers")];
+        Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| {
+            let first = Button::new("Create Outlines").show(ui).rect;
+            let second = Button::new("Duplicate").show(ui).rect;
+            let select = Select::new("Sample", Bind::given(1u8), &entries).show(ui).response.rect;
+            let last = IconButton::new(IconId::new("more")).label("More").show(ui).rect;
+            out.set([first, second, select, last]);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_wrapping_bar_narrows_its_select_to_one_line_before_it_wraps() {
+    let natural = select_among_tools(2000.0);
+    let line = natural[0].center().y;
+    assert!(natural.iter().all(|rect| (rect.center().y - line).abs() < SLACK), "a wide bar holds its members on one line: {natural:?}");
+    let width = natural[3].max.x - natural[2].width() / 4.0;
+    let narrowed = select_among_tools(width);
+    for rect in narrowed {
+        assert!((rect.center().y - narrowed[0].center().y).abs() < SLACK, "{rect:?} went on a new line in a bar {width} wide: {narrowed:?}");
+        assert!(rect.max.x <= width + SLACK, "{rect:?} lies past the bar's edge at {width}");
+    }
+    assert!(narrowed[2].width() + SLACK < natural[2].width(), "the select narrows: {:?} against {:?}", narrowed[2], natural[2]);
+    let wrapped = select_among_tools(natural[1].max.x);
+    assert!(wrapped[3].center().y > wrapped[0].center().y + SLACK, "a bar too narrow for its members at their least wraps: {wrapped:?}");
+}
+
+/// Whether a ranked row's button shows in a tool bar `width` wide that wraps, beside a select it can narrow, with the
+/// select's rect.
+fn ranked_beside_select(width: f32) -> (bool, Rect) {
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Current and Below, No Adjustments"), Entry::new(1, "All Layers")];
+        Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| {
+            Row::new().fit_rank(1).show(ui, |ui, _| {
+                Button::new("Low").show(ui);
+            });
+            out.set(Select::new("Sample", Bind::given(1u8), &entries).show(ui).response.rect);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    (fixture.by_label("Low").is_some(), seen.get())
+}
+
+#[trial]
+fn a_wrapping_bar_keeps_a_ranked_member_while_its_select_narrows() {
+    let (shown, select) = ranked_beside_select(2000.0);
+    assert!(shown, "a wide bar shows the ranked button");
+    let width = select.max.x - select.width() / 4.0;
+    let (shown, narrowed) = ranked_beside_select(width);
+    assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
+    assert!(shown, "the ranked button left a wrapping bar {width} wide");
+}
+
 /// What a bar of three rows, ranked 1 and 2 and unranked, `width` wide shows: whether each of their buttons is there.
 fn ranked(width: f32) -> [bool; 3] {
     let mut fixture = Fixture::new(|ui| {

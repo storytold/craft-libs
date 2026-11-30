@@ -76,6 +76,25 @@ fn events(tool: &ToolFixture<ColorSamplerPass<'static>>) -> Vec<SamplerEvent> {
 }
 
 #[trial]
+fn the_held_sampling_ring_carries_over_to_the_next_pass_tool() {
+    // An app whose sample closure borrows its state builds the tool anew each pass: the ring the press held must reach
+    // the next pass's tool, which gets no pointer input to sample again, or the ring flickers (photocraft#17931).
+    let red = Srgba::rgb(1.0, 0.0, 0.0);
+    let tool = EyedropperTool::new(EyedropperOptions::default(), move |_, _, _| Some(red));
+    let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    let at = tool.canvas().rect.min + vec2(40.0, 30.0);
+    tool.press_at(at);
+    let ring = tool.tool().ring().expect("the held button shows the ring");
+    assert_eq!((ring.center, ring.color), (at, red));
+    let next = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None).held(Some(ring));
+    assert_eq!(next.ring(), Some(ring));
+    tool.release_at(at);
+    assert_eq!(tool.tool().ring(), None, "the release ends the ring");
+}
+
+#[trial]
 fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     // A new point: nothing at the press, an Add at the release; off the canvas or on Escape, nothing.
     let mut tool = sampler_fixture(&[]);

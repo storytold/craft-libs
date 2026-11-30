@@ -11,7 +11,7 @@ use egui::{Pos2, Vec2 as ScreenVec};
 /// The canvas view seen through an object's transform: a control's values are in the object's coordinates, which
 /// `object` maps to the document, and the canvas view maps the document to the screen. Snapping stays the canvas's:
 /// a point snaps in the document and comes back in the object's coordinates.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ObjectView {
     pub(crate) view: CanvasView,
     object: Affine,

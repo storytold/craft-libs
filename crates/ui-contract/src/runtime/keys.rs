@@ -7,7 +7,7 @@ use crate::runtime::egui::input::Action;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
-use egui::{Context, Id, IdMap, Vec2, ViewportId};
+use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
 use std::collections::HashMap;
 
 mod claims;
@@ -15,6 +15,11 @@ mod input;
 mod intents;
 mod nodes;
 mod route;
+mod scalar;
+
+pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
+#[doc(hidden)]
+pub use scalar::{ScalarRow, register_scalar};
 
 /// The access node for an item row, indexed by the hash of its key.
 pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
@@ -49,11 +54,11 @@ pub(crate) use intents::{
     take_cancel, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_expanded, register_node};
+pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
-    activated_member, begin, focus_in_modal_dialog, layout_of, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts, withdraw_fired,
+    activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
-pub use route::{escape_mods, focus_holds};
+pub use route::{escape_mods, focus_holds, leftover_events};
 
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +121,6 @@ pub(crate) struct Shortcut {
     pub(crate) at: Option<f64>,
     /// The event's place among the frame's events ([`Batch::place`]), which the editor inputs it comes between share.
     pub(crate) place: usize,
-    /// For a press left in egui's input, its place among the key presses there once the routing withdrew the ones the
-    /// focused component holds; a press that runs a command leaves egui's input by it (`withdraw_fired`).
-    pub(crate) egui_press: Option<usize>,
 }
 
 /// What the intent routing did with one press.
@@ -155,6 +157,18 @@ pub(crate) struct Shortcuts {
     pub(crate) pasted: Option<ClipContent>,
 }
 
+/// A clipboard event the strip took from egui's input for a shortcut press that no component lists the command of
+/// (`Strip::event`), which `leftover_events` gives back in its place when no command took the press.
+#[derive(Clone)]
+struct LeftClip {
+    /// The `Copy`, `Cut`, `Paste` or `PasteImage` event.
+    event: Event,
+    /// The press the event stands for.
+    input: KeyInput,
+    /// How many events the strip had left in egui's input before it (`Batch::egui_events`).
+    at: usize,
+}
+
 /// What the input hook recorded for the next pass's begin hook.
 #[derive(Default)]
 struct Batch {
@@ -172,6 +186,16 @@ struct Batch {
     egui_texts: usize,
     /// Each clipboard command of the pass, with its place among the frame's events.
     clips: Vec<(EditCommand, usize)>,
+    /// The clipboard events the strip took from egui's input for a shortcut press that no component lists the command
+    /// of (`Strip::event`), so a host reading what no component took gets them back.
+    left_clips: Vec<LeftClip>,
+    /// How many events the strip has left in egui's input so far.
+    egui_events: usize,
+    /// The events the strip left in egui's input, kept only in a pass with `left_clips` or `hold_ends`: `leftover_events`
+    /// puts each clip back among them where it was and ends a fired key's hold at the press that ends it, though a widget
+    /// may have taken some of them since. Each event egui still holds takes its own entry, counted from the end, so equal
+    /// events keep their places apart.
+    passed: Vec<Event>,
     access: Vec<Action>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
@@ -258,6 +282,8 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
+    /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
+    scalar_moves: Vec<(NavMove, MoveMods)>,
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
@@ -271,6 +297,8 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
+    enabled: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
@@ -314,6 +342,8 @@ pub(crate) struct Stage {
     layout: Layout,
     nodes: HashMap<u64, Node>,
     last_nodes: HashMap<u64, Node>,
+    /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
+    scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press.
@@ -331,6 +361,27 @@ pub(crate) struct Stage {
     /// The keys whose press the strip took and whose release it is still to drop.
     consumed: Vec<Key>,
     shortcuts: Shortcuts,
+    /// The clipboard events `Batch::left_clips` held, for this pass.
+    left_clips: Vec<LeftClip>,
+    /// The events `Batch::passed` held, for this pass: `leftover_events` places each clip and each ended hold among
+    /// them.
+    passed: Vec<Event>,
+    /// The presses the shortcut dispatcher fired a command for in this pass (`note_fired`), each `true` when the command
+    /// fired for an auto-repeat.
+    fired: Vec<(KeyInput, bool)>,
+    /// The keys whose press a command fired and whose release has not come yet: the release is the command's too. The
+    /// key stage drops a key at any release of it, whatever has focus, at a press of it that is no repeat (the earlier
+    /// release went to another window) and when the window loses focus.
+    fired_down: Vec<Key>,
+    /// The keys of `fired_down` held over from earlier passes, as `leftover_events` reads this pass's events by them:
+    /// `fired_down` before this pass's events. A press of a held key that is no repeat ends the hold where the press
+    /// is, so the pass's events before it stay the command's.
+    fired_before: Vec<Key>,
+    /// The keys whose hold ended at a fresh press in this pass, each with the place among the events the strip left where
+    /// the press came (`Batch::egui_events`): `leftover_events` ends the hold there, so the events before the press stay
+    /// the command's. A press is fresh as the platform sends it, even where egui reads it as a repeat because the key's
+    /// release went to another window.
+    hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
     /// Edit commands fired from the queue for the focused component.

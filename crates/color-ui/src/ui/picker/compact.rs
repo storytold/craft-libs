@@ -30,6 +30,8 @@ pub(super) struct Body<'a> {
     /// Compact only: the host gave a compare colour, so the compare block stands beside the area (Word's Colors
     /// dialog's New over Current). The Full layout always shows it.
     pub compare: bool,
+    /// The compare block's current half shows no colour.
+    pub no_current: bool,
     pub alpha: bool,
     pub dynamic_tracks: bool,
     pub eyedropper: bool,

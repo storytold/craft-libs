@@ -22,7 +22,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
@@ -324,6 +324,10 @@ pub struct ColorPicker<'a> {
     /// picker's first show.
     #[prop(into)]
     compare: Option<Mixed<PickedColor>>,
+    /// The compare block's current half shows no colour (the "no colour" diagonal) and is not a restore button; the
+    /// host has no colour to go back to.
+    #[prop]
+    compare_none: bool,
     warnings: Vec<ColorWarning>,
     /// Applied to every colour before it is reported, after Only Web Colors' snap.
     #[prop(func = "Fn(Srgba) -> Srgba")]
@@ -354,6 +358,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper: false,
             eyedropper_busy: false,
             compare: None,
+            compare_none: false,
             warnings: Vec::new(),
             constrain: None,
             sampled: None,
@@ -419,6 +424,7 @@ impl<'a> ColorPicker<'a> {
             eyedropper,
             eyedropper_busy,
             compare,
+            compare_none,
             warnings,
             constrain,
             sampled,
@@ -450,6 +456,7 @@ impl<'a> ColorPicker<'a> {
             models: models.clone(),
             warnings,
             compare: compare.is_some(),
+            no_current: compare_none,
             alpha,
             dynamic_tracks,
             eyedropper,

@@ -486,6 +486,7 @@ fn stroke_width(shape: &Shape) -> f32 {
 fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
     match shape {
         Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten_ref(&clipped.shape, out)),
         other => out.push(other),
     }
 }
@@ -493,6 +494,7 @@ fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
 pub(crate) fn flatten(shape: Shape, out: &mut Vec<Shape>) {
     match shape {
         Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(shape, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(clipped.shape.clone(), out)),
         other => out.push(other),
     }
 }

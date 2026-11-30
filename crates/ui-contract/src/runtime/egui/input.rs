@@ -175,6 +175,25 @@ pub(crate) enum KeyEvent {
     Other,
 }
 
+/// A raw event as a host that reads what nothing took (`keys::leftover_events`) sorts it.
+pub(crate) enum Leftover {
+    /// A key press (an auto-repeat when `repeat`) or release.
+    Key { pressed: bool, repeat: bool },
+    /// Text or a clipboard event (a pasted image too), which stands for itself.
+    Plain,
+    /// Any other event, which that host does not read.
+    Other,
+}
+
+/// How `leftover_events` sorts `event`.
+pub(crate) fn leftover(event: &Event) -> Leftover {
+    match event {
+        Event::Key { pressed, repeat, .. } => Leftover::Key { pressed: *pressed, repeat: *repeat },
+        Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Leftover::Plain,
+        _ => Leftover::Other,
+    }
+}
+
 /// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers
 /// held at the event, which a clipboard event carries.
 pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held: Mods) -> KeyEvent {
@@ -256,6 +275,24 @@ impl Action {
         matches!(self.0.action, A::ScrollIntoView | A::ScrollUp | A::ScrollDown | A::ScrollLeft | A::ScrollRight | A::SetScrollOffset)
     }
 
+    /// Whether the request acts on its node: activates, opens or closes it, shows its context menu, steps or sets its
+    /// value, edits its text or runs one of its custom actions. A disabled node takes none of these.
+    pub(crate) fn acts(&self) -> bool {
+        use accesskit::Action as A;
+        matches!(
+            self.0.action,
+            A::Click
+                | A::Expand
+                | A::Collapse
+                | A::ShowContextMenu
+                | A::Increment
+                | A::Decrement
+                | A::SetValue
+                | A::ReplaceSelectedText
+                | A::CustomAction
+        )
+    }
+
     /// The request as an `Intent::Access` payload for the sub-node `part`.
     pub(crate) fn request(&self, part: Option<craft_behavior::PartRef>) -> craft_behavior::AccessRequest {
         craft_behavior::AccessRequest::new(self.0.action, part, self.0.data.clone())
@@ -287,6 +324,9 @@ pub(crate) struct PointerRead {
     pub release: Option<PointerButton>,
     /// Where the pass's last button release went up, and its modifiers.
     pub released_at: Option<(Pos2, Mods)>,
+    /// The modifiers of the release that ended the primary press, whatever else went up in the pass after it: a
+    /// primary click reads these.
+    pub click_mods: Option<Mods>,
     /// The last press of a button other than the primary one: the button and where it went down.
     pub other_press: Option<(PointerButton, Pos2)>,
     /// Whether the primary button went down in this pass.
@@ -301,7 +341,7 @@ pub(crate) struct PointerRead {
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered, or a held modifier or key changed, in this pass.
+    /// Whether a held modifier or key changed in this pass. The begin hook adds the pass's moves to a new position.
     pub stirred: bool,
     /// The pass's finger events, in arrival order.
     pub touches: Vec<Finger>,
@@ -362,6 +402,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut touch_sample = None;
         let mut release = None;
         let mut released_at = None;
+        let mut click_mods = None;
         let mut touches = Vec::new();
         let mut other_press = None;
         let mut rotation = 0.0;
@@ -395,7 +436,6 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     }
                 }
                 Event::PointerMoved(pos) => {
-                    stirred = true;
                     moves.push(events.len());
                     events.push(PointerEvent::moved(*pos, None));
                 }
@@ -413,10 +453,14 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => {
                     released_at = Some((*pos, Mods::from_egui(modifiers, os)));
                     if barrel_press {
+                        // The contact that ends here was the barrel's, whose press went down as the secondary one.
                         barrel_press = false;
                         release = Some(PointerButton::Secondary);
                         events.push(PointerEvent::released_by(PointerButton::Secondary, *pos));
                     } else {
+                        // The primary press ends here, so a click of it reads this release's modifiers even when
+                        // another button's release overwrites `released_at` in the same pass.
+                        click_mods = Some(Mods::from_egui(modifiers, os));
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
                     }
@@ -473,6 +517,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             buttons,
             release,
             released_at,
+            click_mods,
             touches,
             other_press,
             primary_pressed: input.pointer.primary_pressed() && !barrel_pressed,
@@ -531,6 +576,90 @@ pub(crate) struct WheelRead {
     pub held: Vec2,
     /// The factor those events add to `PointerFrame.zoom`.
     pub held_zoom: f32,
+}
+
+/// The events of a pass that `pass_held_mods` reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldSpan {
+    /// Every event, and the modifiers held at the pass's end.
+    Pass,
+    /// The events from the first wheel, zoom, rotation or touch onward, and the modifiers held at the pass's end.
+    FromWheel,
+    /// The events up to and including the first primary press, with the modifiers of a Ctrl+wheel folded into a pinch
+    /// step before it; no modifiers when the pass has no such press.
+    ToPress,
+}
+
+/// The position of the pass's first primary press in `events`.
+fn first_primary_press(events: &[Event]) -> Option<usize> {
+    events.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }))
+}
+
+/// Whether a wheel or zoom event of the pass arrived before its first primary press; `false` when the pass has no
+/// such press.
+pub(crate) fn wheel_before_press(ctx: &Context) -> bool {
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        first_primary_press(all).is_some_and(|press| all[..press].iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))))
+    })
+}
+
+/// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
+/// modifier event of the pass carries, so a key pressed and released within the pass counts, and an Alt key's press.
+/// `span` narrows the events that count.
+pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
+    let os = crate::runtime::windows::os_of(ctx);
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| {
+        state.folded.iter().fold(egui::Modifiers::NONE, |held, folded| held | folded.modifiers)
+    });
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        let (events, mut held) = match span {
+            HeldSpan::Pass => (all, Mods::from_egui(&(input.modifiers | folded), os)),
+            HeldSpan::FromWheel => {
+                // Every event form that moves a wheel share begins a gesture.
+                let from = all
+                    .iter()
+                    .position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::Touch { .. }))
+                    .unwrap_or(all.len());
+                (&all[from..], Mods::from_egui(&(input.modifiers | folded), os))
+            }
+            HeldSpan::ToPress => {
+                let Some(press) = first_primary_press(all) else {
+                    return Mods::NONE;
+                };
+                // A folded Ctrl+wheel is an `Event::Zoom` now, which carries no modifiers. An input with a native zoom
+                // folds none, so a zoom of a pass with folded modifiers is a folded step.
+                let folded_before = all[..press].iter().any(|event| matches!(event, Event::Zoom(_)));
+                (&all[..=press], if folded_before { Mods::from_egui(&folded, os) } else { Mods::NONE })
+            }
+        };
+        // The first Alt event from the span's start onward tells whether Alt was down there.
+        let rest = if span == HeldSpan::ToPress { all } else { events };
+        held.alt |= rest
+            .iter()
+            .find_map(|event| match event {
+                Event::Key { key: Key::AltLeft | Key::AltRight, pressed, repeat, .. } => Some(!*pressed || *repeat),
+                _ => None,
+            })
+            .unwrap_or_else(|| input.key_down(Key::AltLeft) || input.key_down(Key::AltRight));
+        for event in events {
+            // On Windows an Alt key's own events can arrive while the modifier flags miss it, as in `wheel_read`.
+            if let Event::Key { key: Key::AltLeft | Key::AltRight, pressed: true, .. } = event {
+                held.alt = true;
+            }
+            let modifiers = match event {
+                Event::Key { modifiers, .. }
+                | Event::PointerButton { modifiers, .. }
+                | Event::MouseWheel { modifiers, .. }
+                | Event::ModifiersChanged(modifiers) => modifiers,
+                _ => continue,
+            };
+            let mods = Mods::from_egui(modifiers, os);
+            held = Mods { cmd: held.cmd || mods.cmd, ctrl: held.ctrl || mods.ctrl, alt: held.alt || mods.alt, shift: held.shift || mods.shift };
+        }
+        held
+    })
 }
 
 /// The wheel input of the pass: the summed scroll in points (`line` and `page` points per line and page), the
@@ -671,10 +800,12 @@ fn wheel_lines(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32) -> Vec2 
 /// Removes the events a modal layer in another viewport blocks: button and key presses, wheel, text, clipboard and
 /// touch. Pointer moves and releases stay, so the pointer position stays right and no press or key sticks down. The
 /// events `keep` admits stay too (the canvas the modal leaves open, `runtime::sampler`); `pointer` is where the pointer
-/// stood before `events`. Returns whether anything went and whether a pointer press did or was kept.
-pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool) {
+/// stood before `events`. Returns whether anything went, whether a pointer press did or was kept, and whether a wheel
+/// event went.
+pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool, bool) {
     let before = events.len();
     let mut press = false;
+    let mut wheel = false;
     let mut at = pointer;
     events.retain(|Arrived { event, .. }| {
         match event {
@@ -693,9 +824,11 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
                 | Event::Touch { .. }
         );
         press |= matches!(event, Event::PointerButton { pressed: true, .. });
-        !blocked || keep.is_some_and(|hole| hole.admits(event, at))
+        let admitted = !blocked || keep.is_some_and(|hole| hole.admits(event, at));
+        wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
+        admitted
     });
-    (events.len() != before, press)
+    (events.len() != before, press, wheel)
 }
 
 /// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.
@@ -837,8 +970,8 @@ pub(crate) struct RawState {
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
     /// The wheel events the running pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns
-    /// under the zoom modifier, so a sideways zone takes them back as scroll as it does a Cmd+wheel, and
-    /// [`zoom_wheel_lines`] counts their lines.
+    /// under the zoom modifier, so a sideways zone takes them back as scroll as it does a Cmd+wheel,
+    /// [`zoom_wheel_lines`] counts their lines and [`pass_held_mods`] their modifiers.
     folded: Vec<Folded>,
     control_click: ControlClick,
     /// The Alt+numpad entry in progress.

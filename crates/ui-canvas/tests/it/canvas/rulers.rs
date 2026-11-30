@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, RulerUnits, TickLabels, Ticks};
+use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
     StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
@@ -299,6 +299,43 @@ fn the_units_menu_names_each_unit() {
     }
 }
 
+/// A ruler counting Feet & Inches checks the Feet & Inches row of the units menu, not the Feet row beside it, and
+/// picking Feet & Inches reports that unit rather than Feet.
+#[trial]
+fn the_units_menu_tells_feet_and_inches_from_feet() {
+    const UNITS: [UnitKind; 3] = [UnitKind::Inches, UnitKind::Feet, UnitKind::FeetInches];
+    let text = RulerText::new(RulerUnits::new(1.0 / 864.0, Ticks::decimal(false)), UnitKind::FeetInches);
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let shown_zero = Rc::clone(&zero);
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let picked = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        shown_room.set(at);
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let mut zero = shown_zero.borrow_mut();
+        let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).units(&UNITS);
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(rulers)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(kind) = shown.output.rulers.and_then(|rulers| rulers.unit_picked) {
+            seen.set(Some(kind));
+        }
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+    fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+    fixture.settle();
+    let feet_inches = fixture.by_label("Feet & Inches").expect("the menu lists Feet & Inches");
+    let feet = fixture.by_label("Feet").expect("the menu lists Feet");
+    assert_eq!(fixture.tree().toggled_of(feet_inches.node), Some(Mixed::Same(true)), "the ruler's unit is checked");
+    assert_ne!(fixture.tree().toggled_of(feet.node), Some(Mixed::Same(true)), "Feet is not checked for a Feet & Inches ruler");
+    fixture.click(&feet_inches).settle();
+    assert_eq!(picked.get(), Some(UnitKind::FeetInches), "the pick names Feet & Inches");
+}
+
 /// A drag of the rulers' corner with one move past the drag threshold, released there, moves the zero point to where it
 /// was released: the drag proposes its landing at its start and at its release, not only on the moves between.
 #[trial]
@@ -379,6 +416,39 @@ fn cross_hair_strokes(mode: craft_theme::Mode, contrast: craft_theme::Contrast) 
         .collect();
     let pasteboard = craft_ui::testing::style::tokens(mode, contrast).color.surface.canvas;
     (strokes, pasteboard)
+}
+
+/// The rulers' corner marks the draggable zero point with a "+": a level and an upright line, each centred in the
+/// corner and inside it.
+#[trial]
+fn the_ruler_corner_marks_the_zero_point_with_a_plus() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room);
+    fixture.settle();
+    let corner = fixture.by_label("Ruler origin").expect("the rulers' corner").rect;
+    let lines: Vec<[Pos2; 2]> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            Shape::Path(path) if path.points.len() == 2 => Some([path.points[0], path.points[1]]),
+            _ => None,
+        })
+        .filter(|[a, b]| corner.contains(*a) && corner.contains(*b))
+        .collect();
+    // The pointer marker crosses the whole corner under its fill; the plus is shorter than the corner's side.
+    let mark = |length: f32| length > 1.0 && length < corner.width() * 0.75;
+    let centred = |a: Pos2, b: Pos2| ((a + b.to_vec2()) / 2.0 - corner.center()).length() < 1.0;
+    let level = lines.iter().any(|[a, b]| (a.y - b.y).abs() < 0.01 && mark((a.x - b.x).abs()) && centred(*a, *b));
+    let upright = lines.iter().any(|[a, b]| (a.x - b.x).abs() < 0.01 && mark((a.y - b.y).abs()) && centred(*a, *b));
+    assert!(level && upright, "the corner {corner:?} shows a centred plus: lines {lines:?}");
 }
 
 /// With artboards hidden the paper fills the canvas, so the zero point's cross hairs cross the paper as well as the

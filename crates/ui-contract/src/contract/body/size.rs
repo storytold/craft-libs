@@ -178,11 +178,13 @@ impl<'b> BodyHooks<'b> {
         matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline)) && self.sizing(props).content_width() && env.given_column
     }
 
-    /// Whether a content-sized container is shown inline at a rect its parent laid out (`show_at`): it is given that
-    /// rect (`given_axes`), and its body spans it, so a scroll region in it scrolls, and takes the wheel, across the
-    /// whole frame and not only across its content.
+    /// Whether a content-sized scrolling container is shown inline at a rect its parent laid out (`show_at`): it is
+    /// given that rect (`given_axes`), and its body spans it, so it scrolls, and takes the wheel, across the whole frame
+    /// and not only across its content. A content-sized container that does not scroll follows its content there.
     pub(super) fn framed(&self, props: &ContainerProps, at: ShowAt) -> bool {
-        matches!((at, &props.mount), (ShowAt::Rect(_), Mount::Inline)) && self.sizing(props).content_width()
+        matches!((at, &props.mount), (ShowAt::Rect(_), Mount::Inline))
+            && self.sizing(props).content_width()
+            && super::scroll::scroll_of(props).is_some()
     }
 
     /// Whether the height the container is given (`given_axes`) is a fixed extent: a rect it is shown at, a pane's, or
@@ -386,15 +388,15 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
-    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at.
+    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at;
+    /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
         let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
-        match overlay.fit {
-            crate::contract::overlay::OverlayFit::ContentCapped(share) => {
-                Rect::from_min_size(bounds.min, Vec2::new(bounds.width() * share.x, bounds.height() * share.y))
-            }
-            _ => bounds,
-        }
+        let room = match overlay.fit {
+            crate::contract::overlay::OverlayFit::ContentCapped(share) => Vec2::new(bounds.width() * share.x, bounds.height() * share.y),
+            _ => bounds.size(),
+        };
+        Rect::from_min_size(bounds.min, overlay.room_in(bounds, room))
     }
 }
 
