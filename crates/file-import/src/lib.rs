@@ -542,10 +542,13 @@ mod format_tests {
                     panic!("{name} imports as a raster image");
                 };
                 assert_eq!((raster.width, raster.height), (32, 32));
-                for row in raster.rgba.chunks_exact(32 * 4) {
-                    for (x, pixel) in row.chunks_exact(4).enumerate() {
+                let (rows, remainder) = raster.rgba.as_chunks::<{ 32 * 4 }>();
+                assert!(remainder.is_empty());
+                assert_eq!(rows.len(), 32);
+                for row in rows {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                         let level = if x < 16 { 30 } else { 210 };
-                        assert_eq!(pixel, [level, level, level, 255]);
+                        assert_eq!(*pixel, [level, level, level, 255]);
                     }
                 }
             }
