@@ -222,6 +222,21 @@ impl<R: Read + Seek> SeekableArchive<R> {
         Ok(Some((file.size(), file.compressed_size())))
     }
 
+    /// Whether the entry at `index` declares Stored or Deflate compression.
+    ///
+    /// This does not initialize a decoder or spend the expanded-byte budget.
+    /// As with other indexed metadata, missing or unsafe paths return `None`.
+    pub fn entry_is_stored_or_deflated(&mut self, index: usize) -> Result<Option<bool>, Error> {
+        if index >= self.zip.len() {
+            return Ok(None);
+        }
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::NotZip(e.to_string()))?;
+        if has_traversal_component_bytes(file.name_raw()) {
+            return Ok(None);
+        }
+        Ok(Some(matches!(file.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated)))
+    }
+
     /// Do two entries' compressed data ranges overlap?
     pub fn has_overlapping_files(&mut self) -> Result<bool, Error> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
@@ -360,14 +375,6 @@ pub struct EntryReader<'a, R: Read> {
 }
 
 impl<R: Read> EntryReader<'_, R> {
-    /// Whether this member uses Stored or Deflate compression.
-    ///
-    /// This examines the compression metadata without initializing the decoder or
-    /// spending the expanded-byte budget. Callers opt into this narrower policy.
-    pub fn is_stored_or_deflated(&self) -> bool {
-        matches!(self.file.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated)
-    }
-
     /// The uncompressed size declared by the entry header.
     pub fn declared_size(&self) -> u64 {
         self.declared
@@ -455,6 +462,10 @@ mod tests {
         assert_eq!(archive.len(), 2);
         assert!(archive.contains("a.bin"));
         assert_eq!(archive.declared_size("a.bin"), Some(big.len() as u64));
+        assert_eq!(archive.entry_is_stored_or_deflated(0).unwrap(), Some(true));
+        assert_eq!(archive.entry_is_stored_or_deflated(1).unwrap(), Some(true));
+        assert_eq!(archive.entry_is_stored_or_deflated(2).unwrap(), None);
+        assert_eq!(archive.budget().used(), 0);
 
         // Stream in small chunks without loading via Vec in one shot.
         let mut reader = archive.open_entry("a.bin", big.len() as u64).unwrap().unwrap();
