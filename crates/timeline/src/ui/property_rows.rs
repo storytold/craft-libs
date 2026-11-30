@@ -237,6 +237,7 @@ pub struct PropertyRows<'a> {
     end: Tick,
     playhead: Tick,
     list_width: f32,
+    divider_key: Option<&'static str>,
 }
 
 impl<'a> PropertyRows<'a> {
@@ -251,7 +252,7 @@ impl<'a> PropertyRows<'a> {
         format: TimeFormat,
         end: Tick,
     ) -> Self {
-        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0 }
+        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0, divider_key: None }
     }
 
     /// The playhead time, for the navigators.
@@ -268,6 +269,14 @@ impl<'a> PropertyRows<'a> {
         self
     }
 
+    /// The full automation key of the divider between the list and the lanes, the list column's resize grip: an
+    /// app's own key for it.
+    #[must_use]
+    pub fn divider_key(mut self, key: &'static str) -> Self {
+        self.divider_key = Some(key);
+        self
+    }
+
     /// Shows the rows; `cell` fills each row's cells of the kinds the row has.
     ///
     /// Every pass applies only its own input: the lanes' gestures live in their press slots, the rows' parts report
@@ -276,7 +285,7 @@ impl<'a> PropertyRows<'a> {
     /// glyph places; a row scrolled out of view has no glyph, while its keys still count for the group's clamp and
     /// snap.
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
-        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width } = self;
+        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
         let env = Env::of(ui);
         let sizes = RowSizes::of(&env.tokens);
         let words = env.words::<PropertyRowsWords>();
@@ -310,7 +319,7 @@ impl<'a> PropertyRows<'a> {
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            let mut response = show_rows(ui, rows, &label, list_width, &heights, sizes);
+            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), &heights, sizes);
             let mut gathered = Gathered::default();
             let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
             let clip = response.response.rect;
@@ -688,12 +697,16 @@ fn show_rows(
     ui: &mut Ui,
     rows: &[PropertyRowInfo<'_>],
     label: &Label,
-    list_width: f32,
+    (list_width, divider_key): (f32, Option<&'static str>),
     heights: &[Option<f32>],
     sizes: RowSizes,
 ) -> CollectionResponse<RowKey, RowEvent> {
-    let columns =
-        vec![ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen(), ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
+    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen();
+    let list = match divider_key {
+        Some(key) => list.automation_part(key),
+        None => list,
+    };
+    let columns = vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
     let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
     let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
