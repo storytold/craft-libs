@@ -779,21 +779,27 @@ pub(crate) fn begin_root(ctx: &Context, rtl: bool) {
 fn follow_layout(ctx: &Context, focused: bool, rtl: bool) {
     let reading = crate::runtime::env::system::caption_layout(ctx);
     let gnome = crate::runtime::env::system::button_layout(ctx);
-    let gained = shared(ctx, |shared| {
+    let (gained, moved) = shared(ctx, |shared| {
         // Recorded on every pass, so a gain after a loss is one again.
         let was = std::mem::replace(&mut shared.root_focused, focused);
         let gained = focused && !was;
-        let Some(layouts) = &mut shared.layouts else { return gained };
+        let Some(layouts) = &mut shared.layouts else { return (gained, false) };
         let mut changed = layouts.set_gnome(gnome.as_deref());
         changed |= layouts.follow(reading.as_ref(), rtl);
         if gained {
             changed |= layouts.on_focus();
         }
-        if changed && let Some(Frame::Integrated(captions)) = &mut shared.root_frame {
+        let Some(Frame::Integrated(captions)) = &mut shared.root_frame else { return (gained, false) };
+        let moved = changed && captions.layout != *layouts.layout();
+        if moved {
             captions.layout = layouts.layout().clone();
         }
-        gained
+        (gained, moved)
     });
+    if moved {
+        // The frame is a window fact: the views that read it run again in this pass, a title bar that replays included.
+        crate::runtime::inputs::bump(ctx, crate::runtime::inputs::Input::Shell);
+    }
     if gained {
         crate::runtime::env::system::set_active(ctx, true);
     }

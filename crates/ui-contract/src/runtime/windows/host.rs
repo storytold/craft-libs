@@ -273,6 +273,8 @@ impl WindowHost {
         // The watch may read the desktop's settings, so it is built outside the lock.
         let layouts = LayoutWatch::new(&decision);
         shared(&self.ctx, |shared| keep_root_frame(shared, decision, layouts));
+        // The views that read the frame run again.
+        crate::runtime::inputs::bump(&self.ctx, crate::runtime::inputs::Input::Shell);
         for command in commands {
             viewports::command(&self.ctx, ViewportId::ROOT, command);
         }
@@ -442,7 +444,10 @@ impl WindowHost {
 
     /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose window was
     /// measured with the traffic lights at the right end says so ([`MacInset::lights_right`](craft_window::policy::MacInset)).
+    /// The frame is one of the window facts: a view that reads it, a memoized one too, runs again when the desktop's
+    /// caption layout or a new decision changes it.
     pub fn frame(&self) -> Frame {
+        crate::runtime::replay::note_input(&self.ctx, crate::runtime::inputs::Input::Shell);
         let viewport = pass::current_viewport(&self.ctx);
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
             Some(frame) if viewport == ViewportId::ROOT => frame,
