@@ -152,13 +152,18 @@ pub(crate) fn is_label_printer(printer: &str) -> bool {
     ticket::label_shaped(&colours, paper, &offered)
 }
 
+/// Whether the driver's paper `media` is the one named `key`, by namespace and keyword.
+fn is_media(media: &PageMediaSize, key: &ticket::Expanded) -> bool {
+    media.option().name.as_ref().is_some_and(|n| n.namespace_ref() == key.0.as_deref() && n.local_name == key.1)
+}
+
 /// The keyword of the driver's current default paper among `capabilities`' papers: the user's
 /// settings' paper when the capabilities have it, else an empty ticket merged and validated, which
 /// comes back complete at the printer's defaults (the stock a label printer is set up for, an
 /// office printer's tray paper); the capabilities fall back to the printer's defaults when the
 /// user's can't be read, and then so does the default. `None` when the driver won't say.
-fn default_media_keyword(device: &PrinterDevice, base: Option<&PrintTicket>, capabilities: &PrintCapabilities) -> Option<String> {
-    let offered = |key: &str| capabilities.page_media_sizes().any(|m| m.option().name.as_ref().is_some_and(|n| n.local_name == key));
+fn default_media_keyword(device: &PrinterDevice, base: Option<&PrintTicket>, capabilities: &PrintCapabilities) -> Option<ticket::Expanded> {
+    let offered = |key: &ticket::Expanded| capabilities.page_media_sizes().any(|m| is_media(&m, key));
     if let Some(key) = base.and_then(|t| std::str::from_utf8(t.get_xml()).ok()).and_then(ticket::media_keyword)
         && offered(&key)
     {
@@ -356,7 +361,7 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
     // default paper, so the turn is judged against that one.
     let fed = wanted.or_else(|| {
         let key = default_media_keyword(device, base.as_ref(), &capabilities)?;
-        let m = medias.iter().find(|m| m.option().name.as_ref().is_some_and(|n| n.local_name == key))?;
+        let m = medias.iter().find(|m| is_media(m, &key))?;
         Some((m.size().width_in_micron(), m.size().height_in_micron()))
     });
     let turned = ticket::turned(landscape, fed);

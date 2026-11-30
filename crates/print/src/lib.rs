@@ -474,6 +474,10 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
 /// users a way to override it. Such drivers
 /// dither every grey they are given, so a caller sends them black-and-white pictures at the
 /// printer's resolution through [`rgb::print_pages`] instead of a PDF (Windows; false elsewhere).
+///
+/// It blocks while it asks the driver, several times over (the printer list, the user's settings,
+/// the capabilities for them), and a sleeping printer can hold a driver call for a long time, so
+/// call it off the UI thread, as for [`printers`].
 pub fn is_label_printer(printer: &str) -> bool {
     #[cfg(windows)]
     {

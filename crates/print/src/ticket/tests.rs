@@ -612,7 +612,16 @@ fn a_scaling_answer_is_checked_only_on_a_driver_that_offers_scaling() {
 
 #[trial]
 fn the_media_keyword_is_the_tickets_page_media_size_option() {
-    assert_eq!(media_keyword(&validated((215_900, 279_400), "Portrait", None)).as_deref(), Some("NorthAmericaLetter"));
+    let letter = (Some(NS_PSK.to_string()), "NorthAmericaLetter".to_string());
+    assert_eq!(media_keyword(&validated((215_900, 279_400), "Portrait", None)), Some(letter));
+    let vendor = format!(
+        r#"<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:ns0000="urn:vendor"><psf:Feature name="psk:PageMediaSize" xmlns:psk="{NS_PSK}"><psf:Option name="ns0000:NorthAmericaLetter"/></psf:Feature></psf:PrintTicket>"#
+    );
+    assert_eq!(
+        media_keyword(&vendor),
+        Some((Some("urn:vendor".to_string()), "NorthAmericaLetter".to_string())),
+        "a vendor's paper of the same keyword"
+    );
     assert_eq!(media_keyword(&format!(r#"<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}"/>"#)), None);
     assert_eq!(media_keyword("not xml"), None);
 }

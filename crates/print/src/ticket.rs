@@ -575,7 +575,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
 const CHOSEN_OPTIONS: [(&str, &str); 3] = [("PageMediaType", "media type"), ("PageResolution", "resolution"), ("PageOutputQuality", "print quality")];
 
 /// A qualified name as its namespace and local name.
-type Expanded = (Option<String>, String);
+pub(crate) type Expanded = (Option<String>, String);
 
 /// The namespace and local name of a QName attribute value of `node`.
 fn expanded(node: roxmltree::Node<'_, '_>, value: &str) -> Expanded {
@@ -899,13 +899,14 @@ pub(crate) fn media_size(xml: &str) -> Option<(u32, u32)> {
         .filter(|(w, h)| *w > 0 && *h > 0)
 }
 
-/// The keyword of a ticket's PageMediaSize option, without its namespace prefix
-/// (`NorthAmericaLetter`, a vendor's `User0000000256`), as the driver's page media sizes are keyed.
-pub(crate) fn media_keyword(xml: &str) -> Option<String> {
-    let document = roxmltree::Document::parse(xml).ok()?;
+/// The name of a ticket's PageMediaSize option as its namespace and keyword (`psk`'s
+/// `NorthAmericaLetter`, a vendor's `User0000000256`): a vendor paper may share its keyword with
+/// a Print Schema one, so the driver's page media sizes are matched on both.
+pub(crate) fn media_keyword(xml: &str) -> Option<Expanded> {
+    let document = crate::xml::parse(xml).ok()?;
     let media = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"))?;
     let option = media.children().find(|n| n.has_tag_name((NS_PSF, "Option")))?;
-    option.attribute("name").and_then(|v| v.rsplit(':').next()).filter(|k| !k.is_empty()).map(str::to_string)
+    option.attribute("name").map(|name| expanded(option, name)).filter(|(_, keyword)| !keyword.is_empty())
 }
 
 /// The widest unprintable margin of the paper, in micrometres, from PrintCapabilities computed
