@@ -68,8 +68,10 @@ pub struct IconButtonStyle {
     marker_color: StyleColor,
     /// The ring around the marker dot.
     marker_edge: StyleColor,
-    /// The tool group's triangle at the end-bottom corner: its side, which is also its inset from the corner.
+    /// The tool group's triangle at the end-bottom corner: its inset from the corner.
     mark: f32,
+    /// The side of the tool group's triangle.
+    mark_side: f32,
     /// The side of the square the menu arrow is drawn in.
     arrow: f32,
     /// The colour of the triangle and the menu arrow.
@@ -201,8 +203,10 @@ impl Component for IconButton<'_> {
             marker_color: marker.color,
             marker_edge: marker.edge,
             mark: cx.tokens.space.gap.tight,
+            mark_side: cx.tokens.space.gap.inline,
             arrow: cx.tokens.size.icon.glyph_sm,
-            mark_color: cx.color(cx.tokens.color.text.faint),
+            // A mark that tells the button holds more is a graphic the user needs: it reads in the text colour, not faint.
+            mark_color: cx.color(cx.tokens.color.text.normal),
         }
     }
 
@@ -241,9 +245,9 @@ impl Component for IconButton<'_> {
                 } else {
                     (cx.rect.right() - cx.style.mark, cx.rect.bottom() - cx.style.mark)
                 };
-                let reach = if rtl { cx.style.mark } else { -cx.style.mark };
+                let reach = if rtl { cx.style.mark_side } else { -cx.style.mark_side };
                 let corner = Pos2::new(end, bottom);
-                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - cx.style.mark), Pos2::new(end + reach, bottom)]);
+                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - cx.style.mark_side), Pos2::new(end + reach, bottom)]);
                 draw.fill(&triangle, cx.style.mark_color);
             }
             Some(PopupMark::Menu) => {

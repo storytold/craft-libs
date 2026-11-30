@@ -41,8 +41,10 @@ pub struct FlyoutButtonStyle {
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
     focus: FocusLook,
-    /// The side of the corner mark, which is also its inset from the face's corner.
+    /// The corner mark's inset from the face's corner.
     mark: f32,
+    /// The side of the corner mark's press area, as the face's triangle (`IconButton`'s tool-group mark).
+    mark_side: f32,
     /// The button's glyph role, which its face shows the icon in.
     glyphs: GlyphRole,
 }
@@ -257,6 +259,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
             mark: cx.tokens.space.gap.tight,
+            mark_side: cx.tokens.space.gap.inline,
             glyphs: cx.glyph_role(),
         }
     }
@@ -289,8 +292,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             });
         }
         if self.has_flyout() {
-            let side = cx.style.mark;
-            let inner = rect.shrink(side);
+            let side = cx.style.mark_side;
+            let inner = rect.shrink(cx.style.mark);
             let mark = if cx.flow.is_rtl() {
                 Rect::from_min_size(egui::pos2(inner.left(), inner.bottom() - side), Vec2::splat(side))
             } else {
