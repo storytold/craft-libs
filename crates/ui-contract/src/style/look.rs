@@ -62,6 +62,20 @@ pub enum FieldLook {
     Inline,
 }
 
+/// What an [`Inline`](FieldLook::Inline) field shows under the pointer before it takes focus. An app sets it once at its
+/// root (`RootEnv::values`); the default is `Fill`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InlineHover {
+    /// The hover fill under the pointer.
+    #[default]
+    Fill,
+    /// No fill until the field takes focus, so it stays text under the pointer; its own ink, cursor and drag still
+    /// answer the pointer. FilmCraft's hot numbers.
+    Plain,
+}
+
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

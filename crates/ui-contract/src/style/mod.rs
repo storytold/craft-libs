@@ -26,7 +26,7 @@ pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub use key::{EnvKey, Ink, StyleKey};
 pub(crate) use look::StyleView;
 pub use look::{
-    ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, ModalBackdrop, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill,
+    ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, InlineHover, ModalBackdrop, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill,
     TrackLook,
 };
 pub use paint::{

@@ -24,6 +24,28 @@ fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit.into()
 }
 
+/// Moves the pointer over the Distance field.
+fn hover_distance(fixture: &mut Fixture) {
+    if let Some(field) = fixture.by_label("Distance") {
+        fixture.frame(vec![pointer::moved(field.center())]);
+    }
+    fixture.idle(2);
+}
+
+/// An inline field under the pointer at the app's [`InlineHover::Plain`](crate::style::InlineHover::Plain): no hover
+/// fill, its text alone under the pointer (FilmCraft's hot numbers).
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(hover_distance), title = "Inline, plain hover")]
+fn number_field_inline_plain_hover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::InlineHover::Plain);
+        },
+        |ui| NumberField::new("Distance", data.bind("distance", Some(SIZE))).unit("px").look(crate::text::FieldLook::Inline).show(ui).edit,
+    )
+    .into()
+}
+
 /// A row of the states story, in the group's form rows.
 fn row(label: &'static str) -> Field {
     Field::new(label).id_salt(label)

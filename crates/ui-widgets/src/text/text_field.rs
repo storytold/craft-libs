@@ -456,7 +456,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
 
     /// The field's shortest width (`size.length.short`) is `measure`'s, so a content-sized field can go without it.
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
-        let mut style = FieldStyle::at(cx).look(cx, key.look);
+        let mut style = FieldStyle::at(cx);
         if let Some(chars) = key.width_chars {
             style = style.held_at(FieldStyle::chars_width_in(cx, key.face, chars));
         }

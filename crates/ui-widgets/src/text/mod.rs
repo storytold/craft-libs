@@ -32,7 +32,7 @@ use crate::contract::Bind;
 use crate::primitives::TextKey;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
-use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
+use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
 
 pub use craft_ui_contract::style::FieldLook;
@@ -79,22 +79,12 @@ impl FieldStyle {
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
     }
 
-    /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus and brings them back
-    /// while the field has focus; `Framed` returns `self`. It sets no sizing.
+    /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
+    /// [`InlineHover`](crate::style::InlineHover)); the other looks return `self`. It sets no sizing.
     #[must_use]
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
         if look == FieldLook::Inline {
-            let clear = cx.color(Rgba::TRANSPARENT);
-            let fill = &mut self.surface.fill;
-            fill.when.push((Flags::FOCUSED.into(), fill.off.rest));
-            fill.off.rest = clear;
-            fill.off.hover = clear;
-            fill.off.pressed = clear;
-            if let Some(border) = &mut self.surface.border {
-                border.off.rest = clear;
-                border.off.hover = clear;
-                border.off.pressed = clear;
-            }
+            self.surface = cx.inline_field();
         }
         self
     }
