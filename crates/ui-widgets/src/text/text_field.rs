@@ -211,6 +211,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A layer that opens on this multi-line field puts its caret at the start with nothing selected, so the text
+    /// reads from its first line. Off by default: an opening layer selects the whole text.
+    #[must_use]
+    pub fn open_at_start(mut self) -> Self {
+        self.options.open_at_start = true;
+        self
+    }
+
     /// With `on`, selects the whole text in this pass, so typing replaces it, unless the field is composing text; a
     /// request made during a composition is dropped.
     #[must_use]

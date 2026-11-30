@@ -1560,7 +1560,7 @@ impl<'p> Pass<'p> {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
                     let options = line.param.option();
                     if let Some(lines) = options.lines() {
-                        field = field.lines(lines);
+                        field = field.lines(lines).open_at_start();
                     }
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
