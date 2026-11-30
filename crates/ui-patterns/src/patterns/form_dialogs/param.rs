@@ -1248,8 +1248,9 @@ impl Param {
     }
 
     /// The value a [`ParamKind::Int`] row takes when its text is emptied and the field is left, as a field whose empty
-    /// text counts as a number does (a starting serial number whose empty field is 0). Without it an emptied field
-    /// keeps the row's value. Other kinds are unchanged.
+    /// text counts as a number does (a starting serial number whose empty field is 0). A value past the row's range
+    /// is held to it, as a typed value is. Without it an emptied field keeps the row's value. Other kinds are
+    /// unchanged.
     #[must_use]
     pub fn empty_value(mut self, value: i64) -> Self {
         self.options.get_or_insert_default().empty_value = Some(value);

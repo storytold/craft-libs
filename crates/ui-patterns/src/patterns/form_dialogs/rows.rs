@@ -1008,8 +1008,10 @@ impl<'p> Pass<'p> {
         let value = self.work.int(line.key).unwrap_or(0);
         let range = bounds(min.map(|m| m as f64), max.map(|m| m as f64));
         let random = line.param.option().randomize();
-        // Emptied text takes the row's empty value, when it has one ([`Param::empty_value`]); else it keeps the value.
-        let empty = line.param.option().empty_value().map(|v| v as f64);
+        // Emptied text takes the row's empty value, when it has one ([`Param::empty_value`]), held to the row's range
+        // as a typed value is; else it keeps the value. The empty value stays an i64, so a large one is not rounded.
+        let empty = line.param.option().empty_value().map(|v| max.map_or(v, |m| v.min(m))).map(|v| min.map_or(v, |m| v.max(m)));
+        let whole = move |v: Option<f64>| v.map(|v| v.round() as i64).or(empty);
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             beside(ui, |ui| {
@@ -1020,9 +1022,9 @@ impl<'p> Pass<'p> {
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&shown.edit.events, |v| v.or(empty).map(|v| FieldValue::Int(v.round() as i64)));
-                if let Some(v) = shown.edit.value().cloned().and_then(|v| v.or(empty)) {
-                    self.work.set(line.key, FieldValue::Int(v.round() as i64));
+                self.note(&shown.edit.events, |v| whole(v).map(FieldValue::Int));
+                if let Some(v) = shown.edit.value().cloned().and_then(whole) {
+                    self.work.set(line.key, FieldValue::Int(v));
                 }
                 if random && clicked(&Button::new(self.words.randomize.clone()).id_salt("random").show(ui)) {
                     let mut state = self.seed.unwrap_or(self.start);

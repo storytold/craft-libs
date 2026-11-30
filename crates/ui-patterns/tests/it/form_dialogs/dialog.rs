@@ -1001,11 +1001,17 @@ fn enter_on_a_value_past_a_rows_range_alerts_and_keeps_the_dialog_open() {
     );
 }
 
-/// Batch's Starting Serial # (photocraft#13893): an int row whose emptied text is 0, beside one without an empty value.
+/// An empty value past 2^53, which an f64 would round.
+const BIG: i64 = 9_007_199_254_740_993;
+
+/// Batch's Starting Serial # (photocraft#13893): an int row whose emptied text is 0, beside one without an empty value,
+/// one whose empty value lies past its range, and one whose empty value an f64 cannot hold.
 fn serial(fields: &mut DialogFields) -> ParamDialog<'_> {
     let params = vec![
         Param::new("serial", "Serial", ParamKind::int(Some(0), Some(9999), 1)).empty_value(0),
         Param::new("count", "Count", ParamKind::int(Some(0), Some(9999), 5)),
+        Param::new("start", "Start", ParamKind::int(Some(10), Some(9999), 20)).empty_value(0),
+        Param::new("big", "Big", ParamKind::int(None, None, 1)).empty_value(BIG),
     ];
     ParamDialog::new("serial", "Batch", params).values(Bind::bound(fields))
 }
@@ -1030,6 +1036,10 @@ fn an_emptied_int_row_takes_its_empty_value() {
     assert_eq!(int("serial"), Some(0), "an emptied Serial is its empty value, 0");
     empty(&mut fixture, "Count");
     assert_eq!(int("count"), Some(5), "an emptied row without an empty value keeps its value");
+    empty(&mut fixture, "Start");
+    assert_eq!(int("start"), Some(10), "an empty value below the row's range is held to its minimum");
+    empty(&mut fixture, "Big");
+    assert_eq!(int("big"), Some(BIG), "an empty value is kept whole, not rounded through an f64");
     assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false), "emptying raises no range alert");
 }
 
