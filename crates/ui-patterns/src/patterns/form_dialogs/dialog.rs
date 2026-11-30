@@ -296,8 +296,8 @@ impl Outcome for ParamDialogOutput {
 ///   (the Preview check box held down). Drag pans the picture, the zoom buttons scale it. The
 ///   [`layout`](ParamDialog::layout) places the pane and the buttons.
 /// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
-///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. Custom row
-///   requests share the action channel.
+///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. A `Cancel` extra
+///   closes and cancels the dialog, like Cancel, and reports no action. Custom row requests share the action channel.
 ///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
 /// - Tabs: with [`tabs`](ParamDialog::tabs) a `TabStrip` shows the tab titles and the shown tab's rows; the dialog's
 ///   own `params` are the shared rows, above the strip or under the tab's rows ([`SharedRows`]). Every tab's values
@@ -425,7 +425,7 @@ pub struct ParamDialog<'a> {
     canvas: Option<egui::Id>,
     /// Extra footer buttons after OK and Cancel, each an id and a button. A button keeps the dialog open and reports
     /// an action. An `Alternative` button without `stays_open(true)` closes, accepts the values and names itself in
-    /// `ParamResult::button`.
+    /// `ParamResult::button`. A `Cancel` button closes and cancels the dialog and reports no action.
     #[prop]
     extra_buttons: Vec<(String, FooterButton)>,
     /// The patterns the dialog's [`ParamKind::Pattern`] rows offer. A hosted dialog's build gives a source over
@@ -1092,7 +1092,8 @@ pub(super) fn accepts_button(button: &FooterButton) -> bool {
 }
 
 /// An extra footer button as a form dialog shows it: it keeps the dialog open, except an `Alternative` without
-/// `stays_open(true)`, which closes and accepts the values.
+/// `stays_open(true)`, which closes and accepts the values, and a `Cancel`, which closes and cancels
+/// (`FooterButton::closes`).
 pub(super) fn extra_button(button: FooterButton) -> FooterButton {
     if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
 }
