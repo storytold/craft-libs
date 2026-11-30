@@ -10,7 +10,8 @@
 //! scene and exits with 0.
 //!
 //! The test requires a module at least as new as every file in `src`, craft-pbr's sources in
-//! `../pbr/src`, this example, and `tests/it/headless/scene.rs`. Rebuild the example after changing
+//! `../pbr/src` (except `convert_materialx.rs` and `convert_mesh.rs`, which this example does not
+//! build), this example, and `tests/it/headless/scene.rs`. Rebuild the example after changing
 //! any of those files.
 //!
 //! `cargo build -p craft-raster3d --release --target wasm32-unknown-unknown --example headless_scene`
