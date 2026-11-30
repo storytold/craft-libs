@@ -533,15 +533,14 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             None => label.chars().take(MAX_PATTERN_NAME).collect(),
         };
         let known = PagePattern::known(&preset);
-        let media = if known {
-            String::new()
-        } else {
-            fill.attr("r:id")
-                .or_else(|| fill.attr("r:embed"))
-                .or_else(|| fill.attr("o:relid"))
-                .and_then(|id| r.media_for(rels, id))
-                .unwrap_or_default()
-        };
+        // `o:title` names the picture; it does not prove the picture is the preset's own, so a
+        // fill that relates a tile keeps it whether or not the label is one this build knows.
+        let media = fill
+            .attr("r:id")
+            .or_else(|| fill.attr("r:embed"))
+            .or_else(|| fill.attr("o:relid"))
+            .and_then(|id| r.media_for(rels, id))
+            .unwrap_or_default();
         if known || !media.is_empty() {
             r.doc.settings.page_pattern = Some(PagePattern {
                 preset,
@@ -606,8 +605,9 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         listed
     } else if from_colors {
         let mut stops = listed;
-        // The two ends take stops of their own: keep room for them within the model's limit.
-        stops.truncate(MAX_STOPS.saturating_sub(2));
+        // Keep room only for the ends that are not already in the list.
+        let missing = usize::from(stops.first().is_none_or(|s| s.pos > 0.0)) + usize::from(stops.last().is_none_or(|s| s.pos < 100.0));
+        stops.truncate(MAX_STOPS.saturating_sub(missing));
         if stops.first().is_none_or(|s| s.pos > 0.0) {
             stops.insert(0, stop(0.0, ending[0]));
         }

@@ -39,10 +39,11 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         None => (None, None),
     };
     let mut pattern = doc.settings.page_pattern.as_ref().map(PagePattern::sanitized);
-    // The tile the pattern is written with: the preset's, else the file's own picture.
-    let tile = pattern.as_ref().and_then(|p| match PagePattern::bits(&p.preset) {
-        Some(bits) => Some(Tile::Made(bitmap(bits))),
-        None => wr.media_files.get(&p.media).filter(|_| doc.media.contains_key(&p.media)).map(|file| Tile::Kept(file.clone())),
+    // The tile the pattern is written with: the file's own picture, else the preset's (a model
+    // pattern of a known preset names no picture).
+    let tile = pattern.as_ref().and_then(|p| match wr.media_files.get(&p.media).filter(|_| doc.media.contains_key(&p.media)) {
+        Some(file) => Some(Tile::Kept(file.clone())),
+        None => PagePattern::bits(&p.preset).map(|bits| Tile::Made(bitmap(bits))),
     });
     if pattern.is_some() && tile.is_none() {
         // A pattern with neither a known preset nor a picture this save can carry.

@@ -317,6 +317,18 @@ fn vml_gradient_colors_keep_both_endpoints() {
     let g = read_markup(&markup).settings.page_gradient.expect("gradient");
     assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
     assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
+
+    // A list already holding 0% reserves only the 100% end, so its last intermediate survives.
+    let mut colors: Vec<String> = vec!["0% #FF0000".to_string()];
+    colors.extend((1..=8).map(|i| format!("{}% #00FF00", i * 10)));
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert!(g.stops.iter().any(|s| (s.pos - 80.0).abs() < 0.01), "the 80% stop is kept: {:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
 }
 
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the
@@ -362,8 +374,38 @@ fn pattern_page_background_round_trips() {
     let p = r.settings.page_pattern.as_ref().expect("pattern kept");
     assert_eq!((p.preset.as_str(), p.fore, p.back), ("dkUpDiag", Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8)));
     assert!((p.transparency - 35.0).abs() < 0.01, "{p:?}");
-    assert!(p.media.is_empty(), "a known preset needs no kept tile");
+    assert_eq!(p.media, "page-pattern.bmp", "the saved tile reads back as the fill's own picture");
+    // A save keeps that picture rather than building a second tile.
+    let again = unzip(&craft_docx::write(&r).expect("write"));
+    assert_eq!(again.get("word/media/page-pattern.bmp"), parts.get("word/media/page-pattern.bmp"), "the same tile");
     assert_eq!(r.settings.page_color, None, "the pattern's back colour is its fallback, not the page's");
+}
+
+/// A known `o:title` does not prove the picture is the preset's own: the file's linked tile is
+/// kept and written back rather than replaced by a generated preset tile.
+#[test]
+fn a_known_pattern_title_keeps_the_files_own_tile() {
+    let tile: Vec<u8> = {
+        let mut b = vec![0u8; 94];
+        b[..2].copy_from_slice(b"BM");
+        b[18..22].copy_from_slice(&8u32.to_le_bytes());
+        b[22..26].copy_from_slice(&8u32.to_le_bytes());
+        b[28..30].copy_from_slice(&1u16.to_le_bytes());
+        b[62..].copy_from_slice(&[
+            0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0,
+        ]);
+        b
+    };
+    let markup = r##"<w:background><v:background fillcolor="#336699"><v:fill type="pattern" o:title="5%" r:id="rIdBg" color2="#FFFFFF"/></v:background></w:background>"##;
+    let d = craft_docx::read(&package(markup, &[("rIdBg", "image", "media/custom.bmp")], &[("word/media/custom.bmp", &tile)])).expect("read");
+    let p = d.settings.page_pattern.as_ref().expect("pattern kept");
+    assert_eq!(p.preset, "pct5", "the label names the preset");
+    assert!(!p.media.is_empty(), "the linked tile is kept");
+
+    let parts = unzip(&craft_docx::write(&d).expect("write"));
+    let media: Vec<&String> = parts.keys().filter(|n| n.starts_with("word/media/")).collect();
+    assert_eq!(media.len(), 1, "no second tile is made: {media:?}");
+    assert_eq!(parts[media[0].as_str()].as_slice(), tile.as_slice(), "the file's own tile is written back");
 }
 
 /// A picture page background keeps its transparency (`v:fill/@opacity`, the complement).
