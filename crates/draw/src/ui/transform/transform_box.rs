@@ -6,7 +6,7 @@
 pub(crate) mod stories;
 
 use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
-use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
+use craft_behavior::geometry::{Directions, SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend, coordinate_across, lock_direction};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
     Axis, CancelReason, CanvasView, Cursor, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape,
@@ -34,6 +34,10 @@ pub const BOX: PartKey = PartKey::new("box");
 /// scheme in every zone, so a press that began on a band keeps its part when the box it hands off to takes the whole
 /// outside.
 const OUTSIDE: PartKey = PartKey::new("outside");
+
+/// The canvas beyond the [apply reach](TransformBox::apply_reach) where no rotating part covers it:
+/// `APPLY_STRIP.at(k)` the strip left of, right of, above and below the box for `k` 0 to 3. A press there applies.
+const APPLY_STRIP: PartKey = PartKey::new("applyStrip");
 
 /// The round rotate handle of [`RotateZone::Knob`], `KNOB.at(0)`: it stands for the outside, so a drag on it turns the
 /// box as a drag outside does.
@@ -479,7 +483,8 @@ fn past_drag_start(start: Pos2, pos: Pos2) -> bool {
 ///   and Cancel). A [`reach`](Self::reach) of [`TransformReach::Shown`] takes no press and no key at all.
 /// - With an [apply reach](Self::apply_reach) a primary or secondary press on the outside, that far or further from
 ///   the box's bounds on the screen, applies as the button goes down ([`ApplyBy::PressOutside`]): it starts no drag,
-///   and the pointer there is the arrow.
+///   and the pointer there is the arrow. That holds in every [rotate zone](Self::rotate_zone), but for a press on the
+///   rotate handle or the knob, which turns the box however far out it sits.
 /// - A [crossed](Self::crossed) box draws its diagonals under the handles; they take no press of their own.
 /// - A [centre mark](Self::centre_mark) draws the reference point's glyph at the middle of the box and takes no press.
 ///   A [live line's look](Self::line) declares only the line's two ends, each standing for the box handle it points
@@ -693,8 +698,9 @@ impl<'a> TransformBox<'a> {
 
     /// The canvas beyond the [apply reach](Self::apply_reach) of the box `quad`, both on the screen, inside `within`: the
     /// strips left of, right of, above and below its upright bounds grown by the reach, where
-    /// [`applies_at`](Self::applies_at) holds. `None` without a reach. A box whose rules refuse the outside takes only
-    /// these of it, so a nearer press stays the tool's.
+    /// [`applies_at`](Self::applies_at) holds. `None` without a reach. Where no rotating region covers the outside
+    /// (bands, a knob, a rotate handle, or rules that refuse the outside) the box takes these of it, so a nearer press
+    /// stays the tool's.
     fn apply_strips(&self, view: &CanvasView, quad: &[Point; 4], within: Rect) -> Option<[Rect; 4]> {
         let reach = self.apply_reach.filter(|reach| reach.is_finite() && *reach >= 0.0)?;
         if self.move_only().is_some() || quad.iter().any(|corner| !corner.x.is_finite() || !corner.y.is_finite()) {
@@ -714,13 +720,73 @@ impl<'a> TransformBox<'a> {
         ])
     }
 
+    /// Declares the outside's parts for the [rotate zone](Self::rotate_zone): the regions, bands, knob or handle that
+    /// turn the box, and where they leave the outside uncovered the [apply strips](Self::apply_strips). `quad` and
+    /// `sides` are the box's corners and the corners its side bands start from on the screen, `screen_quad` the same
+    /// corners as points; `context` the sense of a control, `outside` that of the outside.
+    fn declare_outside(
+        &self,
+        cx: &mut PartsCx<'_, Self>,
+        view: &CanvasView,
+        screen_quad: &[Point; 4],
+        (quad, sides): (&[Pos2; 4], &[Pos2; 4]),
+        rect: Rect,
+        (context, outside): (Sense, Sense),
+    ) {
+        let style = cx.style;
+        match self.rotate_zone {
+            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
+                for (corner, region) in outside_regions(quad, rect).into_iter().enumerate() {
+                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(region))
+                        .sense(Sense::DRAG | Sense::CLICK | outside)
+                        .priority(HitPriority::new(HitLevel::Background, 0))
+                        .pointer_only(ROTATE_BY_KEY);
+                }
+            }
+            RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
+                for (corner, ring) in band_rings(sides, style.band_outer).into_iter().enumerate() {
+                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(ring))
+                        .sense(Sense::DRAG | Sense::CLICK | outside)
+                        .priority(HitPriority::new(HitLevel::Body, 0))
+                        .pointer_only(ROTATE_BY_KEY)
+                        // The band ends where it was measured to end: never grown to the pointer's target size.
+                        .exact_hit();
+                }
+            }
+            RotateZone::Outside | RotateZone::Border { .. } | RotateZone::Band => {}
+            // The knob alone turns the box; the rest of the outside is the tool's.
+            RotateZone::Knob => {
+                if self.has_knob() {
+                    let (knob, _) = knob_at(quad, rect, style);
+                    cx.part(KNOB.at(0), HitShape::circle(knob, style.handle_reach))
+                        .sense(Sense::DRAG | Sense::CLICK | context)
+                        .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
+                        .pointer_only(ROTATE_BY_KEY);
+                }
+            }
+            RotateZone::Handle if self.rules.allows(BoxPart::Outside) => {
+                let (_, knob) = rotate_handle(quad, style.rotate_stem);
+                cx.part(ROTATE_HANDLE.at(0), HitShape::circle(knob, style.handle_reach))
+                    .sense(Sense::DRAG | Sense::CLICK | context)
+                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
+                    .pointer_only(ROTATE_BY_KEY);
+            }
+            RotateZone::Handle => {}
+        }
+        // Where the outside is not covered (bands, a knob, a rotate handle, or rules that refuse it), the canvas
+        // beyond the apply reach still applies as a press goes down, in every mode; nearer, the tool keeps it.
+        if !(matches!(self.rotate_zone, RotateZone::Outside | RotateZone::Border { .. }) && self.rules.allows(BoxPart::Outside)) {
+            self.declare_apply_strips(cx, view, screen_quad, rect, outside);
+        }
+    }
+
     /// Declares the [apply strips](Self::apply_strips) as the outside's parts, each sensing `sense` with a press's drag
     /// and click.
     fn declare_apply_strips(&self, cx: &mut PartsCx<'_, Self>, view: &CanvasView, quad: &[Point; 4], within: Rect, sense: Sense) {
         for (strip, far) in self.apply_strips(view, quad, within).into_iter().flatten().enumerate() {
             if far.is_positive() {
                 let corners = vec![far.left_top(), far.right_top(), far.right_bottom(), far.left_bottom()];
-                cx.part(OUTSIDE.at(strip as u64), HitShape::Polygon(corners))
+                cx.part(APPLY_STRIP.at(strip as u64), HitShape::Polygon(corners))
                     .sense(Sense::DRAG | Sense::CLICK | sense)
                     .priority(HitPriority::new(HitLevel::Background, 0))
                     .pointer_only(ROTATE_BY_KEY);
@@ -800,6 +866,10 @@ impl<'a> TransformBox<'a> {
                 // An ⌥ press keeps the point half a unit up and left of the pointer through its drag.
                 (if grip.moves_pivot { pulled } else { pulled + off }, Vec::new())
             }
+            // Distort leaves the reference point unsnapped, but an ⌥ press keeps it half a unit up and left of the
+            // pointer through the drag, as in the other modes (measured 2026-11-30: ⌥ pressed at (200, 160) and dragged
+            // to (220, 170) in Distort put it at (219.5, 169.5) during the drag and after, as Scale mode does).
+            (BoxPart::Pivot, _, Some(grabbed)) if grip.moves_pivot => (to - (grip.from - grabbed), Vec::new()),
             // A corner or an edge that keeps the box's proportions does not snap: in the reference application it stops
             // where the drag puts it, 2 px from the document's centre or 3 px from its edge (an edge 2 px from the
             // centre column and 6 px from the right edge alike).
@@ -810,6 +880,9 @@ impl<'a> TransformBox<'a> {
                 let (at, mut lines) = snap.point(to - off, mods, gesture);
                 // An edge handle snaps only along its drag (the reference's): across the box's top edge for a side, along
                 // it for the top or bottom edge. A pull along the edge would turn a dragged side on a box in perspective.
+                // An edge that slides along itself (Skew and Perspective mode) is held to the same axis, so a line across
+                // its slide does not pull it: the reference application leaves a slid edge where the pointer puts it
+                // next to the document's centre line (recorded 2026-11-30, a Skew bottom-edge slide at 33.3 %).
                 let pull = at - (to - off);
                 let pull = match (grip.part, drag_axis(&grip.start.quad, grip.part)) {
                     (BoxPart::Edge(_), Some(axis)) => {
@@ -831,12 +904,25 @@ impl<'a> TransformBox<'a> {
             // 2026-11-27 (a slanted box's corner inside its bounds lands on the document's centre line and so does its
             // centre, the middle of a slanted side does not; 7 px away snaps and 8 px does not, at 100 % and at a
             // third alike; Scale, Rotate, Skew, Distort and Perspective mode move alike).
+            // A ⇧ move keeps to its locked direction first, so the snap pulls only along it and reports only the lines
+            // the moved box then meets.
             (BoxPart::Inside, Some(snap), _) => {
-                let by = to - grip.from;
                 let q = &grip.start.quad;
+                let by = to - grip.from;
+                let by = if acting.shift { lock_direction(by, Some(grip.last.quad[0] - q[0]), Directions::Eight) } else { by };
                 let anchors = [q[0] + by, q[1] + by, q[2] + by, q[3] + by, centre_of(q) + by];
-                let (pull, lines) = snap.anchors_of(&anchors, mods, SnapKinds::ALL);
-                (to + pull, lines)
+                let (pull, mut lines) = snap.anchors_of(&anchors, mods, SnapKinds::ALL);
+                let len = by.hypot();
+                let pull = if acting.shift && len > 1e-9 {
+                    let dir = by / len;
+                    let pull = dir * pull.dot(dir);
+                    let moved = anchors.map(|a| a + pull);
+                    lines.retain(|line| moved.iter().any(|a| (coordinate_across(line.along, *a) - line.position).abs() < 1e-6));
+                    pull
+                } else {
+                    pull
+                };
+                (grip.from + by + pull, lines)
             }
             _ => (to, Vec::new()),
         };
@@ -848,7 +934,9 @@ impl<'a> TransformBox<'a> {
         let dragged = quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &rules);
         // The canvas's pixel grid rounds an upright box and its corners to whole document units; keys are not rounded.
         let dragged = if snap.is_some_and(Snap::rounds_to_pixels) { on_pixel_grid(dragged) } else { dragged };
-        if kind == Some(BoxDrag::Distort)
+        // A distorting corner's folding rule, or a minimum side's stop, can leave the handle short of the line it
+        // snapped to: only the lines the handle meets where the drag leaves it are reported.
+        if (kind == Some(BoxDrag::Distort) || self.rules.min_side > 0.0)
             && let Some(at) = handle_point(&dragged, grip.part)
         {
             lines.retain(|line| {
@@ -997,6 +1085,7 @@ impl<'a> TransformBox<'a> {
             parts.extend((0..4).map(|corner| (OUTSIDE.at(corner), BoxPart::Outside)));
             parts.push((ROTATE_HANDLE.at(0), BoxPart::Outside));
         }
+        parts.extend((0..4).map(|strip| (APPLY_STRIP.at(strip), BoxPart::Outside)));
         parts
     }
 
@@ -1016,18 +1105,27 @@ impl<'a> TransformBox<'a> {
                 && held.is_none()
             {
                 self.report.hovered = Some(part);
-                let cursor = self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false);
+                // The apply strips turn nothing, so they show the plain pointer.
+                let cursor = if reference.key == APPLY_STRIP {
+                    CursorIcon::Default.into()
+                } else {
+                    self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
+                };
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {
                 // Beyond the apply reach a press ends the session as it goes down, and holds nothing.
                 PressPhase::Down { start, .. }
                     if part == BoxPart::Outside
+                        && reference.key != ROTATE_HANDLE
+                        && reference.key != KNOB
                         && matches!(start.button, PointerButton::Primary | PointerButton::Secondary)
                         && self.applies_at(&space.view, &screen.quad, start.origin) =>
                 {
                     self.report.apply = Some(ApplyBy::PressOutside { at: space.view.to_doc(start.origin) });
                 }
+                // An apply strip only applies.
+                PressPhase::Down { .. } if reference.key == APPLY_STRIP => {}
                 // Past a border zone's reach the outside keeps the press and does nothing with it.
                 PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -1586,49 +1684,7 @@ impl Component for TransformBox<'_> {
         if any {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
         }
-        match self.rotate_zone {
-            RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
-                for (corner, region) in outside_regions(&quad, rect).into_iter().enumerate() {
-                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(region))
-                        .sense(Sense::DRAG | Sense::CLICK | outside)
-                        .priority(HitPriority::new(HitLevel::Background, 0))
-                        .pointer_only(ROTATE_BY_KEY);
-                }
-            }
-            RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
-                for (corner, ring) in band_rings(&sides, style.band_outer).into_iter().enumerate() {
-                    cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(ring))
-                        .sense(Sense::DRAG | Sense::CLICK | outside)
-                        .priority(HitPriority::new(HitLevel::Body, 0))
-                        .pointer_only(ROTATE_BY_KEY)
-                        // The band ends where it was measured to end: never grown to the pointer's target size.
-                        .exact_hit();
-                }
-            }
-            // A box whose rules refuse the outside leaves it to the tool, but for the press beyond its apply reach,
-            // which applies as it goes down in every mode.
-            RotateZone::Outside | RotateZone::Border { .. } | RotateZone::Band => {
-                self.declare_apply_strips(cx, &space.view, &screen.quad, rect, outside)
-            }
-            // The knob alone turns the box; the rest of the outside is the tool's.
-            RotateZone::Knob => {
-                if self.has_knob() {
-                    let (knob, _) = knob_at(&quad, rect, style);
-                    cx.part(KNOB.at(0), HitShape::circle(knob, style.handle_reach))
-                        .sense(Sense::DRAG | Sense::CLICK | context)
-                        .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                        .pointer_only(ROTATE_BY_KEY);
-                }
-            }
-            RotateZone::Handle if self.rules.allows(BoxPart::Outside) => {
-                let (_, knob) = rotate_handle(&quad, style.rotate_stem);
-                cx.part(ROTATE_HANDLE.at(0), HitShape::circle(knob, style.handle_reach))
-                    .sense(Sense::DRAG | Sense::CLICK | context)
-                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                    .pointer_only(ROTATE_BY_KEY);
-            }
-            RotateZone::Handle => {}
-        }
+        self.declare_outside(cx, &space.view, &screen.quad, (&quad, &sides), rect, (context, outside));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

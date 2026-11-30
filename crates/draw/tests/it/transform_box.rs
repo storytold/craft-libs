@@ -2361,3 +2361,165 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     assert!(quad[2].x > RECT.x1 + 1.0 && quad[2].y > RECT.y1 + 1.0, "the corner moved with the drag: {quad:?}");
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
+
+/// A press on the rotate handle or the knob turns the box even beyond the apply reach (they are controls of their own);
+/// a press beyond the reach anywhere else applies, in every rotate zone, the bands, the knob and the handle too.
+#[trial]
+fn the_apply_reach_holds_in_every_rotate_zone_but_not_on_the_rotate_controls() {
+    let reach = 10.0;
+    // The handle stands well beyond a reach of 10 points above the top side.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.zone = RotateZone::Handle;
+        config.apply_reach = Some(reach);
+    });
+    let knob = (1..80)
+        .map(|up| Point::new(RECT.center().x, RECT.y0 - f64::from(up)))
+        .filter(|&at| {
+            hover(&mut h, at);
+            h.host.borrow().hovered == Some(BoxPart::Outside)
+        })
+        .nth(4)
+        .expect("the handle stands above the top side");
+    assert!(knob.y < RECT.y0 - f64::from(reach) - 1.0, "beyond the reach: {knob:?}");
+    let end = Affine::rotate_about(20f64.to_radians(), RECT.center()) * knob;
+    drag(&mut h, knob, end);
+    assert_eq!(h.host.borrow().applied, 0, "a press on the rotate handle applies nothing");
+    assert!((h.state().angle() - 20.0).abs() < 0.05, "it turns the box: {}", h.state().angle());
+
+    for zone in [RotateZone::Band, RotateZone::Knob, RotateZone::Handle] {
+        let mut far = harness(BoxState::from_rect(RECT), |config| {
+            config.zone = zone;
+            config.apply_reach = Some(60.0);
+        });
+        let start = far.screen(Point::new(RECT.x1, RECT.center().y)) + by(62.0, 0.0);
+        frame(&mut far, vec![pointer::moved(start)]);
+        frame(&mut far, vec![pointer::press(start)]);
+        assert_eq!(far.host.borrow().applied, 1, "{zone:?}: a press 62 points right of the box applies");
+        frame(&mut far, vec![pointer::release(start)]);
+        frame(&mut far, Vec::new());
+        assert!(far.host.borrow().events.is_empty(), "{zone:?}: and edits nothing: {:?}", far.host.borrow().events);
+        // Within the reach the press stays the tool's (or the band's), and nothing applies.
+        let mut near = harness(BoxState::from_rect(RECT), |config| {
+            config.zone = zone;
+            config.apply_reach = Some(60.0);
+        });
+        let start = near.screen(Point::new(RECT.x1, RECT.center().y)) + by(40.0, 0.0);
+        frame(&mut near, vec![pointer::moved(start)]);
+        frame(&mut near, vec![pointer::press(start)]);
+        frame(&mut near, vec![pointer::release(start)]);
+        frame(&mut near, Vec::new());
+        assert_eq!(near.host.borrow().applied, 0, "{zone:?}: a press within the reach applies nothing");
+    }
+}
+
+/// An edge that slides along itself (Perspective and Skew mode) is not pulled by a line across its slide: the reference
+/// application leaves it where the pointer puts it (recorded 2026-11-30: a Skew bottom-edge slide near the document's
+/// centre line stayed off it, at 33.3 %; snapping it there failed that recorded sequence).
+#[trial]
+fn a_sliding_edge_is_not_pulled_by_a_line_across_its_slide() {
+    for mode in [TransformMode::Skew, TransformMode::Perspective] {
+        // The bottom side's handle at (200, 220) slides right 7 to 207; a vertical line at 210 is 3 beside it.
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.snap = true;
+            config.rules = BoxRules::in_mode(mode);
+            config.targets = vec![SnapTarget::new(craft_behavior::Axis::Y, 210.0, SnapKind::Guide)];
+        });
+        let (from, to) = (h.screen(Point::new(RECT.center().x, RECT.y1)), h.screen(Point::new(RECT.center().x + 7.0, RECT.y1)));
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(to)]);
+        assert_eq!(h.host.borrow().snapped, 0, "{mode:?}: no line reported");
+        frame(&mut h, vec![pointer::release(to)]);
+        let q = h.state().quad;
+        let middle = q[2].midpoint(q[3]);
+        assert!((middle.x - 207.0).abs() < 1e-6, "{mode:?}: the handle stays with the pointer: {q:?}");
+    }
+}
+
+/// A box with a minimum side reports only the snap lines its handle meets where the drag leaves it: a side stopped at
+/// the minimum short of a line claims no alignment.
+#[trial]
+fn an_edge_stopped_at_the_minimum_side_reports_no_line_it_does_not_reach() {
+    // The box is 200 wide with a minimum of 150: its right side stops at x 250. A line at 245 is in the snap's reach of
+    // a handle dragged to 248.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.snap = true;
+        config.rules = free_rules().with_min_side(150.0);
+        config.targets = vec![SnapTarget::new(craft_behavior::Axis::Y, 245.0, SnapKind::Guide)];
+    });
+    let (from, to) = (h.screen(Point::new(RECT.x1, RECT.center().y)), h.screen(Point::new(248.0, RECT.center().y)));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    let right = h.state().quad[1].x;
+    assert!((right - 250.0).abs() < 1e-6, "the side stops at the minimum: {right}");
+    assert_eq!(h.host.borrow().snapped, 0, "and reports no line at 245");
+    frame(&mut h, vec![pointer::release(to)]);
+    // A line the stopped side does meet is still reported.
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.snap = true;
+        config.rules = free_rules().with_min_side(150.0);
+        config.targets = vec![SnapTarget::new(craft_behavior::Axis::Y, 255.0, SnapKind::Guide)];
+    });
+    let to = h.screen(Point::new(258.0, RECT.center().y));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    assert!((h.state().quad[1].x - 255.0).abs() < 1e-6, "{:?}", h.state().quad);
+    assert_eq!(h.host.borrow().snapped, 1, "the line it lands on");
+}
+
+/// A ⇧ move snaps only along the direction it is locked to, and reports only the lines the moved box meets.
+#[trial]
+fn a_shift_move_snaps_only_along_its_locked_direction() {
+    // A line 4 below the box's bottom: a free move snaps the box down onto it, a ⇧ move along x does not.
+    let line = RECT.y1 + 4.0;
+    let run = |mods: Option<Mods>| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.snap = true;
+            config.mods = mods;
+            config.targets = vec![SnapTarget::new(craft_behavior::Axis::X, line, SnapKind::Guide)];
+        });
+        let from = h.screen(Point::new(130.0, 120.0));
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + by(10.0, 0.0))]);
+        frame(&mut h, vec![pointer::moved(from + by(20.0, 0.0))]);
+        let snapped = h.host.borrow().snapped;
+        frame(&mut h, vec![pointer::release(from + by(20.0, 0.0))]);
+        (h.state().quad[0] - Point::new(RECT.x0, RECT.y0), snapped)
+    };
+    let (moved, snapped) = run(None);
+    assert!((moved.y - 4.0).abs() < 1e-6 && snapped == 1, "a free move snaps down: {moved:?}, {snapped} lines");
+    let (moved, snapped) = run(Some(Mods::SHIFT));
+    assert!(moved.y.abs() < 1e-9 && (moved.x - 20.0).abs() < 1e-6, "a ⇧ move stays on its axis: {moved:?}");
+    assert_eq!(snapped, 0, "and reports no line it does not reach");
+}
+
+/// An ⌥ press keeps the reference point half a unit up and left of the pointer through its drag in Distort mode too,
+/// during the drag and after it (the reference application, 2026-11-30: ⌥ pressed at (200, 160) and dragged to
+/// (220, 170) put the point at (219.5, 169.5) in Distort as in Scale mode).
+#[trial]
+fn an_alt_reference_point_drag_keeps_its_half_unit_in_distort_mode_too() {
+    for mode in [TransformMode::Scale, TransformMode::Distort] {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.rules = BoxRules::in_mode(mode);
+            config.mods = Some(Mods::ALT);
+        });
+        let (from, to) = (h.screen(Point::new(150.0, 120.0)), h.screen(Point::new(170.0, 130.0)));
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(to)]);
+        let held = h.host.borrow().shown.map(|s| s.pivot);
+        assert!(held.is_some_and(|p| p.distance(Point::new(169.5, 129.5)) < 1e-6), "{mode:?}: during the drag {held:?}");
+        frame(&mut h, vec![pointer::release(to)]);
+        frame(&mut h, Vec::new());
+        let pivot = h.state().pivot;
+        assert!(pivot.distance(Point::new(169.5, 129.5)) < 1e-6, "{mode:?}: after it {pivot:?}");
+        assert_eq!(h.state().quad, BoxState::from_rect(RECT).quad, "{mode:?}: the box itself did not move");
+    }
+}
