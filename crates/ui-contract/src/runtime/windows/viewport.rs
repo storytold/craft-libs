@@ -54,11 +54,20 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
     let (size, pos) = saved_geometry(ctx, open, opened).map_or((open.size, None), |(size, pos)| (Some(size), pos));
-    let pos = pos.or(open.position);
-    if opened {
-        keep_placed(ctx, viewport, pos, size.filter(|_| open.follows_size));
-    }
     let spec = open.spec;
+    let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
+    let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
+        let owner = viewports::current(ctx);
+        let owner_rect = owner.inner.or(owner.outer);
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        dialog_position(owner_rect, display, size, pos)
+    } else {
+        pos.or(open.position)
+    };
+    if opened {
+        // A remembered position initializes a dialog once. Sending it back during an OS drag pins the window.
+        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size));
+    }
     let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
@@ -203,7 +212,19 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     });
     if let Some(opener) = closed.flatten() {
         act(ctx, opener, WindowAction::Focus);
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| shared.focus_handoff = Some(due));
     }
+}
+
+/// On first open put an unplaced dialog on its owner's display and keep its saved spot on that display.
+pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
+    let (Some(owner), Some(size)) = (owner, size) else { return saved };
+    if saved.is_some_and(|p| display.is_none_or(|screen| screen.contains(p + size * 0.5))) {
+        return saved;
+    }
+    let at = owner.center() - size * 0.5;
+    Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
 }
 
 /// Fits saved geometry to the current display layout once, before the viewport opens.
