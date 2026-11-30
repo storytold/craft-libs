@@ -2,12 +2,8 @@
 //!
 //! It writes a page and shapes made of one or more contours of straight and Bézier segments,
 //! with line colour, line width and fill.
-//! Every byte is generated from the field layout learned by saving documents in Silhouette
-//! Studio 5.0.556 that differ in one thing and comparing them; nothing is copied from
-//! Silhouette's files, and every record was checked by opening written files in Silhouette.
 //!
-//! Only section 0 (the objects) is written: Silhouette Studio opens a document whose other
-//! twelve sections are absent.
+//! Only section 0 (the objects) is written; the other twelve sections are left out.
 
 use crate::{Error, MAX_FILE_BYTES};
 
