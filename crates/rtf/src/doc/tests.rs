@@ -2310,6 +2310,38 @@ fn a_file_ending_in_old_formatting_keeps_the_current_formatting() {
     assert!((t.grid.iter().sum::<f32>() - 100.0).abs() < 0.1, "{:?}", t.grid);
 }
 
+/// A destination inside a section's or a row's old formatting is not read: a font table there
+/// does not rename the document's fonts, nor does a header there become the section's.
+#[test]
+fn old_formatting_opens_no_other_destination() {
+    let inner = r"{\fonttbl{\f0 Courier New;}}{\header h\par}";
+    for (sect, row) in
+        [(format!(r"{{\*\oldsprops \sectd{inner}}}"), String::new()), (String::new(), format!(r"{{\*\oldtprops \trowd{inner}\cellx2000}}"))]
+    {
+        let rtf = format!(r"{{\rtf1\deff0{{\fonttbl{{\f0 Arial;}}}}\sectd{sect}\trowd{row}\cellx2000\pard\intbl\f0 a\cell\row\pard\f0 b\par}}");
+        let d = import(rtf.as_bytes()).unwrap();
+        assert_eq!(d.styles.default_chr.font.as_deref(), Some("Arial"), "{rtf}");
+        assert!(d.last_section.headers.default.is_none(), "{rtf}: no header from the old formatting");
+        let f = parse(rtf.as_bytes()).unwrap();
+        let fonts: Vec<_> = f
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                FBlock::Para(p) => p.inlines.clone(),
+                FBlock::Table(t) => t
+                    .rows
+                    .iter()
+                    .flatten()
+                    .flat_map(|c| &c.blocks)
+                    .flat_map(|b| if let FBlock::Para(p) = b { p.inlines.clone() } else { Vec::new() })
+                    .collect(),
+            })
+            .filter_map(|i| if let Inline::Text(_, fmt) = i { Some(fmt.font) } else { None })
+            .collect();
+        assert!(fonts.iter().all(|f| f.as_deref().is_none_or(|f| f == "Arial")), "{rtf}: {fonts:?}");
+    }
+}
+
 #[test]
 fn hostile_section_and_table_revisions_never_panic() {
     let text = |rtf: &[u8]| import(rtf).map(|d| d.plain_text(craft_wordmodel::StoryRef::Body)).unwrap_or_default();

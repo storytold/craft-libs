@@ -25,7 +25,7 @@ impl Reader {
             return;
         }
         self.note_defshp(w);
-        if self.st.dest == Dest::Skip {
+        if self.held_word(w, p, on, pv) {
             return;
         }
         if self.shape_word(w, p, first_in_group) {
@@ -326,6 +326,18 @@ impl Reader {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether word `w` goes no further: in a skipped group, or taken (or dropped) by a section's
+    /// or a row's formatting before a tracked change. Inside those only their own words count,
+    /// before anything else sees them: none opens another destination (a font table, a header, a
+    /// note, a shape) whose words would reach the document.
+    fn held_word(&mut self, w: &str, p: Option<i32>, on: bool, pv: i32) -> bool {
+        match self.st.dest {
+            Dest::Skip => true,
+            Dest::OldSect | Dest::OldRow => self.destination_word(w, p, on, pv),
+            _ => false,
         }
     }
 
