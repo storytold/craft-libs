@@ -78,8 +78,8 @@ pub use picker::{
     PickedColor, ScreenPickGesture, TrackRamp,
 };
 pub use picker_dialog::{
-    ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickerLibrary,
-    PickerSwatches,
+    ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickedSwatch,
+    PickerLibrary, PickerSwatches,
 };
 pub use popover::{ColorPopover, ColorPopoverOutput};
 pub use profile_prompts::{ProfileAction, ProfileAnswer, ProfileMismatchDialog, ProfileMode, ProfileQuestion, ProfileStatus, ProfileWords};
