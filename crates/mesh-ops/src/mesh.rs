@@ -297,6 +297,31 @@ impl Mesh {
                 return Err(GeomError::Invalid(format!("submesh {} is out of range", s.name)));
             }
         }
+        self.check_material_overlaps()
+    }
+
+    /// Fails when two submeshes of different materials list the same triangle: a UV edit of one
+    /// material would also change the other's triangle. Submeshes of one material may overlap.
+    fn check_material_overlaps(&self) -> Result<()> {
+        let mut ranges: Vec<(u64, u64, &SubMesh)> = self
+            .submeshes
+            .iter()
+            .map(|s| (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s))
+            .filter(|(start, end, _)| start < end)
+            .collect();
+        ranges.sort_unstable_by_key(|(start, _, _)| *start);
+        // The furthest end seen so far and its material. While no two materials overlap, the
+        // submesh reaching furthest is the only earlier one that can contain `start`.
+        let mut furthest: Option<(u64, usize)> = None;
+        for (start, end, s) in ranges {
+            furthest = match furthest {
+                Some((e, material)) if material == s.material => Some((e.max(end), material)),
+                Some((e, _)) if e > start => {
+                    return Err(GeomError::Invalid(format!("submesh {} overlaps a submesh of another material", s.name)));
+                }
+                _ => Some((end, s.material)),
+            };
+        }
         Ok(())
     }
 
@@ -2616,6 +2641,32 @@ mod tests {
             m.submeshes[0].count = count;
             assert!(m.validate().is_err(), "start {start}, count {count}");
         }
+    }
+
+    #[test]
+    fn validate_rejects_submeshes_of_different_materials_that_share_a_triangle() {
+        let with_second = |material: usize, start: u32, count: u32| {
+            let mut m = quad();
+            m.materials.push(m.materials[0].clone());
+            m.submeshes[0].count = 3;
+            m.submeshes.push(SubMesh { name: "B".into(), material, start, count });
+            m
+        };
+        // Material 1 also lists triangle 0, which belongs to material 0
+        assert!(with_second(1, 0, 6).validate().is_err());
+        // A later submesh that starts inside a longer earlier one of another material
+        let mut m = with_second(1, 3, 3);
+        m.submeshes[0].count = 6;
+        assert!(m.validate().is_err());
+        // A second submesh of material 0 reaches triangle 1, which material 1 also lists
+        let mut m = with_second(0, 0, 6);
+        m.submeshes.push(SubMesh { name: "C".into(), material: 1, start: 3, count: 3 });
+        assert!(m.validate().is_err());
+        // Disjoint ranges, and two submeshes of one material listing the same triangle, are valid
+        with_second(1, 3, 3).validate().unwrap();
+        with_second(0, 0, 6).validate().unwrap();
+        // An empty submesh lists no triangle
+        with_second(1, 0, 0).validate().unwrap();
     }
 
     #[test]
