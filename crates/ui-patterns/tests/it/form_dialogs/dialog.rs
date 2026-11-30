@@ -147,6 +147,38 @@ fn an_extra_button_without_stays_open_keeps_the_dialog_open_and_reports_an_actio
     assert!(!closed.get(), "the form's extra keeps it open");
 }
 
+fn cancel_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Cancel)
+}
+
+/// A `Cancel` extra button closes the dialog as a cancel and reports no action.
+#[trial]
+fn a_cancel_extra_button_closes_and_cancels_without_an_action() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "copy", DialogFields::new(), cancel_extra_form));
+    fixture.settle();
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).settle();
+    assert!(!host.borrow().is_open::<HostedParamDialog>(), "a Cancel extra closes the dialog");
+    let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).expect("a closed dialog leaves a result");
+    assert!(result.ok().is_none(), "a Cancel extra cancels");
+
+    let (actions, closes) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let (acted, ended) = (Rc::clone(&actions), Rc::clone(&closes));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        let shown = cancel_extra_form(&mut fields).show(ui);
+        acted.borrow_mut().extend(shown.action);
+        ended.borrow_mut().extend(shown.closed);
+    });
+    fixture.settle();
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).settle();
+    assert_eq!(*closes.borrow(), [CloseReason::Requested], "the Cancel extra closes the dialog as a cancel");
+    assert!(actions.borrow().is_empty(), "the Cancel extra reports no action: {:?}", actions.borrow());
+}
+
 // A slider drag is one step and a check box click another: Undo takes them back one by one, Redo brings the drag
 // back.
 #[trial]
