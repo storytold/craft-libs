@@ -950,6 +950,39 @@ fn a_palette_reports_the_actual_swatch_when_its_color_matches_the_bound_color() 
     assert_eq!(reports.borrow().swatches, [0], "Tab returns to the host's current swatch");
 }
 
+/// With `select_by_color` off, a swatch of the bound color is not selected: no index selects none, an index out of
+/// range selects none, and an index selects only its swatch. On by default, the swatch of the bound color is selected.
+#[trial]
+fn a_palette_with_select_by_color_off_selects_no_swatch_of_the_bound_color() {
+    let swatches = palette_swatches();
+    let green = swatch("Green");
+    let selected = |by_color: Option<bool>, index: Option<usize>| {
+        let swatches = swatches.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let palette = SwatchPalette::new("Swatches", Bind::given(green), &swatches).selected_swatch(index);
+            let palette = match by_color {
+                Some(on) => palette.select_by_color(on),
+                None => palette,
+            };
+            let _ = palette.show(ui);
+        });
+        fixture.room(PALETTE_WIDE).settle();
+        SWATCHES
+            .iter()
+            .filter(|(name, _)| {
+                let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} cell"));
+                fixture.tree().selected_of(cell.node) == Some(true)
+            })
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(None, None), ["Green"], "by default the swatch of the bound color is selected");
+    assert_eq!(selected(Some(true), Some(99)), ["Green"], "an index out of range falls back to the bound color");
+    assert!(selected(Some(false), None).is_empty(), "off, the swatch of the bound color is not selected");
+    assert!(selected(Some(false), Some(99)).is_empty(), "off, an index out of range selects no swatch");
+    assert_eq!(selected(Some(false), Some(4)), ["Blue"], "off, the index alone selects its swatch");
+}
+
 /// The FillStroke layout shows its Recent Colors caption while the host's list is empty, as it does with colors in
 /// it; a host that gives no recent colors gets no row.
 #[trial]
