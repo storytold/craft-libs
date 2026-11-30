@@ -161,6 +161,36 @@ fn a_hex_field_keeps_a_partial_entry_and_the_last_colour() {
     assert_eq!(value.borrow().color.to_rgba().0[3], 128);
 }
 
+/// With `keeps_incomplete_hex`, leaving the hex field on incomplete digits keeps them in the field and keeps the last
+/// valid colour typed in the same edit, not the colour the edit started from; without it the field puts that start
+/// back.
+#[trial]
+fn leaving_incomplete_hex_keeps_the_last_valid_colour_where_the_host_asks() {
+    for keeps in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).keeps_incomplete_hex(keeps).show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("336699");
+        assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99], "six digits set the colour as typed");
+        fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Backspace, Modifiers::NONE);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        let text = fixture.tree().value_of(field.node).map(str::to_owned);
+        let rgb = value.borrow().color.to_rgba().0;
+        if keeps {
+            assert_eq!(text.as_deref(), Some("3366"), "the incomplete digits stay in the field");
+            assert_eq!(&rgb[..3], &[0x33, 0x66, 0x99], "the colour stays the last valid one");
+        } else {
+            assert_ne!(&rgb[..3], &[0x33, 0x66, 0x99], "a plain picker puts the start colour back");
+        }
+    }
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the picker shows a {label} field"));
     fixture.click(&field);

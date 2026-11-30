@@ -319,6 +319,10 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
+    /// last valid one typed, instead of the field putting back the colour it started from.
+    #[prop]
+    keeps_incomplete_hex: bool,
     /// The Full layout's compare block: the colour being edited over this one, the colour the host started from; a
     /// click on it sets it again, with the model values it carries. Without it the block shows the colour at the
     /// picker's first show.
@@ -357,6 +361,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            keeps_incomplete_hex: false,
             compare: None,
             compare_none: false,
             warnings: Vec::new(),
@@ -423,6 +428,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
             compare,
             compare_none,
             warnings,
@@ -461,6 +467,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
             key: automation_key.as_ref().map(|key| key.to_string()),
             retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
             panel_error: panel_error.map(Label::from),

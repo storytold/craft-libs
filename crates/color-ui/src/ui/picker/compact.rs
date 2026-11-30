@@ -36,6 +36,7 @@ pub(super) struct Body<'a> {
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
+    pub keeps_incomplete_hex: bool,
     pub key: Option<String>,
     pub panel_error: Option<Label>,
     pub retry_panel: bool,
@@ -172,6 +173,7 @@ impl<'a> Body<'a> {
         let field =
             TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba()))).empty(pass.shown.color.to_rgba());
         let field = if self.layout != ColorPickerLayout::Full { field.submits() } else { field };
+        let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
         let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };
         let edit = match sizing {
             Some(sizing) => field.sizing(sizing),
