@@ -707,7 +707,7 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
                 crate::runtime::focus::request(ctx, only.inner_stop.unwrap_or(crate::runtime::focus::FocusTarget::Id(only.id)));
             }
             if let Some(baseline) = scope.baseline {
-                crate::layout::record_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
+                layout_memory::record_control_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
             }
             if let (None, Some(centre)) = (scope.baseline, scope.centre) {
                 layout_memory::record(ctx, sub(scope.container, "centre"), Vec2::new(0.0, centre - scope.control_top));
