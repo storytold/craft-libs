@@ -89,6 +89,19 @@ pub enum CommandHighlight {
     Hover,
 }
 
+/// How the chosen row of a listbox (a select's or a combo box's open list) shows it. An app sets it once at its root
+/// (`RootEnv::values`); the default is the selection's fill, as a list's selected row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ChosenOption {
+    /// `state.selected` with `text.on_selected`.
+    #[default]
+    Selected,
+    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows: FilmCraft's.
+    Accent,
+}
+
 /// How tall a row with a thumbnail stands, and how far a tree row indents per level. An app sets it at its root or on
 /// the scope of a list (`with_env`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -163,10 +176,15 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
         // resting on a row adds nothing, and a chosen option keeps the selected fill.
         fill = fill.off(States::new(c(rest), c(rest), c(rest), c(rest)));
     }
+    let chosen = cx.env::<ChosenOption>();
     if key.form == RowForm::Option {
-        fill = fill.on(States::new(c(state.selected), c(state.selected), c(state.selected), c(state.selected)));
+        let on = match chosen {
+            ChosenOption::Selected => state.selected,
+            ChosenOption::Accent => cx.tokens.color.accent.solid,
+        };
+        fill = fill.on(States::new(c(on), c(on), c(on), c(on)));
     }
-    for rule in flag_rules(key.form, cx.env::<CommandHighlight>()) {
+    for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
         let rgba = match rule.fill {
             RuleFill::Tinted => tinted,
             RuleFill::Selected => state.selected,
@@ -223,9 +241,9 @@ struct FlagRule {
 /// selected row shows its selection whether or not it is emphasized, an emphasized row that is not selected keeps its
 /// hover-like fill and base ink, and the lead row alone keeps the hover tint. The command
 /// form of a menu paints the lead row as `highlight` says: `accent.solid` with `text.on_accent`, or the hover tint with
-/// the base ink. The option form paints the chosen row
-/// with `state.selected` and `text.on_selected`, lead or not, and the lead row alone with `state.hover`.
-fn flag_rules(form: RowForm, highlight: CommandHighlight) -> Vec<FlagRule> {
+/// the base ink. The option form paints the chosen row as `chosen` says, `state.selected` with `text.on_selected` or
+/// `accent.solid` with `text.on_accent`, lead or not, and the lead row alone with `state.hover`.
+fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) -> Vec<FlagRule> {
     let emphasized = FlagRule { flags: Flags::EMPHASIZED, fill: RuleFill::Tinted, ink: RuleInk::Base };
     match form {
         RowForm::Command => {
@@ -237,10 +255,11 @@ fn flag_rules(form: RowForm, highlight: CommandHighlight) -> Vec<FlagRule> {
             return vec![emphasized, lead];
         }
         RowForm::Option => {
-            return vec![
-                FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
-                FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base },
-            ];
+            let chosen = match chosen {
+                ChosenOption::Selected => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
+                ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccent },
+            };
+            return vec![chosen, FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base }];
         }
         RowForm::List => {}
     }
@@ -312,7 +331,7 @@ pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> S
     let on_accent = cx.color(cx.tokens.color.text.on_accent);
     let disabled = cx.color(cx.tokens.color.text.disabled);
     let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on_selected, on_selected, on_selected, disabled));
-    for rule in flag_rules(form, cx.env::<CommandHighlight>()) {
+    for rule in flag_rules(form, cx.env::<CommandHighlight>(), cx.env::<ChosenOption>()) {
         ink = ink.when(
             rule.flags,
             match rule.ink {
