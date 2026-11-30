@@ -4,8 +4,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_timeline::ui::{LinedScript, ScriptEvent, ScriptMarkInfo, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptView};
-use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_timeline::ui::{
+    LinedScript, ScriptEditor, ScriptEvent, ScriptField, ScriptMarkInfo, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptView,
+};
+use craft_ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 
@@ -29,7 +33,16 @@ struct Setup {
     takes: Vec<Take>,
 }
 
-/// The caller's document: rows (text and page label), setups, the selected rows, the view and the take scroll.
+/// An editor the caller keeps open over a row's text: the row, the text and whether it asks for the focus, which it
+/// does until a pass shows it.
+struct Edit {
+    row: usize,
+    text: String,
+    focus: bool,
+}
+
+/// The caller's document: rows (text and page label), setups, the selected rows, the view, the take scroll, the
+/// selected take and an open editor.
 #[derive(Default)]
 struct Doc {
     rows: Vec<(&'static str, Option<&'static str>)>,
@@ -37,6 +50,8 @@ struct Doc {
     selected: Option<(usize, usize)>,
     view: ScriptView,
     take_scroll: f32,
+    take: Option<u64>,
+    edit: Option<Edit>,
 }
 
 impl Doc {
@@ -59,9 +74,23 @@ fn row_id(at: usize) -> u64 {
     100 + at as u64
 }
 
+/// A host's command scoped around the script, bound to an arrow the script does not act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "host", scope = "trial.script")]
+#[non_exhaustive]
+pub enum HostCommand {
+    #[command(label = "Step Forward", default = "Shift+Right")]
+    StepForward,
+}
+
 /// A script keyed `script` over `doc` in a room `room`: every frame runs a second pass with no input, the events of
 /// every pass are kept, and a `Margins` event is applied to the view as the host does.
 fn script(doc: Doc, room: Vec2) -> (Fixture, Shared<Doc>, Shared<Vec<ScriptEvent>>) {
+    host(doc, room, None)
+}
+
+/// `script`, inside a stack whose command scope runs `HostCommand`, counting its runs in `runs` when given.
+fn host(doc: Doc, room: Vec2, runs: Option<Shared<usize>>) -> (Fixture, Shared<Doc>, Shared<Vec<ScriptEvent>>) {
     let doc = Rc::new(RefCell::new(doc));
     let events = Rc::new(RefCell::new(Vec::new()));
     let (shown, seen) = (doc.clone(), events.clone());
@@ -69,38 +98,57 @@ fn script(doc: Doc, room: Vec2) -> (Fixture, Shared<Doc>, Shared<Vec<ScriptEvent
         if ui.ctx().current_pass_index() == 0 {
             ui.ctx().request_discard("a second pass applies only its own input");
         }
-        let mut doc = shown.borrow_mut();
-        let mut take_scroll = doc.take_scroll;
-        let reported = {
-            let rows: Vec<ScriptRowInfo<'_>> =
-                doc.rows.iter().enumerate().map(|(at, (text, page))| ScriptRowInfo::new(row_id(at), text).page(*page)).collect();
-            let setups: Vec<ScriptSetupInfo<'_>> = doc
-                .setups
-                .iter()
-                .map(|setup| {
-                    let takes =
-                        setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
-                    ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
-                })
-                .collect();
-            let selection = ScriptSelection::default().rows(doc.selected);
-            LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll))
-                .view(doc.view)
-                .automation_key("script")
-                .show(ui)
-                .events
-        };
-        doc.take_scroll = take_scroll;
-        for event in &reported {
-            if let ScriptEvent::Margins(margins) = event {
-                doc.view = doc.view.margins(*margins);
+        match &runs {
+            Some(runs) => {
+                let room = ui.max_rect();
+                Stack::new().sizing(Sizing::Fill).command_scope(<HostCommand as CommandSet>::SCOPE).show_at(ui, room, |ui, cx| {
+                    while cx.take_command::<HostCommand>().is_some() {
+                        *runs.borrow_mut() += 1;
+                    }
+                    show(ui, &mut shown.borrow_mut(), &seen);
+                });
             }
+            None => show(ui, &mut shown.borrow_mut(), &seen),
         }
-        seen.borrow_mut().extend(reported);
     });
     fixture.room(room);
     fixture.settle();
     (fixture, doc, events)
+}
+
+/// One pass of the script over `doc`, as the host shows it.
+fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
+    let mut take_scroll = doc.take_scroll;
+    let (reported, edited) = {
+        let rows: Vec<ScriptRowInfo<'_>> =
+            doc.rows.iter().enumerate().map(|(at, (text, page))| ScriptRowInfo::new(row_id(at), text).page(*page)).collect();
+        let setups: Vec<ScriptSetupInfo<'_>> = doc
+            .setups
+            .iter()
+            .map(|setup| {
+                let takes = setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
+                ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
+            })
+            .collect();
+        let selection = ScriptSelection::default().rows(doc.selected).take(doc.take);
+        let editor = doc.edit.as_mut().map(|edit| ScriptEditor::new(edit.row, ScriptField::Text, Bind::bound(&mut edit.text)).focus(edit.focus));
+        let out = LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll))
+            .view(doc.view)
+            .editor(editor)
+            .automation_key("script")
+            .show(ui);
+        (out.events, out.editor.is_some())
+    };
+    if edited && let Some(edit) = &mut doc.edit {
+        edit.focus = false;
+    }
+    doc.take_scroll = take_scroll;
+    for event in &reported {
+        if let ScriptEvent::Margins(margins) = event {
+            doc.view = doc.view.margins(*margins);
+        }
+    }
+    seen.borrow_mut().extend(reported);
 }
 
 /// The bounds of the node keyed `key`, when the latest tree has it.
@@ -337,6 +385,62 @@ fn parts_left_of_the_take_scroll_have_no_node_and_marks_outside_coverage_have_no
     assert!(!has(&fixture, "script.take.1.topHandle") && !has(&fixture, "script.take.1.bottomHandle"), "nor its ends");
     assert!(!has(&fixture, "script.mark.70"), "nor its marks");
     assert!(candles(&fixture, 12) > 0, "the last take scrolled into view declares its candles");
+}
+
+/// An editor the caller opens over a row shows its field keyed under that row and over it, takes the focus in the
+/// pass it opens, and types into the caller's text.
+#[trial]
+fn an_open_editor_has_a_keyed_node_over_its_row_and_takes_typing() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three."]);
+    doc.edit = Some(Edit { row: 1, text: String::from("Two."), focus: true });
+    let (mut fixture, doc, _) = script(doc, vec2(600.0, 400.0));
+    let field = must(&fixture, &format!("script.line.{}.edit", row_id(1)));
+    let row = must(&fixture, &format!("script.line.{}", row_id(1)));
+    assert!(row.expand(0.5).contains_rect(field), "the field lies over its row: {field:?} in {row:?}");
+    fixture.type_text(" More").settle();
+    let text = doc.borrow().edit.as_ref().map(|edit| edit.text.clone()).unwrap_or_default();
+    assert!(text.contains("More") && text.contains("Two."), "the typing went into the caller's text: {text:?}");
+}
+
+/// With the script focused and a take selected, an arrow the script does not act on (Shift+Right) runs the command
+/// scoped around it, while Alt+Up still moves the take's top end.
+#[trial]
+fn arrows_the_script_leaves_reach_a_scoped_command_and_alt_up_moves_the_take() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three."]).setup(1, 1, vec![take(1, 1, 2, &[])]);
+    doc.take = Some(1);
+    let runs = Rc::new(RefCell::new(0));
+    let (mut fixture, _, events) = host(doc, vec2(700.0, 400.0), Some(runs.clone()));
+    let canvas = must(&fixture, "script.emptyCanvas");
+    fixture.click_at(pos2(canvas.center().x, canvas.bottom() - 4.0)).settle();
+    assert!(fixture.focused().is_some(), "the press focused the script");
+    fixture.key(egui::Key::ArrowRight, Modifiers::SHIFT).settle();
+    assert_eq!(*runs.borrow(), 1, "Shift+Right ran the scoped command");
+    events.borrow_mut().clear();
+    fixture.key(egui::Key::ArrowUp, Modifiers::ALT).settle();
+    let events = events.borrow();
+    assert!(
+        events.iter().any(|event| matches!(event, ScriptEvent::Edge { take: 1, top: true, row: 0 })),
+        "Alt+Up moved the take's top end a row up: {events:?}"
+    );
+    assert_eq!(*runs.borrow(), 1, "and ran no command");
+}
+
+/// A take's end lies over a thumbnail that covers it: a Cmd drag from where the two overlap moves the end, not the
+/// setup.
+#[trial]
+fn a_take_end_under_a_thumbnail_takes_the_drag() {
+    let doc = Doc::of(&["One.", "Two.", "Three.", "Four.", "Five."]).setup(1, 4, vec![take(1, 2, 4, &[])]);
+    let (mut fixture, _, events) = script(doc, vec2(700.0, 500.0));
+    let end = must(&fixture, "script.take.1.topHandle");
+    let thumbnail = must(&fixture, "script.slate.1.thumbnail");
+    let both = end.intersect(thumbnail);
+    assert!(both.is_positive(), "the thumbnail covers the take's top end: {end:?} and {thumbnail:?}");
+    let second = must(&fixture, &format!("script.line.{}", row_id(1)));
+    fixture.hold(Modifiers::COMMAND).drag_at(both.center(), vec2(0.0, second.center().y - both.center().y));
+    fixture.hold(Modifiers::NONE).settle();
+    let events = events.borrow();
+    assert!(events.iter().any(|event| matches!(event, ScriptEvent::Edge { take: 1, top: true, .. })), "the end moved: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, ScriptEvent::Setup { .. })), "the setup did not: {events:?}");
 }
 
 /// An Alt press on a thumbnail begins a lasso instead of the thumbnail's drag: the drag over two rows reports those
