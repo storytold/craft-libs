@@ -702,6 +702,17 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>) ->
     }
 }
 
+/// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
+/// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
+pub(crate) fn end_scope(ctx: &Context, id: Id) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&id) {
+            scope.closing = true;
+        }
+    });
+}
+
 /// The innermost scope open in the running pass: the scope whose body is being shown.
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
@@ -966,6 +977,14 @@ pub fn focused_rec(ctx: &Context) -> Option<StopRec> {
         state.focus_now = focused;
         state.stop_of_focus()
     })
+}
+
+/// Gives up the focus of this exact registered stop only if it still holds it. The overlay's explicit
+/// opener-Escape blur uses the focus service's usual action path; it cannot clear another member of an arena.
+pub(crate) fn surrender_stop(ctx: &Context, key: StopKey) {
+    if let Some(rec) = focused_rec(ctx).filter(|rec| rec.stop.key() == key) {
+        apply(ctx, vec![Act::Surrender(rec.stop.root)]);
+    }
 }
 
 /// Whether the focus stop is a child of a collection row's roving group.

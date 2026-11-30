@@ -343,16 +343,21 @@ fn a_disabled_fill_stroke_rgb_row_does_not_switch_its_units() {
 
 /// A Color panel whose host supplies authoritative native CMYK components.
 fn native_cmyk_panel(picked: PickedColor) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
+    native_panel_in(picked, ColorPanelLayout::FillStroke, ColorPanelMode::CmykSliders)
+}
+
+/// A Color panel in `layout` and `mode` whose host supplies authoritative native CMYK components.
+fn native_panel_in(picked: PickedColor, layout: ColorPanelLayout, mode: ColorPanelMode) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
     let host = Rc::new(RefCell::new(picked));
     let edits: Edits = Default::default();
     let (color, output) = (host.clone(), edits.clone());
     let mut fixture = Fixture::new(move |ui| {
         let picked = *color.borrow();
-        let mut state = ColorPanelState { mode: ColorPanelMode::CmykSliders, ..Default::default() };
+        let mut state = ColorPanelState { mode, ..Default::default() };
         let shown = ColorPanel::new(Bind::bound(&mut state), [picked.color; 2])
-            .layout(ColorPanelLayout::FillStroke)
+            .layout(layout)
             .edited(Some(picked))
-            .shown(ColorPanelShown::Mode(ColorPanelMode::CmykSliders))
+            .shown(ColorPanelShown::Mode(mode))
             .show(ui);
         for (_, event) in &shown.edits {
             if let Some(picked) = event.landed() {
@@ -431,6 +436,127 @@ fn a_canceled_native_channel_drag_restores_the_hosts_original_color() {
     assert_eq!(*host.borrow(), picked, "the host restores the complete opening colour");
     fixture.release_at(cyan.center() + Vec2::new(25.0, 0.0)).settle();
     assert_eq!(*host.borrow(), picked, "release after Cancel cannot reapply the preview");
+}
+
+/// The color the last finished edit reports it started from: the `before` of its Commit or Set.
+fn last_before(edits: &Edits) -> PickedColor {
+    edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(*before),
+            _ => None,
+        })
+        .expect("a finished edit")
+}
+
+/// A ramp drag starts from the host's complete color: Cancel restores the native inks and Undo of a committed drag
+/// returns to them, even after the host applies the drag's live updates.
+#[trial]
+fn a_ramp_drag_restores_and_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let ramp = fixture.by_label("Color Ramp").expect("the ramp");
+    let from = ramp.rect.left_center() + Vec2::new(10.0, 0.0);
+    fixture.drag_hold_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(*host.borrow(), picked, "the host applies the live ramp preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let canceled = edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => Some(*before),
+            _ => None,
+        })
+        .expect("the ramp drag cancels");
+    assert_eq!(canceled, picked, "Cancel carries the host's exact opening color and model");
+    assert_eq!(*host.borrow(), picked, "the host restores the complete opening color");
+    fixture.release_at(from + Vec2::new(60.0, 0.0)).settle();
+    fixture.drag_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(*host.borrow(), picked, "the ramp drag lands a new color");
+    assert_eq!(last_before(&edits), picked, "the committed drag undoes to the host's color and model");
+}
+
+/// Without an `edited` color, a canceled ramp drag restores the well's color from before the drag, after the host
+/// applies the drag's live updates to its wells.
+#[trial]
+fn a_canceled_ramp_drag_restores_the_wells_color() {
+    let start = Srgba::new(0.2, 0.4, 0.6, 0.7);
+    let wells = Rc::new(Cell::new([start, BLUE]));
+    let edits: Edits = Default::default();
+    let (colors, output) = (wells.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode: ColorPanelMode::CmykSliders, ..Default::default() };
+        let shown = ColorPanel::new(Bind::bound(&mut state), colors.get()).show(ui);
+        for (target, event) in &shown.edits {
+            if let Some(picked) = event.landed() {
+                let mut now = colors.get();
+                now[usize::from(*target == PanelTarget::Background)] = picked.color;
+                colors.set(now);
+            }
+        }
+        output.borrow_mut().extend(shown.edits);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let ramp = fixture.by_label("Color Ramp").expect("the ramp");
+    let from = ramp.rect.left_center() + Vec2::new(10.0, 0.0);
+    fixture.drag_hold_at(from, Vec2::new(60.0, 0.0)).settle();
+    assert_ne!(wells.get()[0], start, "the host applies the live ramp preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let canceled = edits.borrow().iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Cancel { before, .. } => Some(*before),
+        _ => None,
+    });
+    assert_eq!(canceled, Some(Some(Mixed::Same(PickedColor { color: start, model: None }))), "Cancel carries the well's color");
+    assert_eq!(wells.get(), [start, BLUE], "the host restores the well's color");
+}
+
+/// A hex entry, in the cubes' readout and in the FillStroke layout's hex field, undoes to the host's complete color,
+/// its native inks included.
+#[trial]
+fn a_hex_entry_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    for (layout, mode) in
+        [(ColorPanelLayout::ForegroundBackground, ColorPanelMode::HueCube), (ColorPanelLayout::FillStroke, ColorPanelMode::CmykSliders)]
+    {
+        let (mut fixture, host, edits) = native_panel_in(picked, layout, mode);
+        let hex = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&hex);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("996633");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        assert_ne!(*host.borrow(), picked, "{layout:?}: the hex entry lands a new color");
+        assert_eq!(last_before(&edits), picked, "{layout:?}: the hex entry undoes to the host's color and model");
+    }
+}
+
+/// A click on the FillStroke layout's White well undoes to the host's complete color, its native inks included.
+#[trial]
+fn a_white_well_pick_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let white = fixture.by_label("White").expect("the White well");
+    fixture.click(&white).settle();
+    assert_ne!(*host.borrow(), picked, "the White well lands white");
+    assert_eq!(last_before(&edits), picked, "the White well's pick undoes to the host's color and model");
+}
+
+/// A click on the out-of-gamut chip undoes to the host's complete color, its native inks included.
+#[trial]
+fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
+    let native = ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::rgb(0.0, 0.0, 1.0), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let chip = fixture.by_label("Out of gamut for printing: click for the nearest printable color").expect("the out-of-gamut chip");
+    fixture.click(&chip).settle();
+    assert_ne!(*host.borrow(), picked, "the chip lands the nearest printable color");
+    assert_eq!(last_before(&edits), picked, "the chip's pick undoes to the host's color and model");
 }
 
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.

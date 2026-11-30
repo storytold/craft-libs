@@ -136,6 +136,11 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
             facts.text.clone()
         }
     });
+    if let Some(value) = value.as_deref()
+        && crate::runtime::inspect::recording(ctx)
+    {
+        crate::runtime::inspect::note_text_value(ctx, owner, value);
+    }
     adapter::write_text(ctx, owner, &TextNode { value: value.as_deref(), editable: facts.editable, disabled: facts.disabled, selection });
     // The owner's node, registered with its common facts, is disabled with the text part it stands for.
     if facts.disabled {

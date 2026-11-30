@@ -277,6 +277,7 @@ fn keep_tree(output: &mut FullOutput, viewport: ViewportId) {
 fn flatten(shape: &egui::Shape, into: &mut Vec<egui::Shape>) {
     match shape {
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, into)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, into)),
         shape => into.push(shape.clone()),
     }
 }
