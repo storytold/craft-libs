@@ -487,10 +487,13 @@ impl Component for Pasteboard<'_> {
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
         let surround = || {
-            for quad in Self::quads(&view, self.pages, self.uncovered).iter().filter(|quad| bounds(quad).intersects(view.rect)) {
-                match fill {
-                    Some(color) => draw.data_fill(&polygon(quad), color),
-                    None => paint_surround(&edges.painter, CheckerArea::Quad(*quad), &look),
+            let visible = Self::quads(&view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(view.rect));
+            if let Some(color) = fill {
+                let pieces: Vec<_> = visible.map(|quad| quad.to_vec()).collect();
+                draw.data_fill_tiled(&pieces, color);
+            } else {
+                for quad in visible {
+                    paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
         };
