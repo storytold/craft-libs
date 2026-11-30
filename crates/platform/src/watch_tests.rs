@@ -79,3 +79,38 @@ fn a_stamp_that_differs_only_in_metadata_is_not_a_content_change() {
     std::fs::write(&path, "edits").unwrap();
     assert!(watch.disk_differs(&1, &path, Some(b"saved")), "a content edit");
 }
+
+/// The changes the worker (not inline) found, waiting for its wake up to 20 s.
+fn wait_for_change(watch: &mut FileWatch<u32>, woken: &std::sync::mpsc::Receiver<()>) -> Vec<Changed<u32>> {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let changes = watch.take_changes();
+        if !changes.is_empty() || std::time::Instant::now() > limit {
+            return changes;
+        }
+        let _ = woken.recv_timeout(std::time::Duration::from_millis(100));
+    }
+}
+
+// The worker hears a writer that replaces the file (writes a copy and renames it over), as
+// editors and scripts save: watching the file alone loses it on inotify and kqueue, where the
+// watch follows the old file. It reads the new version whole and wakes the app.
+#[test]
+fn the_worker_reports_a_file_replaced_by_a_rename() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.svg", "<svg>one</svg>");
+    let (tx, woken) = std::sync::mpsc::channel();
+    let wake = Wake::new(move || {
+        let _ = tx.send(());
+    });
+    let complete: Complete = std::sync::Arc::new(|tail: &[u8]| tail.ends_with(b"</svg>"));
+    let mut watch = FileWatch::new(wake).read(ReadPolicy::Whole { tail: 64, complete });
+    watch.known_now(1, &path);
+    watch.set([(1, path.clone())]);
+
+    let copy = file(&dir, "doc.svg.tmp", "<svg>two, longer</svg>");
+    std::fs::rename(&copy, &path).unwrap();
+    let changes = wait_for_change(&mut watch, &woken);
+    assert_eq!(changes.len(), 1, "the replaced file is reported once");
+    assert_eq!(changes[0].bytes.as_deref().map(Vec::as_slice), Some(&b"<svg>two, longer</svg>"[..]));
+}

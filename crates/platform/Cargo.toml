@@ -31,6 +31,9 @@ clipboard = []
 clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:x11rb"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
+# `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
+# kqueue) through `notify` instead of looking at every file every 250 ms; off, it polls.
+watch-events = ["dep:notify"]
 
 [dependencies]
 craft-theme = { workspace = true, optional = true }
@@ -46,6 +49,8 @@ serde_json = { workspace = true }
 # Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
+# The system's file-change notifications for `watch` (CC0-1.0); FSEvents on macOS, its default.
+notify = { version = "9", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
