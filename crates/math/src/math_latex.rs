@@ -29,8 +29,13 @@ enum Tok {
 /// Commands whose `{…}` argument is text, where spaces are part of the content.
 const TEXT_COMMANDS: &[&str] = &["text", "textrm", "mbox", "hbox", "textnormal", "textbf", "textit", "emph", "textsf"];
 
-fn tokenize(s: &str) -> Vec<Tok> {
-    let cs: Vec<char> = s.chars().take(20_000).collect();
+/// The most characters of input the reader tokenizes; the rest is dropped.
+const MAX_INPUT_CHARS: usize = 20_000;
+
+/// The tokens of the first [`MAX_INPUT_CHARS`] characters, and whether input was left out.
+fn tokenize(s: &str) -> (Vec<Tok>, bool) {
+    let cs: Vec<char> = s.chars().take(MAX_INPUT_CHARS).collect();
+    let cut = s.chars().nth(MAX_INPUT_CHARS).is_some();
     let mut out = Vec::new();
     let mut i = 0;
     // A text command was just read: its `{` starts text, where spaces count (#448).
@@ -111,7 +116,7 @@ fn tokenize(s: &str) -> Vec<Tok> {
             c => out.push(Tok::Ch(c)),
         }
     }
-    out
+    (out, cut)
 }
 
 /// Parse LaTeX math into nodes. Never fails.
@@ -121,8 +126,8 @@ pub fn parse_latex(s: &str) -> Arg {
 
 /// Parse LaTeX math into nodes, or name the first input the tree can't carry: an unknown
 /// command or environment, a text size command (`\large`), a script style (`\scriptstyle`),
-/// a link (`\href`) or a colour that is unknown or translucent. The name is a sentence subject ("The link
-/// \href"), for the caller's message. [`parse_latex`] reads the same input and keeps going.
+/// a link (`\href`), a colour that is unknown or translucent, or input past the length limit. The name is a
+/// sentence subject ("The link \href"), for the caller's message. [`parse_latex`] reads the same input and keeps going.
 pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
     match parse(s) {
         (nodes, None) => Ok(nodes),
@@ -132,7 +137,8 @@ pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
 
 /// The nodes, and the first input they don't carry.
 fn parse(s: &str) -> (Arg, Option<String>) {
-    let mut p = Lp { t: tokenize(s), i: 0, depth: 0, lost: None, pending_color: None };
+    let (t, cut) = tokenize(s);
+    let mut p = Lp { t, i: 0, depth: 0, lost: None, pending_color: None };
     let mut out = Vec::new();
     while p.i < p.t.len() {
         out.extend(p.seq(false));
@@ -144,6 +150,10 @@ fn parse(s: &str) -> (Arg, Option<String>) {
             _ => {}
         }
         p.i += 1;
+    }
+    if cut {
+        // Past everything read, so an earlier loss is still the first.
+        p.lose(format!("The input past {MAX_INPUT_CHARS} characters"));
     }
     let out = merge_runs(out);
     if out.iter().any(|n| matches!(n, MNode::Run(r) if !r.nor && r.text.contains('#'))) {
@@ -251,8 +261,22 @@ impl Lp {
         found
     }
 
+    /// The end of the sequence being read: no more input, or the `}`, `&`, `\\`, `\right`,
+    /// `\middle` or `\end` that closes it. A command without its argument leaves it for the
+    /// sequence.
+    fn at_seq_end(&self) -> bool {
+        match self.peek() {
+            None | Some(Tok::Close | Tok::Amp | Tok::Row) => true,
+            Some(Tok::Cmd(c)) => matches!(c.as_str(), "right" | "middle" | "end"),
+            Some(_) => false,
+        }
+    }
+
     /// A command argument: a `{group}` or one token.
     fn arg(&mut self) -> Arg {
+        if self.at_seq_end() {
+            return Vec::new();
+        }
         match self.peek() {
             Some(Tok::Open) => {
                 self.i += 1;
@@ -715,9 +739,15 @@ impl Lp {
     /// `color` is the `\color` read after the name: it colours the scripts and the operand.
     fn apply(&mut self, name: Arg, mut color: Option<Rgb>) -> Arg {
         color = self.color_decls().or(color);
+        // `\textcolor{red}{\sin}x`: the `}` ends the group, it is not the operand.
+        if self.at_seq_end() {
+            return name;
+        }
         let mut e = paint_if_set(self.atom(), color);
         loop {
-            color = self.color_decls().or(color);
+            // The operand may have read a declaration itself (`\sin\mathord{ab}\color{red}^2`).
+            self.color_decls();
+            color = self.pending_color.or(color);
             let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() else { break };
             self.i += 1;
             let s = paint_if_set(self.arg(), color);
@@ -1670,6 +1700,57 @@ mod tests {
         );
         // The declaration ends with its group.
         assert_eq!(run_colours(r"{\sin\color{red}x}y"), [("sin".into(), None), ("x".into(), red), ("y".into(), None)]);
+    }
+
+    /// A function name or a command without its argument leaves the `}` that ends the group, so a
+    /// colour stays inside its group.
+    #[test]
+    fn missing_operands_leave_the_group_end_alone() {
+        let red = Some(Rgb(255, 0, 0));
+        assert_eq!(run_colours(r"\textcolor{red}{\sin}x"), [("sin".into(), red), ("x".into(), None)]);
+        assert_eq!(run_colours(r"{\color{red}\lim}x"), [("lim".into(), red), ("x".into(), None)]);
+        assert_eq!(run_colours(r"\textcolor{red}{\sqrt}x"), [("x".into(), None)]);
+        assert_eq!(run_colours(r"\textcolor{red}{\hat}x"), [("x".into(), None)]);
+        // The same before `\right`, `&` and `\end`, where the operand is not the delimiter.
+        let tree = parse_latex_checked(r"\left(\sin\right)x").unwrap();
+        let [MNode::Delim { elems, .. }, MNode::Run(x)] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(matches!(elems.as_slice(), [e] if matches!(e.as_slice(), [MNode::Run(r)] if r.text == "sin")), "{elems:?}");
+        assert_eq!(x.text, "x");
+        let tree = parse_latex(r"\begin{matrix}\sin & x\end{matrix}");
+        let [MNode::Matrix { rows, .. }] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(matches!(rows.as_slice(), [r] if r.len() == 2 && matches!(r[0].as_slice(), [MNode::Run(n)] if n.text == "sin")), "{rows:?}");
+        // An operand that is there is still read.
+        assert_eq!(run_colours(r"\textcolor{red}{\sin x}y"), [("sin".into(), red), ("x".into(), red), ("y".into(), None)]);
+    }
+
+    /// A colour declaration the operand of a function reads (`\mathord{ab}\color{red}`) colours the
+    /// script after it, but not the operand.
+    #[test]
+    fn operand_colour_declarations_reach_the_scripts_of_a_function() {
+        let red = Some(Rgb(255, 0, 0));
+        let tree = parse_latex(r"\sin\mathord{ab}\color{red}^2");
+        let [MNode::Func { e, .. }] = tree.as_slice() else { panic!("{tree:?}") };
+        let [MNode::Script { kind: ScriptKind::Sup, base, sup, .. }] = e.as_slice() else { panic!("{e:?}") };
+        assert_eq!(*base, vec![group(vec![run("ab")])]);
+        assert_eq!(run_colours(r"\sin\mathord{ab}\color{red}^2"), [("sin".into(), None), ("ab".into(), None), ("2".into(), red)]);
+        assert!(matches!(sup.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red), "{sup:?}");
+        // The colour goes on to what follows, as after any declaration.
+        assert_eq!(
+            run_colours(r"\sin\mathord{ab}\color{red}^2 y"),
+            [("sin".into(), None), ("ab".into(), None), ("2".into(), red), ("y".into(), red)]
+        );
+    }
+
+    /// Input past the length limit is dropped; the checked reader says so, the plain one goes on.
+    #[test]
+    fn checked_reader_reports_input_past_the_length_limit() {
+        let at_limit = "x".repeat(MAX_INPUT_CHARS);
+        assert_eq!(parse_latex_checked(&at_limit), Ok(parse_latex(&at_limit)));
+        let over = "x".repeat(MAX_INPUT_CHARS + 1);
+        assert_eq!(parse_latex_checked(&over), Err("The input past 20000 characters".into()));
+        assert_eq!(parse_latex(&over), parse_latex(&at_limit));
+        // A different loss before the limit is still the first one named.
+        assert_eq!(parse_latex_checked(&format!(r"\foo {over}")), Err(r"The command \foo".into()));
     }
 
     /// An unknown command used as a delimiter is reported like any other lost command.
