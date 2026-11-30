@@ -365,10 +365,29 @@ pub(crate) struct FlowStarts(IdMap<bool>);
 
 /// Where the next child placed in flow under `env` starts: `Some(edge)` while the body that places it has placed
 /// nothing yet in this sweep or run, with `after_rule` when a rule precedes that body's start (`Scoped::after_rule`);
-/// `None` once a child took room there, and outside a body.
+/// `None` once a child took room there, and outside a body. The children of a memoized view's content read the flow
+/// they go on with (`Scoped::flow_of`).
 pub(crate) fn flow_start(ctx: &egui::Context, env: &Env) -> Option<bool> {
-    let body = env.flow_body?;
+    let body = env.flow_of()?;
     pass_state::with::<FlowStarts, _>(ctx, |starts| starts.0.get(&body).copied())
+}
+
+/// Opens the flow of the content of the memoized view `view`, which is placed in flow under `env`, and returns its id
+/// (`Scoped::view_flow`); `None` when no flow places the view. The content's first child starts that flow when the
+/// view starts the flow it stands in, after a rule when the view is; otherwise something precedes it there.
+pub(crate) fn open_view_flow(ctx: &egui::Context, env: &Env, view: Id) -> Option<Id> {
+    env.flow_of()?;
+    let flow = sub(view, "flow");
+    let start = flow_start(ctx, env);
+    pass_state::with::<FlowStarts, _>(ctx, |starts| match start {
+        Some(after_rule) => {
+            starts.0.insert(flow, after_rule);
+        }
+        None => {
+            starts.0.remove(&flow);
+        }
+    });
+    Some(flow)
 }
 
 /// Whether the next child placed in flow under `env` starts its body's flow (`flow_start`).
@@ -378,7 +397,7 @@ pub(crate) fn at_flow_start(ctx: &egui::Context, env: &Env) -> bool {
 
 /// A child took room in the flow of the body that places the children under `env`: its flow start closes.
 pub(crate) fn close_flow_start(ctx: &egui::Context, env: &Env) {
-    if let Some(body) = env.flow_body {
+    if let Some(body) = env.flow_of() {
         pass_state::with::<FlowStarts, _>(ctx, |starts| starts.0.remove(&body));
     }
 }

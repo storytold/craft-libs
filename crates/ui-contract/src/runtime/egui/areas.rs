@@ -485,6 +485,12 @@ pub(crate) fn move_to_top(ctx: &Context, layer: LayerId) {
     ctx.move_to_top(layer);
 }
 
+/// egui's own area order as of the running pass, bottom first: the order of the last pass, with the layers that first
+/// showed in this one at the end.
+pub(crate) fn area_order(ctx: &Context) -> Vec<LayerId> {
+    ctx.memory(|memory| memory.layer_ids().collect())
+}
+
 /// Whether egui showed `layer` in the last pass.
 pub(crate) fn visible_last_frame(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.areas().visible_last_frame(&layer))

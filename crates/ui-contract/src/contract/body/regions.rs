@@ -101,7 +101,7 @@ impl RuleBands {
         let above = on(start != Some(true) && props.header.is_some_and(|header| header.rule_above));
         let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
         let gaps = &tokens.tokens().space.gap;
-        let stack_gap = env.stack_gap.filter(|(body, _)| env.flow_body == Some(*body)).map_or(0.0, |(_, gap)| gap);
+        let stack_gap = env.flow_gap().unwrap_or(0.0);
         RuleBands {
             lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
             above,

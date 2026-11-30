@@ -124,6 +124,7 @@ impl BodyHooks<'_> {
         scoped.after_rule = props.header.is_some_and(|header| (header.rule || (header.heads && heads)) && !header.inline)
             || (props.header.is_none() && props.surface.is_none() && props.mount == Mount::Inline && self.after_rule);
         scoped.flow_body = None;
+        scoped.view_flow = None;
         scoped.column_row =
             self.in_column && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, align: crate::layout::RowAlign::Start });
         // Children side by side share the layer's width, so none of them spans it: a collection in a row or a grid takes
