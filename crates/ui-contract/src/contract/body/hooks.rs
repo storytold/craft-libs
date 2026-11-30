@@ -188,7 +188,12 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     /// The first line this pass's measuring run found: its header's first child's, else its body's
     /// (`layout::FirstLines`).
-    fn first_line(&self, _comp: &C, ctx: &Context, id: Id, _height: f32) -> Option<f32> {
+    fn first_line(&self, comp: &C, ctx: &Context, id: Id, height: f32) -> Option<f32> {
+        let props = comp.props(Internal::new());
+        // A row given its height is not measured: its line is the middle of that height.
+        if self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none() {
+            return Some(height / 2.0);
+        }
         layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y)
     }
 
