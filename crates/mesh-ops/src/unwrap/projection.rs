@@ -1,7 +1,10 @@
 use glam::DVec2;
 
 use super::Chart;
-use crate::Mesh;
+use crate::{
+    Mesh,
+    gbuffer::{exact_sign, orientation},
+};
 
 #[cfg(test)]
 thread_local! {
@@ -199,23 +202,6 @@ fn line_side(p: DVec2, center: DVec2, ray: DVec2, bound: f64) -> f64 {
     }
 }
 
-/// The exact sign of the cross product `(b - a) × (p - a)`: 1.0 when `p` is left of `a → b`,
-/// -1.0 when it is right, 0.0 when the three points are collinear, NaN for non-finite input. The
-/// products and sums are carried exactly, so the result does not depend on rounding. Correct while
-/// no product of two coordinates overflows `f64`.
-fn orientation(a: DVec2, b: DVec2, p: DVec2) -> f64 {
-    let fast = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    let magnitude = ((b.x - a.x) * (p.y - a.y)).abs() + ((b.y - a.y) * (p.x - a.x)).abs();
-    if fast.is_nan() || !magnitude.is_finite() {
-        return f64::NAN;
-    }
-    if fast.abs() > 1e-15 * magnitude {
-        return fast.signum();
-    }
-    // cross = bx·py − bx·ay − ax·py − by·px + by·ax + ay·px
-    exact_sign(&[(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)], 0.0)
-}
-
 /// Returns whether the triangles intersect with positive area, using exact orientation signs.
 fn intersects(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
     let area = |t: &[DVec2; 3]| orientation(t[0], t[1], t[2]);
@@ -232,40 +218,6 @@ fn intersects(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
         }
     }
     true
-}
-
-/// The exact sign of `constant` plus the sum of the products of up to six pairs: 1.0, -1.0 or
-/// 0.0. Each product is split into its rounded value and its exact error, and the terms are summed
-/// as a nonoverlapping expansion. Correct while no product overflows or underflows `f64`.
-fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
-    // Thirteen terms never need more than thirteen components.
-    let mut expansion = [0.0f64; 13];
-    let mut len = 0;
-    let terms = products.iter().take(6).flat_map(|&(x, y)| {
-        let product = x * y;
-        [x.mul_add(y, -product), product]
-    });
-    for term in terms.chain([constant]) {
-        let mut q = term;
-        let mut kept = 0;
-        for k in 0..len {
-            let e = expansion[k];
-            let sum = q + e;
-            let virtual_e = sum - q;
-            let h = (q - (sum - virtual_e)) + (e - virtual_e);
-            if h != 0.0 {
-                expansion[kept] = h;
-                kept += 1;
-            }
-            q = sum;
-        }
-        if q != 0.0 && kept < expansion.len() {
-            expansion[kept] = q;
-            kept += 1;
-        }
-        len = kept;
-    }
-    expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
 /// `bound` moved outward (down for `side` -1.0, up for 1.0) by the rounding allowance when a
@@ -294,7 +246,10 @@ fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], no
     }
     let local = triangles[face].map(|p| DVec2::new(n.axis.dot(p), n.axis.perp_dot(p)));
     let (lo, hi) = bounds(&local);
-    if n.local_hi.x < lo.x || n.local_hi.y < lo.y || hi.x < n.local_lo.x || hi.y < n.local_lo.y {
+    // The rotated coordinates are rounded, so a gap within their rounding error does not prune.
+    let scale = |lo: DVec2, hi: DVec2| lo.abs().max(hi.abs()).element_sum();
+    let margin = 1e-14 * (scale(n.local_lo, n.local_hi) + scale(lo, hi));
+    if n.local_hi.x + margin < lo.x || n.local_hi.y + margin < lo.y || hi.x + margin < n.local_lo.x || hi.y + margin < n.local_lo.y {
         return false;
     }
     if let Some(c) = &n.cone {
