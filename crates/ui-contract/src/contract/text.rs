@@ -444,7 +444,14 @@ fn insert_access(
                 crate::runtime::frame::refuse(ctx);
             }
             let selected = base.chars().enumerate().filter(|(at, c)| replaced.contains(at) && (decl.filter)(*c)).count();
-            let limit = limit.saturating_add(selected.saturating_sub(filtered.chars().count()));
+            // The accepted characters outside the selection stay whole when they fit under the limit, and the
+            // insertion then takes only the room they leave.
+            let outside = base.chars().enumerate().filter(|(at, c)| !replaced.contains(at) && (decl.filter)(*c)).count();
+            let mut kept = limit.saturating_add(selected.saturating_sub(filtered.chars().count()));
+            if outside <= limit {
+                kept = kept.max(outside + selected);
+            }
+            let limit = kept;
             let (limited, cleanup) = Splice::cleanup(base, |c| (decl.filter)(c), limit);
             if let Some((caret, anchor)) = adapter::selection(ctx, widget) {
                 let (anchor, caret) = Splice::selection(&cleanup, anchor, caret);

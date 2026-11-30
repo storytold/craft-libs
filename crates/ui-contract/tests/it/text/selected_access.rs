@@ -850,7 +850,7 @@ fn idle_editor_reports_do_not_retain_accessibility_history() {
 
 #[trial]
 fn a_limited_replacement_uses_the_room_freed_by_its_selection() {
-    for (anchor, focus, insert, expected) in [(0, 1, "", "bcde"), (1, 0, "!", "bcde"), (0, 0, "X", "abcd")] {
+    for (anchor, focus, insert, expected) in [(0, 1, "", "bcde"), (1, 0, "!", "bcde"), (0, 0, "X", "abcd"), (0, 1, "X", "bcde")] {
         let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(4), ..TextOptions::default() }, false, true);
         *value.borrow_mut() = String::from("abcd");
         fixture.settle();
