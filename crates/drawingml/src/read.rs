@@ -445,23 +445,46 @@ fn spacing(e: &El) -> Option<Spacing> {
 }
 
 /// The `a:ext` children of `parent`'s `a:extLst` that a reader doesn't model, as text that can
-/// be written back (see [`Source::keep`]). Extensions whose URI is in `skip` (the ones the
-/// reader models), that have no URI or that hold a relationship id (meaningless once written
-/// into another part) are left out, and at most [`xmlx::MAX_KEPT_EXTS`] extensions and
-/// [`xmlx::MAX_KEPT_EXT_BYTES`] bytes are kept. `None` when nothing is kept.
+/// be written back (see [`Source::keep`]; a prefix the `a:extLst` itself declares stays declared,
+/// see [`with_list_ns`]). Extensions whose URI is in `skip` (the ones the reader models), that have no URI
+/// or that hold a relationship id (meaningless once written into another part) are left out,
+/// and at most [`xmlx::MAX_KEPT_EXTS`] extensions and [`xmlx::MAX_KEPT_EXT_BYTES`] bytes are
+/// kept, from the first [`xmlx::MAX_SCANNED_EXTS`]. `None` when nothing is kept.
 pub fn kept_exts(src: &dyn Source, parent: &El, skip: &[&str]) -> Option<String> {
     let list = parent.child(Local("extLst"))?;
     let mut out = String::new();
-    for e in list.children(Local("ext")).take(xmlx::MAX_KEPT_EXTS) {
+    let mut count = 0;
+    for e in list.children(Local("ext")).take(xmlx::MAX_SCANNED_EXTS) {
+        if count == xmlx::MAX_KEPT_EXTS {
+            break;
+        }
         if e.attr_local("uri").is_none_or(|u| skip.contains(&u)) || xmlx::has_rel_refs(e) {
             continue;
         }
-        let kept = src.keep(e);
+        let kept = src.keep(&with_list_ns(e, list));
         if out.len().saturating_add(kept.len()) <= xmlx::MAX_KEPT_EXT_BYTES {
             out.push_str(&kept);
+            count += 1;
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// `e` with the declarations of the prefixes it uses that its enclosing `list` binds and `e`
+/// itself doesn't, so they survive being written into another element.
+fn with_list_ns(e: &El, list: &El) -> El {
+    let used = xmlx::used_prefixes(e);
+    let add: Vec<(String, String)> = list
+        .attrs
+        .iter()
+        .filter(|(k, v)| {
+            k.strip_prefix("xmlns:").is_some_and(|p| used.contains(p)) && v.len() <= xmlx::MAX_NS_VALUE && !e.attrs.iter().any(|(a, _)| a == k)
+        })
+        .cloned()
+        .collect();
+    let mut e = e.clone();
+    e.attrs.extend(add);
+    e
 }
 
 /// `a:pPr` / `a:lvlNpPr` → (level, paragraph props, default run props).
@@ -800,6 +823,13 @@ mod tests {
         assert!(r.contains("urn:test") && r.len() <= xmlx::MAX_KEPT_EXT_BYTES, "{}", r.len());
         let d = parse(format!(r#"<a:rPr xmlns:a="a"><a:extLst>{EXT}</a:extLst></a:rPr>"#).as_bytes()).unwrap();
         assert_eq!(kept_exts(&crate::part::NoSource, &d, &["{11111111-2222-3333-4444-555555555555}"]), None);
+    }
+
+    #[test]
+    fn skipped_extensions_do_not_count_against_the_kept_extension_cap() {
+        let rel = r#"<a:ext uri="{1}"><t:p xmlns:t="t" r:embed="rId4"/></a:ext>"#;
+        let x = format!(r#"<a:rPr xmlns:a="a" xmlns:r="r"><a:extLst>{rel}{}</a:extLst></a:rPr>"#, EXT.repeat(xmlx::MAX_KEPT_EXTS + 1));
+        assert_eq!(kept(&x).unwrap().matches("<a:ext ").count(), xmlx::MAX_KEPT_EXTS);
     }
 
     #[test]

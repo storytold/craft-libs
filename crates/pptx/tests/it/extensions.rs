@@ -113,6 +113,27 @@ fn a_shapes_extension_holding_a_relationship_id_is_dropped_on_read() {
 }
 
 #[test]
+fn a_prefix_declared_on_the_extension_list_stays_declared_on_the_kept_extension() {
+    let pptx = common::export(&deck_with_extensions());
+    let doc = common::rewrite(
+        &pptx,
+        |n, data| {
+            if n != SLIDE {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            Some(xml.replace(r#" xmlns:t="urn:test""#, "").replace("<a:extLst>", r#"<a:extLst xmlns:t="urn:test">"#).into_bytes())
+        },
+        &[],
+    );
+    let xml = common::part(&common::export(&common::import(&doc)), SLIDE);
+    common::assert_prefixes_bound(SLIDE, xml.as_bytes());
+    for v in ["para", "run", "end", "table", "shape", "group"] {
+        assert!(xml.contains(&format!(r#"v="{v}""#)), "{v}: {xml}");
+    }
+}
+
+#[test]
 fn a_deck_without_kept_extensions_writes_no_extension_list_in_its_text_or_tables() {
     let mut p = deck_with_extensions();
     let slide = Arc::make_mut(&mut p.slides[0]);

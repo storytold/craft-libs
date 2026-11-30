@@ -120,11 +120,14 @@ pub const MAX_COPIED_NS_BYTES: usize = 8 << 20;
 pub const MAX_KEPT_EXTS: usize = 64;
 /// Most bytes of kept extensions on one element; an extension that would pass it is dropped.
 pub const MAX_KEPT_EXT_BYTES: usize = 1 << 20;
+/// Most `a:ext` children of one extension list that are looked at, kept or not, so a list of
+/// extensions that are all skipped still ends.
+pub const MAX_SCANNED_EXTS: usize = 4096;
 
 /// Prefixes `el` and its descendants use in element and attribute names, those listed in
 /// `mc:Ignorable` or `mc:MustUnderstand` (which must stay declared for the markup-compatibility
 /// rules to hold), and those starting a QName-like attribute value.
-fn used_prefixes(el: &El) -> HashSet<&str> {
+pub(crate) fn used_prefixes(el: &El) -> HashSet<&str> {
     fn rec<'a>(e: &'a El, used: &mut HashSet<&'a str>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
