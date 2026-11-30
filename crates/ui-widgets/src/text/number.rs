@@ -97,6 +97,10 @@ pub enum NumberPrecision {
     /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
     /// positions and sizes.
     Measured,
+    /// A field with a step writes every decimal its step has, zeros included ("0.0" by tenths, "1.00" by hundredths,
+    /// "100.0%"); a field without one reads as at the standard precision: a media app's parameter values, which show
+    /// how finely they move.
+    Stepped,
 }
 
 /// The placeholder of a mixed field.
@@ -558,9 +562,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// (`commit_decimals(0)`).
     fn percent_decimals(&self) -> Option<usize> {
         (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
-            NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
+            NumberPrecision::Standard | NumberPrecision::Stepped => self.commit_decimals.unwrap_or(1).min(1),
             NumberPrecision::Measured => 0,
         })
+    }
+
+    /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
+    /// or maximum decimals of its own.
+    fn step_decimals(&self) -> Option<usize> {
+        let own = self.codec.is_some() || self.fixed_decimals.is_some() || self.max_decimals.is_some();
+        match (self.precision, self.step) {
+            (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
+            _ => None,
+        }
     }
 
     /// Whether the field uses the dash for a missing or invalid value.
@@ -583,13 +597,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => units.reader(self.unit_kind),
             };
             let codec = NumberCodec::new(reader, self.decimals());
-            if self.fixed_decimals.is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+            if self.fixed_decimals.is_some() || self.step_decimals().is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
         })
     }
 
-    /// The decimals the field shows: its codec's, fixed or maximum precision, a percent field's own, else its unit
-    /// kind's.
+    /// The decimals the field shows: its codec's, fixed or maximum precision, its step's at the stepped precision, a
+    /// percent field's own, else its unit kind's.
     fn shown_decimals(&self) -> RangeInclusive<usize> {
+        if let Some(step) = self.step_decimals() {
+            return step..=step;
+        }
         if let Some(percent) = self.percent_decimals() {
             return percent..=percent;
         }
