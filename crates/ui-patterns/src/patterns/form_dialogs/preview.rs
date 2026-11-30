@@ -51,6 +51,10 @@ const THUMBNAIL_HEIGHT_IN_WIDTHS: f32 = 4.0 / 3.0;
 /// The share of the well an arrow key pans the view by.
 const PAN_SHARE: f32 = 0.1;
 
+/// The change in zoom per point of vertical wheel when `wheel_zooms` is set: a wheel notch (about 40 points) steps
+/// between neighbouring zoom levels. The service's positive vertical wheel is scrolling up, which zooms in.
+const WHEEL_ZOOM_PER_POINT: f32 = 0.01;
+
 craft_ui::words! {
     /// The words of the preview pane and its zoom row.
     pub struct PreviewWords {
@@ -256,10 +260,11 @@ impl Outcome for PreviewOutput {
 /// A picture in a well, over a checkerboard where it is transparent. A picture smaller than the well sits in the
 /// middle and one larger than it never leaves a gap at an edge.
 ///
-/// - Drag pans, a click centres the view on the point clicked (unless `click_centres(false)`), the arrow keys pan, the
-///   wheel pans where the picture overflows the well and Ctrl or Cmd with the wheel zooms about the pointer, so the
-///   point under it stays. On an axis where the picture fits the well the wheel does not scroll the pane, so the
-///   scroll region around it takes it; zoom is always the pane's.
+/// - Drag pans, a click centres the view on the point clicked (unless `click_centres(false)`), the arrow keys pan.
+///   The wheel pans where the picture overflows the well and Ctrl or Cmd with the wheel zooms about the pointer, so the
+///   point under it stays; `wheel_zooms(true)` makes a plain vertical wheel zoom instead, as a picture viewer does. On
+///   an axis where the picture fits the well the wheel does not scroll the pane, so the scroll region around it takes
+///   it; zoom is always the pane's.
 /// - A click reports the picture point under it in `PreviewOutput::clicked`, centring or not.
 /// - While the [`PreviewView`] is `fit` the zoom is the one that shows the whole picture in the well, recomputed when
 ///   the well changes. A pan or zoom leaves fit and a double click returns to it.
@@ -277,6 +282,10 @@ pub struct PreviewPane<'a> {
     /// Whether a click centres the view on the point clicked.
     #[prop]
     click_centres: bool,
+    /// Whether a plain vertical wheel zooms the picture about the pointer instead of panning it. A viewer that
+    /// shows one picture uses this; panes in a scrollable dialog keep the wheel's pan.
+    #[prop]
+    wheel_zooms: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -321,6 +330,7 @@ impl PreviewPane<'_> {
             state,
             view: view.clone(),
             click_centres: true,
+            wheel_zooms: false,
             aspect: None,
             thumbnail: false,
             moved: None,
@@ -484,7 +494,9 @@ impl Component for PreviewPane<'_> {
         if x {
             sense |= Sense::WHEEL_X;
         }
-        if y {
+        // A zooming pane takes the vertical wheel even when the picture fits, so the wheel over it never
+        // reaches the dialog's scroll region.
+        if y || (self.wheel_zooms && !self.fixed) {
             sense |= Sense::WHEEL_Y;
         }
         sense
@@ -565,7 +577,12 @@ impl Component for PreviewPane<'_> {
             }
         }
         if let Some(wheel) = cx.take_wheel() {
-            if (wheel.zoom - 1.0).abs() > ZOOM_EPSILON {
+            let pinched = (wheel.zoom - 1.0).abs() > ZOOM_EPSILON;
+            if self.wheel_zooms && !self.fixed && !pinched && !wheel.mods.ctrl && !wheel.mods.cmd && wheel.scroll.y != 0.0 {
+                let about = cx.hover_pos(WELL).map_or(Vec2::ZERO, |at| at - well.center());
+                let factor = (1.0 + wheel.scroll.y * WHEEL_ZOOM_PER_POINT).clamp(0.5, 2.0);
+                next = Self::rescaled(next, next.scale * factor, &self.view.range, about);
+            } else if pinched {
                 let about = cx.hover_pos(WELL).map_or(Vec2::ZERO, |at| at - well.center());
                 next = Self::rescaled(next, next.scale * wheel.zoom, &self.view.range, about);
             } else {
