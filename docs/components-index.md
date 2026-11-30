@@ -104,6 +104,7 @@ Grouped by gallery level, then shape, then name.
 | `MenuItem` | Leaf | `craft_ui_widgets::menu::item` | A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label |
 | `Node` | Leaf | `craft_ui_widgets::graph::node` | A node of a kind: a title, ports, the kind's inline controls and its body paint |
 | `Notice` | Leaf | `craft_ui_widgets::notices::notice` | A message in a tone |
+| `RadialMenu` | Leaf | `craft_ui_widgets::menu::radial` | A radial command menu over `open`, the point the ring is open around (`None`: closed) |
 | `RowThumb` | Leaf | `craft_ui_widgets::list::row::thumb` | The picture of a row's thumbnail, painted by the host through the content painter, which is clipped to the thumbnail's rect |
 | `SliderField` | Leaf | `craft_ui_widgets::form::slider_field` | A caption and number field over a full-width slider, on one value |
 | `Tab` | Leaf | `craft_ui_widgets::tabs::tab` | One tab of a strip |
