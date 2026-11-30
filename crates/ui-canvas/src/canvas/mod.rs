@@ -551,6 +551,22 @@ impl<'a> Canvas<'a> {
         if let Some(delta) = drag {
             pan(&mut view, delta);
             jumped = true;
+        } else if !middle && self.view.is_some() && self.middle_pans(false) && !measure::active(&ctx) {
+            // A middle drag that began over what is drawn on the canvas (a node graph's nodes, which take the press
+            // for their own clicks and drags) pans the view too, as a node editor's does: the press never reached the
+            // background, so the pan reads the pointer.
+            let rect = cx.response.rect;
+            let held = ctx.input(|input| {
+                let pointer = &input.pointer;
+                (pointer.button_down(PointerButton::Middle) && pointer.press_origin().is_some_and(|origin| rect.contains(origin)))
+                    .then(|| pointer.delta())
+            });
+            if let Some(delta) = held.filter(|delta| *delta != Vec2::ZERO) {
+                let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
+                pan(&mut view, delta * sign);
+                jumped = true;
+                cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+            }
         }
         let mut swallowing = false;
         if !measure::active(&ctx) {
