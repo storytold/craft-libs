@@ -768,14 +768,23 @@ fn open_mpa<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
     .map(Ok)
 }
 
-/// A raw AC-3 or E-AC-3 stream; E-AC-3 dependent substreams decode to nothing and count no frames.
+/// A raw AC-3 or E-AC-3 stream. Each E-AC-3 dependent substream joins the packet of the syncframe
+/// before it, so a 7.1 programme's rear pair reaches the decoder with its 5.1 core; on their own
+/// dependent substreams decode to nothing and count no frames.
 fn open_ac3<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
-    let frames = match raw_frames(src, at, |rest| {
-        ac3::parse_header(rest).ok().map(|h| (h.frame_bytes, if h.is_primary() { h.samples() as u32 } else { 0 }))
+    let syncframes = match raw_frames(src, at, |rest| {
+        ac3::parse_header(rest).ok().map(|h| (h.frame_bytes, (if h.is_primary() { h.samples() as u32 } else { 0 }, h.is_eac3() && h.strmtyp == 1)))
     }) {
         Ok(frames) => frames?,
         Err(e) => return Some(Err(e)),
     };
+    let mut frames: Vec<(u64, u32, u32)> = Vec::with_capacity(syncframes.len());
+    for (at, len, (samples, dependent)) in syncframes {
+        match frames.last_mut() {
+            Some(last) if dependent && last.0 + u64::from(last.1) == at => last.1 += len,
+            _ => frames.push((at, len, samples)),
+        }
+    }
     let total = frames.iter().map(|&(_, _, f)| u64::from(f)).sum();
     let lookahead = match raw_lookahead(src, &frames, 1) {
         Ok(lookahead) => lookahead,
@@ -1488,5 +1497,83 @@ mod ac3_tests {
         let block = dec.next_block().unwrap().unwrap();
         let peak = block.channels[0].iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(peak > 1e-5, "the target decodes with the first syncframe's exponents, not as silence");
+    }
+}
+
+#[cfg(all(test, feature = "ac3-decode", feature = "eac3-encode"))]
+mod eac3_7_1_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use crate::ac3::ProgrammeDecoder;
+    use crate::ac3::encoder::{Codec, CodingMode, Config, Encoder, Packet};
+    use crate::{ChannelLayout, DecodeOptions, Decoder};
+
+    /// Eight different tones, so a swapped or downmixed channel cannot pass.
+    fn seven_one() -> (Vec<u8>, Vec<Packet>) {
+        let cfg = Config { codec: Codec::Eac3, sample_rate: 48_000, bitrate_kbps: 640, mode: CodingMode::Surround71, lfe: true };
+        let mut encoder = Encoder::new(cfg).unwrap();
+        let pcm: Vec<Vec<f32>> = (0..8)
+            .map(|ch| (0..15_360).map(|n| (n as f32 * std::f32::consts::TAU * (110.0 + 90.0 * ch as f32) / 48_000.0).sin() * 0.5).collect())
+            .collect();
+        let mut packets = encoder.push(&pcm.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap();
+        packets.extend(encoder.finish().unwrap().packets);
+        (encoder.codec_configuration(), packets)
+    }
+
+    /// The programme decoder's output for the whole stream, the reference for the reader.
+    fn reference(packets: &[Packet]) -> Vec<Vec<f32>> {
+        let mut dec = ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1);
+        let mut out = vec![Vec::new(); 8];
+        for p in packets {
+            for (o, c) in out.iter_mut().zip(dec.decode(&p.data).unwrap().channels) {
+                o.extend(c);
+            }
+        }
+        out
+    }
+
+    fn read_all(dec: &mut Decoder<'_>) -> Vec<Vec<f32>> {
+        let mut out = vec![Vec::new(); 8];
+        while let Some(block) = dec.next_block().unwrap() {
+            for (o, c) in out.iter_mut().zip(block.channels) {
+                o.extend(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_raw_7_1_stream_decodes_all_eight_channels() {
+        let (_, packets) = seven_one();
+        let file: Vec<u8> = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+        let mut dec = Decoder::open(file, Some("eac3"), &DecodeOptions::default()).unwrap();
+        assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
+        assert_eq!(dec.info().frames, 1536 * packets.len() as u64);
+        assert_eq!(read_all(&mut dec), reference(&packets));
+    }
+
+    #[test]
+    fn a_7_1_mp4_track_decodes_all_eight_channels_and_seeks_like_linear_decoding() {
+        use craft_media::isobmff::{Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+        let (dec3, packets) = seven_one();
+        let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let entry = SampleEntry::audio(FourCc(*b"ec-3"), CodecConfig::Eac3 { dec3 }, 2, 48_000.0, 16);
+        let track = w.add_track(TrackConfig::new(entry, 48_000)).unwrap();
+        for p in &packets {
+            w.write_sample(track, WriteSample { data: &p.data, duration: 1536, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let file = w.finish().unwrap().into_inner();
+        let mut dec = Decoder::from_bytes(&file, Some("mp4"), &DecodeOptions::default()).unwrap();
+        assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
+        let linear = read_all(&mut dec);
+        assert_eq!(linear, reference(&packets));
+        // A seek decodes the frame before the target for its overlap, as linear decoding did.
+        let target = 7_000;
+        dec.seek(target).unwrap();
+        let block = dec.next_block().unwrap().unwrap();
+        for (ch, samples) in block.channels.iter().enumerate() {
+            let n = samples.len().min(512);
+            assert_eq!(&samples[..n], &linear[ch][target as usize..target as usize + n], "channel {ch}");
+        }
     }
 }
