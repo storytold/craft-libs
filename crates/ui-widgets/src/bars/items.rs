@@ -60,12 +60,15 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
+    /// and accessible name.
+    pub painted: Option<Label>,
 }
 
 impl BarItem {
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free }
+        BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free, painted: None }
     }
 
     /// Puts the item in `section`.
@@ -86,6 +89,13 @@ impl BarItem {
     #[must_use]
     pub const fn keep(mut self, keep: FitKeep) -> Self {
         self.keep = keep;
+        self
+    }
+
+    /// Paints `text` on a text face in place of the command's label, which stays the tooltip and accessible name.
+    #[must_use]
+    pub fn painted(mut self, text: impl Into<Label>) -> Self {
+        self.painted = Some(text.into());
         self
     }
 }
@@ -192,8 +202,17 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
         (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
         (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
         (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
-        (ItemDisplay::Button, _) => Face::Text(Box::new(Button::command(item.command.clone()))),
-        (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()), item))),
+        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST), item))),
+    }
+}
+
+/// `button` painting the item's short text, when the item has one; the item's part carries the command's label as
+/// its tooltip.
+fn painted(button: Button<'static>, item: &BarItem) -> Button<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()),
+        None => button,
     }
 }
 
@@ -399,7 +418,8 @@ impl Component for BarItems {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
             let sense = if present[index].resolved.edit { Sense::CLICK | Sense::FOCUS | Sense::KEEP_FOCUS } else { Sense::CLICK | Sense::FOCUS };
             let part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
-            if display_of(&present[index]) == ItemDisplay::Icon {
+            // An icon item and one that paints short text name their command in a tooltip.
+            if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
                 part.tooltip(match &resolved.chord {
                     Some(chord) => Label::from(crate::contract::tooltip::with_chord(&resolved.label, chord, os)),
