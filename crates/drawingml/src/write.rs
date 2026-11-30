@@ -571,6 +571,26 @@ fn spacing(w: &mut Writer, tag: &str, s: &Spacing) {
     w.close();
 }
 
+/// The well-formed `a:ext` elements with a URI in kept extension text (as
+/// [`crate::read::kept_exts`] returns it), each serialized on its own.
+pub fn kept_ext_elements(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else { return vec![] };
+    let Ok(root) = crate::xmlx::parse(format!("<x>{raw}</x>").as_bytes()) else { return vec![] };
+    root.elements().filter(|e| e.local() == "ext" && e.attr_local("uri").is_some()).take(crate::xmlx::MAX_KEPT_EXTS).map(|e| e.to_xml()).collect()
+}
+
+/// Write kept extensions (from [`kept_ext_elements`]) as an `a:extLst`; nothing when empty.
+pub fn kept_ext_list(w: &mut Writer, exts: &[String]) {
+    if exts.is_empty() {
+        return;
+    }
+    w.open("a:extLst", &[]);
+    for e in exts {
+        w.raw(e);
+    }
+    w.close();
+}
+
 pub fn is_default_ppr(p: &ParaProps) -> bool {
     *p == ParaProps::default()
 }
@@ -602,7 +622,8 @@ pub fn ppr(w: &mut Writer, out: &mut dyn Sink, tag: &str, level: Option<u8>, p: 
         || p.bullet_size_follow_text.is_some()
         || p.tabs.is_some()
         || def.is_some();
-    if !has_kids {
+    let exts = kept_ext_elements(p.raw_ext.as_deref());
+    if !has_kids && exts.is_empty() {
         w.tag(tag).list(a).empty();
         return;
     }
@@ -667,6 +688,7 @@ pub fn ppr(w: &mut Writer, out: &mut dyn Sink, tag: &str, level: Option<u8>, p: 
     if let Some(d) = def {
         rpr(w, out, "a:defRPr", d);
     }
+    kept_ext_list(w, &exts);
     w.close();
 }
 
@@ -718,7 +740,8 @@ pub fn rpr(w: &mut Writer, out: &mut dyn Sink, tag: &str, r: &RunProps) {
         || r.font_sym.is_some()
         || r.link.is_some()
         || r.hover.is_some();
-    if !has_kids {
+    let exts = kept_ext_elements(r.raw_ext.as_deref());
+    if !has_kids && exts.is_empty() {
         w.tag(tag).list(a).empty();
         return;
     }
@@ -767,6 +790,7 @@ pub fn rpr(w: &mut Writer, out: &mut dyn Sink, tag: &str, r: &RunProps) {
     if let Some(h) = &r.hover {
         hyperlink(w, out, "a:hlinkMouseOver", h);
     }
+    kept_ext_list(w, &exts);
     w.close();
 }
 

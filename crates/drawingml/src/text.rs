@@ -306,6 +306,10 @@ pub struct ParaProps {
     pub latin_line_break: Option<bool>,
     /// `hangingPunct`: closing East Asian punctuation may hang past the end of a line.
     pub hanging_punct: Option<bool>,
+    /// The `a:ext` children of this element's `a:extLst` that the readers don't model, kept
+    /// verbatim so an app's own extensions survive open and save. Not inherited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_ext: Option<String>,
 }
 
 impl ParaProps {
@@ -520,6 +524,10 @@ pub struct RunProps {
     /// Spelling/grammar errors are not flagged.
     pub no_proof: Option<bool>,
     pub normalize_height: Option<bool>,
+    /// The `a:ext` children of this element's `a:extLst` that the readers don't model, kept
+    /// verbatim so an app's own extensions survive open and save. Not inherited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_ext: Option<String>,
 }
 
 fn bounded_language<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

@@ -63,6 +63,10 @@ pub struct Table {
     /// `a:tblPr` fill: a fill behind the whole table (over the style's own background).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Fill>,
+    /// The `a:ext` children of `a:tblPr/a:extLst`, kept verbatim so an app's own extensions
+    /// survive open and save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_ext: Option<String>,
 }
 
 impl Default for Table {
@@ -78,6 +82,7 @@ impl Default for Table {
             band_row: true,
             band_col: false,
             rtl: None,
+            raw_ext: None,
             background: None,
         }
     }
@@ -365,7 +370,14 @@ impl Table {
         let n = self.cols.len().min(max);
         let keep = (max / n.max(1)).max(1);
         let rows = self.rows.iter().take(keep).map(|r| Row { height: r.height, cells: r.cells.iter().take(n).cloned().collect() }).collect();
-        let mut t = Table { cols: self.cols[..n].to_vec(), rows, background: self.background.clone(), style: self.style.clone(), ..*self };
+        let mut t = Table {
+            cols: self.cols[..n].to_vec(),
+            rows,
+            background: self.background.clone(),
+            style: self.style.clone(),
+            raw_ext: self.raw_ext.clone(),
+            ..*self
+        };
         t.normalize_within(max);
         if self.over(max) {
             t.clip_spans();
