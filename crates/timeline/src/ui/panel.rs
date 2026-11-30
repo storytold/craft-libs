@@ -1189,7 +1189,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
 
             let overlay = Overlay::keyed(key.clone());
             let mut fit_on = fit;
+            // The time area is where the panel's keys go (Space plays, Left steps): focusing the panel lands on it,
+            // not on the timecode or the toolbar over it.
             let area = TimelineView::new(label, Bind::given(view), format, duration)
+                .default_stop()
                 .capture_clip_moves()
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)

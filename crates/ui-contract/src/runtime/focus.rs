@@ -898,17 +898,23 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     true
 }
 
-/// Runs `content` and moves key focus, as [`request`] does, to the first stop of those `content` registers in the
-/// running pass that Tab and a request reach and that is not a text entry: a host that focuses a region it shows (a
-/// dock's panel body) wraps the region's content in it, so the keys of the next pass route through the region. A
-/// region's text entry (a panel's search field) is passed over, so focusing the region puts no caret in it and the
-/// region's keys and Paste reach the region, not the field. Returns `content`'s result and whether a stop took the
-/// focus; with no such stop, or in a measuring run, focus stays where it is.
+/// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running
+/// pass that Tab and a request reach and that is not a text entry: the region's default stop (`Props::default_stop`,
+/// the stop a region names as where its keys go, such as a timeline's track area under its toolbar), else the first
+/// such stop. A host that focuses a region it shows (a dock's panel body) wraps the region's content in it, so the
+/// keys of the next pass route through the region. A region's text entry (a panel's search field) is passed over, so
+/// focusing the region puts no caret in it and the region's keys and Paste reach the region, not the field. Returns
+/// `content`'s result and whether a stop took the focus; with no such stop, or in a measuring run, focus stays where
+/// it is.
 pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool) {
     let from = stop_count(ctx);
     let out = content();
     let to = stop_count(ctx);
-    let first = with(ctx, |state| state.stops.get(from..to)?.iter().find(|rec| !rec.stop.press_only && !rec.stop.text).map(target_of));
+    let first = with(ctx, |state| {
+        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| !rec.stop.press_only && !rec.stop.text);
+        let first = reached.clone().next();
+        reached.find(|rec| rec.stop.default).or(first).map(target_of)
+    });
     let took = first.is_some_and(|target| request(ctx, target));
     (out, took)
 }
