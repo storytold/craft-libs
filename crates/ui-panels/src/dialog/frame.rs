@@ -203,6 +203,8 @@ pub(crate) fn footer_in(
         // Side buttons that stand in a row in a short window (`BodyCx::footer_across`) keep their content under them,
         // in the place and scope it has under their column, so its controls keep their state and focus.
         let across = cx.footer_across();
+        // Their row stays on one line, so it measures as wide as it stands and is not taken when it does not fit.
+        let bar = if across { bar.one_line() } else { bar };
         *picked = if column {
             bar.column().show_footer(ui).picked
         } else if content.is_some() && !across {

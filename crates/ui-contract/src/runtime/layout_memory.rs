@@ -528,6 +528,21 @@ pub(crate) fn note_typical(ctx: &Context, kind: Id, size: Vec2) {
     });
 }
 
+/// Stores `baseline`, the distance from the top of the control of the labeled row `row` to its first baseline, for the
+/// next pass's label placement. With the control's `size`, it also notes the baseline for the first appearance of
+/// later rows with a control of that size ([`control_baseline_kind`]).
+pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft_theme::ControlSize>, baseline: f32) {
+    record(ctx, crate::runtime::memory::sub(row, "baseline"), Vec2::new(0.0, baseline));
+    if let Some(size) = size {
+        note_typical(ctx, control_baseline_kind(size), Vec2::new(0.0, baseline));
+    }
+}
+
+/// The key the baselines of the controls of `size` are noted under ([`typical`]).
+pub(crate) fn control_baseline_kind(size: craft_theme::ControlSize) -> Id {
+    crate::runtime::memory::unique(("label control baseline", size))
+}
+
 /// This pass placed the block `id` by `size`, which it took from elsewhere (a block of the same kind, [`typical`]),
 /// where the entry under `id` holds no size yet: [`record`] compares the real size with `size`, as it compares a size
 /// from the last pass, so a first appearance that measures what the placement assumed asks no discard pass. It
