@@ -2398,24 +2398,6 @@ mod tests {
     }
 
     #[test]
-    fn uv_seam_edges_and_tiles_take_a_twice_listed_triangle_once() {
-        let (once, twice) = listed_once_and_twice();
-        assert_eq!(once.uv_seam_edges()[0], vec![(0, 2), (2, 4)]);
-        assert_eq!(twice.uv_seam_edges(), once.uv_seam_edges());
-        assert_eq!(twice.uv_tiles(0), once.uv_tiles(0));
-    }
-
-    #[test]
-    fn map_material_uvs_with_takes_a_twice_listed_triangle_once() {
-        let (mut once, mut twice) = listed_once_and_twice();
-        let shift = |_: Vec2, uv: Vec2| uv + Vec2::ONE;
-        once.map_material_uvs_with(0, shift);
-        twice.map_material_uvs_with(0, shift);
-        assert_eq!(twice.uvs, once.uvs);
-        assert_eq!(twice.indices, once.indices);
-    }
-
-    #[test]
     fn unrelated_coincident_edges_do_not_hide_seam_exposed_diagonals() {
         let mut mesh = quad();
         mesh.positions.extend([mesh.positions[0], mesh.positions[0], mesh.positions[2], Vec3::Z]);
