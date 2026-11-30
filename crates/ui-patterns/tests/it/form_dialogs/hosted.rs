@@ -795,3 +795,46 @@ fn rectangle_nodes(fixture: &Fixture) -> Vec<(u64, Option<Role>, Option<String>)
     }
     nodes
 }
+
+/// Whether the latest frame painted the text `text`.
+fn painted(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|painted| painted.text == text)
+}
+
+/// A dialog opened while the held dialog under it waits to finish is in the access tree in the frame that dialog
+/// finishes in, as it is painted there, and the finished dialog under it is not.
+#[trial]
+fn a_dialog_opened_as_the_one_under_it_finishes_is_in_the_tree_in_that_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        assert!(painted(&fixture, "Rectangle"), "the frame painted the new dialog (alert: {alert})");
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog is in that frame's tree (alert: {alert})");
+        assert!(fixture.by_label("Move").is_none(), "the finished form under it is hidden there (alert: {alert})");
+    }
+}
+
+/// A dialog opened over a modal dialog that stays open is in the access tree in its first frame, and the dialog under
+/// it is hidden there.
+#[trial]
+fn a_dialog_opened_over_an_open_dialog_is_in_the_tree_in_its_first_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+        fixture.settle();
+        assert!(fixture.by_label("Move").is_some(), "the Move form shows");
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(move_open(&host), "the Move form stays open (alert: {alert})");
+        assert!(painted(&fixture, "Rectangle"), "the frame painted the new dialog (alert: {alert})");
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog is in its first frame's tree (alert: {alert})");
+        assert!(fixture.by_label("Move").is_none(), "the form under it is hidden there (alert: {alert})");
+    }
+}
