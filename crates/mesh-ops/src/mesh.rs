@@ -244,7 +244,8 @@ impl Mesh {
     /// Faces with coincident corners stay in the mesh but are omitted from MikkTSpace. Their
     /// corners reuse a generated frame for the same vertex when one is available.
     /// Edge-connected regions containing a face whose f32 UV gradients overflow, underflow or reverse the UV orientation use the fallback.
-    /// Both paths use the stored UVs. The generated corner frames of a triangle with usable UV
+    /// Both paths read the stored UVs with v up, so an unmirrored glTF mapping (v down) gets
+    /// `w = +1`. The generated corner frames of a triangle with usable UV
     /// gradients share one handedness sign. The stored per-vertex frames need not: a vertex shared
     /// by mirrored triangles keeps the first one's frame. [`Mesh::compute_tangents_split`] keeps
     /// both sides of a mirrored seam when the mesh passes its input checks (indices in range, an
@@ -380,16 +381,17 @@ impl Mesh {
             self.uvs = vec![Vec2::ZERO; n];
         }
         let normals: Vec<Vec3> = self.normals.iter().copied().map(tangent_normal).collect();
+        let uvs = tangent_uvs(&self.uvs);
         let mut corners = vec![Vec4::ZERO; self.indices.len()];
 
         // MikkTSpace receives noncollapsed faces with valid indices and bounded attributes.
         let usable = in_safe_range(self.positions.iter().flat_map(|p| p.to_array()))
-            && in_safe_range(self.uvs.iter().flat_map(|uv| uv.to_array()))
+            && in_safe_range(uvs.iter().flat_map(|uv| uv.to_array()))
             && self.indices.iter().all(|&i| (i as usize) < n);
         let mut g = Mikk {
             positions: &self.positions,
             normals: &normals,
-            uvs: &self.uvs,
+            uvs: &uvs,
             indices: &self.indices,
             corners: &mut corners,
             faces: if usable { Mikk::noncollapsed_faces(&self.positions, &self.indices) } else { None },
@@ -399,13 +401,13 @@ impl Mesh {
         let mut fallback_faces: Vec<usize> = if affordable {
             (0..g.face_count())
                 .map(|face| g.original_face(face))
-                .filter(|&face| !mikk_uvs_safe(&self.positions, &self.uvs, &self.indices[face * 3..face * 3 + 3]))
+                .filter(|&face| !mikk_uvs_safe(&self.positions, &uvs, &self.indices[face * 3..face * 3 + 3]))
                 .collect()
         } else {
             Vec::new()
         };
         if !fallback_faces.is_empty() {
-            let welded = tangent_vertex_ids(&self.positions, &normals, &self.uvs, self.indices.iter().copied());
+            let welded = tangent_vertex_ids(&self.positions, &normals, &uvs, self.indices.iter().copied());
             let eligible = g.faces.clone().unwrap_or_else(|| (0..self.indices.len() / 3).collect());
             fallback_faces = connected_fallback_faces(&welded, &eligible, &fallback_faces);
             let mut faces = g.faces.take().unwrap_or_else(|| (0..self.indices.len() / 3).collect());
@@ -413,11 +415,11 @@ impl Mesh {
             g.faces = Some(faces);
         }
         if !(affordable && g.face_count() != 0 && (g.face_count() == face_count || g.affordable()) && mikktspace::generate_tangents(&mut g)) {
-            fill_simple_tangents(&self.positions, &normals, &self.uvs, &self.indices, g.corners);
+            fill_simple_tangents(&self.positions, &normals, &uvs, &self.indices, g.corners);
             g.fill_collapsed_corners();
         } else {
             let fallback_indices: Vec<u32> = fallback_faces.iter().flat_map(|&face| self.indices[face * 3..face * 3 + 3].iter().copied()).collect();
-            let fallback = simple_tangents(&self.positions, &normals, &self.uvs, &fallback_indices);
+            let fallback = simple_tangents(&self.positions, &normals, &uvs, &fallback_indices);
             for (slot, face) in fallback_faces.into_iter().enumerate() {
                 let start = face * 3;
                 g.corners[start..start + 3].copy_from_slice(&fallback[slot * 3..slot * 3 + 3]);
@@ -711,6 +713,13 @@ fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]
 }
 
 /// Per-corner tangents from f64 triangle UV gradients.
+/// The UVs that MikkTSpace and the fallback receive. They expect OpenGL texture coordinates
+/// (v up); our UVs are glTF (v down). With v negated, the bitangent `cross(N, T) * w` points up
+/// the image, as glTF requires. Negating keeps differences in v that `1 - v` would round away.
+fn tangent_uvs(uvs: &[Vec2]) -> Vec<Vec2> {
+    uvs.iter().map(|uv| Vec2::new(uv.x, -uv.y)).collect()
+}
+
 fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Vec<Vec4> {
     let mut corners = vec![Vec4::ZERO; indices.len()];
     fill_simple_tangents(positions, normals, uvs, indices, &mut corners);
@@ -1365,7 +1374,7 @@ mod tests {
         let determinant = (mesh.uvs[1].as_dvec2() - mesh.uvs[0].as_dvec2()).perp_dot(mesh.uvs[2].as_dvec2() - mesh.uvs[0].as_dvec2());
         assert!(determinant < 0.0);
         mesh.compute_tangents();
-        assert!(mesh.tangents.iter().all(|tangent| tangent.w < 0.0));
+        assert!(mesh.tangents.iter().all(|tangent| tangent.w > 0.0));
     }
 
     #[test]
@@ -1383,7 +1392,7 @@ mod tests {
         assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices));
         mesh.compute_tangents();
         for tangent in &mesh.tangents {
-            assert_eq!(tangent.w.is_sign_negative(), wide_determinant.is_sign_negative());
+            assert_ne!(tangent.w.is_sign_negative(), wide_determinant.is_sign_negative());
         }
     }
 
@@ -1475,7 +1484,7 @@ mod tests {
         let corners = mesh.corner_tangents();
         assert_eq!(corners[0].w, corners[3].w);
         for &tangent in &corners[0..3] {
-            assert!((Vec3::Z.cross(tangent.truncate()) * tangent.w).dot(Vec3::Y) > 0.0);
+            assert!((Vec3::Z.cross(tangent.truncate()) * tangent.w).dot(Vec3::Y) < 0.0);
         }
     }
 
@@ -1679,7 +1688,7 @@ mod tests {
             let corners = mesh.corner_tangents();
             for &tangent in &corners[copies * 3..copies * 3 + 3] {
                 assert_eq!(tangent, corners[0]);
-                assert_eq!(tangent.w, -1.0);
+                assert_eq!(tangent.w, 1.0);
             }
             assert!(corners[copies * 3 + 3..].iter().all(|tangent| tangent.is_finite() && tangent.w == 1.0));
         }
@@ -1720,7 +1729,7 @@ mod tests {
                     for tangent in mesh.tangents {
                         assert!(tangent.truncate().dot(Vec3::X) > 0.99, "{offset} {scale} {orientation}: {tangent:?}");
                         let bitangent = Vec3::Z.cross(tangent.truncate()) * tangent.w;
-                        assert!(bitangent.dot(Vec3::Y * orientation) > 0.99, "{offset} {scale} {orientation}: {tangent:?}");
+                        assert!(bitangent.dot(-Vec3::Y * orientation) > 0.99, "{offset} {scale} {orientation}: {tangent:?}");
                     }
                 }
             }
@@ -2140,6 +2149,30 @@ mod tests {
     }
 
     #[test]
+    fn unmirrored_quad_keeps_a_positive_bitangent_sign() {
+        // glTF UVs (v down) on a quad facing +Z: u follows +X and v decreases along +Y, so the
+        // bitangent `cross(N, T) * w` must point up the image (+Y), which needs w = +1.
+        let quad = || {
+            Mesh::from_parts(
+                vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
+                Some(vec![Vec3::Z; 4]),
+                vec![Vec2::Y, Vec2::ONE, Vec2::X, Vec2::ZERO],
+                vec![0, 1, 2, 0, 2, 3],
+                "Default",
+            )
+            .unwrap()
+        };
+        let mut split = quad();
+        assert!(split.compute_tangents_split().is_empty());
+        for m in [quad(), split] {
+            assert_eq!(m.tangents.len(), 4);
+            for t in &m.tangents {
+                assert!((t.truncate() - Vec3::X).length() < 1e-4 && t.w == 1.0, "{t:?}");
+            }
+        }
+    }
+
+    #[test]
     fn far_and_tiny_triangles_keep_their_tangent() {
         for edge in [1e-20_f32, 1e20] {
             let m = Mesh::from_parts(
@@ -2151,7 +2184,7 @@ mod tests {
             )
             .unwrap();
             for t in &m.tangents {
-                assert!((t.truncate() - Vec3::X).length() < 1e-4 && t.w == -1.0, "edge {edge}: {t:?}");
+                assert!((t.truncate() - Vec3::X).length() < 1e-4 && t.w == 1.0, "edge {edge}: {t:?}");
             }
         }
     }
@@ -2166,7 +2199,7 @@ mod tests {
                 *uv = Vec2::new(uv.x * flip.x, uv.y * flip.y);
             }
             m.compute_tangents();
-            let fallback = simple_tangents(&m.positions, &m.normals, &m.uvs, &m.indices);
+            let fallback = simple_tangents(&m.positions, &m.normals, &tangent_uvs(&m.uvs), &m.indices);
             assert_eq!(m.tangents.len(), 4);
             for (&index, simple) in m.indices.iter().zip(&fallback) {
                 let mikk = m.tangents[index as usize];

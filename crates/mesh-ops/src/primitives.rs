@@ -256,7 +256,7 @@ pub fn preview_orb() -> Mesh {
         .zip(&m.normals)
         .map(|(p, n)| {
             let around = Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
-            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(-1.0)
+            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(1.0)
         })
         .collect();
     m
@@ -545,7 +545,8 @@ mod tests {
     }
 
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
-    /// and each reconstructed bitangent follows increasing v where the UV gradient is defined.
+    /// tangent frames are unit length and perpendicular to their normals, and the UV mapping is
+    /// not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
         m.validate().unwrap();
         let mut bad = 0;
@@ -571,6 +572,9 @@ mod tests {
             assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
             assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
         }
+        let mirrored = m.tangents.iter().filter(|t| t.w < 0.0).count();
+        assert!(mirrored * 50 < m.tangents.len().max(1), "{mirrored} mirrored tangents");
+        // glTF UVs run v down the image, and the bitangent `cross(N, T) * w` points up it.
         let (mut opposed, mut tested) = (0, 0);
         for &[a, b, c] in m.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
@@ -580,18 +584,18 @@ mod tests {
                 continue;
             }
             let (e1, e2) = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3(), m.positions[c].as_dvec3() - m.positions[a].as_dvec3());
-            let Some(bitangent) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
+            let Some(increasing_v) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
             for vertex in [a, b, c] {
                 let tangent = m.tangents[vertex];
                 let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
                 tested += 1;
-                let alignment = reconstructed.dot(bitangent);
+                let alignment = reconstructed.dot(-increasing_v);
                 assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
                 opposed += usize::from(alignment < 0.0);
             }
         }
         assert!(tested > 0);
-        assert!(opposed * 50 < tested, "{opposed} tangent frames oppose increasing v");
+        assert!(opposed * 50 < tested, "{opposed} bitangents point down the image");
     }
 
     #[test]
