@@ -269,6 +269,58 @@ fn gradient_focus_keeps_each_colours_opacity() {
     assert_eq!(stops, [(0.0, 0.0), (50.0, 75.0), (100.0, 0.0)], "the final red stop keeps red's opacity");
 }
 
+/// A `focus`-bent gradient is written in VML's `focus` form, which keeps the middle stop's own
+/// opacity (a `colors` list has no per-stop opacity).
+#[test]
+fn focus_bent_gradient_keeps_its_middle_opacity() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity="1" o:opacity2="0.25" focus="50%"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"focus="50%""#) && fill.contains(r##"color2="#0000FF""##), "{fill}");
+    assert!(!fill.contains("colors="), "the focus form needs no stop list: {fill}");
+    assert!(fill.contains(r#"o:opacity2="0.25""#), "{fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), (50.0, Rgb(0x00, 0x00, 0xFF), 75.0), (100.0, Rgb(0xFF, 0x00, 0x00), 0.0)]
+    );
+}
+
+/// `focus="100%"` reverses `Color` and `Color2`, as `-100%` does (VML Focus).
+#[test]
+fn focus_100_reverses_the_gradient() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" focus="100%"/></v:background></w:background>"#;
+    let want = [Rgb(0x00, 0x00, 0xFF), Rgb(0xFF, 0x00, 0x00)];
+    let d = read_markup(markup);
+    assert_eq!(d.settings.page_gradient.as_ref().expect("gradient").stops.iter().map(|s| s.color).collect::<Vec<_>>(), want);
+    assert_eq!(rt(&d).settings.page_gradient.expect("gradient").stops.iter().map(|s| s.color).collect::<Vec<_>>(), want);
+}
+
+/// A solid `v:fill`'s `color` overrides the parent `v:background/@fillcolor`, as it does for a
+/// pattern.
+#[test]
+fn solid_fill_color_overrides_the_parent_fillcolor() {
+    let d =
+        read_markup(r##"<w:background w:color="FF0000"><v:background fillcolor="#FF0000"><v:fill color="#0000FF"/></v:background></w:background>"##);
+    assert_eq!(d.settings.page_color, Some(Rgb(0x00, 0x00, 0xFF)));
+    assert_eq!(craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read").settings.page_color, Some(Rgb(0x00, 0x00, 0xFF)));
+}
+
+/// VML's own `opacity2` is read as `o:opacity2`, kept out of the extras, and written back in the
+/// Office spelling.
+#[test]
+fn vml_opacity2_is_read_and_normalised() {
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity2="0.5"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let g = d.settings.page_gradient.as_ref().expect("gradient");
+    assert!((g.stops.last().map_or(f32::NAN, |s| s.transparency) - 50.0).abs() < 0.01, "{:?}", g.stops);
+    assert!(!d.settings.page_fill_extra.attrs.iter().any(|(n, _)| n == "opacity2"), "the alias is modeled, not kept");
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"o:opacity2="0.5""#) && !xml.contains(r#" opacity2="#), "{xml}");
+}
+
 /// A gradient's VML `method`, which the model does not hold, is kept in the fill's extras and
 /// written back instead of the generated default.
 #[test]
@@ -551,14 +603,20 @@ fn office_shade_formulas_are_read_as_colours() {
         );
         let d = read_markup(&markup);
         let g = d.settings.page_gradient.expect("gradient");
-        assert_eq!(g.stops.first().map(|s| s.color), Some(base), "{formula}");
-        *g.stops.last().map(|s| &s.color).expect("second stop")
+        // `focus="100%"` reverses `Color` and `Color2`: the formula's colour comes first.
+        assert_eq!(g.stops.last().map(|s| s.color), Some(base), "{formula}");
+        g.stops.first().map(|s| s.color).expect("first stop")
     };
     let dark = shade("fill darken(118)");
     let light = shade("fill lighten(118)");
     assert!(dark.luma() < base.luma(), "darkened: {dark:?}");
     assert!(light.luma() > base.luma(), "lightened: {light:?}");
     assert_ne!(dark, Rgb::WHITE, "not the missing-colour default");
+    // Office scales each encoded channel by the amount/256 (MS-OE376 Part 4 §6.2.3.5 f).
+    let gray = read_markup(
+        r##"<w:background><v:background><v:fill type="gradient" color="808080" color2="fill darken(128)"/></v:background></w:background>"##,
+    );
+    assert_eq!(gray.settings.page_gradient.expect("gradient").stops.last().map(|s| s.color), Some(Rgb(0x40, 0x40, 0x40)));
     // Saved, the formula is a concrete colour.
     let d = read_markup(
         r##"<w:background><v:background fillcolor="#9BBB59"><v:fill type="gradient" color2="fill darken(118)"/></v:background></w:background>"##,

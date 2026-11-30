@@ -90,21 +90,37 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         }
     } else if let Some(g) = &gradient {
         let (first, last) = (g.stops.first(), g.stops.last());
-        let (c1, c2) = (first.map_or(Rgb::WHITE, |s| s.color), last.map_or(Rgb::WHITE, |s| s.color));
+        // A `focus`-bent two-colour gradient — a colour, the other, the first again at both
+        // transparencies — is VML's `focus` form, the only one that keeps the middle stop's own
+        // opacity (the `colors` list has no per-stop opacity).
+        let bent = match g.stops.as_slice() {
+            [a, m, b] if a.color == b.color && a.transparency == b.transparency && m.pos > 0.0 && m.pos < 100.0 => {
+                Some((a.color, m.color, m.pos, a.transparency, m.transparency))
+            }
+            _ => None,
+        };
+        let (c1, c2) = match bent {
+            Some((end, middle, ..)) => (end, middle),
+            None => (first.map_or(Rgb::WHITE, |s| s.color), last.map_or(Rgb::WHITE, |s| s.color)),
+        };
         let fillcolor = format!("#{}", c1.hex());
         w.open("v:background", &[("id", "_x0000_s1025"), ("o:bwmode", "white"), ("fillcolor", &fillcolor)]);
         let mut fa: Vec<(&str, String)> = vec![("color", format!("#{}", c1.hex())), ("color2", format!("#{}", c2.hex()))];
-        // `color`/`color2` carry no positions: only a gradient whose ends are 0% and 100% can
-        // leave `colors` out.
-        let ends_only = matches!(g.stops.as_slice(), [a, b] if a.pos == 0.0 && b.pos == 100.0);
-        if !ends_only {
-            // Every stop, as `position colour` pairs (1/65536ths, VML §6.1.2.5).
-            let list: Vec<String> =
-                g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
-            fa.push(("colors", list.join(";")));
-            // A file's own `method` (kept in the fill's extras) wins over the crate's.
-            if !doc.settings.page_fill_extra.attrs.iter().any(|(name, _)| name == "method") {
-                fa.push(("method", "none".to_string()));
+        if let Some((_, _, pos, ..)) = bent {
+            fa.push(("focus", format!("{}%", number(pos))));
+        } else {
+            // `color`/`color2` carry no positions: only a gradient whose ends are 0% and 100% can
+            // leave `colors` out.
+            let ends_only = matches!(g.stops.as_slice(), [a, b] if a.pos == 0.0 && b.pos == 100.0);
+            if !ends_only {
+                // Every stop, as `position colour` pairs (1/65536ths, VML §6.1.2.5).
+                let list: Vec<String> =
+                    g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
+                fa.push(("colors", list.join(";")));
+                // A file's own `method` (kept in the fill's extras) wins over the crate's.
+                if !doc.settings.page_fill_extra.attrs.iter().any(|(name, _)| name == "method") {
+                    fa.push(("method", "none".to_string()));
+                }
             }
         }
         match g.kind {
@@ -127,11 +143,15 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         if g.rot_with_shape {
             fa.push(("rotate", "t".to_string()));
         }
-        if let Some(s) = first.filter(|s| s.transparency > 0.0) {
-            fa.push(("opacity", opacity(s.transparency)));
+        let (t1, t2) = match bent {
+            Some((_, _, _, ends, middle)) => (ends, middle),
+            None => (first.map_or(0.0, |s| s.transparency), last.map_or(0.0, |s| s.transparency)),
+        };
+        if t1 > 0.0 {
+            fa.push(("opacity", opacity(t1)));
         }
-        if let Some(s) = last.filter(|s| s.transparency > 0.0) {
-            fa.push(("o:opacity2", opacity(s.transparency)));
+        if t2 > 0.0 {
+            fa.push(("o:opacity2", opacity(t2)));
         }
         write_fill(w, &fa, &doc.settings.page_fill_extra);
         w.close("v:background");

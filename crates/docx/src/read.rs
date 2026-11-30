@@ -30,7 +30,7 @@ use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{PartFormat, Style, StyleKind, StyleSheet, TablePart, TableStyleParts};
 use craft_wordmodel::wordart::{GradStop, MAX_STOPS};
 use craft_wordmodel::{
-    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_ATTRS, MissingPicture, MissingPictureReason, PagePicture, Paragraph, PartKind,
+    Block, Blocks, Comment, Document, InlineObject, MAX_FILL_EXTRA_CHILDREN, MissingPicture, MissingPictureReason, PagePicture, Paragraph, PartKind,
     Revision, RevisionKind, Zoom, ZoomFit, para_block,
 };
 
@@ -507,9 +507,9 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             extra.push_attr(name, value);
         }
     }
-    for child in fill.els() {
-        let attrs: Vec<(String, String)> = child.attrs.iter().take(MAX_FILL_EXTRA_ATTRS).cloned().collect();
-        extra.push_child(&child.name, &attrs);
+    // `push_child` takes only the attributes it can keep, within the child limit.
+    for child in fill.els().take(MAX_FILL_EXTRA_CHILDREN) {
+        extra.push_child(&child.name, &child.attrs);
     }
     let kind = fill.attr("type").unwrap_or("").trim();
     let is_gradient = kind.eq_ignore_ascii_case("gradient") || kind.eq_ignore_ascii_case("gradientradial");
@@ -564,7 +564,9 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
             transparency: transparency_percent(fill.attr("opacity")),
         });
     }
-    r.doc.settings.page_color = page_color();
+    // VML's `v:fill/@color` overrides the parent `v:background/@fillcolor`; no fill colour falls
+    // back to the page's own.
+    r.doc.settings.page_color = fill.attr("color").and_then(shape_style::vml_color).or_else(page_color);
 }
 
 /// A gradient page fill from its VML `v:fill`, or the solid fill it comes to with one stop.
@@ -617,9 +619,10 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         stops
     } else {
         // No list: `focus` bends the two-colour gradient (or it runs from end to end).
-        if middle <= -100.0 {
+        // VML: `100%` and `-100%` both reverse the blend (Color and Color2 swap).
+        if middle <= -100.0 || middle >= 100.0 {
             vec![stop(0.0, ending[1]), stop(100.0, ending[0])]
-        } else if middle >= 100.0 || middle == 0.0 {
+        } else if middle == 0.0 {
             vec![stop(0.0, ending[0]), stop(100.0, ending[1])]
         } else if middle > 0.0 {
             vec![stop(0.0, ending[0]), stop(middle, ending[1]), stop(100.0, ending[0])]
@@ -665,12 +668,12 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
 }
 
 /// A VML gradient colour: a hex or named colour, or Office's `fill darken(n)` / `fill lighten(n)`
-/// — the primary colour scaled towards black or white by `n`/255 in linear light — which Word
-/// writes for a one-colour gradient ([MS-ODRAWXML] §2.2).
+/// — each encoded channel scaled by `n`/256 (MS-OE376 Part 4 §6.2.3.5 f) — which Word writes for
+/// a one-colour gradient ([MS-ODRAWXML] §2.2).
 fn gradient_color(value: &str, base: Rgb) -> Option<Rgb> {
     let v = value.trim();
     let Some(rest) = v.strip_prefix("fill").map(str::trim) else { return shape_style::vml_color(v) };
-    let share = |s: &str| s.trim_end_matches(')').trim().parse::<f32>().ok().map(|n| (n / 255.0).clamp(0.0, 1.0));
+    let share = |s: &str| s.trim_end_matches(')').trim().parse::<f32>().ok().map(|n| (n / 256.0).clamp(0.0, 1.0));
     if let Some(k) = rest.strip_prefix("darken(").and_then(share) {
         return Some(shade(base, k, false));
     }
@@ -680,14 +683,12 @@ fn gradient_color(value: &str, base: Rgb) -> Option<Rgb> {
     Some(base)
 }
 
-/// `c` scaled towards black by `k` (towards white for a tint), in linear light.
+/// `c` scaled towards black by `k` (towards white for a tint), on the encoded 0–255 channels.
 fn shade(c: Rgb, k: f32, tint: bool) -> Rgb {
     let channel = |v: u8| {
-        let v = f32::from(v) / 255.0;
-        let linear = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        let out = if tint { 1.0 - (1.0 - linear) * k } else { linear * k };
-        let srgb = if out <= 0.003_130_8 { out * 12.92 } else { 1.055 * out.powf(1.0 / 2.4) - 0.055 };
-        (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+        let v = f32::from(v);
+        let out = if tint { 255.0 - (255.0 - v) * k } else { v * k };
+        out.round().clamp(0.0, 255.0) as u8
     };
     Rgb(channel(c.0), channel(c.1), channel(c.2))
 }

@@ -19,6 +19,8 @@ pub(crate) const MODELED_FILL_ATTRS: &[&str] = &[
     "focusposition",
     "focussize",
     "rotate",
+    // VML's own spelling; the reader takes it as `o:opacity2` and the writer writes that.
+    "opacity2",
     "r:id",
     "r:embed",
     "o:relid",
