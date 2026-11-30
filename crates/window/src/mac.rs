@@ -248,12 +248,12 @@ pub fn begin_sheet(parent: &str, sheet: &str) -> bool {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
         let Some(child) = titled(sheet) else { return false };
-        if child.isSheet() {
+        if child.sheetParent().is_some() {
             return true;
         }
         let Some(parent) = titled(parent).filter(|parent| *parent != child) else { return false };
         parent.beginSheet_completionHandler(&child, None);
-        child.isSheet()
+        child.sheetParent().is_some()
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
     {

@@ -30,5 +30,10 @@ fn a_sheet_attaches_to_its_parent_and_ends() {
     assert!(craft_window::mac::end_sheet("Sheet test sheet"));
     assert!(sheet.sheetParent().is_none() && parent.attachedSheet().is_none(), "the parent has its sheet no more");
     assert!(!craft_window::mac::end_sheet("Sheet test sheet"));
+
+    // A window that was a sheet before attaches again.
+    assert!(craft_window::mac::begin_sheet("Sheet test parent", "Sheet test sheet"));
+    assert_eq!(sheet.sheetParent().as_deref(), Some(&*parent), "the same window hangs from the parent again");
+    assert!(craft_window::mac::end_sheet("Sheet test sheet"));
     println!("a_sheet_attaches_to_its_parent_and_ends ... ok");
 }
