@@ -1111,7 +1111,9 @@ impl Param {
 
     /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
     /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
-    /// Enter that commits it leaves the dialog open, as one past the range does in such a row.
+    /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
+    /// number row and to one shown in a shared unit ([`Param::number_in_units`]); a row with a unit menu of its own
+    /// ([`Param::number_with_units`]) does not take it.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
