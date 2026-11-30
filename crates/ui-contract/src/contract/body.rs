@@ -33,11 +33,10 @@ pub use regions::pad_of;
 #[doc(hidden)]
 pub use reorder::REORDER_BAND;
 pub use scroll::{STRIP_BACK, STRIP_FORWARD};
-#[cfg(feature = "suite")]
 pub(crate) use window::MOVE_BAND;
 use window::WindowMode;
 pub use window::grip_band;
-pub(crate) use window::keep_inside;
+pub use window::keep_inside;
 
 /// The scroll region's view in the last pass that showed it.
 #[derive(Clone, Default)]
@@ -80,6 +79,10 @@ pub(super) struct BodyHooks<'b> {
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
+    /// What the view of a scroll area around the container shows along x from the container's start
+    /// (`layout::view_room`), where that view scrolls along x and leaves the container's width unbounded: the rows of
+    /// its body shrink to it.
+    view_room: Option<f32>,
     open: bool,
     open_at_read: bool,
     open_bound: bool,
@@ -128,6 +131,10 @@ pub(super) struct BodyHooks<'b> {
     /// found it has to run again at (`ColumnGroup::scope_measured`).
     settle: Option<crate::layout::Columns>,
     unsettled: Option<crate::layout::Columns>,
+    /// How far the ranked units of an end region that joins the body's fit (`EndRegion::fit`) give way in the
+    /// measuring run's second sweep, and the body's shortfall a first sweep found.
+    end_fit: Option<f32>,
+    end_unfit: Option<f32>,
     extent: Option<Vec2>,
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
@@ -150,6 +157,16 @@ pub(super) struct BodyHooks<'b> {
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
+    /// The container is given both axes in a finite room and is not a share of a scrolling view
+    /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
+    takes_room: bool,
+    /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
+    flow_unbounded: bool,
+    /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
+    content_capped: bool,
+    /// The body's last measuring run counted a child that fills the axis the body shares: the real run gives that child
+    /// the share the record holds.
+    fills_share: bool,
     /// The height the container is given is a fixed extent (`fixed_height`): a rect it is shown at, a pane's, or the
     /// row line it fills.
     fixed_height: bool,
@@ -202,6 +219,7 @@ impl<'b> BodyHooks<'b> {
             least_width: 0.0,
             overflow: 0.0,
             room: Vec2::ZERO,
+            view_room: None,
             open: true,
             open_at_read: true,
             open_bound: false,
@@ -232,6 +250,8 @@ impl<'b> BodyHooks<'b> {
             reached: None,
             settle: None,
             unsettled: None,
+            end_fit: None,
+            end_unfit: None,
             extent: None,
             view_moves: None,
             view: None,
@@ -244,6 +264,10 @@ impl<'b> BodyHooks<'b> {
             reports: Vec::new(),
             fixed: false,
             given: (false, false),
+            takes_room: false,
+            flow_unbounded: false,
+            content_capped: false,
+            fills_share: false,
             fixed_height: false,
             passes: false,
             held: false,

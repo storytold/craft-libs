@@ -8,8 +8,9 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
-    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, MAX_SAMPLERS, PickedColor,
-    SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords, StillCapture,
+    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, EyedropperOptions,
+    EyedropperTool, MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords,
+    StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
@@ -72,6 +73,25 @@ fn doc_to_screen(tool: &ToolFixture<ColorSamplerPass<'static>>, doc: [f64; 2]) -
 
 fn events(tool: &ToolFixture<ColorSamplerPass<'static>>) -> Vec<SamplerEvent> {
     tool.tool_mut().take_events()
+}
+
+#[trial]
+fn the_held_sampling_ring_carries_over_to_the_next_pass_tool() {
+    // An app whose sample closure borrows its state builds the tool anew each pass: the ring the press held must reach
+    // the next pass's tool, which gets no pointer input to sample again, or the ring flickers (photocraft#17931).
+    let red = Srgba::rgb(1.0, 0.0, 0.0);
+    let tool = EyedropperTool::new(EyedropperOptions::default(), move |_, _, _| Some(red));
+    let mut tool = ToolFixture::with_view("Eyedropper", tool, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    let at = tool.canvas().rect.min + vec2(40.0, 30.0);
+    tool.press_at(at);
+    let ring = tool.tool().ring().expect("the held button shows the ring");
+    assert_eq!((ring.center, ring.color), (at, red));
+    let next = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None).held(Some(ring));
+    assert_eq!(next.ring(), Some(ring));
+    tool.release_at(at);
+    assert_eq!(tool.tool().ring(), None, "the release ends the ring");
 }
 
 #[trial]
@@ -202,9 +222,11 @@ fn an_invalid_capture_ends_the_pick_with_a_status() {
     assert!(pick.take_status(&words).is_some(), "and says why");
     assert!(pick.take_status(&words).is_none(), "once");
 
-    // A valid profile of another colour space: a CMYK monitor profile is not an RGB profile.
+    // A valid profile of another colour space: a CMYK monitor profile is not an RGB profile. The smallest grids make
+    // it as valid as the default coated profile, which takes far longer to build.
     let mut odd = monitor([0, 0], [4, 4], 1);
-    odd.icc_profile = Some(craft_cms::synth::coated_cmyk().expect("the synthetic CMYK profile").to_bytes());
+    let params = craft_cms::synth::CmykParams { grid_a2b: 2, grid_b2a: 2, ..craft_cms::synth::CmykParams::default() };
+    odd.icc_profile = Some(craft_cms::synth::cmyk_profile(&params).expect("the synthetic CMYK profile").to_bytes());
     let mut pick = ScreenPick::new();
     pick.start("a");
     pick.tick_with(&ctx, 1, &|| images(vec![odd.clone()]));

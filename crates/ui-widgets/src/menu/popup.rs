@@ -85,8 +85,8 @@ impl<T: Value> Outcome for MenuPick<T> {
     }
 }
 
-/// The layer of a menu, or of a submenu: a press outside closes it and reaches nothing below, and running a row
-/// closes the chain.
+/// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
+/// row closes the chain.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
     let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
@@ -262,6 +262,17 @@ impl<'a> Menu<'a> {
         .label(label)
     }
 
+    /// Tab leaves this anchored menu in the opener's tab order instead of wrapping in the menu.
+    /// Arrow keys still navigate rows. A focus move out closes it without running a row.
+    #[must_use]
+    pub fn tab_exits(self) -> Self {
+        self.with_layer(|mut layer| {
+            layer.focus = layer.focus.trap(false);
+            layer.dismiss = layer.dismiss.focus_left(true);
+            layer
+        })
+    }
+
     /// Marks the menu as a value menu: every row is a radio item, whether or not an entry is checked, and the checked
     /// entry holds the lead when the menu opens.
     #[must_use]
@@ -337,8 +348,24 @@ impl<'a> Menu<'a> {
     /// [`submenu_row`](Menu::submenu_row) with `enabled`: a row with it false draws disabled and does not open (a
     /// submenu none of whose rows can run).
     pub fn submenu_row_enabled(ui: &mut Ui, label: impl Into<Label>, enabled: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
+        Menu::submenu_row_lettered(ui, label, enabled, None, body)
+    }
+
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) whose row takes `mnemonic` in place of the level's pick
+    /// ([`MenuItem::mnemonic`]).
+    pub fn submenu_row_lettered(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
         let label = label.into();
-        let head = MenuItem::submenu(label.clone()).enabled(enabled).show(ui);
+        let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
+        if let Some(letter) = mnemonic {
+            head = head.mnemonic(letter);
+        }
+        let head = head.show(ui);
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)

@@ -266,3 +266,97 @@ fn a_raised_fallback_document_window_comes_to_the_front() {
     fixture.frame(Vec::new());
     assert_eq!(top.get(), first.get(), "the raised window is in front");
 }
+
+/// A document window raised in the pass the windows show again after a pass with none shown (Presentation Mode ending)
+/// comes to the front where the windows overlap. egui raises every layer that shows again and keeps the old order
+/// among them, so a raise asked in that pass alone left the window behind the one opened after it.
+#[trial]
+fn a_window_raised_as_the_windows_show_again_comes_to_the_front() {
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let overlap = pos2(200.0, 200.0);
+    let (showing, raise, first, top) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (shows, asked, seen, front) = (showing.clone(), raise.clone(), first.clone(), top.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        front.set(ui.ctx().layer_id_at(overlap));
+        if !shows.get() {
+            return;
+        }
+        for (name, at) in [("First.psd", 40.0), ("Second.psd", 80.0)] {
+            let window = DocumentWindow::new(name).id_salt(name).first_placed(Rect::from_min_size(pos2(at, at), vec2(300.0, 200.0)));
+            let raised = name == "First.psd" && asked.get();
+            if raised { window.raise() } else { window }.show(ui, |ui, _| {
+                if name == "First.psd" {
+                    seen.set(Some(ui.layer_id()));
+                }
+            });
+        }
+    });
+    fixture.settle();
+    assert!(first.get().is_some() && top.get() != first.get(), "the window opened last is in front");
+    showing.set(false);
+    fixture.frame(Vec::new());
+    showing.set(true);
+    raise.set(true);
+    fixture.frame(Vec::new());
+    raise.set(false);
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    assert_eq!(top.get(), first.get(), "the window raised as they showed again is in front");
+}
+
+/// A document window raised in the passes after another one's raise was carried over (a window first showed in that
+/// pass) comes in front of it, and the window raised first stays in front of the one that showed. egui keeps the old
+/// order among the layers it moves to the top in one pass, so the carried raise and the newer one going up together
+/// left the window raised first in front.
+#[trial]
+fn a_window_raised_after_a_carried_raise_comes_in_front_of_it() {
+    use craft_ui::testing::Fixture;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    // First and Second overlap at `first_second`, First and Third (which shows later) at `first_third`.
+    let (first_second, first_third) = (pos2(300.0, 150.0), pos2(100.0, 220.0));
+    let places = [("First.psd", pos2(40.0, 40.0)), ("Second.psd", pos2(200.0, 120.0)), ("Third.psd", pos2(40.0, 200.0))];
+    let third_shows = Rc::new(Cell::new(false));
+    let raised: Rc<Cell<Option<&str>>> = Rc::new(Cell::new(None));
+    let layers = Rc::new(RefCell::new(HashMap::new()));
+    let tops = Rc::new(Cell::new((None, None)));
+    let (shows, raise, seen, front) = (third_shows.clone(), raised.clone(), layers.clone(), tops.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        front.set((ui.ctx().layer_id_at(first_second), ui.ctx().layer_id_at(first_third)));
+        for (name, at) in places {
+            if name == "Third.psd" && !shows.get() {
+                continue;
+            }
+            let window = DocumentWindow::new(name).id_salt(name).first_placed(Rect::from_min_size(at, vec2(300.0, 200.0)));
+            if raise.get() == Some(name) { window.raise() } else { window }.show(ui, |ui, _| {
+                seen.borrow_mut().insert(name, ui.layer_id());
+            });
+        }
+    });
+    fixture.settle();
+    let layer = |name: &str| layers.borrow().get(name).copied();
+    assert_eq!(tops.get().0, layer("Second.psd"), "the window opened last is in front");
+    // Third shows in the pass First is raised in, so First's raise is carried to the next pass.
+    third_shows.set(true);
+    raised.set(Some("First.psd"));
+    fixture.frame(Vec::new());
+    // Second is raised in three passes in a row, as a body that asks for it while it is current does.
+    // Each frame reads the order the pass before it left.
+    raised.set(Some("Second.psd"));
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    assert_eq!(tops.get().0, layer("Second.psd"), "the window raised last is in front of the one raised before it");
+    fixture.frame(Vec::new());
+    assert_eq!(tops.get().0, layer("Second.psd"), "the window raised last stays in front");
+    assert_eq!(tops.get().1, layer("First.psd"), "the carried raise goes up while Second is still raised in every pass");
+    raised.set(None);
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    assert_eq!(tops.get().0, layer("Second.psd"), "the window raised last stays in front once its raise ends");
+    assert_eq!(tops.get().1, layer("First.psd"), "the window raised first is in front of the one that showed as it was raised");
+}
