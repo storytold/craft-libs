@@ -89,17 +89,33 @@ impl Builder {
 }
 
 /// A UV sphere of `radius` centered at the origin. The seam endpoints have identical positions
-/// at each ring. Vertices at each pole share one position.
+/// at each ring. Vertices at each pole share one position. Each vertex's tangent points along its
+/// column's direction of increasing U around the vertical axis.
 pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
+    let (segs, rings) = (segments.max(3), rings.max(2));
     let mut b = Builder::default();
-    sphere_into(&mut b, Vec3::ZERO, radius, segments.max(3), rings.max(2), UvRect::FULL);
-    b.finish("Sphere")
+    sphere_into(&mut b, Vec3::ZERO, radius, segs, rings, UvRect::FULL);
+    let mut m = b.into_mesh("Sphere");
+    // The pole rows' collapsed triangles make the general tangent pass scan every corner
+    m.tangents = (0..m.positions.len())
+        .map(|index| {
+            let phi = sphere_column_angle(index % (segs + 1), segs);
+            Vec3::new(-phi.sin(), 0.0, -phi.cos()).extend(1.0)
+        })
+        .collect();
+    m
+}
+
+/// The longitude of grid column `j` of a sphere with `segs` segments; the last column repeats the
+/// first column's angle.
+fn sphere_column_angle(j: usize, segs: usize) -> f32 {
+    if j == segs { PI * 1.5 } else { j as f32 / segs as f32 * TAU + PI * 1.5 }
 }
 
 fn sphere_into(b: &mut Builder, center: Vec3, radius: f32, segs: usize, rings: usize, r: UvRect) {
     b.grid(rings, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
-        let (theta, phi) = (v * PI, if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 });
+        let (theta, phi) = (v * PI, sphere_column_angle(j, segs));
         let n = if i == 0 {
             Vec3::Y
         } else if i == rings {
@@ -655,6 +671,44 @@ mod tests {
                 assert_eq!(mesh.positions[a], mesh.positions[b], "seam row {row}");
                 assert_eq!(mesh.normals[a], mesh.normals[b], "seam normal row {row}");
                 assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_tangents_follow_each_column_around_the_vertical_axis() {
+        for (segments, rings) in [(3, 2), (7, 5), (32, 16)] {
+            let mesh = sphere(1.0, segments, rings);
+            let width = segments + 1;
+            assert_eq!(mesh.tangents.len(), mesh.positions.len());
+            for row in 0..=rings {
+                let (a, b) = (row * width, row * width + segments);
+                assert_eq!(mesh.tangents[a], mesh.tangents[b], "seam tangent row {row}");
+            }
+            for (row, pole) in [(0, Vec3::Y), (rings, -Vec3::Y)] {
+                for column in 0..width {
+                    let tangent = mesh.tangents[row * width + column];
+                    let phi = column as f32 / segments as f32 * TAU + PI * 1.5;
+                    let along = Vec3::new(-phi.sin(), 0.0, -phi.cos());
+                    assert!(tangent.truncate().dot(along) > 0.9999, "pole row {row} column {column}: {tangent:?}");
+                    assert_eq!(tangent.truncate().dot(pole), 0.0, "pole row {row} column {column}: {tangent:?}");
+                    assert_eq!(tangent.w, 1.0);
+                }
+            }
+            // Away from the poles of a finely divided sphere, the frames agree with the general
+            // tangent pass (on coarse ones it follows the flat faces)
+            if segments < 32 {
+                continue;
+            }
+            let mut general = mesh.clone();
+            general.compute_tangents();
+            for row in 1..rings {
+                for column in 0..width {
+                    let index = row * width + column;
+                    let (ours, theirs) = (mesh.tangents[index], general.tangents[index]);
+                    assert_eq!(ours.w, theirs.w, "vertex {index}");
+                    assert!(ours.truncate().dot(theirs.truncate()) > 0.99, "vertex {index}: {ours:?} vs {theirs:?}");
+                }
             }
         }
     }
