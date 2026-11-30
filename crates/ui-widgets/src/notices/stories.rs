@@ -179,6 +179,25 @@ fn notice_center_with_message(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     NoticeCenter::new().window(window).show(ui).into()
 }
 
+/// A decision notice (`PostedNotice::card`) in the bottom corner of the story's stage: a floating card with its action
+/// and Close as buttons. It stays until closed, and comes back once closed.
+#[story(NoticeCenter, covers = [], drive = Drive::Never)]
+fn notice_center_decision(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let window = WindowKey::new("notice-center-decision-story");
+    if toast::cards(&ctx, &window).is_empty() {
+        let notice = PostedNotice::new("Safe graphics mode")
+            .card()
+            .message("An earlier start failed with the default graphics.")
+            .action("Use Default Graphics")
+            .sticky();
+        let _ = NoticeCenter::new().window(window.clone()).post(&ctx, &notice, &[]);
+    }
+    let area = stage(ui);
+    ToastStack::show(ui, &window, area);
+    NoticeCenter::new().window(window).show(ui).into()
+}
+
 /// A neutral toast, a warning with ten lines and an error in the bottom corner of the story's stage.
 #[story(ToastStack, covers = [], drive = Drive::Never)]
 fn toast_stack(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

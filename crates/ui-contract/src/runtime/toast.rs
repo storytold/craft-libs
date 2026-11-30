@@ -62,6 +62,17 @@ pub enum ToastEnd {
     Dropped,
 }
 
+/// What a toast is for, which decides how its card is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToastKind {
+    /// A passing message (saved, exported): the inverse toast card, its actions as links and a close glyph.
+    #[default]
+    Passing,
+    /// A notice that asks the user to decide: a floating card with its actions and a Close as buttons.
+    Decision,
+}
+
 /// A message the user sees for a while.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -84,6 +95,8 @@ pub struct Toast {
     pub progress: Option<f32>,
     /// The card's script name: the card is `key`, a named action `<key>.<part>` and the close `<key>.close`.
     pub automation_key: Option<std::sync::Arc<str>>,
+    /// What the toast is for: a passing message or a decision.
+    pub kind: ToastKind,
 }
 
 impl Toast {
@@ -99,7 +112,15 @@ impl Toast {
             actions: Vec::new(),
             progress: None,
             automation_key: None,
+            kind: ToastKind::Passing,
         }
+    }
+
+    /// Sets what the toast is for; a decision is drawn as a card with button actions and a Close.
+    #[must_use]
+    pub fn kind(mut self, kind: ToastKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// Sets the card's script name; its named actions and its close are parts under it.

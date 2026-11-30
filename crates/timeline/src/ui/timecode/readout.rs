@@ -28,7 +28,7 @@ pub(crate) struct TimecodeReadoutStyle {
     gap: f32,
 }
 
-/// A time centred over its caption ("Current Time \u{b7} Program"), read-only: no hover, press or selection look. It is
+/// A time centred over its caption ("Program \u{b7} Current Time"), read-only: no hover, press or selection look. It is
 /// one Tab stop and a click focuses it, so the panel's context menu opens from it by a secondary click, the Menu key or
 /// Shift+F10. AccessKit: a label named by the spoken text (the caption and the time).
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -65,7 +65,7 @@ impl<'a> TimecodeReadout<'a> {
 impl TimecodeReadout<'static> {
     /// The first row of a panel, for the suite.
     fn sample() -> Self {
-        TimecodeReadout::new("Current Time \u{b7} Program: 00:01:02:03", "00:01:02:03", "Current Time \u{b7} Program").accent(true)
+        TimecodeReadout::new("Program \u{b7} Current Time: 00:01:02:03", "00:01:02:03", "Program \u{b7} Current Time").accent(true)
     }
 }
 
