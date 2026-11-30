@@ -112,7 +112,8 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
-            toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.muted)),
+            // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
+            toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
             detail: TextLook::new(TypeRole::Caption, ink(text.faint)),
             cell: TextLook::new(role, ink(base)),
