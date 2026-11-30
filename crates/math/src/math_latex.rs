@@ -7,6 +7,8 @@
 //! Unknown commands stay as text; [`parse_latex_checked`] reports them and the other input the
 //! tree can't carry.
 
+use std::cell::RefCell;
+
 use crate::math::{
     Arg, ColJc, FracKind, MAX_DEPTH, MNode, MRun, MScr, MSty, ScriptKind, WRAP_DEPTH, any_too_deep, is_nary_char, math_class, merge_runs, too_deep,
 };
@@ -126,7 +128,7 @@ pub fn parse_latex(s: &str) -> Arg {
 
 /// Parse LaTeX math into nodes, or name the first input the tree can't carry: an unknown
 /// command or environment, a text size command (`\large`), a script style (`\scriptstyle`),
-/// a link (`\href`), a colour that is unknown or translucent, or input past the length limit. The name is a
+/// a link (`\href`), a colour that is unknown or translucent, a colour over a radical sign, or input past the length limit. The name is a
 /// sentence subject ("The link \href"), for the caller's message. [`parse_latex`] reads the same input and keeps going.
 pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
     match parse(s) {
@@ -138,7 +140,7 @@ pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
 /// The nodes, and the first input they don't carry.
 fn parse(s: &str) -> (Arg, Option<String>) {
     let (t, cut) = tokenize(s);
-    let mut p = Lp { t, i: 0, depth: 0, lost: None, pending_color: None };
+    let mut p = Lp { t, i: 0, depth: 0, lost: RefCell::new(None), pending_color: None };
     let mut out = Vec::new();
     while p.i < p.t.len() {
         out.extend(p.seq(false));
@@ -157,9 +159,9 @@ fn parse(s: &str) -> (Arg, Option<String>) {
     }
     let out = merge_runs(out);
     if out.iter().any(|n| matches!(n, MNode::Run(r) if !r.nor && r.text.contains('#'))) {
-        return (vec![MNode::EqArr { rows: vec![out] }], p.lost);
+        return (vec![MNode::EqArr { rows: vec![out] }], p.lost.into_inner());
     }
-    (out, p.lost)
+    (out, p.lost.into_inner())
 }
 
 fn run(t: &str) -> MNode {
@@ -171,15 +173,15 @@ struct Lp {
     i: usize,
     depth: usize,
     /// The first input the nodes don't carry ([`parse_latex_checked`]).
-    lost: Option<String>,
+    lost: RefCell<Option<String>>,
     /// A `\color` an argument-taking command read ahead; the enclosing `seq` colours the rest of
     /// its group with it.
     pending_color: Option<Rgb>,
 }
 
 impl Lp {
-    fn lose(&mut self, what: String) {
-        self.lost.get_or_insert(what);
+    fn lose(&self, what: String) {
+        self.lost.borrow_mut().get_or_insert(what);
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -208,7 +210,7 @@ impl Lp {
                 Tok::Cmd(ref c) if matches!(c.as_str(), "right" | "middle" | "end") => break,
                 Tok::Sup | Tok::Sub => {
                     self.i += 1;
-                    let s = paint_if_set(self.arg(), color);
+                    let s = paint_if_set(self.arg(), color, &self.lost);
                     if out.last().is_some_and(too_deep) {
                         // Too deep to wrap (`x^1^1^1…`): the operator is dropped, the script kept.
                         out.extend(s);
@@ -236,7 +238,7 @@ impl Lp {
                     }
                 }
                 _ => {
-                    out.extend(paint_if_set(self.atom(), color));
+                    out.extend(paint_if_set(self.atom(), color, &self.lost));
                 }
             }
         }
@@ -309,9 +311,9 @@ impl Lp {
             }
             toks.push(t);
         }
-        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: None, pending_color: None };
+        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: RefCell::new(None), pending_color: None };
         let a = p.seq(false);
-        if let Some(lost) = p.lost {
+        if let Some(lost) = p.lost.into_inner() {
             self.lose(lost);
         }
         Some(a)
@@ -552,7 +554,7 @@ impl Lp {
                 let color = self.color_decls();
                 if starred && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = paint_if_set(self.arg(), color);
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     vec![MNode::Lim { upper: false, e: name, lim }]
                 } else {
                     self.apply(name, color)
@@ -617,7 +619,7 @@ impl Lp {
             "textcolor" => {
                 let color = self.color_arg();
                 let a = self.arg();
-                paint_if_set(a, color)
+                paint_if_set(a, color, &self.lost)
             }
             "overline" => one(MNode::Bar { top: true, e: self.arg() }),
             "underline" => one(MNode::Bar { top: false, e: self.arg() }),
@@ -639,7 +641,7 @@ impl Lp {
                 let color = self.color_decls();
                 if self.peek() == Some(&want) {
                     self.i += 1;
-                    let lim = paint_if_set(self.arg(), color);
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     one(MNode::Lim { upper: top, e: vec![g], lim })
                 } else {
                     one(g)
@@ -703,12 +705,12 @@ impl Lp {
                 let color = self.color_decls();
                 let named = if limits && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = paint_if_set(self.arg(), color);
+                    let lim = paint_if_set(self.arg(), color, &self.lost);
                     vec![MNode::Lim { upper: false, e: plain, lim }]
                 } else if matches!(self.peek(), Some(Tok::Sup) | Some(Tok::Sub)) {
                     let sup = self.peek() == Some(&Tok::Sup);
                     self.i += 1;
-                    let s = paint_if_set(self.arg(), color);
+                    let s = paint_if_set(self.arg(), color, &self.lost);
                     vec![script(Some(MNode::Run(MRun::plain(name))), sup, s)]
                 } else {
                     plain
@@ -743,14 +745,14 @@ impl Lp {
         if self.at_seq_end() {
             return name;
         }
-        let mut e = paint_if_set(self.atom(), color);
+        let mut e = paint_if_set(self.atom(), color, &self.lost);
         loop {
             // The operand may have read a declaration itself (`\sin\mathord{ab}\color{red}^2`).
             self.color_decls();
             color = self.pending_color.or(color);
             let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() else { break };
             self.i += 1;
-            let s = paint_if_set(self.arg(), color);
+            let s = paint_if_set(self.arg(), color, &self.lost);
             if any_too_deep(&e) {
                 e.extend(s);
                 continue;
@@ -963,22 +965,29 @@ fn unknown_command(name: &str) -> String {
     format!("The {kind} \\{name}")
 }
 
-/// Colour every run inside that has no colour of its own, so an inner colour wins.
-fn paint_if_set(a: Arg, color: Option<Rgb>) -> Arg {
+/// Colour every run inside that has no colour of its own, so an inner colour wins. The tree
+/// keeps a colour on runs only, so the sign of a radical inside stays uncoloured; that is a
+/// loss for [`parse_latex_checked`], recorded in `lost` unless an earlier one is there.
+fn paint_if_set(a: Arg, color: Option<Rgb>, lost: &RefCell<Option<String>>) -> Arg {
     match color {
-        Some(color) => paint(a, color),
+        Some(color) => paint(a, color, lost),
         None => a,
     }
 }
 
-fn paint(a: Arg, color: Rgb) -> Arg {
+fn paint(a: Arg, color: Rgb, lost: &RefCell<Option<String>>) -> Arg {
     a.into_iter()
         .map(|n| match n {
             MNode::Run(mut r) => {
                 r.color.get_or_insert(color);
                 MNode::Run(r)
             }
-            other => map_args(other, &|a| paint(a, color)),
+            other => {
+                if matches!(other, MNode::Rad { .. }) {
+                    lost.borrow_mut().get_or_insert_with(|| "The colour of a radical sign".into());
+                }
+                map_args(other, &|a| paint(a, color, lost))
+            }
         })
         .collect()
 }
@@ -1751,6 +1760,37 @@ mod tests {
         assert_eq!(parse_latex(&over), parse_latex(&at_limit));
         // A different loss before the limit is still the first one named.
         assert_eq!(parse_latex_checked(&format!(r"\foo {over}")), Err(r"The command \foo".into()));
+    }
+
+    /// A radical sign has no colour in the tree: a colour that covers a radical is reported by the
+    /// checked reader. A colour inside the radical, or none, is carried.
+    #[test]
+    fn checked_reader_reports_a_colour_over_a_radical_sign() {
+        let lost = Err("The colour of a radical sign".to_string());
+        for src in [
+            r"\textcolor{red}{\sqrt{x}}",
+            r"\textcolor{green}{\sqrt{\textcolor{blue}{x}}}",
+            r"\color{red}\sqrt[3]{x}",
+            r"a\color{red}b\sqrt{x}",
+            r"\textcolor{red}{\frac{1}{\sqrt{x}}}",
+            r"\sin\color{red}\sqrt{x}",
+            r"\sqrt{x}^2\color{red}\sqrt{y}",
+        ] {
+            assert_eq!(parse_latex_checked(src), lost, "{src}");
+            assert!(!parse_latex(src).is_empty(), "{src}");
+        }
+        // The first loss stays the one named.
+        assert_eq!(parse_latex_checked(r"\foo\textcolor{red}{\sqrt{x}}"), Err(r"The command \foo".to_string()));
+        for src in [
+            r"\sqrt{x}",
+            r"\sqrt{\textcolor{blue}{x}}",
+            r"\textcolor{red}{x}\sqrt{y}",
+            r"\sqrt{\color{red}x}",
+            r"\sqrt{x}\color{red}y",
+            r"\sqrt[\textcolor{red}{3}]{x}",
+        ] {
+            assert!(parse_latex_checked(src).is_ok(), "{src}");
+        }
     }
 
     /// An unknown command used as a delimiter is reported like any other lost command.
