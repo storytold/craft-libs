@@ -324,7 +324,7 @@ impl Sections<'_> {
             if current != before {
                 work.flattener_preset = current;
             }
-            if !flat {
+            if flat {
                 note(ui, &words.note_flatten);
             }
         });
