@@ -299,6 +299,42 @@ fn an_app_editor_s_later_reset_ends_the_fence() {
     assert!(editor.borrow().composing, "the editor composes again");
 }
 
+/// The completion of the app editor's later reset that the key stage holds after Tab keeps the fence up until it
+/// replays: the late commit held back before it never reaches egui's input, and the completion does.
+#[trial]
+fn an_app_editor_s_reset_completion_held_after_tab_keeps_the_late_commit_before_it_fenced() {
+    let (editor, mut draw, mut frames) = composing_resetting_editor(false);
+    let outside = Pos2::new(500.0, 400.0);
+    frames.frame(press_with_late_ime(outside), &mut draw);
+    frames.frame(vec![release(outside)], &mut draw);
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut draw);
+    let later = editor.borrow().reset;
+    assert!(later.is_some(), "the editor asks for its own reset");
+    let Some(later) = later else { return };
+    let late = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&late);
+    let mut show = move |ui: &mut Ui| {
+        seen.set(seen.get() || ui.input(|input| input.events.contains(&Event::Ime(ImeEvent::Commit("Q".to_owned())))));
+        draw(ui);
+    };
+    frames.frame(
+        vec![
+            key_press(Key::A, Modifiers::NONE),
+            key_release(Key::A, Modifiers::NONE),
+            key_press(Key::Tab, Modifiers::NONE),
+            key_release(Key::Tab, Modifiers::NONE),
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            Event::ImeResetCompleted { request_id: later },
+        ],
+        &mut show,
+    );
+    assert_eq!(editor.borrow().reset, Some(later), "the key stage holds the completion after Tab for the next frame");
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(editor.borrow().reset, None, "the held completion reaches the editor");
+    assert!(!late.get(), "the late commit held before the completion stays fenced");
+}
+
 /// A framework text field of `id`, as a text component's part draws it: a text stop that takes the IME edits meant for
 /// it and notes its caret.
 fn framework_field(ui: &mut Ui, id: Id) {
