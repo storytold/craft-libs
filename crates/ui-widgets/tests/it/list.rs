@@ -377,6 +377,79 @@ fn text_rows_are_shorter_than_control_rows() {
     assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
 }
 
+/// The rect of a list row with a thumbnail of `size` and the thumbnail's rect (the rect it paints into, inside its
+/// frame), with the tokens' small, medium and large thumbnail sides, the thumbnail padding and a thumbnail row's least
+/// height.
+fn thumb_row(size: craft_ui::list::ThumbSize) -> (egui::Rect, egui::Rect, [f32; 3], f32, f32) {
+    use craft_ui::runtime::env::Env;
+    use std::cell::Cell;
+    let painted = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let read = Rc::new(Cell::new(([0.0_f32; 3], 0.0_f32, 0.0_f32, 0.0_f32)));
+    let (held, tokens) = (painted.clone(), read.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let all = env.tokens.tokens();
+        let thumb = &all.size.thumb;
+        let least = all.size.control.md + all.space.pad.regular;
+        tokens.set(([thumb.sm, thumb.md, thumb.lg], all.space.gap.stack, least, all.stroke.thin));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            ListRow::new(NAMES[*key]).thumb(size, move |_, rect| held.set(rect))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    let row = fixture.by_label(NAMES[0]).expect("the row's node").rect;
+    let (sides, pad, least, frame) = read.get();
+    (row, painted.get().expand(frame), sides, pad, least)
+}
+
+/// A custom thumbnail size is the row's height, and the row's square thumbnail grows with it point for point.
+#[trial]
+fn a_custom_thumbnail_size_sets_the_row_height_and_its_thumbnail() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    let (small, large) = (ThumbPoints::new(40), ThumbPoints::new(64));
+    let (row, thumb, ..) = thumb_row(ThumbSize::Custom(small));
+    let (taller, larger, ..) = thumb_row(ThumbSize::Custom(large));
+    assert_eq!(row.height(), f32::from(small.get()), "the row is as high as its size: {row:?}");
+    assert_eq!(taller.height(), f32::from(large.get()), "the row is as high as its size: {taller:?}");
+    assert!(row.contains_rect(thumb) && thumb.height() < row.height(), "the thumbnail lies inside its row: {row:?} {thumb:?}");
+    assert_eq!(thumb.width(), thumb.height(), "the thumbnail is square: {thumb:?}");
+    assert_eq!(larger.height() - thumb.height(), taller.height() - row.height(), "the thumbnail grows as the row does: {thumb:?} {larger:?}");
+}
+
+/// A custom thumbnail size outside its range is clamped into it, so a row is drawn at the nearest size it takes.
+#[trial]
+fn a_custom_thumbnail_size_is_clamped_to_its_range() {
+    use craft_ui::list::{ThumbPoints, ThumbSize};
+    assert_eq!(ThumbPoints::new(0).get(), ThumbPoints::MIN, "below the range is the least size");
+    assert_eq!(ThumbPoints::from(u16::MAX).get(), ThumbPoints::MAX, "above the range is the largest size");
+    let (least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(1)));
+    let (most, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(u16::MAX)));
+    assert_eq!(most.height(), f32::from(ThumbPoints::MAX), "the tallest row is the largest size: {most:?}");
+    let (at_least, ..) = thumb_row(ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MIN)));
+    assert_eq!(least.height(), at_least.height(), "a size below the range draws as the least size: {least:?}");
+    let (small, ..) = thumb_row(ThumbSize::Small);
+    assert!(least.height() < small.height(), "the least size is shorter than a small thumbnail's row: {least:?} {small:?}");
+}
+
+/// The named thumbnail sizes keep their rows: without a thumbnail a row is a plain row's height, and with one it is the
+/// token side with the thumbnail padding, at least a thumbnail row's least height.
+#[trial]
+fn the_named_thumbnail_sizes_keep_their_row_heights() {
+    use craft_ui::list::ThumbSize;
+    let plain = row_rects(RowHeight::Control)[0];
+    let (none, ..) = thumb_row(ThumbSize::None);
+    assert_eq!(none.height(), plain.height(), "no thumbnail keeps a plain row: {none:?} {plain:?}");
+    for (at, size) in [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large].into_iter().enumerate() {
+        let (row, thumb, sides, pad, least) = thumb_row(size);
+        assert_eq!(row.height(), (sides[at] + pad).max(least), "{size:?} keeps its row height: {row:?}");
+        assert_eq!(thumb.height(), sides[at], "{size:?} keeps its token side: {thumb:?}");
+    }
+}
+
 /// The text the rename field of `row` opens with.
 fn opened_with(draft: fn(&usize) -> Option<String>, row: usize) -> Option<String> {
     let (mut fixture, seen) = rig(draft);

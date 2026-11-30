@@ -92,16 +92,24 @@ impl Sizes {
         (cell - 2.0 * self.cell_inset).max(0.0)
     }
 
+    /// The thumbnail side of `thumb` scaled by `scale`: a token side, or for a custom size the scaled entered height
+    /// less the padding.
     fn side(&self, thumb: ThumbSize, scale: f32) -> f32 {
-        thumb.pick(self.thumbs) * scale.max(0.0)
+        let scale = scale.max(0.0);
+        match thumb {
+            ThumbSize::Custom(points) => (points.length() * scale - self.thumb_pad).max(0.0),
+            _ => thumb.pick(self.thumbs) * scale,
+        }
     }
 
-    /// The height of a row with a thumbnail of `thumb` and, if `detail`, a detail line: the row height, the thumbnail
-    /// with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest.
+    /// The height of a row with a thumbnail of `thumb` scaled by `scale` and, if `detail`, a detail line: the row
+    /// height, the thumbnail with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest. A
+    /// custom size is the row's scaled height itself, at least the label's line.
     pub(super) fn height(&self, thumb: ThumbSize, scale: f32, detail: bool) -> f32 {
-        let base = match self.side(thumb, scale) {
-            0.0 => self.row,
-            side => (side + self.thumb_pad).max(self.thumb_row),
+        let base = match (thumb, self.side(thumb, scale)) {
+            (ThumbSize::Custom(points), _) => (points.length() * scale.max(0.0)).max(self.label_line),
+            (_, 0.0) => self.row,
+            (_, side) => (side + self.thumb_pad).max(self.thumb_row),
         };
         if detail { base.max(self.label_line + self.detail_line + self.gap) } else { base }
     }
