@@ -134,9 +134,10 @@ impl<'a> Dialog<'a> {
     }
 
     /// A prompt titled `title`: a dialog centred with its content capped and not remembered. It moves by its title band,
-    /// as every dialog does, so it can be moved off what the user needs to see while answering it.
+    /// as every dialog does, so it can be moved off what the user needs to see while answering it. Its title has no
+    /// rule under it: a short question reads as one block, and the region gap alone parts the title from the message.
     pub fn prompt(title: impl Into<Label>) -> Self {
-        Dialog::on(title, Overlay::dialog().resizable(false), HEADER.band(DragBand::Move))
+        Dialog::on(title, Overlay::dialog().resizable(false), HEADER.rule(false).band(DragBand::Move))
     }
 
     fn on(title: impl Into<Label>, overlay: Overlay, header: HeaderRegion) -> Self {
