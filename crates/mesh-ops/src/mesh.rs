@@ -8,9 +8,18 @@ use crate::{GeomError, Result};
 type EdgePositions = ([u32; 3], [u32; 3]);
 
 /// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
-/// even when their f32 sum would overflow.
+/// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
+/// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
+/// so its floor (the UV tile) matches the f64 centroid's. [`Mesh::uv_tiles`] and the remapping
+/// callbacks both read this value, so they agree on each triangle's tile.
 fn uv_centroid(uvs: [Vec2; 3]) -> Vec2 {
-    (uvs.iter().map(Vec2::as_dvec2).sum::<DVec2>() / 3.0).as_vec2()
+    let c = uvs.iter().map(Vec2::as_dvec2).sum::<DVec2>() / 3.0;
+    let narrow = |x: f64| {
+        let n = x as f32;
+        let below = n.next_down();
+        if f64::from(n.floor()) > x.floor() && f64::from(below.floor()) == x.floor() { below } else { n }
+    };
+    Vec2::new(narrow(c.x), narrow(c.y))
 }
 
 /// A contiguous index range drawn with one material.
@@ -1944,6 +1953,26 @@ mod tests {
         assert_eq!(m.uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(i32::MAX, i32::MAX)]);
         m.map_material_uvs_with(0, |c, _| c);
         assert_eq!(m.uvs, vec![big; 3]);
+    }
+
+    #[test]
+    fn uv_centroids_just_below_a_tile_boundary_stay_in_that_tile() {
+        // The f64 centroid of these U values is just below 1.0; narrowing it to f32 rounds to 1.0.
+        let us = [2.0f32, 0.500_000_1, 0.499_999_8];
+        assert!(us.iter().map(|&u| f64::from(u)).sum::<f64>() / 3.0 < 1.0);
+        let uvs = us.map(|u| Vec2::new(u, 0.5)).to_vec();
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uvs, vec![0, 1, 2], "a").unwrap();
+        assert_eq!(m.uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
+        m.map_material_uvs_with(0, |c, _| c);
+        assert!(m.uvs.iter().all(|uv| uv.x.floor() == 0.0), "{:?}", m.uvs);
+
+        // Where neighboring f32 values are more than a tile apart, tile discovery and remapping
+        // read the same rounded centroid.
+        let uvs = [16_777_216.0f32, 16_777_218.0, 16_777_218.0].map(|u| Vec2::new(u, 0.5)).to_vec();
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uvs, vec![0, 1, 2], "a").unwrap();
+        let tiles: Vec<_> = m.uv_tiles(0).into_iter().collect();
+        m.map_material_uvs_with(0, |c, _| c);
+        assert_eq!(tiles, vec![(m.uvs[0].x.floor() as i32, 0)]);
     }
 
     fn quad() -> Mesh {
