@@ -157,6 +157,11 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// The modal layer that holds the input, if one is open.
+pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
+    ctx.memory(|memory| memory.top_modal_layer())
+}
+
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
 pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
     LayerId::new(parent.order, crate::runtime::memory::sub(root, "body_layer"))
