@@ -525,7 +525,9 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
             assert!(rect.is_positive(), "leading {leading}: {label} is shown: {rect:?}");
             assert!(bar.expand(0.5).contains_rect(*rect), "leading {leading}: {label} at {rect:?} lies outside the bar {bar:?}");
         }
-        assert!(buttons.iter().any(|rect| rect.min.y > buttons[0].max.y - 0.5), "leading {leading}: the buttons take more lines: {buttons:?}");
+        // Dialog button order is the platform's, so the first label may sit on any line: compare with the top line.
+        let top_line = buttons.iter().map(|rect| rect.max.y).fold(f32::INFINITY, f32::min);
+        assert!(buttons.iter().any(|rect| rect.min.y > top_line - 0.5), "leading {leading}: the buttons take more lines: {buttons:?}");
 
         let (bar, buttons) = dialog_buttons(900.0, leading);
         assert!(buttons.iter().all(|rect| (rect.min.y - buttons[0].min.y).abs() < 0.5), "leading {leading}: one line in a wide bar: {buttons:?}");
