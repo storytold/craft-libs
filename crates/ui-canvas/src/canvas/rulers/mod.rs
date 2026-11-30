@@ -634,7 +634,18 @@ impl Component for Rulers<'_> {
             // A label as long along the strip as the room between labelled ticks would run into the next one.
             let majors: Vec<f32> = ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major).map(|(_, at)| *at).collect();
             let room = majors.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(f32::INFINITY, f32::min);
+            let origin = if vertical { bar.top() } else { bar.left() };
+            let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
             let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
+            // The edge face keeps every tick, so a stacked vertical number is also left out where a shorter tick runs
+            // into its column (a half-unit tick between the "1" and the "0" of 10), which would cut it in two.
+            let crossed = |column: Rect| {
+                face == RulerFace::Edge
+                    && marks.iter().any(|mark| {
+                        let (from, to) = mark.span(bar, edge, face);
+                        Rect::from_two_pos(from, to).intersects(column)
+                    })
+            };
             let mut galleys = Vec::new();
             for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
@@ -659,7 +670,7 @@ impl Component for Rulers<'_> {
                         })
                         .collect();
                     let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(Rect::from_min_size(*at, layout.size())));
-                    if !fits(column) {
+                    if !fits(column) || crossed(column) {
                         continue;
                     }
                     if face == RulerFace::Centred && (!shows(strip, column) || bands.iter().any(|band| band.intersects(column))) {
@@ -682,8 +693,6 @@ impl Component for Rulers<'_> {
                     }
                 }
             }
-            let origin = if vertical { bar.top() } else { bar.left() };
-            let marks: Vec<Tick> = ticks.iter().map(|(tick, at)| Tick::new(*at - origin, tick.rank)).collect();
             let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| Rect::from_min_size(*at, layout.size())).collect();
             let marks = face.beside_numbers(edge, origin, marks, &boxes, style.pad);
             painter.ticks(bar, edge, face, &marks);

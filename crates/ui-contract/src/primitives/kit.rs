@@ -139,6 +139,35 @@ impl Tick {
     pub const fn new(at: f32, rank: TickRank) -> Self {
         Tick { at, rank }
     }
+
+    /// The ends of this tick's line along `edge` of `rect` in `face`, where [`ticks`] paints it: a minor tick
+    /// `TICK_MINOR` long, a mid one `TICK_MID`, a major one across the whole depth of `rect`. The edge face hangs it
+    /// from `edge`; the centred face centres it on `rect`'s middle line.
+    pub fn span(&self, rect: Rect, edge: TickEdge, face: RulerFace) -> (Pos2, Pos2) {
+        let depth = match edge {
+            TickEdge::Bottom | TickEdge::Top => rect.height(),
+            TickEdge::Left | TickEdge::Right => rect.width(),
+        };
+        let length = match self.rank {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        };
+        match (face, edge) {
+            (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
+            (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),
+            (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + self.at), pos2(rect.left() + length, rect.top() + self.at)),
+            (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + self.at), pos2(rect.right() - length, rect.top() + self.at)),
+            (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
+                let (x, y) = (rect.left() + self.at, rect.center().y);
+                (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
+            }
+            (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
+                let (x, y) = (rect.center().x, rect.top() + self.at);
+                (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
+            }
+        }
+    }
 }
 
 /// The cells of the transparency checkerboard: their side and the two colours. A field left unset takes the
@@ -714,39 +743,14 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
     shapes
 }
 
-/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`: minor ones
-/// `TICK_MINOR` long, mid ones `TICK_MID`, major ones across the whole depth of `rect`. The edge
-/// face hangs them from `edge`; the centred face centres them on `rect`'s middle line (`rect` is then the face's bar).
+/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`, each where
+/// [`Tick::span`] puts it (`rect` is the centred face's bar).
 pub fn ticks(tokens: &UiTokens, rect: Rect, edge: TickEdge, face: RulerFace, ticks: &[Tick], clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
     let look = RuleLook { color: rgba_color(tokens.color.text.faint), width: RuleWidth::Points(tokens.stroke.thin) };
-    let depth = match edge {
-        TickEdge::Bottom | TickEdge::Top => rect.height(),
-        TickEdge::Left | TickEdge::Right => rect.width(),
-    };
     ticks
         .iter()
         .filter_map(|tick| {
-            let length = match tick.rank {
-                TickRank::Minor => TICK_MINOR,
-                TickRank::Mid => TICK_MID,
-                TickRank::Major => depth,
-            };
-            let (from, to) = match (face, edge) {
-                (RulerFace::Edge, TickEdge::Bottom) => {
-                    (pos2(rect.left() + tick.at, rect.bottom()), pos2(rect.left() + tick.at, rect.bottom() - length))
-                }
-                (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + tick.at, rect.top()), pos2(rect.left() + tick.at, rect.top() + length)),
-                (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + tick.at), pos2(rect.left() + length, rect.top() + tick.at)),
-                (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + tick.at), pos2(rect.right() - length, rect.top() + tick.at)),
-                (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
-                    let (x, y) = (rect.left() + tick.at, rect.center().y);
-                    (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
-                }
-                (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
-                    let (x, y) = (rect.center().x, rect.top() + tick.at);
-                    (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
-                }
-            };
+            let (from, to) = tick.span(rect, edge, face);
             clip.intersects(Rect::from_two_pos(from, to)).then(|| Rule::shapes(&look, from, to, pixels_per_point))
         })
         .flatten()
