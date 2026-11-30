@@ -147,12 +147,14 @@ impl PropRMark {
         if cb != 7 || operand.len() < 8 {
             return;
         }
-        if operand[1] == 0 {
-            *self = Self::Off;
-        } else {
-            let ibst = u16::from_le_bytes([operand[2], operand[3]]);
-            let dttm = u32::from_le_bytes([operand[4], operand[5], operand[6], operand[7]]);
-            *self = Self::On { ibst, dttm };
+        match operand[1] {
+            0 => *self = Self::Off,
+            1 => {
+                let ibst = u16::from_le_bytes([operand[2], operand[3]]);
+                let dttm = u32::from_le_bytes([operand[4], operand[5], operand[6], operand[7]]);
+                *self = Self::On { ibst, dttm };
+            }
+            _ => {}
         }
     }
 

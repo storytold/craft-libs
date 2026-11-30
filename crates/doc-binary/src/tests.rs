@@ -3312,14 +3312,10 @@ fn prop_rmark_variants_and_table_edge_and_adoption_rules() {
     .concat();
     // Row 1: tracked indent change 0 -> 1440 (72pt), which table did NOT adopt (row 0 already set 36pt).
     let papx_row1 = [
-        grpprl(&[
-            (0x2416, &[1]),
-            (0x2417, &[1]),
-            (0x6649, &1i32.to_le_bytes()),
-            (0x9601, &0i16.to_le_bytes()),
-            (0x3668, &[1]),
-            (0x9601, &1440i16.to_le_bytes()),
-        ]),
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes()), (0x9601, &0i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1]), (0x9601, &1440i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
         sprm_cb(0xD667, &rm_ada),
     ]
     .concat();
@@ -3353,8 +3349,38 @@ fn prop_rmark_variants_and_table_edge_and_adoption_rules() {
     assert!(p0.runs[1].props.fmt_change.is_none(), "CWall(0) must not emit fabricated fmt_change");
 
     let tbl = doc.body[1].as_table().expect("table");
+    assert_eq!(tbl.rows[1].cells.len(), 2);
     assert_eq!(tbl.props.indent, Some(36.0));
     assert!(tbl.props.fmt_change.is_none(), "unadopted row 1 indent change must not attach to table");
     assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
     assert_eq!(tbl.rows[0].cells[1].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+}
+
+#[test]
+fn invalid_prop_rmark_flag_is_ignored_and_cell_width_override_keeps_old_edge_width() {
+    let mut mark = crate::rmark::PropRMark::On { ibst: 0, dttm: 1 };
+    mark.apply(&[7, 2, 1, 0, 9, 0, 0, 0]);
+    assert!(matches!(mark, crate::rmark::PropRMark::On { ibst: 0, dttm: 1 }), "invalid fPropRMark=2 must leave active mark unchanged");
+
+    // Cell gains explicit TCellWidth (0xD635: idx 0..1, fts=3 twips, 1800 twips = 90pt) after TWall over prior TDefTable 72pt edges.
+    let mut tcw = vec![0u8, 1, 3];
+    tcw.extend_from_slice(&1800u16.to_le_bytes());
+    let mut rm = vec![1u8, 0, 0];
+    rm.extend_from_slice(&0x07C3_2B21u32.to_le_bytes());
+    let papx_row = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+        t_def_edges(&[0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1])]),
+        sprm_cb(0xD635, &tcw),
+        sprm_cb(0xD667, &rm),
+    ]
+    .concat();
+    let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+    let mut spec = one_section("A\u{7}B\u{7}\u{7}\r", Vec::new(), vec![(1, 0, in_tbl.clone()), (3, 0, in_tbl), (4, 0, papx_row), (5, 0, Vec::new())]);
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body[0].as_table().expect("table");
+    assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
+    assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
 }

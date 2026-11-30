@@ -69,11 +69,7 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
             for prl in sprm::iter(grpprl) {
                 match prl.op {
                     rmark::S_WALL => {
-                        old_snap = if rmark::wall_on(prl.operand) {
-                            Some((props.clone(), explicit_orient, restart, page_num_start))
-                        } else {
-                            None
-                        };
+                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start)) } else { None };
                     }
                     rmark::S_PROP_RMARK | rmark::S_PROP_RMARK_90 => prop_rmark.apply(prl.operand),
                     _ => {

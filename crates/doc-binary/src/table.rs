@@ -387,16 +387,18 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 if let Some(&(a, b)) = info.merges.iter().take(MAX_COLS).find(|&&(a, b)| a == idx && b > a) {
                     new_compare.span = (u32::from(b - a)).min(63);
                 }
-                // If no explicit TCellWidth override exists, compare TDefTable column widths.
-                if old_props.width.is_none()
-                    && new_compare.width.is_none()
-                    && let (Some(ow), Some(nw)) = (edge_width(&old_info.edges, idx), edge_width(&info.edges, idx))
-                    && ow != nw
-                {
-                    old_props.width = Some(ow);
-                    new_compare.width = Some(nw);
+                let old_override = old_props.width.is_some();
+                let new_override = new_compare.width.is_some();
+                let old_resolved = old_props.width.or_else(|| edge_width(&old_info.edges, idx));
+                let new_resolved = new_compare.width.or_else(|| edge_width(&info.edges, idx));
+                let width_differs = old_override != new_override || old_resolved != new_resolved;
+                if width_differs {
+                    old_props.width = old_resolved;
+                    if !old_override && !new_override {
+                        new_compare.width = new_resolved;
+                    }
                 }
-                if old_props != new_compare {
+                if width_differs || old_props != new_compare {
                     c.props.fmt_change = PropChange::boxed(rev, old_props);
                 }
             }
@@ -489,8 +491,8 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             props.borders = info.borders;
             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
                 && old_info.borders != info.borders
+                && *tbl_rev.get_or_insert(rev) == rev
             {
-                tbl_rev.get_or_insert(rev);
                 old_borders.get_or_insert(old_info.borders);
             }
         }
@@ -498,8 +500,8 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             props.align = info.align;
             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
                 && old_info.align != info.align
+                && *tbl_rev.get_or_insert(rev) == rev
             {
-                tbl_rev.get_or_insert(rev);
                 old_align.get_or_insert(old_info.align);
             }
         }
@@ -507,8 +509,8 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             props.indent = info.indent;
             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
                 && old_info.indent != info.indent
+                && *tbl_rev.get_or_insert(rev) == rev
             {
-                tbl_rev.get_or_insert(rev);
                 old_indent.get_or_insert(old_info.indent);
             }
         }
