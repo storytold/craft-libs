@@ -433,10 +433,22 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
-    ctx.input(|input| {
+    let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
-        craft_window::desktop::visible_part(content, viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
-    })
+        (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
+    });
+    if state != craft_window::desktop::WindowState::FullScreen
+        && let Some(window) = inner
+        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
+            content,
+            window,
+            ctx.pixels_per_point(),
+            &crate::runtime::windows::WindowHost::of(ctx).monitors(),
+        )
+    {
+        return visible;
+    }
+    craft_window::desktop::visible_part(content, size, inner, state)
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
@@ -447,6 +459,12 @@ pub(crate) fn set_layer_order(ctx: &Context, order: &[LayerId]) {
 /// Brings `layer` to the top of egui's own area order at the end of the running pass, as a press on it does.
 pub(crate) fn move_to_top(ctx: &Context, layer: LayerId) {
     ctx.move_to_top(layer);
+}
+
+/// egui's own area order as of the running pass, bottom first: the order of the last pass, with the layers that first
+/// showed in this one at the end.
+pub(crate) fn area_order(ctx: &Context) -> Vec<LayerId> {
+    ctx.memory(|memory| memory.layer_ids().collect())
 }
 
 /// Whether egui showed `layer` in the last pass.

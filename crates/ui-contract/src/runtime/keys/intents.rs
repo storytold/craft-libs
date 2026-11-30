@@ -157,6 +157,24 @@ impl Intents {
         }
     }
 
+    /// Takes the next release of `key` this pass, with where the pointer was when the key went up (`None` when the
+    /// window has not seen the pointer). A release comes in arrival order with the presses routed around it: read
+    /// [`peek`](Self::peek) to tell whether it came before or after them. A release of a key whose press the window did
+    /// not see is not routed.
+    pub fn take_release(&mut self, key: Key) -> Option<Option<egui::Pos2>> {
+        let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Release { key: up, .. } if *up == key))?;
+        self.items[at].1 = true;
+        match self.items[at].0 {
+            Intent::Release { pointer, .. } => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// The first intent not yet taken, in the order the runtime routed them; reads without taking.
+    pub fn peek(&self) -> Option<&Intent> {
+        self.items.iter().find(|(_, taken)| !taken).map(|(item, _)| item)
+    }
+
     /// Takes the next edit command.
     pub fn take_edit(&mut self) -> Option<EditCommand> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;

@@ -1,6 +1,6 @@
 //! `CanvasScrollbars`: the scroll bars of a canvas (20.6): a horizontal bar along the bottom of the view and a vertical
-//! one along the right, always shown, in the docked look (`ScrollBarKind::Docked`): the thumb has the track's whole
-//! thickness at rest and under the pointer. Document chrome uses inset thumbs, step buttons and a corner.
+//! one along the right. Docked bars have full-width thumbs at rest. Floating bars use the theme's narrower resting
+//! indicators. Document chrome uses inset thumbs, step buttons and a corner.
 //! The thumb is the visible fraction of
 //! the scrollable extent (the document, plus wherever the view has been scrolled past it); drag it to scroll, or press
 //! the track to page by one screenful. With overscroll on, the extent also takes in the pasteboard around the document,
@@ -409,6 +409,10 @@ pub struct CanvasScrollbars<'a> {
     /// horizontal bar or corner is shown.
     #[prop(flag)]
     vertical_only: bool,
+    /// Use floating indicators with a narrow thumb at rest. Document chrome takes precedence.
+    #[prop(flag)]
+    #[style_key]
+    floating: bool,
     /// Wider bars with inset thumbs, step arrows and a corner for a document window.
     #[prop(flag)]
     #[style_key]
@@ -431,6 +435,7 @@ impl<'a> CanvasScrollbars<'a> {
             overscroll: false,
             vertical_only: false,
             document_chrome: false,
+            floating: false,
             tip: None,
             held: None,
         }
@@ -510,9 +515,12 @@ impl Component for CanvasScrollbars<'_> {
     type Output = CanvasScrollbarsOutput;
 
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
-        let mut look = cx.scroll_bar_of(ScrollBarKind::Docked);
+        let kind = if key.floating && !key.document_chrome { ScrollBarKind::Floating } else { ScrollBarKind::Docked };
+        let mut look = cx.scroll_bar_of(kind);
         let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
-        look.thickness = thickness;
+        if kind == ScrollBarKind::Docked {
+            look.thickness = thickness;
+        }
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
             look.track = Stateful::new(cx.color(color.surface.sunken));
