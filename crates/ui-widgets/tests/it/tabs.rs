@@ -1498,3 +1498,29 @@ fn underlined_panel_tabs_underline_the_shown_label_and_fill_no_tab() {
     let idle_lines = lines_over(&shapes, idle);
     assert!(idle_lines.is_empty(), "the tab that is not shown has no underline: {idle_lines:?} under {idle:?}");
 }
+
+/// Document tabs in the underline look (FilmCraft's sequence tabs) mark the shown tab as underlined panel tabs do:
+/// whole-title document tabs fill the shown tab, underlined ones fill neither tab and line the shown tab's label alone.
+#[trial]
+fn underlined_document_tabs_underline_the_shown_label_and_fill_no_tab() {
+    let frame = |look: DocumentTabLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Sequences").kind(TabKind::Document).shown(1);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]).closable(false));
+        });
+        fixture.root_value(look);
+        fixture.room(egui::Vec2::new(480.0, 120.0)).settle();
+        let (idle, shown) = (tab_rect(fixture.tree(), TITLES[0]), tab_rect(fixture.tree(), TITLES[1]));
+        (fixture.frame_shapes(), idle, shown)
+    };
+    let (whole, _, whole_shown) = frame(DocumentTabLook::Whole);
+    assert!(filled_over(&whole, whole_shown), "whole-title document tabs fill the shown tab {whole_shown:?}");
+    let (shapes, idle, shown) = frame(DocumentTabLook::Underline);
+    assert!(!filled_over(&shapes, shown) && !filled_over(&shapes, idle), "underlined document tabs fill no tab: {idle:?} {shown:?}");
+    let inside = |(left, right): &(f32, f32)| *left >= shown.left() && *right <= shown.right() && right > left;
+    let lines = lines_over(&shapes, shown);
+    assert!(lines.len() == 1 && lines.iter().all(inside), "one underline lies under the shown tab {shown:?}: {lines:?}");
+    assert!(lines_over(&shapes, idle).is_empty(), "the tab that is not shown has no underline under {idle:?}");
+}
