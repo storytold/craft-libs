@@ -919,9 +919,6 @@ pub(crate) fn mpa_layout(h: &mpa::Header) -> ChannelLayout {
     if h.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO }
 }
 
-#[cfg(feature = "ac3-decode")]
-/// The speakers of an AC-3 / E-AC-3 program (A/52 Table 5.8) in the decoder's WAV order: fronts,
-/// LFE, surrounds. Dual mono (1+1) has no speaker assignment.
 /// Whether `packet` is one complete E-AC-3 7.1 access unit: independent substream zero carrying
 /// 3/2+LFE, followed by the dependent rear pair that [`ac3::ProgrammeDecoder`] assembles.
 #[cfg(feature = "ac3-decode")]
@@ -929,6 +926,9 @@ fn eac3_programme_7_1(packet: &[u8]) -> bool {
     ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1).decode(packet).is_ok()
 }
 
+#[cfg(feature = "ac3-decode")]
+/// The speakers of an AC-3 / E-AC-3 program (A/52 Table 5.8) in the decoder's WAV order: fronts,
+/// LFE, surrounds. Dual mono (1+1) has no speaker assignment.
 pub(crate) fn ac3_layout(h: &ac3::Header) -> ChannelLayout {
     let fronts = match h.acmod & 7 {
         0 => return ChannelLayout::unordered(crate::layout::count(h.channels())),
