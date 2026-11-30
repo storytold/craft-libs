@@ -469,18 +469,35 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        use rustix::io::{FdFlags, fcntl_setfd};
+        use std::os::fd::AsRawFd;
+
         let mut seen = Observed::default();
         let limits = RunLimits { max_output_bytes: 1024, timeout: None };
-        // The child prints the descendant's process id.
-        let got = run(sh("sleep 1000 </dev/null >/dev/null 2>&1 & echo $!"), limits, &mut seen);
-        let pid = seen.pid.unwrap();
-        let descendant = got.as_ref().ok().and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok());
-        let running = descendant.map(process_exists);
-        // A successful run leaves the rest of the child's group running; end it here.
-        let _ = Command::new("/bin/sh").args(["-c", &format!("kill -s KILL -- -{pid}")]).status();
+        let (control_reader, control_writer) = io::pipe().unwrap();
+        let (mut alive_reader, alive_writer) = io::pipe().unwrap();
+        fcntl_setfd(&control_reader, FdFlags::empty()).unwrap();
+        fcntl_setfd(&alive_writer, FdFlags::empty()).unwrap();
+        // The descendant holds the write end of `alive` and blocks reading `control`, with neither
+        // output pipe open. After the run, a read of `alive` that would block shows the descendant
+        // is still running; closing `control` then ends it, and `alive` reaches end of file.
+        let script = "(: >&\"$2\" && read x <&\"$1\") </dev/null >/dev/null 2>&1 & exit 0";
+        let mut command = sh(script);
+        command.args(["sh", &control_reader.as_raw_fd().to_string(), &alive_writer.as_raw_fd().to_string()]);
+        let got = run(command, limits, &mut seen);
+        drop(control_reader);
+        drop(alive_writer);
+        let flags = fcntl_getfl(&alive_reader).unwrap();
+        fcntl_setfl(&alive_reader, flags | OFlags::NONBLOCK).unwrap();
+        let alive = alive_reader.read(&mut [0]);
+        fcntl_setfl(&alive_reader, flags).unwrap();
+        drop(control_writer);
+        let mut remaining = Vec::new();
+        alive_reader.read_to_end(&mut remaining).unwrap();
         let out = got.unwrap();
         assert!(out.status.success());
-        assert_eq!(running, Some(true), "the descendant {descendant:?} was not running when the run returned");
+        assert!(matches!(alive, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     }
 
     /// On Windows, a successful run waits for the child alone. A descendant that holds neither
