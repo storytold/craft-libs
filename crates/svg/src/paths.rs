@@ -30,7 +30,7 @@ pub trait Kind: Clone + Default {
     /// Optional raw attributes to retain on source groups (for example an editor's
     /// document-local group ID). Unlike computed properties, these do not inherit.
     /// At most 16 attributes per group, with values bounded by `MAX_GROUP_LABEL`.
-    const GROUP_ATTRIBUTES: &'static [&'static str] = &[];
+    const GROUP_ATTRIBUTES: &'static [GroupAttribute] = &[];
 
     /// The tag an element sets, from its computed style and `class` attribute; `None` inherits
     /// its parent's.
@@ -99,6 +99,31 @@ pub const MAX_GROUP_LABEL: usize = 256;
 const MAX_GROUP_ATTRIBUTES: usize = 16;
 const MAX_GROUP_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
+/// An attribute selector for group metadata. Namespace URIs, not document-local
+/// prefixes, identify namespaced XML attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupAttribute {
+    pub namespace: Option<&'static str>,
+    pub name: &'static str,
+}
+
+impl GroupAttribute {
+    pub const fn unqualified(name: &'static str) -> Self {
+        Self { namespace: None, name }
+    }
+
+    pub const fn namespaced(namespace: &'static str, name: &'static str) -> Self {
+        Self { namespace: Some(namespace), name }
+    }
+}
+
+/// A requested attribute and its bounded raw value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMetadata {
+    pub attribute: GroupAttribute,
+    pub value: String,
+}
+
 /// A source SVG `<g>` containing imported drawable geometry. Groups are in traversal order
 /// (parents before children). Each expansion of a reused group has a distinct index even if
 /// its source ID is the same; a source ID is a label, not a unique imported identity.
@@ -112,7 +137,7 @@ pub struct Group<K> {
     /// Effective caller-defined kind after the normal style cascade.
     pub kind: K,
     /// Only attributes explicitly requested by [`Kind::GROUP_ATTRIBUTES`].
-    pub attributes: Vec<(String, String)>,
+    pub attributes: Vec<GroupMetadata>,
 }
 
 /// What [`import`] read. Shapes may lie outside the `width_mm` × `height_mm` viewport.
@@ -684,14 +709,20 @@ fn import_node<'a, 'input, K: Kind>(
         let bounded = |value: &str| value.chars().take(MAX_GROUP_LABEL).collect::<String>();
         let source_id = node.attribute("id").map(bounded);
         let label = node.attribute((INKSCAPE_NS, "label")).map(bounded).or_else(|| source_id.clone());
-        let attributes: Vec<(String, String)> = K::GROUP_ATTRIBUTES
+        let attributes: Vec<GroupMetadata> = K::GROUP_ATTRIBUTES
             .iter()
             .take(MAX_GROUP_ATTRIBUTES)
-            .filter_map(|&name| node.attribute(name).map(|value| (name.to_string(), bounded(value))))
+            .filter_map(|&attribute| {
+                let value = match attribute.namespace {
+                    Some(namespace) => node.attribute((namespace, attribute.name)),
+                    None => node.attribute(attribute.name),
+                }?;
+                Some(GroupMetadata { attribute, value: bounded(value) })
+            })
             .collect();
         let bytes = source_id.as_ref().map_or(0, String::len)
             + label.as_ref().map_or(0, String::len)
-            + attributes.iter().map(|(name, value)| name.len() + value.len()).sum::<usize>();
+            + attributes.iter().map(|item| item.value.len()).sum::<usize>();
         context.group_metadata_bytes = context.group_metadata_bytes.saturating_add(bytes);
         if context.group_metadata_bytes > MAX_GROUP_METADATA_BYTES {
             return Err(svg_error(context.path_name, "SVG group metadata exceeds the import limit"));
@@ -2029,7 +2060,8 @@ mod tests {
     }
 
     impl Kind for Tag {
-        const GROUP_ATTRIBUTES: &'static [&'static str] = &["data-group"];
+        const GROUP_ATTRIBUTES: &'static [GroupAttribute] =
+            &[GroupAttribute::unqualified("data-group"), GroupAttribute::namespaced("urn:editor-metadata", "group-id")];
         const PROPERTIES: &'static [&'static str] = &["data-kind"];
 
         fn of(style: &StyleMap, class: &str) -> Option<Tag> {
@@ -2259,7 +2291,7 @@ mod tests {
             r#"<svg xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
             <style>.hidden { display: none; }</style>
             <g id="unused"><g/></g>
-            <g id="decor" inkscape:label="Decorative motif" data-group="15">
+            <g id="decor" inkscape:label="Decorative motif" data-group="15" xmlns:meta="urn:editor-metadata" meta:group-id="42">
                 <g class="hidden"><rect width="2" height="2"/></g>
                 <g id="details"><rect width="3" height="4"/></g>
                 <path d="M10 3L12 3"/>
@@ -2271,7 +2303,13 @@ mod tests {
         assert_eq!(got.groups.len(), 2);
         assert_eq!(got.groups[0].source_id.as_deref(), Some("decor"));
         assert_eq!(got.groups[0].label.as_deref(), Some("Decorative motif"));
-        assert_eq!(got.groups[0].attributes, vec![("data-group".into(), "15".into())]);
+        assert_eq!(
+            got.groups[0].attributes,
+            vec![
+                GroupMetadata { attribute: GroupAttribute::unqualified("data-group"), value: "15".into() },
+                GroupMetadata { attribute: GroupAttribute::namespaced("urn:editor-metadata", "group-id"), value: "42".into() },
+            ]
+        );
         assert!(got.groups[0].parent.is_none());
         assert_eq!(got.groups[1].source_id.as_deref(), Some("details"));
         assert_eq!(got.groups[1].parent, Some(0));
