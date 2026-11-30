@@ -51,19 +51,19 @@ pub struct Mesh {
 /// Hard cap on mesh size accepted from files (triangles).
 pub const MAX_TRIANGLES: usize = 20_000_000;
 
-fn oom(what: &str) -> GeomError {
-    GeomError::Invalid(format!("out of memory allocating {what}"))
+fn oom(what: &'static str) -> GeomError {
+    GeomError::OutOfMemory(what)
 }
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
-fn try_with_capacity<T>(capacity: usize, what: &str) -> Result<Vec<T>> {
+fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
 }
 
 /// A copy of `from` in a reserved array, or an error naming `what`.
-fn try_copy<T: Clone>(from: &[T], what: &str) -> Result<Vec<T>> {
+fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(from.len(), what)?;
     v.extend_from_slice(from);
     Ok(v)
@@ -608,7 +608,8 @@ impl Mesh {
 
     /// Each triangle split into four at its edge midpoints (shared edges share their midpoint);
     /// attributes are interpolated and submesh ranges keep their triangles. Returns an unchanged
-    /// copy when [`Mesh::try_subdivided`] fails.
+    /// copy when [`Mesh::try_subdivided`] fails. Making that copy allocates again, so a caller
+    /// that must recover from an allocation failure calls [`Mesh::try_subdivided`] instead.
     pub fn subdivided(&self) -> Mesh {
         self.try_subdivided().unwrap_or_else(|_| self.clone())
     }
@@ -2572,6 +2573,12 @@ mod tests {
         let mut partial = quad();
         partial.submeshes[0].count = 4;
         assert!(partial.try_subdivided().is_err());
+    }
+
+    #[test]
+    fn failed_reservation_is_an_out_of_memory_error() {
+        assert_eq!(try_with_capacity::<u64>(usize::MAX, "positions"), Err(GeomError::OutOfMemory("positions")));
+        assert_eq!(oom("names").to_string(), "out of memory allocating names");
     }
 
     #[test]
