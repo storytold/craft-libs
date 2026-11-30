@@ -50,7 +50,8 @@ use std::sync::Arc;
 ///   theme, density, direction, language, window active) and the flow of the body around it (whether that body is a
 ///   content-sized or a given column, the axes it sizes from its content, the axis it shares among the children that
 ///   fill it, a least measure, the axes a scroll leaves unbounded, a beside label's cell, whether its leaves fit the
-///   room), compared for every view and for each kind of run on its own;
+///   room, whether it starts that body's flow and the gap a `Stack` body leaves before it), compared for every view and
+///   for each kind of run on its own;
 /// - what the scope around it hands down beyond those (enabled, read-only, size, ink, the command chain, motion, every
 ///   app value, and the rest of `Scoped::scope_key`), in the key;
 /// - the framework inputs it reads outside its props (`runtime::inputs`: the modifiers, the pointer, the keys held, the
@@ -67,7 +68,9 @@ use std::sync::Arc;
 /// no version: the containers inside measure as outside any view.
 ///
 /// Its content is a layout room of its own, as a pane's is: the flow of the body around it (a column's sweep, a grid's
-/// cursor) does not reach in, so the room it is given reaches it only through its place. To the body
+/// cursor) does not reach in, so the room it is given reaches it only through its place. Its direct children go on with
+/// the flow the view stands in: the first one starts that flow when the view does, and each one keeps the gap a `Stack`
+/// body leaves before the view, so a section shown in the view stands where it stands shown without it. To the body
 /// around it the view is one unit, sized by its content's measure. In a shrinking `Row` it is a unit the row narrows
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
@@ -123,6 +126,14 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         MemoView { lazy: Lazy::new(id, 0.0), props, show }
     }
 
+    /// Shows the view in a scroll area as outside one: out of view it still runs or replays, its focus stops and
+    /// accessibility nodes stay registered, and `show` returns a value. A toolbar that scrolls shows each button's view
+    /// this way.
+    pub fn shown_out_of_view(mut self) -> Self {
+        self.lazy.culls = false;
+        self
+    }
+
     /// Runs the view in a child `Ui` placed in flow in `ui`, or adds its last run again. Returns what the run returned,
     /// the kept value when it replayed; `None` only when it is out of view in a scroll area. A measuring run that
     /// replays returns the kept real run's value, laid out in that run's room and flow: code that measures sizes from
@@ -146,11 +157,13 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
+            // Its direct children go on with the flow the view stands in (`layout::open_view_flow`).
             // Its key is its content's version: a body inside measures under it (`Scoped::view_version`).
+            let flow = crate::layout::open_view_flow(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id);
+                    scoped.start_view_room(id, flow);
                     scoped.view_version = follows.then_some(key);
                 }),
             );

@@ -113,7 +113,7 @@ pub(crate) fn report_text(ctx: &Context, (owner, clip): (Id, Rect), facts: &Text
                     &RunNode { id, parent: owner, rect: line.rect, clip, text, rtl: run.rtl, positions: &run.positions, widths: &run.widths },
                 );
                 let index = u64::try_from(entries.len()).ok();
-                keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false);
+                keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false, false);
                 if facts.disabled {
                     keys::register_disabled(ctx, id);
                 }

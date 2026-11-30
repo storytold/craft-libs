@@ -99,6 +99,7 @@ impl<'a> Body<'a> {
         if shown.restore
             && let Mixed::Same(current) = pass.compare
         {
+            got.restored = true;
             got.clicks.push(current);
         }
         if let Some(warning) = shown.warning.and_then(|at| self.warnings.get(at)) {

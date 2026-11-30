@@ -1025,6 +1025,10 @@ impl Catalog {
         let mut read = false;
         for (path, source, by_name) in walk.files {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
+            // Only regular files: opening a FIFO named like a font blocks until something writes to it.
+            if !meta.is_file() {
+                continue;
+            }
             let (len, mtime) = (meta.len(), meta.modified().ok());
             let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
             read |= cached.is_none();
