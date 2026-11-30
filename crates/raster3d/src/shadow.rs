@@ -5,12 +5,10 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use rayon::prelude::*;
-
 use crate::raster::f32_crossing;
 use crate::scene::{EnvInfo, Light, Material, Scene, ShadowMap, TexInfo, unit, validate};
 use crate::shade::sample;
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_item, try_map_collect, try_with_capacity};
 
 /// Hard cap on the shadow depth texels (`f32`) of one scene, about 104 MB. It holds one point
 /// light's full 2048-texel cube (6 × 2048² ≈ 25.2 M texels).
@@ -22,6 +20,51 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Whether the plane through the finite `f32` corners `p` passes exactly through the origin.
+/// Every product of two `f32` values is exact in `f64`, and `two_product` splits each
+/// three-factor term into an exact pair, so the expansion sum gives the determinant's exact sign.
+fn passes_through_origin(p: [[f32; 3]; 3]) -> bool {
+    let [a, b, c] = p.map(|v| v.map(f64::from));
+    let fast = dot3(a, cross3(b, c));
+    let permanent = [(0, 1, 2), (1, 2, 0), (2, 0, 1)].iter().map(|&(i, j, k)| a[i].abs() * ((b[j] * c[k]).abs() + (b[k] * c[j]).abs())).sum::<f64>();
+    if fast.abs() > 8.0 * f64::EPSILON * permanent {
+        return false;
+    }
+    let two_product = |x: f64, y: f64| {
+        let p = x * y;
+        (p, x.mul_add(y, -p))
+    };
+    // Twelve exact parts; the expansion never holds more components than parts added.
+    let mut expansion = [0.0_f64; 12];
+    let mut len = 0;
+    for (i, j, k) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)] {
+        for (s, bc) in [(1.0, b[j] * c[k]), (-1.0, b[k] * c[j])] {
+            let (hi, lo) = two_product(s * a[i], bc);
+            for x in [lo, hi] {
+                let mut q = x;
+                let mut kept = 0;
+                for n in 0..len {
+                    let h = expansion[n];
+                    let sum = q + h;
+                    let bv = sum - q;
+                    let err = (q - (sum - bv)) + (h - bv);
+                    if err != 0.0 {
+                        expansion[kept] = err;
+                        kept += 1;
+                    }
+                    q = sum;
+                }
+                if q != 0.0 {
+                    expansion[kept] = q;
+                    kept += 1;
+                }
+                len = kept;
+            }
+        }
+    }
+    len == 0
 }
 
 fn len3(a: [f64; 3]) -> f64 {
@@ -93,6 +136,15 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
         .collect();
     let mut poly = q;
     if !m.ortho {
+        // A caster edge-on to the light covers no texels. Its clipped corners can still come
+        // apart when a position difference overflows, so it is dropped before clipping.
+        let corners = [0, 1, 2].map(|i| poly[i].0);
+        if corners.iter().all(|c| c[2] < NEAR) {
+            return vec![];
+        }
+        if corners.iter().flatten().all(|c| c.is_finite()) && passes_through_origin(corners) {
+            return vec![];
+        }
         let mut out = vec![];
         for i in 0..poly.len() {
             let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -103,17 +155,26 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
             if (da >= 0.0) != (db >= 0.0) {
                 let (from_b, k) = f32_crossing(da, db);
                 let (p, q) = if from_b { (b, a) } else { (a, b) };
-                let lerp = |x: f32, y: f32| {
-                    let d = y - x;
-                    if d.is_finite() || !x.is_finite() || !y.is_finite() {
-                        x + d * k
+                // `y - x` can overflow f32 between far-apart finite corners. An overflowing x or y
+                // position difference selects the f64 fraction from the original depths for both
+                // position and UVs. Otherwise each component whose own difference overflows is
+                // taken in f64 with the f32 fraction.
+                let overflows = |x: f32, y: f32| x.is_finite() && y.is_finite() && !(y - x).is_finite();
+                let (pa, pb) = ((p.0[0], q.0[0]), (p.0[1], q.0[1]));
+                let (ua, ub) = ((p.1[0], q.1[0]), (p.1[1], q.1[1]));
+                let wide_pos = overflows(pa.0, pa.1) || overflows(pb.0, pb.1);
+                let (dp, dq) = (f64::from(p.0[2]) - f64::from(NEAR), f64::from(q.0[2]) - f64::from(NEAR));
+                let k64 = if wide_pos { dp / (dp - dq) } else { f64::from(k) };
+                let lerp = |wide: bool, x: f32, y: f32| {
+                    if (wide || overflows(x, y)) && x.is_finite() && y.is_finite() {
+                        (f64::from(x) + (f64::from(y) - f64::from(x)) * k64) as f32
                     } else {
-                        (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
+                        x + (y - x) * k
                     }
                 };
                 // The crossing lies on the near plane; its depth is set to it, since the lerp of
                 // far-apart depths can round to 0 or below.
-                out.push(([lerp(p.0[0], q.0[0]), lerp(p.0[1], q.0[1]), NEAR], [lerp(p.1[0], q.1[0]), lerp(p.1[1], q.1[1])]));
+                out.push(([lerp(wide_pos, pa.0, pa.1), lerp(wide_pos, pb.0, pb.1), NEAR], [lerp(wide_pos, ua.0, ua.1), lerp(wide_pos, ub.0, ub.1)]));
             }
         }
         poly = out;
@@ -254,10 +315,10 @@ fn triangle_texels(m: &ShadowMap, tri: [MapCorner; 3]) -> u64 {
 
 /// The depth tests rendering `maps` takes: one per caster and map, plus each map triangle's
 /// bounding-box texels. When the casters times the maps already exceed `limit`, that product.
-/// The maps are counted on several threads into one total, and each stops at the first caster
-/// after the total passes `limit`. Returns [`RenderError::BadShadowInputs`] when the total stays
-/// within `limit` and a caster's corners in a map are not finite, since the rasterizer would skip
-/// that caster.
+/// The maps are counted into one total, on several threads with the `parallel` feature, and each
+/// stops at the first caster after the total passes `limit`. Returns
+/// [`RenderError::BadShadowInputs`] when the total stays within `limit` and a caster's corners in
+/// a map are not finite, since the rasterizer would skip that caster.
 fn shadow_work(s: &Scene, maps: &[ShadowMap], casters: &[usize], limit: u64) -> Result<u64, RenderError> {
     let pairs = (maps.len() as u64).saturating_mul(casters.len() as u64);
     if pairs > limit {
@@ -266,7 +327,7 @@ fn shadow_work(s: &Scene, maps: &[ShadowMap], casters: &[usize], limit: u64) -> 
     let finite = |c: &MapCorner| c.0.iter().all(|v| v.is_finite()) && c.1.is_finite() && c.2.is_finite();
     let total = AtomicU64::new(0);
     let not_finite = AtomicBool::new(false);
-    maps.par_iter().for_each(|m| {
+    for_each_item(maps, |m| {
         for &t in casters {
             if total.load(Ordering::Relaxed) > limit {
                 return;
@@ -294,9 +355,9 @@ fn shadow_work(s: &Scene, maps: &[ShadowMap], casters: &[usize], limit: u64) -> 
 }
 
 /// Rasterize the shadow-casting triangles' light-space depth into `m`'s texels.
-fn shadow_raster(s: &Scene, m: &ShadowMap, casters: &[usize]) -> Vec<f32> {
+fn shadow_raster(s: &Scene, m: &ShadowMap, casters: &[usize]) -> Result<Vec<f32>, RenderError> {
     let n = m.size as usize;
-    let mut d = vec![f32::INFINITY; n * n];
+    let mut d = filled(n * n, f32::INFINITY)?;
     for &t in casters {
         let ids = [s.indices[3 * t] as usize, s.indices[3 * t + 1] as usize, s.indices[3 * t + 2] as usize];
         let mat = &s.materials[s.vertices[ids[0]].material as usize];
@@ -318,7 +379,7 @@ fn shadow_raster(s: &Scene, m: &ShadowMap, casters: &[usize]) -> Vec<f32> {
             raster_triangle(s, m, [scr[0], scr[k], scr[k + 1]], alpha.as_ref(), &mut d);
         }
     }
-    d
+    Ok(d)
 }
 
 /// Long side of a quality shadow map: one map texel per pixel of the `width × height` raster
@@ -425,10 +486,15 @@ fn env_shadow_map(e: EnvInfo, centre: [f64; 3], radius: f64, size: u32) -> Shado
 }
 
 /// The triangles whose material casts shadows.
-fn caster_list(s: &Scene) -> Vec<usize> {
-    (0..s.indices.len() / 3)
-        .filter(|&t| s.materials.get(s.vertices[s.indices[3 * t] as usize].material as usize).is_some_and(|m| m.casts_shadows))
-        .collect()
+fn caster_list(s: &Scene) -> Result<Vec<usize>, RenderError> {
+    let mut out = vec![];
+    for t in 0..s.indices.len() / 3 {
+        if s.materials.get(s.vertices[s.indices[3 * t] as usize].material as usize).is_some_and(|m| m.casts_shadows) {
+            out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+            out.push(t);
+        }
+    }
+    Ok(out)
 }
 
 /// The bounding sphere of the scene's vertices: (center, radius + 1).
@@ -518,7 +584,7 @@ pub fn try_shadow_maps(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
 }
 
 fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<(), RenderError> {
-    let casters = caster_list(s);
+    let casters = caster_list(s)?;
     // The environment light casts a shadow when marked and its image has a dominant direction;
     // with nothing to cast one, its mark is cleared either way.
     let env_shadow = !casters.is_empty() && s.env.is_some_and(|e| e.shadow >= 0 && e.sun != [0.0; 3]);
@@ -590,8 +656,9 @@ fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
     if needed > limits.max_work {
         return Err(RenderError::TooMuchWork { needed, limit: limits.max_work });
     }
-    let texels: Vec<Vec<f32>> = maps.par_iter().map(|m| shadow_raster(s, m, &casters)).collect();
-    let mut all = Vec::with_capacity(texels.iter().map(Vec::len).sum());
+    let texels = try_map_collect(&maps, |m| shadow_raster(s, m, &casters))?;
+    let total = texels.iter().map(Vec::len).fold(0, usize::saturating_add);
+    let mut all = try_with_capacity(total)?;
     for (m, t) in maps.iter_mut().zip(texels) {
         m.offset = u32::try_from(all.len()).map_err(|_| RenderError::TooManyShadowTexels)?;
         all.extend(t);
@@ -604,7 +671,7 @@ fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::{NEAR, light_poly, shadow_raster};
-    use crate::{Material, Scene, ShadowMap, TexInfo, Vertex};
+    use crate::{Material, RenderError, Scene, ShadowMap, TexInfo, Vertex};
 
     fn perspective_map() -> ShadowMap {
         ShadowMap {
@@ -619,7 +686,44 @@ mod tests {
     }
 
     #[test]
-    fn perspective_casters_with_subnormal_reciprocals_keep_finite_depth() {
+    fn edge_on_perspective_casters_with_overflowing_differences_write_no_texels() -> Result<(), RenderError> {
+        let a = 2.0_f32.powi(127);
+        for indices in [vec![0, 1, 2], vec![0, 2, 1]] {
+            let s = Scene {
+                vertices: [[-a, -0.75 * a, -32768.0], [a, 0.75 * a, 32768.0], [0.0, 0.0, NEAR]]
+                    .map(|pos| Vertex { pos, ..Vertex::default() })
+                    .to_vec(),
+                indices,
+                materials: vec![Material::default()],
+                ..Scene::default()
+            };
+            let depths = shadow_raster(&s, &perspective_map(), &[0])?;
+            assert!(depths.iter().all(|&depth| depth == f32::INFINITY));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_edge_on_test_keeps_the_rounding_residual_of_each_product() {
+        // Each three-factor term needs more than 53 bits; the rounded terms sum to -2048.
+        let (a, b) = ([1_000_008.0, 2_000_007.0, 3_000_002.0], [3_000_005.0, 2_000_007.0, 1_000_004.0]);
+        let c = [0, 1, 2].map(|i| a[i] + b[i]);
+        assert!(super::passes_through_origin([a, b, c]));
+        assert!(!super::passes_through_origin([a, b, [c[0], c[1], c[2] + 1.0]]));
+    }
+
+    #[test]
+    fn casters_whose_rounded_determinant_is_zero_are_kept_in_every_corner_order() {
+        let x = 2.0_f32.powi(48);
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v([-x, -NEAR, -x]), v([x, -NEAR, x]), v([0.0, NEAR, NEAR])], ..Scene::default() };
+        for ids in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1]] {
+            assert!(!light_poly(&s, &identity_map(), ids).is_empty(), "{ids:?}");
+        }
+    }
+
+    #[test]
+    fn perspective_casters_with_subnormal_reciprocals_keep_finite_depth() -> Result<(), RenderError> {
         for z in [1e38, f32::MAX] {
             let s = Scene {
                 vertices: [[-0.25 * z, -0.25 * z, z], [0.25 * z, -0.25 * z, z], [0.0, 0.25 * z, z]]
@@ -629,14 +733,15 @@ mod tests {
                 materials: vec![Material::default()],
                 ..Scene::default()
             };
-            let depths = shadow_raster(&s, &perspective_map(), &[0]);
+            let depths = shadow_raster(&s, &perspective_map(), &[0])?;
             assert!(depths[3 * 8 + 3].is_finite(), "caster depth {z}");
             assert!(depths.iter().filter(|d| d.is_finite()).all(|&d| d == z));
         }
+        Ok(())
     }
 
     #[test]
-    fn clipped_caster_uvs_with_overflowing_differences_keep_the_alpha_test() {
+    fn clipped_caster_uvs_with_overflowing_differences_keep_the_alpha_test() -> Result<(), RenderError> {
         let covered = |u: f32, alphas: [f32; 2], indices: Vec<u32>| {
             let s = Scene {
                 vertices: [([-NEAR, 0.0, 0.0], u), ([NEAR, -NEAR, 2.0 * NEAR], -u), ([NEAR, NEAR, 2.0 * NEAR], -u)]
@@ -651,12 +756,94 @@ mod tests {
             let map = perspective_map();
             let ids = [s.indices[0] as usize, s.indices[1] as usize, s.indices[2] as usize];
             assert!(light_poly(&s, &map, ids).iter().all(|(_, uv)| uv.iter().all(|u| u.is_finite())));
-            shadow_raster(&s, &map, &[0]).iter().filter(|d| d.is_finite()).count()
+            shadow_raster(&s, &map, &[0]).map(|d| d.iter().filter(|d| d.is_finite()).count())
         };
         for indices in [vec![0, 1, 2], vec![0, 2, 1]] {
-            assert!(covered(f32::MAX, [1.0; 2], indices.clone()) > 0);
-            assert_eq!(covered(1e20, [0.0, 1.0], indices.clone()), 0);
-            assert_eq!(covered(f32::MAX, [0.0, 1.0], indices), 0);
+            assert!(covered(f32::MAX, [1.0; 2], indices.clone())? > 0);
+            assert_eq!(covered(1e20, [0.0, 1.0], indices.clone())?, 0);
+            assert_eq!(covered(f32::MAX, [0.0, 1.0], indices)?, 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_near_plane_crossing_with_one_overflowing_uv_axis_preserves_the_other_axis() {
+        let clipped = |u: f32, ids| {
+            let s = Scene {
+                vertices: [
+                    ([-1.0, 0.0, 0.0], [-u, -16_777_216.0]),
+                    ([1.0, 0.0, 3.0 * NEAR], [u, 33_554_432.0]),
+                    ([0.0, 1.0, 3.0 * NEAR], [0.0, 0.0]),
+                ]
+                .map(|(pos, uv)| Vertex { pos, uv, ..Vertex::default() })
+                .to_vec(),
+                ..Scene::default()
+            };
+            light_poly(&s, &identity_map(), ids)
+        };
+        for ids in [[0, 1, 2], [1, 0, 2]] {
+            let ordinary = clipped(1.0, ids);
+            let overflowing = clipped(f32::MAX, ids);
+            assert!(overflowing.iter().any(|(p, _)| p[2] == NEAR));
+            assert!(overflowing.iter().all(|(_, uv)| uv.iter().all(|v| v.is_finite())));
+            let unaffected = |poly: Vec<super::LightCorner>| poly.into_iter().map(|(p, uv)| (p, uv[1])).collect::<Vec<_>>();
+            assert_eq!(unaffected(overflowing), unaffected(ordinary));
+        }
+    }
+
+    #[test]
+    fn a_near_plane_crossing_whose_difference_overflows_f32_takes_its_fraction_in_f64() {
+        // 3e38 − (−3e38) overflows f32; the edge crosses the near plane near x = 3e35. An `f32`
+        // fraction puts the crossing about 1.4e31 off the edge's own crossing.
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let (a, b) = ([-3e38_f32, 0.0, -1.0], [3e38_f32, 1.0, 1.0]);
+        let s = Scene { vertices: vec![v(a), v(b), v([0.0, 0.1, 1.0])], ..Scene::default() };
+        let poly = light_poly(&s, &identity_map(), [0, 1, 2]);
+        assert!(!poly.is_empty());
+        for (p, uv) in &poly {
+            assert!(p.iter().chain(uv.iter()).all(|c| c.is_finite()), "{poly:?}");
+        }
+        let t = (f64::from(NEAR) - f64::from(a[2])) / (f64::from(b[2]) - f64::from(a[2]));
+        let x = f64::from(a[0]) + (f64::from(b[0]) - f64::from(a[0])) * t;
+        assert!(poly.iter().any(|(p, _)| (f64::from(p[0]) - x).abs() <= x.abs() * 1e-6 && p[2] == NEAR), "{poly:?}");
+    }
+
+    #[test]
+    fn a_wide_near_plane_crossing_stays_on_its_edge() {
+        // The wide edge has y = x / 2; x's difference overflows f32 and y's does not.
+        // Both components of its near-plane crossing take the same fraction.
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v([3e38, 1.5e38, -1.0]), v([-3e38, -1.5e38, 1.0 + f32::EPSILON]), v([0.0, 1.0, NEAR])], ..Scene::default() };
+        let poly = light_poly(&s, &identity_map(), [0, 1, 2]);
+        assert!(poly.iter().any(|(p, _)| p[2] == NEAR && p[0] != 0.0), "{poly:?}");
+        for (p, _) in &poly {
+            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+            if x == 0.0 {
+                continue;
+            }
+            assert!(x.is_finite() && (y - x / 2.0).abs() <= x.abs() * 1e-6, "{poly:?}");
+        }
+    }
+
+    #[test]
+    fn a_wide_near_plane_crossing_keeps_uvs_on_its_edge() {
+        let v = |pos: [f32; 3], u: f32| Vertex { pos, uv: [u, 0.0], ..Vertex::default() };
+        let s = Scene {
+            vertices: vec![v([-3e38, 0.0, -32768.0], -32768000.0), v([3e38, 1.0, 32768.0], 32768000.0), v([0.0, 1.0, NEAR], 0.0)],
+            ..Scene::default()
+        };
+        for ids in [[0, 1, 2], [1, 0, 2]] {
+            let poly = light_poly(&s, &identity_map(), ids);
+            assert!(poly.iter().any(|(p, _)| p[2] == NEAR && p[0] != 0.0), "{poly:?}");
+            for (p, uv) in &poly {
+                let implied_u = f64::from(p[0]) / f64::from(s.vertices[0].pos[0]) * f64::from(s.vertices[0].uv[0]);
+                assert!((f64::from(uv[0]) - implied_u).abs() <= implied_u.abs() * 1e-6, "{poly:?}");
+            }
+        }
+    }
+
+    fn identity_map() -> ShadowMap {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        ShadowMap { view, focal: 1.0, ortho: false, size: 8, offset: 0, bias: 0.0, radius: 0.0 }
     }
 }

@@ -1,19 +1,17 @@
 //! The triangle rasterizer.
 //!
 //! Triangles are clipped against the depth range (`0 ≤ z ≤ w`) and a guard band in x and y,
-//! set up in screen space and scanned per band of rows in parallel with edge
-//! functions (pixel centers, top-left fill rule) and perspective-correct barycentrics. Opaque
-//! triangles resolve visibility first (reversed depth: larger ndc z is nearer) and each pixel is
-//! shaded once; transparent triangles (already sorted back to front) are then shaded per
-//! fragment and blended over, depth-tested against the opaque surfaces.
+//! set up in screen space and scanned per band of rows (in parallel with the `parallel`
+//! feature) with edge functions (pixel centers, top-left fill rule) and perspective-correct
+//! barycentrics. Opaque triangles resolve visibility first (reversed depth: larger ndc z is
+//! nearer) and each pixel is shaded once; transparent triangles (already sorted back to front)
+//! are then shaded per fragment and blended over, depth-tested against the opaque surfaces.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rayon::prelude::*;
-
 use crate::scene::{Scene, Vertex, validate, validate_passes, validate_shadow_refs};
 use crate::shade::{Frag, shade};
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_chunk_pair};
 
 /// Half-width of the clip guard band in units of clip w: a triangle reaching past
 /// `|x| > GUARD_BAND × w` or `|y| > GUARD_BAND × w` is clipped there before the perspective
@@ -48,6 +46,9 @@ struct STri {
 
 /// A polygon corner: clip coordinates and weights over the original triangle's vertices.
 type Corner = ([f32; 4], [f32; 3]);
+
+/// A [`Corner`] held in `f64`.
+type WideCorner = ([f64; 4], [f64; 3]);
 
 /// A screen-space corner: position, ndc z, 1/w and weights.
 type ScreenCorner = ([f64; 2], f32, f64, [f32; 3]);
@@ -110,7 +111,12 @@ pub(crate) fn f32_crossing(da: f32, db: f32) -> (bool, f32) {
 /// Clip a polygon against `planes` (see [`plane_distance`]), interpolating in `f64` from the
 /// corner nearer the plane.
 fn clip_f64(poly: &[Corner], planes: &[usize]) -> Vec<Corner> {
-    let mut p: Vec<([f64; 4], [f64; 3])> = poly.iter().map(|(c, w)| (c.map(f64::from), w.map(f64::from))).collect();
+    clip_wide(poly, planes).iter().map(|(c, w)| (c.map(|v| v as f32), w.map(|v| v as f32))).collect()
+}
+
+/// [`clip_f64`] without narrowing the result to `f32`.
+fn clip_wide(poly: &[Corner], planes: &[usize]) -> Vec<WideCorner> {
+    let mut p: Vec<WideCorner> = poly.iter().map(|(c, w)| (c.map(f64::from), w.map(f64::from))).collect();
     for &plane in planes {
         if p.is_empty() {
             break;
@@ -124,44 +130,7 @@ fn clip_f64(poly: &[Corner], planes: &[usize]) -> Vec<Corner> {
                 out.push(a);
             }
             if (da >= 0.0) != (db >= 0.0) {
-                let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
-                let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
-                let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
-                out.push((c, w));
-            }
-        }
-        p = out;
-    }
-    p.iter().map(|(c, w)| (c.map(|v| v as f32), w.map(|v| v as f32))).collect()
-}
-
-/// Clip a polygon (clip coords + original weights) against `0 ≤ z ≤ w`.
-fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
-    let mut p = poly;
-    for plane in 0..2 {
-        if p.is_empty() {
-            break;
-        }
-        let d = |c: &[f32; 4]| if plane == 0 { c[2] } else { c[3] - c[2] };
-        let mut out = Vec::with_capacity(p.len() + 2);
-        for i in 0..p.len() {
-            let (a, b) = (p[i], p[(i + 1) % p.len()]);
-            let (da, db) = (d(&a.0), d(&b.0));
-            if da >= 0.0 {
-                out.push(a);
-            }
-            if (da >= 0.0) != (db >= 0.0) {
-                let (from_b, t) = f32_crossing(da, db);
-                let (p, q) = if from_b { (b, a) } else { (a, b) };
-                let mut c = [0.0; 4];
-                let mut w = [0.0; 3];
-                for k in 0..4 {
-                    c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
-                }
-                for k in 0..3 {
-                    w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
-                }
-                out.push((c, w));
+                out.push(crossing_f64(a, b, da, db));
             }
         }
         p = out;
@@ -169,12 +138,89 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
     p
 }
 
+/// Where the edge from `a` (plane distance `da`) to `b` (`db`) crosses the plane, interpolated in
+/// `f64` from the corner nearer the plane, so both directions of an edge give the same corner.
+fn crossing_f64(a: ([f64; 4], [f64; 3]), b: ([f64; 4], [f64; 3]), da: f64, db: f64) -> ([f64; 4], [f64; 3]) {
+    let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
+    let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
+    let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
+    (c, w)
+}
+
+/// Where the edge from `a` (plane distance `da`) to `b` (`db`) crosses the plane, in `f32` (see
+/// [`f32_crossing`]).
+fn f32_corner(a: Corner, b: Corner, da: f32, db: f32) -> Corner {
+    let (from_b, t) = f32_crossing(da, db);
+    let (p, q) = if from_b { (b, a) } else { (a, b) };
+    let mut c = [0.0; 4];
+    let mut w = [0.0; 3];
+    for k in 0..4 {
+        c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
+    }
+    for k in 0..3 {
+        w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
+    }
+    (c, w)
+}
+
+/// Whether a finite clip corner's ndc depth lies further outside `0..=1` than [`ndc_z`] moves back.
+fn off_plane(c: &[f32; 4]) -> bool {
+    c.iter().all(|v| v.is_finite()) && !(-NDC_ROUNDING..=1.0 + NDC_ROUNDING).contains(&(f64::from(c[2]) / f64::from(c[3])))
+}
+
+/// Clip a polygon (clip coords + original weights) against `0 ≤ z ≤ w`.
+fn clip_poly(poly: Vec<Corner>) -> Option<Vec<Corner>> {
+    if poly.iter().all(|(c, _)| c[2] >= 0.0 && c[2] <= c[3]) {
+        return Some(poly);
+    }
+    // Each corner carries whether it was clipped in f64.
+    let mut p: Vec<(Corner, bool)> = poly.into_iter().map(|c| (c, false)).collect();
+    for plane in 0..2 {
+        if p.is_empty() {
+            break;
+        }
+        let d = |c: &[f32; 4]| if plane == 0 { c[2] } else { c[3] - c[2] };
+        let mut out = Vec::with_capacity(p.len() + 2);
+        for i in 0..p.len() {
+            let ((a, a_wide), (b, b_wide)) = (p[i], p[(i + 1) % p.len()]);
+            let (da, db) = (d(&a.0), d(&b.0));
+            if da >= 0.0 {
+                out.push((a, a_wide));
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                // A finite crossing whose depth lands further off the plane than `ndc_z` moves
+                // back, in either direction of the edge, is clipped again in f64, and so is an
+                // edge from a corner clipped in f64. The f64 crossing does not depend on the
+                // direction, so the triangles on both sides of the edge get the same corner.
+                let corner = f32_corner(a, b, da, db);
+                if a_wide || b_wide || off_plane(&corner.0) || off_plane(&f32_corner(b, a, db, da).0) {
+                    let wide = |x: &Corner| (x.0.map(f64::from), x.1.map(f64::from));
+                    let (a, b) = (wide(&a), wide(&b));
+                    let dist = |c: &[f64; 4]| plane_distance(c, plane);
+                    let (c, w) = crossing_f64(a, b, dist(&a.0), dist(&b.0));
+                    if c.iter().any(|v| *v != 0.0 && v.abs() < f64::from(f32::MIN_POSITIVE)) {
+                        return None;
+                    }
+                    out.push(((c.map(|v| v as f32), w.map(|v| v as f32)), true));
+                } else {
+                    out.push((corner, false));
+                }
+            }
+        }
+        p = out;
+    }
+    Some(p.into_iter().map(|(c, _)| c).collect())
+}
+
+/// How far past 0 or 1 [`ndc_z`] moves an ndc depth back to the end of the range.
+const NDC_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
+
 /// The ndc depth of a corner clipped to `0 ≤ z ≤ w`, moved back to the end of the range when the
 /// division by `w` rounds past it by a few ulps (a corner on the near plane can give 1 + 2^-23). A
 /// depth further out is kept, and the depth test rejects it.
 #[inline]
 fn ndc_z(z: f32) -> f32 {
-    const ROUNDING: f32 = 4.0 * f32::EPSILON;
+    const ROUNDING: f32 = NDC_ROUNDING as f32;
     if (1.0..=1.0 + ROUNDING).contains(&z) {
         1.0
     } else if (-ROUNDING..0.0).contains(&z) {
@@ -192,7 +238,9 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     let tri = vec![(clip[ids[0]], [1.0, 0.0, 0.0]), (clip[ids[1]], [0.0, 1.0, 0.0]), (clip[ids[2]], [0.0, 0.0, 1.0])];
     let finite = |p: &[Corner]| p.iter().all(|(c, wt)| c.iter().chain(wt).all(|v| v.is_finite()));
     // The depth range in f32; when that overflows between far-apart corners, every plane in f64.
-    let poly = clip_poly(tri.clone());
+    let Some(poly) = clip_poly(tri.clone()) else {
+        return project_wide(s, &clip_wide(&tri, &ALL_PLANES));
+    };
     let poly = if finite(&poly) { clip_guard(poly) } else { clip_f64(&tri, &ALL_PLANES) };
     if poly.len() < 3 || !finite(&poly) {
         return None;
@@ -212,22 +260,34 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     // A tiny w overflows 1/w in f32: project in f64, with 1/w scaled by a common factor so the
     // largest is 1 (the interpolation weights use only their ratios). The scaled values stay in
     // f64, since a ratio below the f32 range would round to 0 and drop the corner's weight.
-    let iw: Vec<f64> = poly.iter().map(|(c, _)| 1.0 / f64::from(c[3])).collect();
+    let poly: Vec<WideCorner> = poly.iter().map(|(c, wt)| (c.map(f64::from), wt.map(f64::from))).collect();
+    project_wide(s, &poly)
+}
+
+/// The screen corners of a clipped polygon projected in `f64`, or `None` when fewer than three
+/// corners are left or one is not finite.
+fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bool)> {
+    if poly.len() < 3 || !poly.iter().all(|(c, wt)| c.iter().chain(wt).all(|v| v.is_finite())) {
+        return None;
+    }
+    let (w, h) = (s.width as f64, s.height as f64);
+    let iw: Vec<f64> = poly.iter().map(|(c, _)| 1.0 / c[3]).collect();
     let top = iw.iter().fold(0.0f64, |a, &b| a.max(b));
     let scr: Vec<ScreenCorner> = poly
         .iter()
         .zip(&iw)
         .map(|((c, wt), &iw)| {
-            let (nx, ny) = (f64::from(c[0]) * iw, f64::from(c[1]) * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((f64::from(c[2]) * iw) as f32), iw / top, *wt)
+            let (nx, ny) = (c[0] * iw, c[1] * iw);
+            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32), iw / top, wt.map(|v| v as f32))
         })
         .collect();
+    let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     scr.iter().all(ok).then_some((scr, true))
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
-/// viewport, appended to `out`.
-fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) {
+/// viewport, appended to `out`. Returns [`RenderError::OutOfMemory`] when `out` cannot grow.
+fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) -> Result<(), RenderError> {
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
@@ -235,7 +295,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         area += a[0] * b[1] - b[0] * a[1];
     }
     if area == 0.0 || !area.is_finite() {
-        return;
+        return Ok(());
     }
     let front = area < 0.0;
     for k in 1..scr.len() - 1 {
@@ -261,6 +321,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
             continue;
         }
+        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
         out.push(STri {
             p: [c[0].0, c[1].0, c[2].0],
             z: [c[0].1, c[1].1, c[2].1],
@@ -272,6 +333,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
             bbox,
         });
     }
+    Ok(())
 }
 
 /// Set up the screen triangles of index range `range`, adding each one's coverage tests (its
@@ -286,7 +348,7 @@ fn setup(s: &Scene, clip: &[[f32; 4]], range: std::ops::Range<usize>, work: &mut
         }
         if let Some((scr, wide)) = project(s, clip, t) {
             let first = out.len();
-            fan(s, &scr, wide, (t / 3) as u32, &mut out);
+            fan(s, &scr, wide, (t / 3) as u32, &mut out)?;
             for st in &out[first..] {
                 let area = (st.bbox[2] - st.bbox[0]) as u64 * (st.bbox[3] - st.bbox[1]) as u64;
                 *work = work.saturating_add(area + 1);
@@ -376,25 +438,29 @@ const BAND: i32 = 16;
 
 /// The clip coordinates of every vertex, or the first vertex whose clip position is not finite.
 fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
-    s.vertices
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let c = mat_mul(&s.clip, v.pos);
-            if c.iter().all(|x| x.is_finite()) { Ok(c) } else { Err(RenderError::BadClipPosition(i)) }
-        })
-        .collect()
+    let mut out = vec![];
+    for (i, v) in s.vertices.iter().enumerate() {
+        let c = mat_mul(&s.clip, v.pos);
+        if !c.iter().all(|x| x.is_finite()) {
+            return Err(RenderError::BadClipPosition(i));
+        }
+        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        out.push(c);
+    }
+    Ok(out)
 }
 
 /// The screen triangles of each band of `BAND` rows, by index into `ts`.
-fn bin(ts: &[STri], bands: i32) -> Vec<Vec<u32>> {
-    let mut b = vec![vec![]; bands.max(0) as usize];
+fn bin(ts: &[STri], bands: i32) -> Result<Vec<Vec<u32>>, RenderError> {
+    let mut b: Vec<Vec<u32>> = filled(bands.max(0) as usize, vec![])?;
     for (i, t) in ts.iter().enumerate() {
         for band in (t.bbox[1] / BAND)..((t.bbox[3] + BAND - 1) / BAND).min(bands) {
-            b[band as usize].push(i as u32);
+            let list = &mut b[band as usize];
+            list.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+            list.push(i as u32);
         }
     }
-    b
+    Ok(b)
 }
 
 /// One band of rows being rendered: its first row, its row count and the raster width.
@@ -445,9 +511,9 @@ impl Band<'_> {
     }
 
     /// The nearest opaque triangle covering each pixel of the band.
-    fn visibility(&self, opaque: Pass) -> Visibility {
+    fn visibility(&self, opaque: Pass) -> Result<Visibility, RenderError> {
         let (w, y0, rows) = (self.w, self.y0, self.rows);
-        let mut vis: Visibility = vec![(u32::MAX, EMPTY, [0.0; 3]); rows * w];
+        let mut vis: Visibility = filled(rows * w, (u32::MAX, EMPTY, [0.0; 3]))?;
         for &ti in opaque.bins {
             let t = &opaque.tris[ti as usize];
             for y in t.bbox[1].max(y0)..t.bbox[3].min(y0 + rows as i32) {
@@ -462,7 +528,7 @@ impl Band<'_> {
                 }
             }
         }
-        vis
+        Ok(vis)
     }
 
     /// Shade each pixel's visible opaque fragment. A discarded fragment (alpha test, back face)
@@ -470,7 +536,7 @@ impl Band<'_> {
     /// depth becomes that fragment's ([`EMPTY`] when none survives).
     fn shade_opaque(&self, opaque: Pass, vis: &mut Visibility, crow: &mut [[f32; 4]], drow: &mut [f32]) -> Result<(), RenderError> {
         let s = self.s;
-        let mut discarded = vec![false; self.rows * self.w];
+        let mut discarded = filled(self.rows * self.w, false)?;
         for i in 0..self.rows * self.w {
             let (ti, _, l) = vis[i];
             if ti == u32::MAX {
@@ -508,21 +574,27 @@ impl Band<'_> {
     /// triangle other than the pixel's visible one, inside the depth range as in
     /// [`Band::visibility`]. Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
-    /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`].
+    /// first triangle's is kept. Each coverage test counts toward [`Limits::max_work`] next to the
+    /// work `setup` charged. A triangle's candidate pixels are gathered in batches of 256, and each
+    /// batch is charged before its tests run, so a band stops with [`RenderError::TooMuchWork`]
+    /// without testing a batch that passes the limit. A band also stops after any triangle once the
+    /// total of all bands is over the limit. The error reports `needed` as `limit + 1`, so it does
+    /// not depend on the order the bands run in.
     fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<FallbackFragment>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
-        let mut best: Vec<Option<FallbackFragment>> = vec![None; rows * w];
+        let over = || RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit };
+        let mut best: Vec<Option<FallbackFragment>> = filled(rows * w, None)?;
+        let mut batch = [(0usize, 0i32, 0i32); 256];
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
-            let mut tests = 0u64;
-            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
-                let r = (y - y0) as usize * w;
-                for x in t2.bbox[0]..t2.bbox[2] {
-                    let i = r + x as usize;
-                    if !discarded[i] || vis[i].0 == tj {
-                        continue;
-                    }
-                    tests += 1;
+            let mut test = |entries: &[(usize, i32, i32)]| -> Result<(), RenderError> {
+                let tests = entries.len() as u64;
+                if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+                    return Err(over());
+                }
+                #[cfg(test)]
+                tests::FALLBACK_TESTS.fetch_add(tests, Ordering::Relaxed);
+                for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
                     {
@@ -532,10 +604,29 @@ impl Band<'_> {
                         }
                     }
                 }
+                Ok(())
+            };
+            let mut len = 0;
+            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
+                let r = (y - y0) as usize * w;
+                for x in t2.bbox[0]..t2.bbox[2] {
+                    let i = r + x as usize;
+                    if !discarded[i] || vis[i].0 == tj {
+                        continue;
+                    }
+                    batch[len] = (i, x, y);
+                    len += 1;
+                    if len == batch.len() {
+                        test(&batch)?;
+                        len = 0;
+                    }
+                }
             }
-            let needed = self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests);
-            if needed > self.limit {
-                return Err(RenderError::TooMuchWork { needed, limit: self.limit });
+            if len != 0 {
+                test(&batch[..len])?;
+            }
+            if self.spent.load(Ordering::Relaxed) > self.limit {
+                return Err(over());
             }
         }
         Ok(best)
@@ -568,18 +659,18 @@ impl Band<'_> {
 fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, limit: u64) -> Result<Target, RenderError> {
     let (w, h) = (s.width as usize, s.height as usize);
     let bands = (h as i32 + BAND - 1) / BAND;
-    let ob = bin(opaque, bands);
-    let tb = bin(trans, bands);
-    let mut color = vec![[0.0f32; 4]; pixels];
-    let mut depth = vec![f32::INFINITY; pixels];
+    let ob = bin(opaque, bands)?;
+    let tb = bin(trans, bands)?;
+    let mut color = filled(pixels, [0.0f32; 4])?;
+    let mut depth = filled(pixels, f32::INFINITY)?;
     let spent = AtomicU64::new(work);
-    color.par_chunks_mut(w * BAND as usize).zip(depth.par_chunks_mut(w * BAND as usize)).enumerate().try_for_each(|(band, (crow, drow))| {
+    for_each_chunk_pair(&mut color, &mut depth, w * BAND as usize, |band, crow, drow| {
         let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
-        let mut vis = b.visibility(op);
+        let mut vis = b.visibility(op)?;
         b.shade_opaque(op, &mut vis, crow, drow)?;
         b.blend_transparent(tp, &vis, crow);
-        Ok::<(), RenderError>(())
+        Ok(())
     })?;
     Ok(Target { width: s.width, height: s.height, color, depth })
 }
@@ -606,8 +697,44 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover, f32_crossing, fan, project};
-    use crate::scene::Scene;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{cover, f32_crossing, fan, project, try_render};
+    use crate::scene::{Material, Scene, Vertex};
+    use crate::{Limits, RenderError};
+
+    /// The coverage tests the search under discarded pixels has run.
+    pub(super) static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn the_search_under_discarded_pixels_runs_no_batch_past_the_work_limit() {
+        // One band of 32 × 16 pixels covered by a far quad and, nearer, a masked quad whose every
+        // fragment is discarded. Setup charges 4 × (512 + 1); the search tests each pixel three
+        // times (once for each far triangle and once for the near triangle that does not hold it).
+        let (w, h) = (32u32, 16u32);
+        let mut s = Scene { width: w, height: h, ssaa: 1, linear_io: true, ortho: true, cam_fwd: [0.0, 0.0, 1.0], ..Scene::default() };
+        s.clip = [[2.0 / w as f32, 0.0, 0.0, -1.0], [0.0, -2.0 / h as f32, 0.0, 1.0], [0.0, 0.0, -0.001, 1.0], [0.0, 0.0, 0.0, 1.0]];
+        s.view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        s.materials = vec![
+            Material { unlit: true, double_sided: true, ..Material::default() },
+            Material { base: [1.0, 1.0, 1.0, 0.0], alpha_mode: 1, unlit: true, double_sided: true, ..Material::default() },
+        ];
+        for (m, z) in [(0, 100.0), (1, 50.0)] {
+            let b = s.vertices.len() as u32;
+            for (x, y) in [(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)] {
+                s.vertices.push(Vertex { pos: [x, y, z], normal: [0.0, 0.0, -1.0], uv: [0.0; 2], tangent: [1.0, 0.0, 0.0, 1.0], material: m });
+            }
+            s.indices.extend([b, b + 2, b + 1, b, b + 3, b + 2]);
+        }
+        s.opaque_count = 12;
+        let full = 4 * (32 * 16 + 1) + 3 * 32 * 16;
+        let limit = |max_work| Limits { max_work, ..Limits::default() };
+        assert!(try_render(&s, &limit(full)).is_ok());
+        FALLBACK_TESTS.store(0, Ordering::Relaxed);
+        assert!(matches!(try_render(&s, &limit(full - 1)), Err(RenderError::TooMuchWork { .. })));
+        let ran = FALLBACK_TESTS.load(Ordering::Relaxed);
+        assert!(ran < 3 * 32 * 16, "{ran}");
+    }
 
     #[test]
     fn wide_projection_preserves_subnormal_weights_on_an_included_edge() {
@@ -620,7 +747,7 @@ mod tests {
             ];
             let (scr, wide) = project(&s, &clip, 0).unwrap();
             let mut tris = Vec::new();
-            fan(&s, &scr, wide, 0, &mut tris);
+            fan(&s, &scr, wide, 0, &mut tris).unwrap();
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);
