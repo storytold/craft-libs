@@ -16,8 +16,8 @@ use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler};
 use craft_behavior::{EditCommand, KeyOwner, OwnerClass, pick_instance, resolve_flags};
 use craft_keymap::{
-    Active, Chord, CommandDef, CommandKind, CommandRef, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press, PressKind,
-    Problem, Scopes, Trigger, TypingRule,
+    Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
+    PressKind, Problem, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
 use std::collections::{HashMap, HashSet};
@@ -979,7 +979,9 @@ pub fn keymap_builds() -> u64 {
 /// The keymap of `registry` and the app catalog `app` on `platform` under `overrides`, and the chords it binds to the
 /// edit commands and to the window's keys. A catalog command whose id the registry has keeps the registry's
 /// definition, and the catalog's default bindings join the registry's after them (an app's alternate keys, such as
-/// F2/F3/F4 for Cut/Copy/Paste).
+/// F2/F3/F4 for Cut/Copy/Paste). The catalog's [`Dispatch`] joins too only when it says the app runs the keys itself,
+/// so a set that already says so keeps it: an app that runs a linked set's command from its own key handling says so on
+/// its def for the id, and the set's chord then shows without the key stage taking it.
 ///
 /// A yielding library command's default chord (a window shortcut's, Quit's: `yields_default`) that another command also
 /// binds is that command's: the library command loses it, so the app's binding beats the framework's default. One the
@@ -1005,7 +1007,7 @@ fn build_keymap(
     }
     let app_defs: Vec<CommandDef> =
         app.map(|app| app.defs().iter().filter(|def| registry.get(&def.command.id).is_none()).cloned().collect()).unwrap_or_default();
-    // The window-shortcut yield and the edit chords below read the registry's definitions only.
+    // The window-shortcut yield below reads the registry's definitions only.
     let joined = |defs: &[CommandDef]| -> Vec<CommandDef> { defs.iter().chain(&app_defs).cloned().collect() };
     let mut defs = registry.defs_for(platform);
     if let Some(app) = app {
@@ -1017,6 +1019,12 @@ fn build_keymap(
         }
         for extra in app.defs() {
             if let Some(def) = defs.iter_mut().find(|def| def.command == extra.command) {
+                // An app that runs the set's command itself says so on its def for the id: the set's def follows, so the
+                // chord shows and the key stage leaves the key alone. A def that leaves the dispatch at the keymap's adds
+                // its keys and leaves the set's dispatch alone, which a set running its own keys keeps.
+                if extra.dispatch == Dispatch::App {
+                    def.dispatch = Dispatch::App;
+                }
                 for binding in &extra.defaults {
                     if !def.defaults.contains(binding) {
                         def.defaults.push(binding.clone());
@@ -1049,9 +1057,11 @@ fn build_keymap(
             log::warn!("shortcut override `{key}` names no command and binds nothing");
         }
     }
-    let window_shortcuts = registry
-        .defs()
+    let window_shortcuts = keymap
+        .catalog()
         .iter()
+        // A command the app runs itself has no key of the window's: the input hook leaves its chords in the raw input.
+        .filter(|def| def.dispatch != Dispatch::App)
         .filter_map(|def| WindowShortcut::of(&def.command).map(|key| (key, &def.command)))
         .flat_map(|(key, command)| {
             keymap
@@ -1061,9 +1071,10 @@ fn build_keymap(
                 .map(move |binding| (key, binding.trigger.chord))
         })
         .collect();
-    let edit_chords = registry
-        .defs()
+    let edit_chords = keymap
+        .catalog()
         .iter()
+        .filter(|def| def.dispatch != Dispatch::App)
         .filter_map(|def| registry.edit_of(&def.command.id).map(|edit| (edit, &def.command)))
         // Delete's keys (Delete, Backspace) stay a focused text part's own deletion, which also deletes one character.
         .filter(|(edit, _)| *edit != EditCommand::Delete)
@@ -1537,6 +1548,8 @@ pub(crate) fn resolve_bound(ctx: &Context, chain: &CommandChain, command: &Comma
 /// `command` as `reader` is shown it, noted as its read: the kept resolution while its inputs are unchanged, else a new
 /// one, kept.
 fn read(ctx: &Context, reader: Reader, command: &CommandRef) -> Arc<ResolvedCommand> {
+    #[cfg(feature = "testing")]
+    measure::count_command_read(ctx);
     // The resolved command carries the chord the keymap shows, kept or made now.
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     let viewport = pass::current_viewport(ctx);
@@ -2263,14 +2276,21 @@ pub(crate) fn begin(ctx: &Context) {
             FirePhase::Repeat => {
                 // A held key's repeat (`RootEnv::shortcuts_repeat`) runs its chord's command again, on its own: it
                 // completes no double press and settles no wait, and the key a momentary or tool command holds stays
-                // held by its press. The key of a wait or of a hold binding repeats nothing.
+                // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
+                // command is disabled is passed over here as it is at the press.
                 let typing = typing_at(shortcut);
-                if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || keys.hold(&shortcuts.layout, &shortcut.input, typing).is_some() {
+                let hold = keys.hold(&shortcuts.layout, &shortcut.input, typing).is_some_and(|hold| enabled(&hold.command));
+                if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
-                let repeated = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place)));
-                fired.extend(repeated.map(|fired| Fired { phase: FirePhase::Repeat, ..fired }));
+                if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
+                    // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
+                    // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
+                    // key, else left over, as a declined press is.
+                    keys::note_fired(ctx, &shortcut.input, true);
+                    fired.push(Fired { phase: FirePhase::Repeat, ..repeated });
+                }
             }
             FirePhase::Press => {
                 // Another key's press settles the wait first: keys act in the order they went down.
@@ -2279,14 +2299,35 @@ pub(crate) fn begin(ctx: &Context) {
                 let hold = key
                     .filter(|_| !typing && !modal_at_start)
                     .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
+                // A hold binding whose command is disabled where the press lands is passed over as a disabled press
+                // binding is: nothing waits on the key, and the press runs the key's enabled tap, or is left over where
+                // the key's other bindings are disabled too. The hold's command is then the one the app hears of below.
+                let (hold, disabled) = match hold {
+                    Some((key, hold)) if enabled(&hold.command) => (Some((key, hold)), None),
+                    Some((_, hold)) => (None, Some(hold)),
+                    None => (None, None),
+                };
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
                 match (hold, tap) {
-                    (Some((key, hold)), tap) => wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport }),
-                    (None, Some(tap)) => fired.extend(press(tap, key, time, Some(shortcut.place))),
+                    (Some((key, hold)), tap) => {
+                        // The wait fires the tap or the hold for this key in a later event or pass: a host that reads
+                        // the keys nothing took (`keys::leftover_events`) leaves the press, its repeats and its release to it.
+                        keys::note_fired(ctx, &shortcut.input, false);
+                        wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport });
+                    }
+                    (None, Some(tap)) => {
+                        if let Some(pressed) = press(tap, key, time, Some(shortcut.place)) {
+                            // A host that reads the keys nothing took (`keys::leftover_events`) leaves this press to the command.
+                            keys::note_fired(ctx, &shortcut.input, false);
+                            fired.push(pressed);
+                        }
+                    }
                     // A chord that binds only disabled commands runs nothing; the app hears of the first one, to say
-                    // why it did not run as a menu row's hint does, and may receive it as declined.
+                    // why it did not run as a menu row's hint does, and may receive it as declined. A key whose only
+                    // binding is a disabled hold hears of that hold at its press, as of a disabled press binding, where
+                    // before only a press held past the delay was declined.
                     (None, None) => {
-                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None) {
+                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None).or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
                             decline(ctx, hit.clone(), app, &resolved, time);

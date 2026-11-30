@@ -151,6 +151,10 @@ pub(crate) struct RowGroups {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
+    /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
+    /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
+    pub(crate) tab_all_controls: bool,
+    pub(crate) dialog_tab: TabReach,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -962,6 +966,14 @@ pub fn focused_rec(ctx: &Context) -> Option<StopRec> {
         state.focus_now = focused;
         state.stop_of_focus()
     })
+}
+
+/// Gives up the focus of this exact registered stop only if it still holds it. The overlay's explicit
+/// opener-Escape blur uses the focus service's usual action path; it cannot clear another member of an arena.
+pub(crate) fn surrender_stop(ctx: &Context, key: StopKey) {
+    if let Some(rec) = focused_rec(ctx).filter(|rec| rec.stop.key() == key) {
+        apply(ctx, vec![Act::Surrender(rec.stop.root)]);
+    }
 }
 
 /// Whether the focus stop is a child of a collection row's roving group.

@@ -329,6 +329,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   of polygons with per-corner indices, materials, a node hierarchy): STL, OBJ with MTL, PLY,
   glTF 2.0 / GLB, FBX and 3MF, one feature each. Readers are bounded by `Limits`, never open a file
   themselves and never panic. Carved from EffectCraft, SolidCraft, TextureCraft and MaterialCraft.
+- [`craft-mesh-ops`](crates/mesh-ops/README.md): operations on triangle meshes: smooth normals,
+  MikkTSpace tangents, welding, UV unwrapping, a UV-space G-buffer, primitives with UVs and a
+  BVH for ray casts, and an orbit camera. From TextureCraft and MaterialCraft.
 - [`craft-midi`](crates/midi/README.md): Standard MIDI Files: a bounded reader for formats 0, 1 and
   2 and a format-1 writer, over a neutral model of notes and channel events in ticks at 960 per
   quarter note. From SoundCraft.
@@ -391,6 +394,11 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-quit`](crates/quit/README.md): native macOS quit, a window close held for unsaved
   documents, the Quit menu item id and the unsaved-changes question one document at a time
   (`CloseGuard`). The prompt and the saving stay in each app.
+- [`craft-raster3d`](crates/raster3d/README.md): a CPU renderer for a prepared 3D scene, from
+  EffectCraft: clipping, rasterization with a top-left fill rule, physically based shading,
+  shadow maps, a box resolve of supersampled output and sRGB encoding. Scenes and sizes are
+  checked before the target is allocated. `Limits` bounds sizes and coverage work. Preparation can
+  allocate clipping and triangle buffers before a work-limit error. Building the scene stays in each app.
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
@@ -432,7 +440,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   prints a `SKIPPED:` line when a test lacks a program, a corpus or the craft-fonts faces, or fails the
   test when the variable the caller names is `1`. Any other value of that variable except empty fails
   the test as a configuration error. Its `corpus` module (the `corpus` feature) checks a corpus folder
-  against a pinned SHA-256 list. Not published.
+  against a pinned SHA-256 list. Its `fixtures` module (native targets only) generates test fixtures
+  under `target/fixtures` and publishes each one under a lock. Its `temp` module makes a new test folder, private to the user on
+  Unix, that is removed with its contents when dropped (best effort). Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer. Its `hyphen` module finds
   hyphenation points, with a bundled US English dictionary and patterns and optional hypher patterns
   for 47 more languages (one cargo feature each). With `ui`, the canvas text editor, Character and
@@ -440,8 +450,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   (ruler, Tabs, Paragraph, Columns and Hyperlink dialogs, notes editor, find); `spell` and `find`
   (regex) are features.
 - [`craft-texture`](crates/texture/README.md): linear float image planes, gray or RGBA, with
-  nearest and bilinear sampling that repeats or clamps, resizing and display conversion. Sizes are
-  bounded by `Limits`. From MaterialCraft.
+  nearest and bilinear sampling that repeats or clamps, resizing and display conversion, and
+  (optional features) PNG, TIFF, Radiance HDR and OpenEXR decoding that keeps 16-bit and float
+  samples. Sizes are bounded by `Limits`. From MaterialCraft.
 - [`craft-timeline`](crates/timeline/README.md): timelines: exact media time, frame rates,
   timecode, the playback clock, a frame cache and frame server, and editorial interchange (ALE,
   CMX 3600 EDL, Final Cut Pro 7 XML, FCPXML, OpenTimelineIO), all egui-free; the timeline panel,

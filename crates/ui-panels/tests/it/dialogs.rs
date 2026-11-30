@@ -166,6 +166,35 @@ fn a_child_a_dialog_asks_for_opens_over_it_once() {
     assert!(host.is_empty(), "a dialog that finished does not leave its child open");
 }
 
+/// A child that asks for a child of its own in a later pass opens it over itself: the new dialog holds no dialog, the
+/// asking child keeps its own parent, and both stay shown under it.
+#[trial]
+fn a_child_that_asks_for_a_child_in_a_later_pass_keeps_its_own_parent() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let below = host.open(Probe::<1>::new("below"));
+    let asker = host.open_child(Asker { ask: false, child: None, finish: None }, below);
+    run(&mut host, &mut frames);
+
+    host.get_mut::<Asker>().unwrap().ask = true;
+    run(&mut host, &mut frames);
+    let asked = dialog_id("asked");
+    let parents = |host: &DialogHost| host.open_dialogs().into_iter().map(|open| (open.id, open.parent)).collect::<Vec<_>>();
+    assert_eq!(parents(&host), [(below, None), (asker, Some(below)), (asked, Some(asker))], "each dialog sits over the one it was opened from");
+    assert!(!host.stack().has_child(asked), "the new dialog holds no dialog");
+
+    let shown = host.get::<Probe<1>>().unwrap().shows;
+    run(&mut host, &mut frames);
+    let (below_probe, asked_probe) = (host.get::<Probe<1>>().unwrap(), host.get::<Probe<3>>().unwrap());
+    assert_eq!(below_probe.shows, shown + 1, "the dialog under the asking child still shows");
+    assert!(asked_probe.top && !below_probe.top, "the new dialog is on top");
+
+    assert!(host.cancel::<Probe<3>>(&frames.ctx));
+    run(&mut host, &mut frames);
+    assert_eq!(parents(&host), [(below, None), (asker, Some(below))], "closing the new dialog leaves the asking child over its parent");
+    assert!(host.stack().is_top(asker));
+}
+
 /// A story of a hosted alert whose title is the story's `title` knob.
 fn titled_alert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let title = *data.value("title", "Could not open");
@@ -1309,4 +1338,23 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of
+/// the window the user had to see could not be moved aside.
+#[trial]
+fn an_alert_moves_by_its_title_row() {
+    let dialog = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        seen.set(Alert::new("Could not open", "The file is damaged.").opened(Bind::bound(&mut open)).show(ui).response.rect);
+    });
+    fixture.idle(6);
+    let before = dialog.get();
+    // In the title row, past the title text and short of the row's end.
+    let at = Pos2::new(before.center().x + 40.0, before.top() + 20.0);
+    assert!(before.is_positive(), "the alert shows");
+    fixture.drag_at(at, vec2(40.0, 30.0)).idle(4);
+    assert_eq!(dialog.get().min - before.min, vec2(40.0, 30.0), "the alert moved with the drag");
 }

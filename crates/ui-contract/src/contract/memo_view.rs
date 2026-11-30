@@ -57,7 +57,9 @@ use std::sync::Arc;
 ///   window facts, the keyboard layout, the keymap, a drag, the focus, the open layers, the requests to collections,
 ///   the scroll view of a nested `Lazy`): a change of one runs only the views that read it;
 /// - the clock, read through `frame::stepped_clock`: the view runs at the next step;
-/// - commands sent to a command scope instance inside it: it runs while one waits.
+/// - commands sent to a command scope instance inside it: it runs while one waits;
+/// - whether an inspected region is open around it (`runtime::inspect`), since only a run inside a region records
+///   the steps a replay adds to it.
 ///
 /// Its key is also its content's version: a container inside measures under it, so a run with a new key measures its
 /// bodies afresh, in the first pass, instead of taking what they measured under the last key. A run with the same key
@@ -121,6 +123,14 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         MemoView { lazy: Lazy::new(id, 0.0), props, show }
     }
 
+    /// Shows the view in a scroll area as outside one: out of view it still runs or replays, its focus stops and
+    /// accessibility nodes stay registered, and `show` returns a value. A toolbar that scrolls shows each button's view
+    /// this way.
+    pub fn shown_out_of_view(mut self) -> Self {
+        self.lazy.culls = false;
+        self
+    }
+
     /// Runs the view in a child `Ui` placed in flow in `ui`, or adds its last run again. Returns what the run returned,
     /// the kept value when it replayed; `None` only when it is out of view in a scroll area. A measuring run that
     /// replays returns the kept real run's value, laid out in that run's room and flow: code that measures sizes from
@@ -182,6 +192,8 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let mut key = MemoKey::of_view(ctx);
         key.feed_hash(&P::identity());
         key.write(&(show as usize).to_le_bytes());
+        // A run inside an inspected region records the steps that a replay adds to the region.
+        key.write(&[u8::from(crate::runtime::inspect::recording(ctx))]);
         let (scope, scope_follows) = env.scope_key();
         key.write(&scope.to_le_bytes());
         props.key(&mut key);

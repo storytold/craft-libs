@@ -277,6 +277,13 @@ struct Opened {
     holds: Option<HoldSetting>,
 }
 
+/// Which way [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button steps the last change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    Undo,
+    Redo,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     New,
@@ -311,6 +318,9 @@ pub struct DialogState {
     rows: RowCache,
     changed: bool,
     outcome: Option<Outcome>,
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle): which way its button steps the last change, `None` while
+    /// there is no change it may step.
+    last_change: Option<Toggle>,
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
@@ -363,6 +373,7 @@ impl DialogState {
             rows: RowCache::default(),
             changed: false,
             outcome: None,
+            last_change: None,
             chip: 0,
             keys_pick: None,
             typing: None,
@@ -567,6 +578,8 @@ impl DialogState {
         self.message = None;
         self.recorder.reset();
         if let Some(command) = target.command() {
+            // A new edit begins: the toggling undo button no longer reaches the change before it.
+            self.last_change = None;
             self.select_row(command);
         }
         self.recording = Some(Recording { target, waiting: None, started: false });
@@ -925,6 +938,7 @@ impl DialogState {
     /// After any edit: drop the conflict bar, refresh the field's holders, report Changed.
     fn edited(&mut self, env: &Env) {
         self.changed = true;
+        self.last_change = Some(Toggle::Undo);
         // The picked row is a position among the command's keys, which the edit may have moved.
         self.keys_pick = None;
         self.conflict = None;
@@ -993,11 +1007,38 @@ impl DialogState {
     }
 
     pub(crate) fn undo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.undo(km));
+        if self.edit(env, |s, km| s.undo(km)) {
+            self.last_change = Some(Toggle::Redo);
+        }
     }
 
     pub(crate) fn redo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.redo(km));
+        if self.edit(env, |s, km| s.redo(km)) {
+            self.last_change = Some(Toggle::Undo);
+        }
+    }
+
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button: undoes the last change, or redoes it after that.
+    pub(crate) fn toggle(&mut self, env: &mut Env) {
+        match self.last_change {
+            Some(Toggle::Undo) => self.undo(env),
+            Some(Toggle::Redo) => self.redo(env),
+            None => {}
+        }
+    }
+
+    /// Whether the toggling button has a change to step.
+    pub(crate) fn can_toggle(&self) -> bool {
+        match self.last_change {
+            Some(Toggle::Undo) => self.can_undo(),
+            Some(Toggle::Redo) => self.can_redo(),
+            None => false,
+        }
+    }
+
+    /// Whether the toggling button reads Redo: its last step undid the change.
+    pub(crate) fn toggle_redoes(&self) -> bool {
+        self.last_change == Some(Toggle::Redo)
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -1153,6 +1194,7 @@ impl DialogState {
             env.keymap.set_overrides(p.active_overrides(b).clone());
         }
         self.session = Some(EditSession::begin(env.keymap));
+        self.last_change = None;
         self.recording = None;
         self.conflict = None;
         self.field = None;
@@ -1163,6 +1205,12 @@ impl DialogState {
     /// A prompt or the import review is open: the set row, the table and the edit actions wait.
     pub(crate) fn modal(&self) -> bool {
         self.prompt.is_some() || self.review.is_some()
+    }
+
+    /// Whether the user could edit a shortcut now: the dialog is editable and shown, no prompt, review or
+    /// recording is open, and the shortcuts page is on screen rather than an app tab.
+    pub(crate) fn can_edit(&self, env: &Env) -> bool {
+        env.options.editable && self.is_showing() && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab)
     }
 
     fn report(&mut self, env: &Env, result: Result<(), ProfileError>) {
