@@ -7,7 +7,7 @@ use crate::raster::{MAX_PIXELS, fit_size, gif_first_frame_pixels, trace_header};
 use crate::{Mode, Raster, TraceError, TraceParams, trace_within};
 
 /// The most pixels [`opaque_outline`] traces: a larger image is reduced to this many first,
-/// aspect kept ([`reduced`]), and its outline is scaled back up to the image's size.
+/// aspect kept, and its outline is scaled back up to the image's size.
 pub const OUTLINE_MAX_PIXELS: u64 = 4 << 20;
 
 /// The most anchor points an outline may have; an image whose outline would have more gives
@@ -81,7 +81,7 @@ pub fn decode_alpha(bytes: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>, TraceEr
 /// alpha crosses one half, to a fraction of a pixel along anti-aliased edges, and the outline is
 /// fitted with curves. Outer outlines and holes run in opposite directions, and an island in a
 /// hole runs as outer outlines do, so the outline fills the same with either fill rule. An image
-/// of more than [`OUTLINE_MAX_PIXELS`] is traced at that size ([`reduced`]).
+/// of more than [`OUTLINE_MAX_PIXELS`] is traced at that size, then scaled back up.
 pub fn opaque_outline(width: u32, height: u32, alpha: Vec<u8>) -> Result<Option<PathData>, TraceError> {
     let (w, h) = (width, height);
     if (w as usize).checked_mul(h as usize).is_none_or(|n| n == 0 || n != alpha.len()) {

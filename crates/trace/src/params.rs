@@ -37,7 +37,7 @@ pub enum Palette {
     #[default]
     #[serde(alias = "Limited")]
     Limited,
-    /// As many colours as the image's tones need, up to [`FULL_TONE_MAX`] (photos, gradients):
+    /// As many colours as the image's tones need, up to [`crate::FULL_TONE_MAX`] (photos, gradients):
     /// `color_detail` sets how close two colours may be and stay apart. Before merging colors that
     /// look alike, it splits to at least one color per step of `color_detail` where the image has that many.
     #[serde(alias = "Full Tone")]
@@ -108,12 +108,12 @@ pub struct TraceParams {
     /// to true circles.
     pub snap_curves_to_lines: bool,
     /// Shapes: a filled outline that is a circle, an ellipse, a rectangle (square or rounded
-    /// corners) or a regular polygon comes out as exactly that shape ([`TracedPath::shape`]).
+    /// corners) or a regular polygon comes out as exactly that shape ([`crate::TracedPath::shape`]).
     pub shapes: bool,
-    /// Auto Grouping: say which path lies inside which ([`TraceResult::parents`]).
+    /// Auto Grouping: say which path lies inside which ([`crate::TraceResult::parents`]).
     pub auto_grouping: bool,
     /// Gradients (Grayscale and Color): an area whose colour changes evenly along one direction
-    /// is one path filled with a linear gradient ([`TracedPath::gradient`]), not bands of colour.
+    /// is one path filled with a linear gradient ([`crate::TracedPath::gradient`]), not bands of colour.
     /// Grayscale finds them in the image's grays, and their stops are gray.
     pub gradients: bool,
     /// Create: trace areas as filled shapes.

@@ -252,7 +252,7 @@ fn gap_from(tracks: &[Track], grid: &SegGrid, own: usize, e: Point, from: f64, m
 
 /// The gaps Live Paint's Gap Detection closes in `shapes`: from each loose end of an open subpath
 /// (an end that lies on no path) to the nearest point of any path, its own included, at most
-/// `max_gap` away, unless the paths already join the two along a way less than [`GAP_DETOUR`] times
+/// `max_gap` away, unless the paths already join the two along a way less than `GAP_DETOUR` times
 /// the gap's length. Each gap is a pair of points: the loose end, then where it closes to. A gap
 /// between two loose ends that close to each other is listed once.
 pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {

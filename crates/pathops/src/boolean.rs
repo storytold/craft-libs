@@ -852,8 +852,8 @@ pub fn boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, o
 /// The sweep can give some faces of the arrangement a wrong winding when an operand crosses or
 /// touches itself or has overlapping subpaths, and the result then silently gains or loses a
 /// region (#5478). So the windings are checked against each operand's own area
-/// ([`windings_add_up`]); when they don't add up, each operand is first resolved on its own into
-/// simple contours ([`resolved`]) and the operation runs again on those. When that doesn't add up
+/// (`windings_add_up`); when they don't add up, each operand is first resolved on its own into
+/// simple contours (`resolved`) and the operation runs again on those. When that doesn't add up
 /// either, the first result is kept (as before the check).
 pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, op: BoolOp, precision: f64) -> Result<PathData, PathOpsError> {
     let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));

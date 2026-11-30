@@ -865,7 +865,7 @@ pub fn smooth(path: &PathData, amount: f64) -> PathData {
 
 /// The Smooth slider's level Auto-Smooth picks, halfway between minimum and maximum smoothing.
 /// VectorCraft's own rule: the help page says only that Auto-Smooth smooths the path automatically
-/// (https://helpx.adobe.com/illustrator/desktop/draw-shapes-and-paths/modify-paths/refine-path-segments-with-the-smooth-slider.html).
+/// (<https://helpx.adobe.com/illustrator/desktop/draw-shapes-and-paths/modify-paths/refine-path-segments-with-the-smooth-slider.html>).
 /// [`smooth_level`] already scales with each path's size, so one level suits every path.
 pub const SMOOTH_AUTO_LEVEL: f64 = 50.0;
 

@@ -72,8 +72,8 @@
 //! limit on every line it reads.
 //!
 //! Behind the `geom` feature (RFC-0030, decision 5) sit the vector kernel's test helpers:
-//! [`strategies`] (proptest strategies for points, rectangles, polygons, ellipses and whole
-//! paths) and [`geom`] (geometry assertions: approximate equality, curve sampling, Hausdorff
+//! `strategies` (proptest strategies for points, rectangles, polygons, ellipses and whole
+//! paths) and `geom` (geometry assertions: approximate equality, curve sampling, Hausdorff
 //! distance). That feature alone pulls in `craft-geom`, `kurbo` and `proptest`; the default
 //! build depends on no craft-libs crate. The kernel crates take the feature from integration
 //! tests under `tests/` only.

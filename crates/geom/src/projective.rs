@@ -52,7 +52,9 @@ impl Homography {
 
     /// Map a point; `None` when it lands on or beyond the horizon (w at most 1e-9 times the largest
     /// magnitude in the map's `w` row, so the answer is the same at any scale of the map), or when
-    /// it does not map to a finite page point. The point is mapped through [`Self::upscaled`].
+    /// it does not map to a finite page point. The point is mapped through an upscaled copy of the
+    /// map's entries, to keep a tiny-scale map's arithmetic from losing precision to subnormal
+    /// products.
     pub fn apply(&self, p: Point) -> Option<Point> {
         let m = self.upscaled(p);
         let x = m[0][0] * p.x + m[0][1] * p.y + m[0][2];
@@ -145,11 +147,11 @@ impl Homography {
         Some(Self(self.0.map(|row| row.map(|v| ldexp(v, -e)))))
     }
 
-    /// Inverse; `None` when [`Self::has_significant_det`] counts the map as not invertible. The
-    /// inverse is formed from the map itself when its determinant is finite, and is kept when every
-    /// entry is finite and its own determinant is not 0. Otherwise it is the inverse of
-    /// [`Self::scaled`] (the exact inverse multiplied by one power of two, which is the same map),
-    /// and `None` when that one fails the same checks.
+    /// Inverse; `None` when the map's determinant is not significant enough to count it as
+    /// invertible. The inverse is formed from the map itself when its determinant is finite, and is
+    /// kept when every entry is finite and its own determinant is not 0. Otherwise it is the
+    /// inverse of a rescaled copy of the map (the exact inverse multiplied by one power of two,
+    /// which is the same map), and `None` when that one fails the same checks.
     pub fn inverse(&self) -> Option<Self> {
         if !self.has_significant_det() {
             return None;

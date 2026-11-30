@@ -1,9 +1,9 @@
 //! Path Precision Tools' geometry: anchor edits for the Anchor Inspector (smooth by the auto-smooth
 //! rule, equalise handles, add evenly spaced anchors, close), what its live path effects add to them
 //! ([`add_anchors`], [`smooth_anchors`], [`split_at_anchors`]), the readouts the Measure & Inspect
-//! tool shows over a path, open paths lengthened or shortened at an end ([`extend`]), the places
-//! where paths cross ([`crossings`]), the stretches between them ([`spans`]), anchors slid along
-//! their path ([`slide`]), touching edges merged ([`shared_edge`]), paths divided into dashes
+//! tool shows over a path, open paths lengthened or shortened at an end ([`extend_open`]), the
+//! places where paths cross ([`crossings`]), the stretches between them ([`spans`]), anchors slid
+//! along their path ([`slide_anchor`]), touching edges merged ([`merge_preview`]), paths divided into dashes
 //! ([`divide_dashes`]), two circles joined by a smooth bridge ([`smooth_bridge`]), the common
 //! tangents of two convex outlines ([`common_tangents`]), the
 //! Parametric Shape Tool's shapes ([`shapes`]) and the circles that touch two or three shapes

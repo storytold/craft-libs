@@ -642,7 +642,7 @@ impl PathData {
     /// `p` is first projected onto a segment that starts or ends at the anchor nearest to it. A
     /// segment whose control-point box lies farther from `p` than that distance, or than the nearest
     /// point found so far, is then skipped without projecting `p` onto it. A segment is never
-    /// skipped when `p` or one of its control points is past [`NEAREST_SKIP_LIMIT`] in x or y, or
+    /// skipped when `p` or one of its control points is past `NEAREST_SKIP_LIMIT` in x or y, or
     /// not finite.
     pub fn nearest(&self, p: Point) -> Option<(usize, usize, f64, Point, f64)> {
         // Segment `seg` of `sp`, as `SubPath::segment` builds it, without its remainder operations.
@@ -723,7 +723,7 @@ fn box_gap(c: &CubicBez, p: Point) -> Option<f64> {
 const MEASURE_LIMIT: f64 = 1e9;
 
 /// The length of `seg` to `accuracy`; 0 for a segment whose control points are not finite or past
-/// [`MEASURE_LIMIT`], and 0 when the measurement is not finite (kurbo gives NaN for a quadratic
+/// `MEASURE_LIMIT`, and 0 when the measurement is not finite (kurbo gives NaN for a quadratic
 /// segment whose three points coincide).
 pub fn measured_arclen(seg: &PathSeg, accuracy: f64) -> f64 {
     let ok = |p: Point| p.x.is_finite() && p.y.is_finite() && p.x.abs() <= MEASURE_LIMIT && p.y.abs() <= MEASURE_LIMIT;
