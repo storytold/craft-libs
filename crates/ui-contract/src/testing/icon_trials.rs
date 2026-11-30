@@ -3,7 +3,7 @@
 //! by class.
 
 use crate::primitives::{
-    AppIcons, DataMode, Draw, DrawEnv, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names, paint_icon,
+    AppIcons, DataMode, Draw, DrawEnv, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun, icon_names, paint_icon,
     register_app_icons,
 };
 use crate::style::{Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
@@ -247,6 +247,38 @@ fn an_icon_with_a_fill_keeps_its_colour_under_the_tint() {
     }
     let tint = Color32::from_rgb(10, 200, 30);
     assert_eq!(painted(CATALOG_NAME, tint), [tint], "an icon with no fill paints the icon only");
+}
+
+/// An icon painted in a control with fractional bounds lands on whole pixels inside the control.
+#[trial]
+fn an_icon_in_fractional_bounds_stays_inside_them() {
+    let Some(svg) = icon(CATALOG_NAME) else { return };
+    for square in [
+        Rect::from_min_size(pos2(10.6, 10.6), vec2(13.6, 13.6)),
+        Rect::from_min_size(pos2(10.4, 20.3), vec2(13.5, 13.5)),
+        Rect::from_min_size(pos2(3.5, 3.5), vec2(0.6, 0.6)),
+        Rect::from_min_max(pos2(10.1, 10.1), pos2(10.9, 10.9)),
+    ] {
+        let inks = LayerInks::single(Color32::from_rgb(10, 200, 30));
+        let shapes = Frames::new().frame_shapes(|ui| svg.paint_layers(ui.painter(), square, inks));
+        let drawn: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if shape.texture_id() != TextureId::default() => Some(rect.rect),
+                Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1, "{square:?} paints the icon once");
+        for rect in drawn {
+            assert_eq!((rect.min.round(), rect.max.round()), (rect.min, rect.max), "{rect:?} is on whole pixels");
+            if square.width() >= 1.0 {
+                assert!(square.contains_rect(rect), "{rect:?} stays inside {square:?}");
+            } else {
+                assert!(rect.contains(square.center()), "{rect:?} is the pixel at the centre of {square:?}");
+            }
+        }
+    }
 }
 
 /// A glyph that paints a dot with a painter and a question mark as text when a `Draw` paints it.
