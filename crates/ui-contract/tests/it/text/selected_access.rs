@@ -2004,6 +2004,57 @@ fn a_replacement_through_access_drops_the_fields_composition() {
 }
 
 #[trial]
+fn an_empty_commit_after_a_replacement_keeps_a_new_selection() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 3);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: None })]).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+    events.extend(select(&fixture, id, 0, 1));
+    events.push(Event::Ime(egui::ImeEvent::Commit(String::new())));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BXYore", "the commit that ends the dropped composition deletes no selection");
+}
+
+#[trial]
+fn a_key_after_a_dropped_empty_commit_reaches_the_field() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 3);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: None })]).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+    events.extend(select(&fixture, id, 0, 1));
+    events.push(Event::Ime(egui::ImeEvent::Commit(String::new())));
+    fixture.frame(events);
+    fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)]).settle();
+    assert_eq!(&*value.borrow(), "XYore", "the dropped commit guards no key of the next frame: Backspace deletes the selected B");
+}
+
+#[trial]
+fn a_commit_applied_before_a_dropped_empty_commit_keeps_its_key_guard() {
+    let run = |backspace| {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 1, 3);
+        fixture.frame(events).settle();
+        let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ka".into()))];
+        events.extend(select(&fixture, id, 0, 1));
+        events.push(Event::Ime(egui::ImeEvent::Preedit { text: "z".into(), active_range_chars: None }));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+        events.push(Event::Ime(egui::ImeEvent::Commit(String::new())));
+        fixture.frame(events);
+        let events = if backspace { vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)] } else { vec![] };
+        fixture.frame(events).settle();
+        value.take()
+    };
+    let expected = run(false);
+    let actual = run(true);
+    assert_eq!(actual, expected, "the commit applied before the selection request guards Backspace after the empty commit is dropped");
+}
+
+#[trial]
 fn an_ime_commit_applies_before_a_replacement_moves_focus_to_another_field() {
     let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
     let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];

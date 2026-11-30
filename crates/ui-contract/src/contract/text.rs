@@ -73,7 +73,7 @@ fn state_id(id: egui::Id) -> egui::Id {
 
 #[cfg(feature = "testing")]
 pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize {
-    let state = MemoryStage::open_peek(ctx, id).recall::<TextState>(state_id(id));
+    let state = MemoryStage::open_peek(ctx, id).recall::<TextMemory>(state_id(id)).text;
     state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
 }
 
