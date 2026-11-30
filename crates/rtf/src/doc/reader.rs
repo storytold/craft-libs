@@ -480,9 +480,10 @@ impl Reader {
             let (size, bold) = (f.size, f.bold);
             drop_style_formatting(p.kind, &base, &mut f);
             // Code drops a run's size and bold outright (its text takes the style's); a mark keeps
-            // a size other than the style's, and its bold: they are the empty paragraph's own.
+            // its bold, and a size other than the Code style the document gets (`style_fmt`, not
+            // the file's): they are the empty paragraph's own.
             if p.kind == Kind::Code {
-                if size != base.size {
+                if size != style_fmt(Kind::Code).size {
                     f.size = size;
                 }
                 f.bold = bold;

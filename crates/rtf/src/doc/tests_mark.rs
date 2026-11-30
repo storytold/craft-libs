@@ -87,3 +87,19 @@ fn an_empty_code_paragraph_keeps_a_size_of_its_own() {
     assert_eq!(paras[1].mark.size, None, "the style's own size stays implicit");
     assert_eq!(paras[2].mark.size, None, "a paragraph with text is unchanged");
 }
+
+/// The size a code paragraph's mark keeps is measured against the Code style the document gets
+/// (10 pt), not the file's own: an empty paragraph at the file's Code style size (14 pt here)
+/// keeps it, since the document's Code style would make it 10 pt.
+#[test]
+fn an_empty_code_paragraph_keeps_the_files_code_size() {
+    let rtf = format!(
+        r"{HEAD}{{\stylesheet{{\s1\fs28 Code;}}}}
+\pard\plain\s1\fs28\par
+\pard\plain\s1\fs20\par}}"
+    );
+    let d = import(rtf.as_bytes()).unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| if let Block::Para(p) = &**b { Some(p) } else { None }).collect();
+    assert_eq!(paras[0].mark.size, Some(14.0), "{:?}", paras[0].mark);
+    assert_eq!(paras[1].mark.size, None, "the document's Code size stays implicit");
+}
