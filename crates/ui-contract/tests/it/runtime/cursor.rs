@@ -302,7 +302,7 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     frames.root(root);
     for cursor in [PaintedCursor::arrow(false), PaintedCursor::arrow(true), PaintedCursor::Hand, PaintedCursor::Crosshair] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();
-        let pixels = || image.rgba.chunks_exact(4).filter(|p| p[3] > 0);
+        let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
         assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{cursor:?} has a coloured pixel");
         assert!(pixels().any(|p| p[0] < 30 && p[3] > 200));
         assert!(pixels().any(|p| p[0] > 225 && p[3] > 200));
