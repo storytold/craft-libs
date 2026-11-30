@@ -522,8 +522,8 @@ impl Strip<'_> {
 
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
-    /// another node after a text edit wait unless they only scroll. Key input after a text-editing request to a node
-    /// other than the focused one waits too, so that it goes where that request moved the focus.
+    /// another node after a text edit wait unless they only scroll. Key input after a text-editing or text-selection
+    /// request to a node other than the focused one waits too, so that it goes where that request moved the focus.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -532,20 +532,20 @@ impl Strip<'_> {
             || !batch.escapes.is_empty()
             || !batch.releases.is_empty();
         let edited = batch.access.iter().any(|(request, _)| request.edits_text());
+        let selected = batch.access.iter().any(|(request, _)| request.selects_text());
         let owner = |request: &raw_input::Action| {
             request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
         };
         let moves_focus = || {
             let focused = focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key);
-            batch.access.iter().any(|(request, _)| request.edits_text() && focused != Some(owner(request)))
+            batch.access.iter().any(|(request, _)| (request.edits_text() || request.selects_text()) && focused != Some(owner(request)))
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || batch.access.iter().any(|(request, _)| request.selects_text()))
-                    && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
-                    || (edited && moves_focus())
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || ((edited || selected) && moves_focus())
             }
-            KeyEvent::Text(_) | KeyEvent::Clip { .. } => edited && moves_focus(),
+            KeyEvent::Text(_) | KeyEvent::Clip { .. } => (edited || selected) && moves_focus(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
                     || (request.edits_text()
