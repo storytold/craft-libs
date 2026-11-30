@@ -530,9 +530,10 @@ impl Mesh {
     /// materials are duplicated first, so the other triangles keep their UVs and tangents. The
     /// tangents of the material's vertices are then computed again from the new UVs.
     ///
-    /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, `m` is not a
-    /// material of the mesh, a submesh starts or ends inside a triangle, or another material
-    /// also lists one of the material's triangles.
+    /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, the vertex
+    /// count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
+    /// submesh starts or ends inside a triangle, or another material also lists one of the
+    /// material's triangles.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
         self.remap_material_uvs(m, false, |_, uv| f(uv))
     }
@@ -559,6 +560,11 @@ impl Mesh {
         if per_corner {
             material_triangles.sort_unstable();
             material_triangles.dedup();
+        }
+        // Each corner of the material adds at most one copy for a UV split and one for a tangent
+        // split; every vertex index has to fit in `u32`.
+        if self.positions.len() as u64 + 6 * material_triangles.len() as u64 > u64::from(u32::MAX) + 1 {
+            return Err(GeomError::Invalid("UV remap could add more vertices than a u32 index can reach".into()));
         }
         let mut in_material = vec![false; self.triangle_count()];
         for t in &material_triangles {
@@ -723,7 +729,9 @@ impl Mesh {
                 }
                 continue;
             }
-            global.push(self.positions.len() as u32);
+            // A copy whose index would not fit in `u32` is not made; its corners keep the vertex.
+            let Ok(copy) = u32::try_from(self.positions.len()) else { break };
+            global.push(copy);
             self.positions.push(part.positions.get(l).copied().unwrap_or_default());
             self.normals.push(part.normals.get(l).copied().unwrap_or(Vec3::Y));
             self.tangents.push(*t);
