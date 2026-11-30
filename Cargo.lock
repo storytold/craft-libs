@@ -1820,6 +1820,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-invoice",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",

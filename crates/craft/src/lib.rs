@@ -199,6 +199,8 @@ pub use craft_image_codecs as image_codecs;
 pub use craft_imaging as imaging;
 #[cfg(feature = "indd")]
 pub use craft_indd as indd;
+#[cfg(feature = "invoice")]
+pub use craft_invoice as invoice;
 #[cfg(feature = "ipc")]
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]
