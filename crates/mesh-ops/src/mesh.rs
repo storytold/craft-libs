@@ -179,7 +179,7 @@ impl Mesh {
 
     /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
     /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has matching endpoint
-    /// positions and UVs, per material in `0..materials.len().max(1)`.
+    /// positions, UVs and normals in the same polygon, per material in `0..materials.len().max(1)`.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
         (0..self.materials.len().max(1))
             .map(|m| {
@@ -419,13 +419,15 @@ impl Mesh {
         Ok(())
     }
 
-    /// Area-weighted smooth normals over the index buffer.
+    /// Area-weighted smooth normals over the index buffer, summed and normalized in double
+    /// precision so that tiny faces keep their direction. A vertex with no usable direction gets +Y.
     pub fn compute_normals(&mut self) {
-        let mut normals = vec![Vec3::ZERO; self.positions.len()];
+        let mut normals = vec![DVec3::ZERO; self.positions.len()];
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let face = (*pb - *pa).cross(*pc - *pa);
+            let (pa, pb, pc) = (pa.as_dvec3(), pb.as_dvec3(), pc.as_dvec3());
+            let face = (pb - pa).cross(pc - pa);
             for v in [a, b, c] {
                 if let Some(x) = normals.get_mut(v) {
                     *x += face;
@@ -433,7 +435,7 @@ impl Mesh {
             }
         }
 
-        self.normals = normals.into_iter().map(|v| v.try_normalize().unwrap_or(Vec3::Y)).collect();
+        self.normals = normals.into_iter().map(|v| v.try_normalize().map_or(Vec3::Y, |n| n.as_vec3())).collect();
     }
 
     /// MikkTSpace tangents with per-corner f64 UV-gradient fallback. A mesh with
@@ -654,8 +656,8 @@ impl Mesh {
     /// Remap the UVs of material `m`'s triangles with `f`. Vertices they share with other
     /// materials are duplicated first, so the other triangles keep their UVs. When the mesh has
     /// per-vertex tangents, the remapped vertices get tangents rebuilt from the new UVs (direction
-    /// and handedness); vertices whose triangles are only moved or uniformly scaled in UV space
-    /// keep their tangents.
+    /// and handedness); vertices whose triangles are only moved or scaled by one positive factor
+    /// in UV space keep their tangents. A negative scale reverses U and V, so it rebuilds them.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) {
         self.remap_material_uvs(m, false, |_, uv| f(uv));
     }
@@ -786,7 +788,12 @@ impl Mesh {
             let (o1, o2) = (ob.as_dvec2() - oa.as_dvec2(), oc.as_dvec2() - oa.as_dvec2());
             let (n1, n2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
             let largest_coordinate = |uvs: [Vec2; 3]| uvs.into_iter().map(|uv| f64::from(uv.abs().max_element())).fold(0.0, f64::max);
-            if !uniform_scale(o1, o2, n1, n2, largest_coordinate([oa, ob, oc]), largest_coordinate([*ua, *ub, *uc])) {
+            if uniform_scale(o1, o2, n1, n2, largest_coordinate([oa, ob, oc]), largest_coordinate([*ua, *ub, *uc])) {
+                continue;
+            }
+            // A face with collinear corners gives no tangent, so its UV change rebuilds nothing.
+            let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
+            if (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3()) != DVec3::ZERO {
                 rebuild.extend([a, b, c].into_iter().filter(|v| old_uvs.contains_key(v)));
             }
         }
@@ -796,7 +803,7 @@ impl Mesh {
         self.split_tangent_orientations(triangles, &mut rebuild);
         let frames = self.remapped_tangent_frames(triangles, &rebuild);
         for (v, (u, orientation)) in frames {
-            let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).as_dvec3();
+            let normal = unit_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
             let Some(tangent) = (u - normal * normal.dot(u)).try_normalize() else { continue };
             // UVs are v down, so `cross(N, T) * w` points against the V axis.
             let w = if orientation < 0.0 { -1.0 } else { 1.0 };
@@ -825,7 +832,7 @@ impl Mesh {
                 if !rebuild.contains(&v) {
                     continue;
                 }
-                let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).as_dvec3();
+                let normal = unit_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
                 let orientation = tangent_handedness(normal, face_normal, determinant) < 0.0;
                 let (first_orientation, duplicate) = orientations.entry(v).or_insert((orientation, None));
                 if *first_orientation != orientation {
@@ -871,10 +878,18 @@ impl Mesh {
                 }
                 #[cfg(test)]
                 tests::TANGENT_CONTRIBUTIONS.with(|count| count.set(count.get() + 1));
-                let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).as_dvec3();
+                let normal = unit_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
                 let project = |direction: glam::DVec3| direction - normal * normal.dot(direction);
-                let (Some(x), Some(y)) = (project(x).try_normalize(), project(y).try_normalize()) else { continue };
-                let angle = x.dot(y).clamp(-1.0, 1.0).acos();
+                let corner_angle = |x: DVec3, y: DVec3| match (x.try_normalize(), y.try_normalize()) {
+                    (Some(x), Some(y)) => x.dot(y).clamp(-1.0, 1.0).acos(),
+                    _ => 0.0,
+                };
+                // A normal in the face plane can collapse the projected corner; the corner's own angle then weights it.
+                let projected = corner_angle(project(x), project(y));
+                let angle = if projected > 0.0 { projected } else { corner_angle(x, y) };
+                if angle == 0.0 {
+                    continue;
+                }
                 let frame = frames.entry(v).or_insert((DVec3::ZERO, 0.0));
                 frame.0 += project(along_u).normalize_or_zero() * angle;
                 frame.1 += tangent_handedness(normal, face_normal, determinant) * angle;
@@ -910,7 +925,12 @@ impl Mesh {
     /// material list gets one unnamed material. The copies and the arrays that grow are reserved
     /// before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
     /// normals and tangents ([`Mesh::compute_normals`], [`Mesh::compute_tangents`]) allocates
-    /// without reserving. Every error leaves this mesh unchanged.
+    /// without reserving. Every error leaves this mesh's contents unchanged; the capacity of an
+    /// array reserved before a later reservation failed can be larger.
+    ///
+    /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
+    /// triangles, and each submesh range must lie inside its own mesh's indices. Diagonal
+    /// entries of a mesh without triangles are dropped.
     pub fn try_append(&mut self, other: &Mesh) -> Result<()> {
         if let Some(bad) = other.indices.iter().find(|&&i| i as usize >= other.positions.len()) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", other.positions.len())));
@@ -920,6 +940,23 @@ impl Mesh {
         // The last vertex index is `vertices - 1`.
         if vertices > 0 && u32::try_from(vertices - 1).is_err() {
             return Err(too_large("vertices"));
+        }
+        // A partial triangle on either side would take indices from the other.
+        if !self.indices.len().is_multiple_of(3) || !other.indices.len().is_multiple_of(3) {
+            return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
+        }
+        #[cfg(test)]
+        let cap = tests::APPEND_TRIANGLE_CAP.with(|cap| cap.get()).unwrap_or(MAX_TRIANGLES);
+        #[cfg(not(test))]
+        let cap = MAX_TRIANGLES;
+        if self.triangle_count().saturating_add(other.triangle_count()) > cap {
+            return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
+        }
+        // A range past its own indices would list the other side's triangles after the append.
+        for (m, side) in [(&*self, "this mesh"), (other, "the appended mesh")] {
+            if let Some(s) = m.submeshes.iter().find(|s| u64::from(s.start) + u64::from(s.count) > m.indices.len() as u64) {
+                return Err(GeomError::Invalid(format!("submesh {} of {side} is out of range", s.name)));
+            }
         }
         let ibase = u32::try_from(self.indices.len()).map_err(|_| too_large("indices"))?;
         let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
@@ -971,7 +1008,8 @@ impl Mesh {
         let o = other_filled.as_ref().unwrap_or(other);
         let base = self_filled.as_ref().map_or(self.positions.len(), |w| w.positions.len());
         let has_colors = !(self.colors.is_empty() && other.colors.is_empty());
-        let has_diagonals = !(self.diagonals.is_empty() && other.diagonals.is_empty());
+        // Diagonal entries of a side without triangles describe no edge.
+        let has_diagonals = (self.triangle_count() > 0 && !self.diagonals.is_empty()) || (other.triangle_count() > 0 && !other.diagonals.is_empty());
 
         // Reserve every array before changing any of them: reserving leaves their contents as
         // they are.
@@ -1002,7 +1040,6 @@ impl Mesh {
             self.colors = w.colors;
             self.indices = w.indices;
         }
-        let base = base as u32;
         self.positions.extend_from_slice(&o.positions);
         if need_normals {
             self.normals.extend_from_slice(&o.normals);
@@ -1021,14 +1058,18 @@ impl Mesh {
         }
         if has_colors {
             // Vertices of the side without colors become white.
-            self.colors.resize(base as usize, Vec4::ONE);
+            self.colors.resize(base, Vec4::ONE);
             self.colors.extend(o.colors.iter().copied().chain(std::iter::repeat(Vec4::ONE)).take(o.positions.len()));
         }
         if has_diagonals {
             self.diagonals.resize(ibase as usize / 3, 0);
             self.diagonals.extend(other.diagonals.iter().copied().chain(std::iter::repeat(0)).take(other.triangle_count()));
+        } else {
+            self.diagonals.clear();
         }
-        self.indices.extend(o.indices.iter().map(|i| i + base));
+        // `base` exceeds `u32` only when `other` has no vertices, and so no indices to rebase.
+        let rebase = u32::try_from(base).unwrap_or(u32::MAX);
+        self.indices.extend(o.indices.iter().map(|i| i + rebase));
         if self_unnamed {
             self.materials.push(String::new());
         }
@@ -1141,6 +1182,11 @@ impl Mesh {
 /// share a vertex.
 fn frame_bits(t: Vec4) -> [u32; 4] {
     t.to_array().map(|component| if component == 0.0 { 0 } else { component.to_bits() })
+}
+
+/// `normal` normalized in double precision, or +Y when it has no direction.
+fn unit_normal(normal: Vec3) -> DVec3 {
+    normal.as_dvec3().try_normalize().unwrap_or(DVec3::Y)
 }
 
 fn tangent_normal(normal: Vec3) -> Vec3 {
@@ -2387,6 +2433,8 @@ mod tests {
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
         pub(super) static TANGENT_CONTRIBUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// A smaller triangle cap for [`Mesh::try_append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
+        pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
@@ -3148,6 +3196,72 @@ mod tests {
     }
 
     #[test]
+    fn append_rejects_an_incomplete_triangle_on_either_side() {
+        // Without the check, `[0]` and `[0, 1, 2]` concatenate into a buffer whose first
+        // triangle mixes indices of both meshes.
+        let mut partial = quad();
+        partial.indices = vec![0];
+        partial.submeshes.clear();
+        let before = partial.clone();
+        let mut m = partial.clone();
+        assert!(m.try_append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.try_append(&partial).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_result_past_the_triangle_cap() {
+        let mesh = |triangles: usize| Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: [0, 1, 2].repeat(triangles), ..Mesh::default() };
+        APPEND_TRIANGLE_CAP.with(|cap| cap.set(Some(5)));
+        let mut m = mesh(2);
+        let before = m.clone();
+        let cap = GeomError::Invalid("the appended mesh has more than 5 triangles".into());
+        assert_eq!(m.try_append(&mesh(4)), Err(cap));
+        assert_eq!(m, before);
+        m.try_append(&mesh(3)).unwrap();
+        assert_eq!(m.triangle_count(), 5);
+        APPEND_TRIANGLE_CAP.with(|cap| cap.set(None));
+    }
+
+    #[test]
+    fn append_rejects_a_submesh_past_its_own_indices() {
+        // A range past the receiver's indices would list the appended triangles too.
+        let mut long = quad();
+        long.submeshes[0].count = 9;
+        let before = long.clone();
+        let mut m = long.clone();
+        assert!(m.try_append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.try_append(&long).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_ignores_diagonals_of_a_mesh_without_triangles() {
+        let empty = Mesh { diagonals: vec![7], ..Mesh::default() };
+        let mut m = quad();
+        let before = m.clone();
+        m.try_append(&empty).unwrap();
+        assert_eq!(m, before);
+        let mut e = empty.clone();
+        e.try_append(&quad()).unwrap();
+        assert!(e.diagonals.is_empty());
+    }
+
+    #[test]
+    fn compute_normals_keeps_the_direction_of_tiny_faces() {
+        let mut m =
+            Mesh { positions: vec![Vec3::ZERO, Vec3::new(1e-20, 0.0, 0.0), Vec3::new(0.0, 1e-20, 0.0)], indices: vec![0, 1, 2], ..Mesh::default() };
+        m.compute_normals();
+        assert_eq!(m.normals, vec![Vec3::Z; 3]);
+    }
+
+    #[test]
     fn material_uvs_remap_and_split_shared_vertices() {
         // quad(): two triangles sharing an edge; put the second in its own material.
         let mut m = quad();
@@ -3376,6 +3490,38 @@ mod tests {
         m.map_material_uvs(0, |uv| if uv.x > 1.0 { Vec2::new(-1.0, 1.0) } else { uv });
         assert_eq!(m.indices, indices);
         assert_eq!(m.tangents, tangents);
+        // A tangent the unchanged face would not give stays too.
+        m.tangents.fill(Vec3::X.extend(1.0));
+        let tangents = m.tangents.clone();
+        m.map_material_uvs(0, |uv| if uv.x < -0.5 { Vec2::new(3.0, 1.0) } else { uv });
+        assert_eq!(m.indices, indices);
+        assert_eq!(m.tangents, tangents);
+    }
+
+    #[test]
+    fn material_uv_remap_projects_tangents_with_unit_normals() {
+        let mut m = Mesh::from_parts(
+            vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), Vec3::Y],
+            Some(vec![Vec3::new(0.0, 0.0, 2.0); 3]),
+            vec![Vec2::ZERO, Vec2::Y, Vec2::X],
+            vec![0, 1, 2],
+            "Default",
+        )
+        .unwrap();
+        m.normals.fill(Vec3::new(0.0, 0.0, 2.0));
+        m.map_material_uvs(0, |uv| Vec2::new(uv.y, uv.x));
+        for t in &m.tangents {
+            assert!(t.truncate().dot(Vec3::Z).abs() < 1e-5, "{t}");
+            assert!((t.truncate().length() - 1.0).abs() < 1e-5, "{t}");
+        }
+        // A normal in the face plane collapses the projected corners; the U direction still counts.
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::Z, Vec3::X], None, vec![Vec2::ZERO, Vec2::Y, Vec2::X], vec![0, 1, 2], "Default").unwrap();
+        m.normals.fill(Vec3::new(0.0, 0.0, 2.0));
+        m.tangents.fill(Vec3::X.extend(1.0));
+        m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y));
+        for t in &m.tangents {
+            assert!(t.x < -0.99, "{t}");
+        }
     }
 
     #[test]
