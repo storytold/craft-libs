@@ -68,7 +68,7 @@ fn creation_keys_are_canonical_guid_shaped_and_unique() {
     assert_eq!(guid(&key).as_deref(), Some(key.as_str()));
     assert_ne!(key, mint(None));
     let held = "(kept)".to_string();
-    let second = mint_free(|candidate| candidate == key || candidate == held);
+    let second = mint_free(|candidate| candidate == key || candidate == held).expect("a free key");
     assert_ne!(second, key);
     assert_eq!(mint(Some("{ABCDEF01-2345-6789-ABCD-EF0123456789}")), "{abcdef01-2345-6789-abcd-ef0123456789}");
     assert_ne!(mint(Some("not-a-guid")), "not-a-guid");

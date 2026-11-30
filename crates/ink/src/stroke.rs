@@ -494,10 +494,15 @@ pub fn guid(value: &str) -> Option<String> {
     Some(v.to_ascii_lowercase())
 }
 
-/// How many keys [`mint_free`] tries before it returns the last candidate anyway. A caller's
-/// `taken` answers from a finite set (a document's strokes), so the bound is never reached in
-/// practice; it keeps a faulty callback from hanging the caller.
+/// How many keys [`mint_free`] tries before it reports exhaustion. A caller's `taken` answers
+/// from a finite set (a document's strokes), so the bound is never reached in practice; it keeps
+/// a faulty callback from hanging the caller.
 const MAX_MINT_ATTEMPTS: u32 = 1 << 20;
+
+/// Why [`mint_free`] could not produce a key: every candidate it tried was already taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("every key the counter produced was already taken")]
+pub struct KeysExhausted;
 
 /// A stroke's stable key: `existing` in its canonical lowercase form when it is an `ST_Guid`,
 /// else a fresh one.
@@ -513,21 +518,21 @@ pub fn mint(existing: Option<&str>) -> String {
 }
 
 /// A fresh key for a new stroke: the first one [`mint`] produces that `taken` does not already
-/// hold.
+/// hold, or [`KeysExhausted`] when every candidate within the attempt limit is taken.
 ///
 /// A reopened document carries keys minted by an earlier process, whose counter started at zero,
 /// so the first few keys this process mints are very likely among them. Handing one out twice
 /// would name two strokes with one id. `taken` answers from the document's own strokes, a finite
-/// set, so the loop only moves the counter forward and ends.
-pub fn mint_free(mut taken: impl FnMut(&str) -> bool) -> String {
-    let mut key = String::new();
+/// set, so the loop only moves the counter forward and ends: with a key or with the error, never
+/// with a key `taken` refused.
+pub fn mint_free(mut taken: impl FnMut(&str) -> bool) -> Result<String, KeysExhausted> {
     for _ in 0..MAX_MINT_ATTEMPTS {
-        key = mint(None);
+        let key = mint(None);
         if !taken(&key) {
-            return key;
+            return Ok(key);
         }
     }
-    key
+    Err(KeysExhausted)
 }
 
 /// The counter behind [`mint`], process-wide and starting at zero.
@@ -640,9 +645,10 @@ mod tests {
         let key = mint_free(|_| {
             refused += 1;
             refused <= 3
-        });
+        })
+        .expect("a free key");
         assert_eq!(refused, 4);
-        assert!(!mint_free(|_| false).is_empty());
+        assert!(!mint_free(|_| false).expect("a free key").is_empty());
         assert_ne!(key, mint(None));
     }
 

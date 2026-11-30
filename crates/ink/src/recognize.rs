@@ -124,6 +124,9 @@ pub enum Error {
     /// A model file's SHA-256 does not match the descriptor.
     #[error("{0}")]
     Corrupt(String),
+    /// A model descriptor is malformed or names something it must not; downloading cannot fix it.
+    #[error("the model descriptor is unusable: {0}")]
+    BadDescriptor(String),
     /// The recogniser ran but could not produce text.
     #[error("handwriting recognition failed: {0}")]
     Recognize(String),
@@ -138,6 +141,7 @@ impl Error {
         match self {
             Error::NotInstalled(dir) => format!("Download the handwriting model into {dir}."),
             Error::Incomplete(_) | Error::Corrupt(_) => "Open the handwriting model panel and download the model again.".to_string(),
+            Error::BadDescriptor(message) => message.clone(),
             Error::Ink(message) | Error::Recognize(message) | Error::Io(message) => message.clone(),
         }
     }
@@ -277,26 +281,26 @@ impl ModelDescriptor {
     /// this guards a future edit one step away from a traversal.
     pub fn validate(&self) -> Result<(), Error> {
         if self.id.is_empty() || self.id == "." || self.id == ".." || self.id.contains(['/', '\\', ':', '\0']) {
-            return Err(Error::Corrupt(format!("{:?} is not a single directory name", self.id)));
+            return Err(Error::BadDescriptor(format!("{:?} is not a single directory name", self.id)));
         }
         if self.files.is_empty() {
-            return Err(Error::Corrupt(format!("{} lists no files", self.id)));
+            return Err(Error::BadDescriptor(format!("{} lists no files", self.id)));
         }
         if !self.accelerators.contains(&Accelerator::Cpu) {
-            return Err(Error::Corrupt(format!("{} must run on CPU: that is the backend every platform has", self.id)));
+            return Err(Error::BadDescriptor(format!("{} must run on CPU: that is the backend every platform has", self.id)));
         }
         for file in self.files {
             if !is_safe_relative_path(file.path) {
-                return Err(Error::Corrupt(format!("{} has an unsafe file path {:?}", self.id, file.path)));
+                return Err(Error::BadDescriptor(format!("{} has an unsafe file path {:?}", self.id, file.path)));
             }
             if file.bytes == 0 {
-                return Err(Error::Corrupt(format!("{} lists {} as empty", self.id, file.path)));
+                return Err(Error::BadDescriptor(format!("{} lists {} as empty", self.id, file.path)));
             }
             if !is_sha256_hex(file.sha256) {
-                return Err(Error::Corrupt(format!("{} has no valid SHA-256 for {}", self.id, file.path)));
+                return Err(Error::BadDescriptor(format!("{} has no valid SHA-256 for {}", self.id, file.path)));
             }
             if !file.url.starts_with("https://") {
-                return Err(Error::Corrupt(format!("{} downloads {} over something other than HTTPS", self.id, file.path)));
+                return Err(Error::BadDescriptor(format!("{} downloads {} over something other than HTTPS", self.id, file.path)));
             }
         }
         Ok(())
@@ -391,7 +395,7 @@ mod tests {
     fn a_model_id_must_be_one_directory_name() {
         for bad in ["", ".", "..", "../outside", "a/b", "a\\b", "C:model", "a\0b"] {
             let descriptor = ModelDescriptor { id: bad, ..TROCR_SMALL_HANDWRITTEN };
-            assert!(matches!(descriptor.validate(), Err(Error::Corrupt(_))), "{bad:?}");
+            assert!(matches!(descriptor.validate(), Err(Error::BadDescriptor(_))), "{bad:?}");
         }
         let named = ModelDescriptor { id: "trocr-small-handwritten", ..TROCR_SMALL_HANDWRITTEN };
         assert_eq!(named.validate(), Ok(()));
@@ -406,5 +410,8 @@ mod tests {
         assert_eq!(Accelerator::parse("NPU"), Some(Accelerator::OpenVino));
         assert_eq!(Accelerator::parse("gpu"), None);
         assert!(Error::NotInstalled("/models".into()).hint().contains("/models"));
+        // A descriptor the build ships wrong is not repaired by a download.
+        let hint = Error::BadDescriptor("bad id".into()).hint();
+        assert!(hint.contains("bad id") && !hint.contains("download"), "{hint}");
     }
 }

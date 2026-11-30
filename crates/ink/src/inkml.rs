@@ -230,7 +230,10 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
     let mut retained = 0usize;
     for trace in traces {
         let context = definitions.context(trace.context)?;
-        let (brush, color, order) = definitions.brush(trace.brush)?;
+        // A trace's own `brushRef` (or its groups') wins over the context's; without either, the
+        // part's first brush stands.
+        let brush_ref = trace.brush.or(context.brush.as_deref());
+        let (brush, color, order) = definitions.brush(brush_ref)?;
         retained = retained.saturating_add(brush.extra.iter().map(|(name, value)| name.len().saturating_add(value.len())).sum::<usize>());
         if retained > limits.max_bytes {
             return Err(Error::TooLarge { size: retained, max: limits.max_bytes });
@@ -359,8 +362,10 @@ struct Definitions {
     brush_ids: HashMap<String, usize>,
 }
 
-/// One context's trace format.
+/// One context's trace format, and the brush its traces inherit when they name none.
 struct Context {
+    /// The context's `brushRef`, used when neither the trace nor its groups name a brush.
+    brush: Option<String>,
     channels: Vec<ChannelDef>,
     x: usize,
     y: usize,
@@ -504,7 +509,7 @@ fn read_context(el: &El) -> Result<Context, Error> {
     let position = |name: &str| channels.iter().position(|c| c.name == name);
     let (x, y) = (position("X").ok_or(Error::Missing("X channel"))?, position("Y").ok_or(Error::Missing("Y channel"))?);
     let f = position("F");
-    Ok(Context { channels, x, y, f })
+    Ok(Context { brush: el.attr("brushRef").map(str::to_owned), channels, x, y, f })
 }
 
 /// A channel's resolution in values per centimetre. `units` names the length the values count:
@@ -829,7 +834,7 @@ fn context_xml(id: &str, with_pressure: bool) -> String {
     out.push_str(id);
     out.push_str("\"><inkml:traceFormat>");
     out.push_str(
-        "<inkml:channel name=\"X\" type=\"integer\" min=\"-2.14748E9\" max=\"2.14748E9\" units=\"cm\"/><inkml:channel name=\"Y\" type=\"integer\" min=\"-2.14748E9\" max=\"2.14748E9\" units=\"cm\"/>",
+        "<inkml:channel name=\"X\" type=\"integer\" min=\"-2147483647\" max=\"2147483647\" units=\"cm\"/><inkml:channel name=\"Y\" type=\"integer\" min=\"-2147483647\" max=\"2147483647\" units=\"cm\"/>",
     );
     if with_pressure {
         out.push_str("<inkml:channel name=\"F\" type=\"integer\" min=\"0\" max=\"32767\" units=\"dev\"/>");

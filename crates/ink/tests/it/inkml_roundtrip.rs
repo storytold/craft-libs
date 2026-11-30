@@ -411,3 +411,40 @@ fn definitions_may_come_in_several_blocks() {
     let bad = part.replace(r#"<inkml:brush xml:id="b">"#, r#"<inkml:brush xml:id="b"><payload/>"#);
     assert!(matches!(craft_ink::inkml::read(bad.as_bytes(), &Limits::default()), Err(craft_ink::InkmlError::Unsupported(_))));
 }
+
+#[test]
+fn a_context_brush_applies_when_a_trace_names_none() {
+    let part = |trace: &str| {
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c" brushRef="#b2"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b1"><inkml:brushProperty name="width" value="0.9"/></inkml:brush><inkml:brush xml:id="b2"><inkml:brushProperty name="width" value="0.3"/></inkml:brush></inkml:definitions>{trace}</inkml:ink>"##
+        )
+    };
+    // The context's brush applies when neither the trace nor a group names one.
+    let ink = craft_ink::inkml::read(part(r##"<inkml:trace contextRef="#c">!0 0</inkml:trace>"##).as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes[0].brush.width_cm, 0.3);
+    // A trace's own reference wins over the context's.
+    let ink = craft_ink::inkml::read(part(r##"<inkml:trace contextRef="#c" brushRef="#b1">!0 0</inkml:trace>"##).as_bytes(), &Limits::default())
+        .expect("reads");
+    assert_eq!(ink.strokes[0].brush.width_cm, 0.9);
+    // So does a group's.
+    let ink = craft_ink::inkml::read(
+        part(r##"<inkml:traceGroup brushRef="#b1"><inkml:trace contextRef="#c">!0 0</inkml:trace></inkml:traceGroup>"##).as_bytes(),
+        &Limits::default(),
+    )
+    .expect("reads");
+    assert_eq!(ink.strokes[0].brush.width_cm, 0.9);
+    // An explicit context reference that names no brush still fails.
+    let dangling = part(r##"<inkml:trace contextRef="#c">!0 0</inkml:trace>"##).replace("brushRef=\"#b2\"", "brushRef=\"#nope\"");
+    assert!(matches!(craft_ink::inkml::read(dangling.as_bytes(), &Limits::default()), Err(craft_ink::InkmlError::DanglingRef(_))));
+}
+
+#[test]
+fn the_writer_declares_the_exact_coordinate_bounds() {
+    let mut stroke = Stroke::new(vec![point(0.0, 0.0)], Brush::default(), Color::BLACK);
+    stroke.points[0].x = craft_ink::stroke::MAX_COORD_CM;
+    let text = craft_ink::inkml::write(&ink(vec![stroke]), &Limits::default()).expect("writes");
+    assert!(text.contains(r#"min="-2147483647" max="2147483647""#), "{text}");
+    assert!(!text.contains("2.14748E9"));
+    let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(back.strokes[0].points[0].x, craft_ink::stroke::MAX_COORD_CM);
+}
