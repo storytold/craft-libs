@@ -34,6 +34,7 @@ pub mod freeform;
 pub mod geom;
 pub mod graphic;
 pub mod kept;
+pub mod lcid;
 pub mod legacy_form;
 pub mod line_dash;
 pub mod link;

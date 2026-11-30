@@ -86,6 +86,7 @@ impl WithExtra for CharProps {
             b
         });
         self.lang = x.lang.as_deref().map(clean_text).filter(|l| !l.is_empty() && l.len() <= 64);
+        self.no_proof = x.no_proof;
         let name = |s: &Option<String>, max: usize| s.as_deref().map(clean_text).filter(|v| !v.is_empty() && v.len() <= max);
         self.font_cs = name(&x.font_cs, super::types::MAX_FONT_NAME);
         self.font_ea = name(&x.font_ea, super::types::MAX_FONT_NAME);

@@ -73,7 +73,7 @@ impl Reader {
         if self.skip_ignorable_destination(w, starred, first_in_group) {
             return;
         }
-        if self.destination_word(w, p, on, pv) {
+        if self.destination_word(w, p, on, pv) || self.language_word(w, on, pv) {
             return;
         }
         match w {
@@ -120,6 +120,7 @@ impl Reader {
                 self.st.rev = RevSt::default();
                 self.st.chg_c = FmtRevSt::default();
                 self.st.hidden = false;
+                self.st.lang_np = [false; 2];
             }
             "pard" => {
                 let field = self.st.field;
@@ -403,6 +404,60 @@ impl Reader {
         true
     }
 
+    /// The language words: a run's languages and No Proofing, and the document's defaults.
+    fn language_word(&mut self, word: &str, on: bool, value: i32) -> bool {
+        match word {
+            // Language IDs ([MS-LCID]). `\lang1024` and `\langfe1024` are the legacy form of
+            // `\noproof` (RTF 1.7+, written for older readers): the text isn't proofed and has no
+            // language of its own, unless `\langnp` / `\langfenp` (which Word writes beside them
+            // with the real language) set one. Another ID that names no language changes nothing.
+            "lang" | "langfe" if value == NO_PROOF_LID => {
+                let i = usize::from(word == "langfe");
+                let keep = self.st.lang_np.get(i).copied().unwrap_or(false);
+                let x = self.char_extra();
+                x.no_proof = Some(true);
+                if !keep {
+                    *(if i == 0 { &mut x.lang } else { &mut x.lang_ea }) = None;
+                }
+            }
+            "lang" => {
+                set_lang(&mut self.char_extra().lang, value);
+            }
+            "langfe" => {
+                set_lang(&mut self.char_extra().lang_ea, value);
+            }
+            "langnp" | "langfenp" => {
+                let i = usize::from(word == "langfenp");
+                let x = self.char_extra();
+                let set = set_lang(if i == 0 { &mut x.lang } else { &mut x.lang_ea }, value);
+                if set && let Some(np) = self.st.lang_np.get_mut(i) {
+                    *np = true;
+                }
+            }
+            "alang" => {
+                set_lang(&mut self.char_extra().lang_bidi, value);
+            }
+            "noproof" => self.char_extra().no_proof = Some(on),
+            "deflang" | "deflangfe" | "adeflang" => {
+                let i = match word {
+                    "deflang" => 0,
+                    "deflangfe" => 1,
+                    _ => 2,
+                };
+                if let (Some(d), Some(tag)) = (self.deflang.get_mut(i), lang_tag(value)) {
+                    *d = Some(tag);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The run's character properties beyond [`Fmt`]'s own fields, made when first set.
+    fn char_extra(&mut self) -> &mut craft_wordmodel::props::CharProps {
+        self.st.fmt.extra.get_or_insert_with(Default::default)
+    }
+
     fn destination_word(&mut self, word: &str, param: Option<i32>, on: bool, value: i32) -> bool {
         match self.st.dest {
             Dest::Skip | Dest::InfoRoot | Dest::Created => true,
@@ -661,4 +716,21 @@ fn metadata_text_word(word: &str) -> bool {
 /// The target of a `HYPERLINK` field instruction; `%22` is a quote, as the writer stores one.
 pub(super) fn hyperlink(instr: &str) -> Option<String> {
     craft_wordmodel::link::hyperlink_target(instr).map(|t| t.replace("%22", "\""))
+}
+
+/// The language tag of an RTF language ID (`1029` → `cs-CZ`).
+fn lang_tag(pv: i32) -> Option<&'static str> {
+    u16::try_from(pv).ok().and_then(craft_wordmodel::lcid::tag)
+}
+
+/// `\lang1024`: the legacy "no proofing" language ID.
+const NO_PROOF_LID: i32 = 1024;
+
+/// Sets `lang` to the tag of an RTF language ID; whether the ID named a language.
+fn set_lang(lang: &mut Option<String>, pv: i32) -> bool {
+    let tag = lang_tag(pv);
+    if let Some(tag) = tag {
+        *lang = Some(tag.to_string());
+    }
+    tag.is_some()
 }

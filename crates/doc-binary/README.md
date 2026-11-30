@@ -21,6 +21,8 @@ assert_eq!(doc.body[0].as_para().map(|p| p.text.as_str()), Some("Hello"));
   OfficeArt shapes, document properties.
 - XOR obfuscation, RC4 and RC4 CryptoAPI password protection.
 - Tracked insertions and deletions, with their author and time.
+- Text languages (of the text, of East Asian and of complex-script text) and No Proofing, on
+  runs and styles.
 
 `write` produces a Word 97-2003 file (nFib 0x00C1, a version 3 compound file): text, character
 and paragraph formatting, styles, fonts, lists, tables, sections with headers and footers,
