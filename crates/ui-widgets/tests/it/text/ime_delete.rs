@@ -116,6 +116,35 @@ fn a_delete_after_marked_text_moves_the_selection_endpoints_beyond_it() {
     assert_eq!(*text.borrow(), "abZf", "the caret followed the deletion, so Z replaces only the \"de\" the selection still covers");
 }
 
+/// When the caret is at the start of a backwards selection, deleting around the marked text must move its
+/// anchor without reversing the selection or moving the caret past surviving text.
+#[trial]
+fn a_delete_around_marked_text_preserves_a_reversed_selection() {
+    let text = Rc::new(RefCell::new("abcdé🙂g".to_owned()));
+    let field = Rc::new(std::cell::Cell::new(egui::Id::NULL));
+    let (held, seen) = (text.clone(), field.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
+    });
+    fixture.settle();
+    let name = fixture.by_label("Name").expect("the field");
+    fixture.click(&name).settle();
+    let widget = craft_ui::testing::text::widget_id(field.get(), craft_behavior::PartKey::new("text"));
+    // Select "cdé" backwards: the input method marks at the anchor, between "é" and "🙂".
+    let mut state = egui::text_edit::TextEditState::load(fixture.ctx(), widget).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(5), egui::text::CCursor::new(2))));
+    state.store(fixture.ctx(), widget);
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "XY".to_owned(), active_range_chars: None })]).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 2, after_bytes: 4 })]).settle();
+    assert_eq!(*text.borrow(), "abcdg", "the characters on either side of the marked text are deleted");
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None })]).settle();
+    let selection = egui::text_edit::TextEditState::load(fixture.ctx(), widget).and_then(|state| state.cursor.char_range());
+    let endpoints = selection.map(|range| (range.primary.index.0, range.secondary.index.0));
+    assert_eq!(endpoints, Some((2, 4)), "the caret stays at the start and the anchor follows the deleted character");
+    fixture.type_text("Z").settle();
+    assert_eq!(*text.borrow(), "abZg", "typing replaces the surviving selection, leaving both neighbours intact");
+}
+
 /// A deletion after a selection leaves the selection covering the same characters: the text the input method deletes
 /// is the stretch after it, not the selection itself.
 #[trial]
