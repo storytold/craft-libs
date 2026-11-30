@@ -1,0 +1,71 @@
+//! An empty paragraph's size is the character formatting in effect at its mark (`\par`, `\cell`),
+//! as Word reads it (#4386, measured in Word 16: an empty `\fs20` cell is a 10 pt line, an empty
+//! `\fs40` paragraph a 20 pt one; a size set only inside a group that closes before the mark
+//! doesn't count, and a mark's size doesn't change a line with text). Invented text.
+
+use super::*;
+use craft_wordmodel::Block;
+
+/// Each cell of a row holds the same RTF, `cell`.
+fn row(cell: &str) -> String {
+    format!("\\trowd\\cellx3600\\cellx7200\n{cell}\n{cell}\n\\row\n")
+}
+
+/// The mark size of each table row's first cell, then of each paragraph after the table, with
+/// the paragraph's text.
+fn marks(rtf: &str) -> Vec<(String, Option<f32>)> {
+    let d = import(rtf.as_bytes()).unwrap();
+    let mut out = Vec::new();
+    for b in &d.body {
+        match &**b {
+            Block::Table(t) => {
+                for r in &t.rows {
+                    if let Some(Block::Para(p)) = r.cells.first().and_then(|c| c.blocks.first()).map(|b| &**b) {
+                        out.push((p.text.clone(), p.mark.size));
+                    }
+                }
+            }
+            Block::Para(p) => out.push((p.text.clone(), p.mark.size)),
+        }
+    }
+    out
+}
+
+const HEAD: &str = r"{\rtf1\ansi\deff0{\fonttbl{\f0 Courier New;}}";
+
+#[test]
+fn an_empty_cell_takes_the_size_in_effect_at_its_mark() {
+    let rtf = format!(
+        "{HEAD}\n{}{}{}{}}}",
+        row(r"\pard\plain\intbl\fs20\cell"),
+        row(r"\pard\plain\intbl\fs40\cell"),
+        row(r"\pard\plain\intbl{\fs20 {}}\cell"),
+        row(r"\pard\plain\intbl\cell"),
+    );
+    // The rows (the reader closes the document with a paragraph after the table).
+    let m: Vec<Option<f32>> = marks(&rtf).into_iter().take(4).map(|(_, s)| s).collect();
+    assert_eq!(m, [Some(10.0), Some(20.0), None, None], "in effect at \\cell; a closed group's size and nothing set leave the default");
+}
+
+#[test]
+fn the_sas_empty_cell_is_the_documents_top_level_size() {
+    // SAS sets the size once, outside every group, and `\pard` keeps it.
+    let rtf = format!("{HEAD}\n\\fs20\n{}{}}}", row(r"\pard\intbl{\fs20 {}}\cell"), row(r"\pard\intbl{\fs20 Made-up}\cell"));
+    let rows: Vec<_> = marks(&rtf).into_iter().take(2).collect();
+    assert_eq!(rows, [(String::new(), Some(10.0)), ("Made-up".to_string(), None)], "the text cell's mark is unchanged");
+}
+
+#[test]
+fn an_empty_paragraph_takes_the_size_in_effect_at_its_mark() {
+    let rtf = format!(
+        r"{HEAD}
+\pard\plain\fs20 Line A\par
+\pard\plain\fs20\par
+\pard\plain\fs40\par
+\pard\plain\par
+\pard\plain\fs20 Line B\par}}"
+    );
+    let m = marks(&rtf);
+    let sizes: Vec<Option<f32>> = m.iter().map(|(_, s)| *s).collect();
+    assert_eq!(sizes, [None, Some(10.0), Some(20.0), None, None], "{m:?}");
+}
