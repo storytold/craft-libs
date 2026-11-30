@@ -353,7 +353,9 @@ impl Cell {
              presets: &'static [f32],
              change: fn(f32) -> CharacterChange| PlainCell { label: label.clone(), mark, value, range, percent, presets, change };
         Some(match self {
-            Cell::VerticalScale => cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::VerticalScale),
+            Cell::VerticalScale => {
+                cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::VerticalScale)
+            }
             Cell::HorizontalScale => {
                 cell(&words.horizontal_scale, "↔T", values.horizontal_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::HorizontalScale)
             }
