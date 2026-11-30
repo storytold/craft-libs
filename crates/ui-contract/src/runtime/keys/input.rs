@@ -384,15 +384,6 @@ impl Strip<'_> {
         // Alt with Escape that the keymap binds to an enabled command is that command's chord.
         let bound = || !mods.is_none() && self.layout.candidates(input).iter().any(|chord| (self.bound)(chord));
         let escape = key == Key::Escape && (self.press_captured || (!mods.cmd && !mods.ctrl && !(self.records && !mods.is_none()) && !bound()));
-        if key == Key::Escape
-            && std::thread::current().name().and_then(|name| name.rsplit("::").next())
-                == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-        {
-            eprintln!(
-                "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: escape use claimed {:?} foreign {} host {} press_captured {} escape {escape}",
-                claimed, self.foreign, self.host, self.press_captured
-            );
-        }
         // A shortcut comes before a mnemonic: an Alt+letter the keymap binds to an enabled command runs it. On the
         // focused bar a letter without Alt, Ctrl or Cmd is a title's access key, and one no title holds goes nowhere
         // (the bar's access mode), so it runs no shortcut either.
@@ -744,14 +735,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             bound: &bound,
             repeats,
         };
-        if std::thread::current().name().and_then(|name| name.rsplit("::").next())
-            == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-        {
-            eprintln!(
-                "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: input stage frame {} viewport {viewport:?} press_captured {press_captured}",
-                ctx.cumulative_frame_nr()
-            );
-        }
         let mut batch = Batch::default();
         let mut visible = None;
         let mut later = Vec::new();
