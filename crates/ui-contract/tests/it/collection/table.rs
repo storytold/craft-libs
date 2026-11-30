@@ -291,6 +291,58 @@ fn only_the_primary_button_resizes_a_column() {
     assert!(events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
 }
 
+/// With the header row off, a resizable column keeps its grip: a drag at its end edge over the rows resizes it with
+/// the same events, the widened column shows wider, and an unkeyed collection keys the grip by the column's
+/// automation part alone (a list/lane divider's own key).
+#[trial]
+fn a_headless_column_keeps_its_full_height_grip() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let events = RefCell::new(Vec::new());
+    let width = std::cell::Cell::new(COL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let columns = vec![
+                ColumnSpec::new(ColumnKey::new("list"), "", ColumnWidth::Fixed(width.get())).resizable().automation_part("host.divider"),
+                ColumnSpec::new(ColumnKey::new("lane"), "", ColumnWidth::fill(1.0)),
+            ];
+            let out = Table::new(CollectionProps::new().columns(columns).header(false)).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            for event in &out.events {
+                if let CollectionEvent::Column(ColumnEvent::Resized { width: next, .. }) = event {
+                    width.set(*next);
+                }
+            }
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    assert!(rows.row(0).min.y < ORIGIN.y + 1.0, "no header row stands above the rows");
+    let low = rows.row(3).center().y;
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, low);
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    let settled = events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count();
+    assert_eq!(settled, 1, "the release settles the drag once: {:?}", events.borrow());
+    assert!(width.get() > COL + 30.0, "the column widened by the drag: {}", width.get());
+
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let columns = vec![
+            ColumnSpec::new(ColumnKey::new("list"), "", ColumnWidth::Fixed(COL)).resizable().automation_part("host.divider"),
+            ColumnSpec::new(ColumnKey::new("lane"), "", ColumnWidth::fill(1.0)),
+        ];
+        Table::new(CollectionProps::new().columns(columns).header(false)).id_salt("table").show_items(ui, &Count(2), &mut |_, _| Row::new());
+    });
+    fixture.settle();
+    let grips = fixture.tree().find_key("host.divider");
+    assert_eq!(grips.len(), 1, "the grip carries the host's key");
+}
+
 /// A host that keeps only the settled widths, and rebuilds its columns from them every pass, gets the width the drag
 /// reached at the release, not the width it showed before the drag.
 #[trial]

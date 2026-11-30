@@ -169,6 +169,9 @@ struct Cell {
 pub(super) struct Header {
     /// The header row's height, zero while no column has a header.
     pub(super) height: f32,
+    /// The header row is off and some column is resizable: the cells are the columns over the rows, with only their
+    /// resize grips as parts.
+    headless: bool,
     memory: HeaderMemory,
     /// The collection binds its column layout (`column_layout`): the binding holds the arrangement, not the memory.
     bound: bool,
@@ -404,7 +407,9 @@ impl Header {
     /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
     pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
         self.cells.clear();
+        self.headless = false;
         if self.height <= 0.0 {
+            self.headless_parts(pcx, offset);
             return;
         }
         let area = pcx.content_rect;
@@ -481,6 +486,78 @@ impl Header {
         // Left or Right reaches the header, which moves the focused column.
         if self.memory.resizing.is_none() {
             pcx.roving(Roving::new(NavShape::Flat).keeps_lead_moves());
+        }
+    }
+
+    /// Step 7 with the header row off: a resizable column keeps its resize grip, a full-height one at its end edge
+    /// over the rows, with the same part, drag and events as the header's. The columns have no header parts, so they
+    /// take no focus; the `Resize` command works on the first resizable column while the collection holds focus.
+    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+        self.view = None;
+        self.room = None;
+        if !self.specs.iter().any(|spec| spec.resizable) {
+            return;
+        }
+        self.headless = true;
+        let area = pcx.content_rect;
+        let grip = scroll_bar_look(pcx.tokens).thickness;
+        let rtl = pcx.flow.is_rtl();
+        let widths = self.widths(area.width());
+        let wide = widths.iter().sum::<f32>().max(area.width());
+        let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
+        let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, area.height())), rtl);
+        let shown = |rect: Rect| {
+            let x = rect.min.x.clamp(area.min.x, area.max.x);
+            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, area.max.x), rect.y_range())
+        };
+        for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
+            let (rect, rest) = flow.take_start(width);
+            flow = rest;
+            let hash = hash_of(&spec.key);
+            let mut grip_rect = None;
+            if spec.resizable {
+                let edge = if rtl {
+                    Rect::from_min_size(rect.min, Vec2::new(grip, rect.height()))
+                } else {
+                    Rect::from_min_max(Pos2::new(rect.max.x - grip, rect.min.y), rect.max)
+                };
+                grip_rect = Some(shown(edge));
+                pcx.part(GRIP.at(hash), shown(edge))
+                    .sense(Sense::DRAG | Sense::CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(CursorIcon::ResizeHorizontal)
+                    .pointer_only("Resize Column… resizes from the keyboard");
+            }
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove: None });
+        }
+    }
+
+    /// The column the `Resize` command works on with the header row off: the first resizable one.
+    fn headless_target(&self) -> Option<usize> {
+        self.cells.iter().position(|cell| self.headless && cell.grip.is_some())
+    }
+
+    /// Step 14 with the header row off, after the rows: each resize grip's line, the rows' separator at rest and the
+    /// accent under the pointer and while dragged, or the focus line while the keyboard resizes the column.
+    pub(super) fn paint_grips<C: Collection>(&self, ui: &Ui, cx: &Cx<'_, C>, env: &Env, rtl: bool) {
+        if !self.headless {
+            return;
+        }
+        let look = resize_line_look(&env.tokens);
+        for cell in &self.cells {
+            let Some(grip) = cell.grip else { continue };
+            let spec = &self.specs[cell.spec];
+            let (color, width) = if self.memory.resizing.as_ref() == Some(&spec.key) {
+                (look.focus, look.focus_width)
+            } else {
+                let state = cx.core.part_state(GRIP.at(cell.hash));
+                (state.resolve(&look.line), state.resolve(&look.width))
+            };
+            let x = if rtl { cell.rect.left() + width / 2.0 } else { cell.rect.right() - width / 2.0 };
+            if x < grip.min.x || x > grip.max.x {
+                continue;
+            }
+            ui.painter().line_segment([Pos2::new(x, grip.top()), Pos2::new(x, grip.bottom())], egui::Stroke::new(width, color.egui()));
         }
     }
 
@@ -613,6 +690,12 @@ impl Header {
                 let spec = &self.specs[spec];
                 (spec.key.clone(), spec.sortable && !self.hosted.contains(&spec.key), spec.movable, spec.resizable)
             };
+            if self.headless {
+                if resizable {
+                    self.grip_drag(cx, &key, rect, hash, rtl);
+                }
+                continue;
+            }
             let phase = cx.part(HEADER.at(hash)).press.phase;
             let primary = phase.start().is_some_and(|start| start.button == PointerButton::Primary);
             if sortable && ((phase.is_click() && primary) || (keyed && active == Some(at))) {
@@ -632,42 +715,7 @@ impl Header {
                 cx.start_drag(ColumnDrag { table: id, key: key.clone() }, DragPreview::None);
             }
             if resizable {
-                if cx.part(GRIP.at(hash)).press.double_pressed() {
-                    self.fit = Some((key.clone(), rect.width()));
-                }
-                match cx.part(GRIP.at(hash)).press.phase {
-                    PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
-                        let from = match &self.memory.grab {
-                            Some(Grab { key: held, from }) if *held == key => *from,
-                            _ => {
-                                self.memory.grab = Some(Grab { key: key.clone(), from: rect.width() });
-                                rect.width()
-                            }
-                        };
-                        let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
-                        self.resize(&key, from + travel, rect.width(), false);
-                    }
-                    // The release settles the width the drag reached, from the grab's start: a host that rebuilds its
-                    // layout from stored widths each pass has not shown the drag's last width yet.
-                    PressPhase::Release { start, pos, .. } => {
-                        if let Some(Grab { key: held, from }) = self.memory.grab.take() {
-                            if held == key {
-                                let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
-                                self.resize(&key, from + travel, rect.width(), true);
-                            } else {
-                                self.memory.grab = Some(Grab { key: held, from });
-                            }
-                        }
-                    }
-                    PressPhase::Cancel { .. } => {
-                        if let Some(Grab { key: held, from }) = self.memory.grab.take()
-                            && held == key
-                        {
-                            self.resize(&key, from, rect.width(), true);
-                        }
-                    }
-                    _ => {}
-                }
+                self.grip_drag(cx, &key, rect, hash, rtl);
             }
             // The Menu key on the focused cell, or AccessKit's context-menu action on the cell's node.
             if (active == Some(at) && cx.core.intents.take(Intent::ContextMenu)) || cx.core.intents.take_access_context(HEADER.at(hash)) {
@@ -687,6 +735,47 @@ impl Header {
         self.keyboard_resize(cx);
         self.commands(cx, id, active, rtl);
         active.is_some() || remove_at.is_some() || self.memory.resizing.is_some()
+    }
+
+    /// A drag on column `key`'s resize grip, shown at `rect`: a double press fits the column, a drag resizes it
+    /// from its width at the grab and a release settles it.
+    fn grip_drag<C: Collection>(&mut self, cx: &mut Cx<'_, C>, key: &ColumnKey, rect: Rect, hash: u64, rtl: bool) {
+        if cx.part(GRIP.at(hash)).press.double_pressed() {
+            self.fit = Some((key.clone(), rect.width()));
+        }
+        match cx.part(GRIP.at(hash)).press.phase {
+            PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
+                let from = match &self.memory.grab {
+                    Some(Grab { key: held, from }) if *held == *key => *from,
+                    _ => {
+                        self.memory.grab = Some(Grab { key: key.clone(), from: rect.width() });
+                        rect.width()
+                    }
+                };
+                let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
+                self.resize(key, from + travel, rect.width(), false);
+            }
+            // The release settles the width the drag reached, from the grab's start: a host that rebuilds its
+            // layout from stored widths each pass has not shown the drag's last width yet.
+            PressPhase::Release { start, pos, .. } => {
+                if let Some(Grab { key: held, from }) = self.memory.grab.take() {
+                    if held == *key {
+                        let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
+                        self.resize(key, from + travel, rect.width(), true);
+                    } else {
+                        self.memory.grab = Some(Grab { key: held, from });
+                    }
+                }
+            }
+            PressPhase::Cancel { .. } => {
+                if let Some(Grab { key: held, from }) = self.memory.grab.take()
+                    && held == *key
+                {
+                    self.resize(key, from, rect.width(), true);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Asks for the header menu at `at`, for `column` or for the empty header.
@@ -808,7 +897,7 @@ impl Header {
         {
             self.memory.menu = None;
         }
-        let target = active.or_else(|| self.menu_target());
+        let target = active.or_else(|| self.menu_target()).or_else(|| self.headless_target());
         let chain = cx.core.env.command_chain().pushed(ColumnCommands::SCOPE, id);
         for command in ColumnCommands::ALL {
             let enabled = target.is_some_and(|at| self.allowed(command, at, rtl));
@@ -872,9 +961,9 @@ impl Header {
     /// Step 16: the header cells as `ColumnHeader` sub-nodes.
     pub(super) fn report<C: Collection>(&self, ctx: &Context, id: Id, cx: &Cx<'_, C>) {
         let focused = self.focused(cx);
-        let names: Vec<String> = self.cells.iter().map(|cell| cx.core.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
-        let cells: Vec<HeaderCell<'_>> = self
-            .cells
+        let headers = if self.headless { &[][..] } else { &self.cells[..] };
+        let names: Vec<String> = headers.iter().map(|cell| cx.core.env.resolve(&self.specs[cell.spec].header).as_str().to_owned()).collect();
+        let cells: Vec<HeaderCell<'_>> = headers
             .iter()
             .zip(&names)
             .enumerate()
@@ -895,8 +984,16 @@ impl Header {
                 let mut node = SubNode::new(GRIP.at(cell.hash), Role::SPLITTER);
                 let name = cx.core.env.resolve(&spec.header).as_str().to_owned();
                 node.name = Name::Text(name.clone());
-                if let Some(owner) = cx.core.resolved.automation_key {
-                    node.full_key(part_key(&part_key(owner, "resize"), &spec.key_part()));
+                // A keyed collection keys the grip `<key>.resize.<part>`; an unkeyed one by the column's host-named
+                // `automation_part` alone, a host's own key for it.
+                match (cx.core.resolved.automation_key, spec.automation_part) {
+                    (Some(owner), _) => {
+                        node.full_key(part_key(&part_key(owner, "resize"), &spec.key_part()));
+                    }
+                    (None, Some(part)) => {
+                        node.full_key(part.to_owned());
+                    }
+                    (None, None) => {}
                 }
                 report_sub(
                     ctx,
