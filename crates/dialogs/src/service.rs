@@ -267,7 +267,8 @@ pub struct FileService {
     to_panels: Sender<(PickId, PickRequest)>,
 }
 
-/// What a dialog in the panels' queue answers: a pick (its panel, or its replace question), or a native alert.
+/// What a dialog in the panels' queue answers: a pick (its panel, or its replace question), or a native alert (off
+/// macOS: there an alert is a sheet of its own, `FilePanels::pump_alerts`).
 enum Ticket {
     Pick(PickId),
     Alert(AlertId, NativeAlert),
@@ -297,6 +298,15 @@ pub struct FilePanels {
     /// Repaint request for the fallback chooser's folder jobs.
     #[cfg(feature = "ui")]
     wake: Wake,
+    /// The native alert on screen, a sheet.
+    #[cfg(target_os = "macos")]
+    open_alert: Option<(AlertId, crate::macos::OpenAlert)>,
+    /// Asks for a pass once an alert is answered.
+    #[cfg(target_os = "macos")]
+    alert_wake: Wake,
+    /// The answers the open alert's completion handler gave, for the next pump.
+    #[cfg(target_os = "macos")]
+    alert_done: std::rc::Rc<std::cell::RefCell<VecDeque<(AlertId, AlertAnswer)>>>,
 }
 
 struct Inner {
@@ -317,11 +327,13 @@ fn on_wayland<W: HasWindowHandle>(parent: Option<&W>) -> bool {
         .is_some_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
 }
 
-/// Whether the framework's prompts can show as the platform's own alert: on Linux and the BSDs with zenity installed.
-/// Where they then show is [`crate::alerts::route`]'s: in an X11 session, with an app window that isn't a Wayland one.
+/// Whether the framework's prompts can show as the platform's own alert: on macOS an `NSAlert` sheet; on Linux and the
+/// BSDs zenity's message box, when zenity is installed, and then where [`crate::alerts::route`] says: in an X11 session,
+/// with an app window that isn't a Wayland one. Elsewhere a prompt draws itself.
 fn native_alerts() -> bool {
-    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
-        && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path))
+    cfg!(target_os = "macos")
+        || (cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
+            && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path)))
 }
 
 impl Inner {
@@ -361,6 +373,12 @@ impl FileService {
             choosers: Vec::new(),
             #[cfg(feature = "ui")]
             wake: wake.clone(),
+            #[cfg(target_os = "macos")]
+            open_alert: None,
+            #[cfg(target_os = "macos")]
+            alert_wake: wake.clone(),
+            #[cfg(target_os = "macos")]
+            alert_done: std::rc::Rc::default(),
         };
         (Self { inner, wake, to_panels }, panels)
     }
@@ -450,7 +468,15 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        self.queue_alert(on_wayland(parent));
+        // macOS shows an alert as a sheet of the crate's own, which keeps the window to itself: no panel shows while one
+        // is open. Elsewhere an alert is a message box in the panels' queue.
+        #[cfg(target_os = "macos")]
+        if self.pump_alerts(parent) {
+            return;
+        }
+        if !cfg!(target_os = "macos") {
+            self.queue_alert(on_wayland(parent));
+        }
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
         // answer is left to settle.
         loop {
@@ -470,6 +496,52 @@ impl FilePanels {
                 if let Some(question) = self.finish(id, answer, true) {
                     self.dialogs.ask_message(self.replace_message(&question.settled), Ticket::Pick(id));
                 }
+            }
+        }
+    }
+
+    /// macOS: shows the native alerts asked for as sheets, one at a time and never over an open file dialog, collects
+    /// their answers, and ends an open one whose asker stopped asking. Returns whether one is on screen.
+    #[cfg(target_os = "macos")]
+    fn pump_alerts<W: HasWindowHandle>(&mut self, parent: Option<&W>) -> bool {
+        let done: Vec<_> = self.alert_done.borrow_mut().drain(..).collect();
+        let mut inner = lock(&self.inner);
+        inner.alerts.pump();
+        for (id, answer) in done {
+            inner.alerts.answered(id, answer);
+            if self.open_alert.as_ref().is_some_and(|(open, _)| *open == id) {
+                self.open_alert = None;
+            }
+        }
+        if let Some((id, open)) = &self.open_alert
+            && inner.alerts.abandoned(*id)
+        {
+            open.close();
+            self.open_alert = None;
+        }
+        if self.open_alert.is_some() {
+            return true;
+        }
+        if self.dialogs.is_open() {
+            return false;
+        }
+        let Some((id, alert)) = inner.alerts.next_to_show() else { return false };
+        drop(inner);
+        let answers = std::rc::Rc::clone(&self.alert_done);
+        let wake = self.alert_wake.clone();
+        let done = Box::new(move |answer| {
+            answers.borrow_mut().push_back((id, answer));
+            wake.wake();
+        });
+        match crate::macos::sheet_parent(parent).and_then(|parent| crate::macos::show_alert(&alert, parent, done)) {
+            Ok(open) => {
+                self.open_alert = Some((id, open));
+                true
+            }
+            // The prompt draws itself instead.
+            Err(_) => {
+                lock(&self.inner).alerts.answered(id, AlertAnswer::Unavailable);
+                false
             }
         }
     }
@@ -552,7 +624,15 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        self.queue_alert(on_wayland(parent));
+        // macOS shows an alert as a sheet of the crate's own, which keeps the window to itself: no panel shows while one
+        // is open. Elsewhere an alert is a message box in the panels' queue.
+        #[cfg(target_os = "macos")]
+        if self.pump_alerts(parent) {
+            return;
+        }
+        if !cfg!(target_os = "macos") {
+            self.queue_alert(on_wayland(parent));
+        }
         loop {
             self.dialogs.show_pending(parent);
             let answers = self.dialogs.take_answers();

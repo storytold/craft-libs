@@ -190,12 +190,22 @@ pub struct AlertButton {
     pub label: String,
     /// What the button means.
     pub role: AlertRole,
+    /// The letter of a Command chord that also presses the button, where the platform's alert takes one (macOS: Cmd+D
+    /// for Don't Save); `None` for none.
+    pub command_key: Option<char>,
 }
 
 impl AlertButton {
     /// A button labelled `label` meaning `role`.
     pub fn new(label: impl Into<String>, role: AlertRole) -> Self {
-        AlertButton { label: label.into(), role }
+        AlertButton { label: label.into(), role, command_key: None }
+    }
+
+    /// Command with `letter` also presses the button, where the platform's alert takes a command key.
+    #[must_use]
+    pub const fn command_key(mut self, letter: char) -> Self {
+        self.command_key = Some(letter);
+        self
     }
 }
 

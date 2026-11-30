@@ -13,6 +13,9 @@
 //! are rfd's sheets. rfd falls back to the blocking `runModal` when the app isn't running or has no
 //! window (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
 //! running app.
+//!
+//! The framework's prompts (`Files::alert`) are `NSAlert` sheets made here ([`show_alert`]), so the
+//! buttons keep macOS's order and keys in any interface language.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -23,12 +26,14 @@ use objc2::MainThreadMarker;
 use objc2::MainThreadOnly;
 use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSTextField, NSView, NSWindow,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSEventModifierFlags, NSModalResponse, NSModalResponseOK, NSOpenPanel,
+    NSPopUpButton, NSSavePanel, NSTextField, NSView, NSWindow,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{Answer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
+use craft_host::{AlertAnswer, AlertRole, NativeAlert};
 
 const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
@@ -76,6 +81,55 @@ fn window_of<W: HasWindowHandle>(mtm: MainThreadMarker, parent: &W) -> Option<Re
         _ => return None,
     };
     NSApplication::sharedApplication(mtm).windows().iter().find(|window| window.contentView().is_some_and(|content| contains(&content, view)))
+}
+
+/// An alert sheet on screen. Closing it from outside ends the sheet; its completion handler then gives no answer.
+pub(crate) struct OpenAlert {
+    alert: Retained<NSAlert>,
+    window: Retained<NSWindow>,
+}
+
+impl OpenAlert {
+    /// Ends the sheet without an answer: nobody waits for it any more.
+    pub(crate) fn close(&self) {
+        self.window.endSheet(&self.alert.window());
+    }
+}
+
+/// Shows `alert` as an `NSAlert` sheet on `parent`'s window (a [`sheet_parent`]) and gives the button pressed, by its
+/// place in `alert.buttons`, to `done`. The buttons go in the order macOS lays an alert out ([`crate::alerts::sheet_order`]):
+/// the default first, which takes Return; a Cancel button takes Escape whatever its label's language (`NSAlert` gives
+/// Escape only to a button titled "Cancel"); a destructive one is marked (`hasDestructiveAction`); a command key is
+/// Command with its letter (Cmd+D for Don't Save, as the platform's own save alerts take it).
+pub(crate) fn show_alert<W: HasWindowHandle>(alert: &NativeAlert, parent: &W, done: Box<dyn FnOnce(AlertAnswer)>) -> Result<OpenAlert, String> {
+    let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
+    let window = window_of(mtm, parent).ok_or("the window to show the alert on isn't on screen")?;
+    let shown = NSAlert::new(mtm);
+    shown.setMessageText(&NSString::from_str(&alert.message));
+    shown.setInformativeText(&NSString::from_str(&alert.informative));
+    let order = crate::alerts::sheet_order(alert);
+    for &at in &order {
+        let button = &alert.buttons[at];
+        let added = shown.addButtonWithTitle(&NSString::from_str(&button.label));
+        match button.role {
+            AlertRole::Cancel => added.setKeyEquivalent(&NSString::from_str("\u{1b}")),
+            AlertRole::Destructive => added.setHasDestructiveAction(true),
+            _ => {}
+        }
+        if let Some(key) = button.command_key {
+            added.setKeyEquivalent(&NSString::from_str(&key.to_lowercase().to_string()));
+            added.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        }
+    }
+    let done = Cell::new(Some(done));
+    let handler = RcBlock::new(move |response: NSModalResponse| {
+        let Some(done) = done.take() else { return };
+        // A sheet ended from outside answers no button.
+        let Some(&at) = usize::try_from(response - NSAlertFirstButtonReturn).ok().and_then(|shown_at| order.get(shown_at)) else { return };
+        done(AlertAnswer::Button(at));
+    });
+    shown.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
+    Ok(OpenAlert { alert: shown, window })
 }
 
 /// The Format menu's height and the room around and between its label and menu, in points.

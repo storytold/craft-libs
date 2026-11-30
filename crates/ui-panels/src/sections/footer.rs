@@ -501,6 +501,11 @@ impl FooterButton {
         self.role
     }
 
+    /// The letter of the button's Command chord (D of Cmd+D), which a native alert gives the button too.
+    pub(crate) fn command_letter(&self) -> Option<char> {
+        self.chord.filter(|chord| chord.mods == Mods::CMD && chord.key.is_letter()).and_then(|chord| chord.key.name().chars().next())
+    }
+
     /// The button's label, resolved by the environment that shows it.
     pub const fn label(&self) -> &Label {
         &self.label

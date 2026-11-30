@@ -234,7 +234,11 @@ fn native_alert(
                         DialogRole::Destructive => AlertRole::Destructive,
                         _ => AlertRole::Other,
                     };
-                    AlertButton::new(view.resolve(answer.label()).as_str(), role)
+                    let button = AlertButton::new(view.resolve(answer.label()).as_str(), role);
+                    match answer.command_letter() {
+                        Some(letter) => button.command_key(letter),
+                        None => button,
+                    }
                 })
                 .collect();
             let alert = NativeAlert::new(question, informative.join("\n\n"), buttons).title(view.resolve(title).as_str());

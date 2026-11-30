@@ -1495,12 +1495,22 @@ fn ask_unsaved_natively(
     answer: craft_host::AlertAnswer,
     remaining: usize,
 ) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
+    ask_unsaved_natively_on(Os::Linux, native, answer, remaining)
+}
+
+/// [`ask_unsaved_natively`] on `os`.
+fn ask_unsaved_natively_on(
+    os: Os,
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    remaining: usize,
+) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
     let service = Arc::new(NativeAlerts::new(native, answer, 2));
     let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
     let host_service = Arc::new(craft_host::Host::builder(app).files(service.clone()).build());
     let dialogs = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = running(&dialogs);
-    fixture.host(host_service).os(Os::Linux);
+    fixture.host(host_service).os(os);
     dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining));
     fixture.idle(1);
     let drawn_while_waiting = !fixture.by_role(Role::ALERT_DIALOG).is_empty();
@@ -1539,6 +1549,21 @@ fn the_unsaved_question_asks_the_platforms_own_alert() {
     for (native, answer, remaining, case) in drawn_cases {
         let (_, _, answered, drawn) = ask_unsaved_natively(native, answer, remaining);
         assert!(answered.is_none() && drawn, "{case}: the question is drawn and waits for its own answer");
+    }
+}
+
+/// The alert's Don't Save carries D, the letter of its Command chord (Cmd+D on macOS, Ctrl+D elsewhere), so the macOS
+/// sheet gives it Command-D in any interface language; no other button carries one. zenity's box takes no key of this
+/// kind.
+#[trial]
+fn the_alert_gives_dont_save_its_command_letter() {
+    for os in [Os::Mac, Os::Linux] {
+        let (asked, ..) = ask_unsaved_natively_on(os, true, craft_host::AlertAnswer::Button(2), 1);
+        let question = asked.first().expect("the question asks for the platform's alert");
+        for button in &question.buttons {
+            let wanted = (button.label == "Don't Save").then_some('D');
+            assert_eq!(button.command_key, wanted, "{} on {os:?}", button.label);
+        }
     }
 }
 

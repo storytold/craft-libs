@@ -167,6 +167,21 @@ pub(crate) fn message_for(alert: &NativeAlert) -> Option<Message> {
     Some(Message { level: MessageLevel::Info, title: alert.title.clone(), description, buttons })
 }
 
+/// The order a sheet lays `alert`'s buttons out in, by their places in `alert.buttons`: the default first, then Cancel,
+/// then the others in the order given (on macOS the first button is the rightmost, so a save question reads Don't
+/// Save, Cancel, Save from the left).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sheet_order(alert: &NativeAlert) -> Vec<usize> {
+    let rank = |role: AlertRole| match role {
+        AlertRole::Default => 0,
+        AlertRole::Cancel => 1,
+        _ => 2,
+    };
+    let mut order: Vec<usize> = (0..alert.buttons.len()).collect();
+    order.sort_by_key(|&at| rank(alert.buttons[at].role));
+    order
+}
+
 /// The alert's answer for its message box's `answer`: the button with the label the box answered, the Cancel button
 /// for Cancel, the one button of a notice however it closed, and `Unavailable` when no box could show.
 pub(crate) fn answer_for(alert: &NativeAlert, answer: &Answer) -> AlertAnswer {
@@ -240,6 +255,24 @@ pub(crate) mod tests {
         alerts.answered(asked, AlertAnswer::Button(1));
         assert_eq!(alerts.take(asked), Some(AlertAnswer::Button(1)), "the asker takes the answer");
         assert_eq!(alerts.take(asked), None, "once");
+    }
+
+    /// A sheet lays the save question out as macOS does, the default first and then Cancel, and each place on the sheet
+    /// leads back to its own button.
+    #[trial]
+    fn a_sheet_puts_the_default_first_and_cancel_next() {
+        let buttons = vec![
+            AlertButton::new("Don't Save", AlertRole::Other),
+            AlertButton::new("Cancel", AlertRole::Cancel),
+            AlertButton::new("Save", AlertRole::Default),
+        ];
+        let question = NativeAlert::new("Save the changes?", "", buttons);
+        let order = sheet_order(&question);
+        let labels: Vec<&str> = order.iter().map(|&at| question.buttons[at].label.as_str()).collect();
+        assert_eq!(labels, ["Save", "Cancel", "Don't Save"]);
+        let mut back = order.clone();
+        back.sort_unstable();
+        assert_eq!(back, [0, 1, 2], "every button is on the sheet once");
     }
 
     /// The save question goes to a box with Save on the default button, Don't Save as the extra one and Cancel on

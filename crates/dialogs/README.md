@@ -121,6 +121,12 @@ show this panel: its async dialogs always begin a sheet, on the main or first wi
 parent is given (`backend/macos/modal_future.rs:71-102`). The crate shows it with objc2-app-kit's
 safe bindings. A request made while the panel is open brings the panel to the front.
 
+The framework's prompts (`Files::alert`) are `NSAlert` sheets the crate makes itself with
+objc2-app-kit's safe bindings: the default button first (Return), Cancel on Escape in any interface
+language (`NSAlert` gives Escape only to a button titled "Cancel"), a destructive answer marked, and
+Don't Save on Command-D. A prompt the sheet can't carry (a list, details, the app's own content such
+as Apply to All) draws itself, and so does one without a window to put the sheet on.
+
 Save and message boxes are sheets through rfd's async dialogs. rfd falls back to the blocking
 `runModal` when the app isn't running or has no window (`modal_future.rs:79-118`), so on macOS
 they start only with a parent in a running app, and answer `Unavailable` otherwise. Dialogs needed
