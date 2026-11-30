@@ -260,46 +260,6 @@ fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() 
 }
 
 #[trial]
-fn marking_an_old_value_controls_end_does_not_mark_the_new_gesture_modal() {
-    for timed_out in [false, true] {
-        let value = egui::Id::unique("ending value control");
-        let scroller = egui::Id::unique("new wheel scroller");
-        let value_rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(100.0));
-        let scroll_rect = egui::Rect::from_min_size(egui::pos2(200.0, 20.0), Vec2::splat(100.0));
-        let ended = Cell::new(false);
-        let last = Cell::new(None);
-        let mut show = |ui: &mut egui::Ui| {
-            craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(value, value_rect).vertical(true).value(true));
-            craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, scroll_rect).vertical(true).scrolls(true));
-            if let Some(share) = craft_ui::testing::wheel::take_share(ui.ctx(), value)
-                && share.phase == craft_behavior::WheelPhase::End
-            {
-                assert_eq!(share.scroll, Vec2::ZERO);
-                craft_ui::runtime::wheel::mark_modal(ui.ctx(), value);
-                ended.set(true);
-            }
-            if let Some(share) = craft_ui::testing::wheel::take_share(ui.ctx(), scroller) {
-                last.set(Some(share));
-            }
-        };
-        let mut frames = Frames::new();
-        frames.still_clock();
-        frames.frame(Vec::new(), &mut show);
-        frames.frame(vec![pointer::moved(value_rect.center()), pointer::wheel(-30.0)], &mut show);
-        assert!(!ended.get());
-        assert!(last.get().is_none());
-        if timed_out {
-            frames.advance(craft_behavior::GESTURE_GAP);
-        }
-        frames.frame(vec![pointer::moved(scroll_rect.center()), pointer::wheel(-30.0)], &mut show);
-        assert!(ended.get(), "the old value control receives its synthetic End");
-        assert!(!last.take().expect("the new scroller receives the same pass's input").modal);
-        frames.frame(vec![pointer::wheel(-30.0)], &mut show);
-        assert!(!last.get().expect("the new scroller receives the next share").modal, "the old End does not mark the new gesture");
-    }
-}
-
-#[trial]
 fn a_non_owner_can_mark_a_gesture_modal_only_during_the_pass_that_shared_it() {
     for device_end in [false, true] {
         for during_pass in [false, true] {
