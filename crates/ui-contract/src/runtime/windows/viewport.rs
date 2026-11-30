@@ -54,11 +54,20 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     });
     let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
     let (size, pos) = saved_geometry(ctx, open, opened).map_or((open.size, None), |(size, pos)| (Some(size), pos));
-    let pos = pos.or(open.position);
-    if opened {
-        keep_placed(ctx, viewport, pos, size.filter(|_| open.follows_size));
-    }
     let spec = open.spec;
+    let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
+    let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
+        let owner = viewports::current(ctx);
+        let owner_rect = owner.inner.or(owner.outer);
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        dialog_position(owner_rect, display, size, pos)
+    } else {
+        pos.or(open.position)
+    };
+    if opened {
+        // A remembered position initializes a dialog once. Sending it back during an OS drag pins the window.
+        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size));
+    }
     let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
@@ -206,6 +215,16 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     }
 }
 
+/// On first open put an unplaced dialog on its owner's display and keep its saved spot on that display.
+fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
+    let (Some(owner), Some(size)) = (owner, size) else { return saved };
+    if saved.is_some_and(|p| display.is_none_or(|screen| screen.contains(p + size * 0.5))) {
+        return saved;
+    }
+    let at = owner.center() - size * 0.5;
+    Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
+}
+
 /// Fits saved geometry to the current display layout once, before the viewport opens.
 fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>)> {
     let saved = saved_placement(ctx, open.save?)?.repaired()?;
@@ -295,5 +314,22 @@ pub(super) fn at_known(ctx: &Context, viewport: ViewportId, facts: viewports::Fa
         inner: Some(Rect::from_min_size(inner.min + shift, known.size())),
         outer: facts.outer.map(|outer| Rect::from_min_size(outer.min + shift, outer.size() + grow)),
         ..facts
+    }
+}
+
+#[cfg(test)]
+mod dialog_position_tests {
+    use super::*;
+    use egui::{pos2, vec2};
+
+    #[test]
+    fn a_dialog_opens_on_its_owners_monitor() {
+        let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+        let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+        let size = vec2(600.0, 480.0);
+        let place = |saved| dialog_position(Some(owner), Some(monitor), Some(size), saved);
+        assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
+        assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
+        assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
     }
 }
