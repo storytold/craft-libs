@@ -295,7 +295,7 @@ fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx();
         replay::open(ctx);
-        let id = TextureCache::texture(ctx, "recorded", || ColorImage::filled([2, 2], Color32::WHITE));
+        let id = TextureCache::texture(ctx, "recorded", || ColorImage::filled([2, 2], Color32::default()));
         let record = replay::close(ctx, fixture::layer_of(ui));
         TextureCache::clear(ctx);
         assert!(ctx.tex_manager().read().meta(id).is_some());
