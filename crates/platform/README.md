@@ -96,16 +96,21 @@ found once, for every source: the portal is asked for that window manager's keys
 the first `caption_layout()` call: no X11 connection, file poll, helper or portal read of the layout keys, so an
 app that never asks pays for none of them. Only an X11 session's X server is asked, on a short-lived thread with a
 500 ms deadline: a connection on a Wayland session could start Xwayland. Every source shares the watcher's one
-worker, so none waits in a blocking call: every file the worker reads (the window managers', GTK's and the
+worker, so none waits there on a file or a helper: every file the worker reads (the window managers', GTK's and the
 reduced-motion fallback's) is opened without waiting and read only when it is a regular file of at most 1 MiB
-(256 KiB for the motion fallback's), so a FIFO, device or socket in its place is no answer. In a Flatpak `gsettings`
+(256 KiB for the motion fallback's), so a FIFO, device or socket in its place is no answer, and each `gsettings` and
+D-Bus call has a time limit. The X settings source's round trips after it connects have none: that server is the one
+the app's own window is on. In a Flatpak `gsettings`
 is not asked (it reads the sandbox's own settings), system configuration folders are the runtime's and not read,
 and a window manager's built-in default is not taken for a file out of the sandbox's reach; Xfconf needs
 `--talk-name=org.xfce.Xfconf` and a file its own `--filesystem` grant. GNOME's key is in step only where the
 desktop's bridge runs, which the session's names can't tell; without the file and the bridge a sandbox may get
 GNOME's default. A window manager started with another configuration file (Openbox's `--config-file`, labwc's
 `-C`, labwc's `--merge-config`) is not followed, except Budgie's known folder. A lost portal keeps the last answer; a new
-portal that has no such key gives way to the next source. `None` when no source answers; the caller keeps the
+portal that has no such key gives way to the next source. A read that fails or gets no answer keeps the last answer
+and is made again: `gsettings` after a wait that doubles while its monitor runs, and once when the monitor has had
+time to start listening; Xfconf on its next connection. A value no layout holds gives way to the next source. `None`
+when no source answers; the caller keeps the
 desktop's default. A change runs the wake callback; `wait_first` does not wait for it. `set_active(true)` looks at
 the files at once.
 
