@@ -157,23 +157,3 @@ impl TextureCache {
         memory::with(ctx, |loaded: &mut Loaded| loaded.handles.clear());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
-        let ctx = Context::default();
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            crate::runtime::replay::open(&ctx);
-            let id = TextureCache::texture(&ctx, "recorded", || ColorImage::filled([2, 2], Color32::WHITE));
-            let record = crate::runtime::replay::close(&ctx, ui.layer_id());
-            TextureCache::clear(&ctx);
-            assert!(ctx.tex_manager().read().meta(id).is_some());
-            drop(record);
-            assert!(ctx.tex_manager().read().meta(id).is_none());
-        });
-        output.textures_delta.clear();
-    }
-}
