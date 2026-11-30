@@ -188,8 +188,10 @@ impl<'a> FontBox<'a> {
             // Becoming disabled abandons whatever was being typed: egui takes focus from a disabled
             // field, and neither that nor the next frame may commit the abandoned text.
             ui.data_mut(|d| {
-                d.remove::<String>(id.with("family").with("buf"));
-                d.remove::<String>(id.with("size").with("buf"));
+                for field in ["family", "size"] {
+                    d.remove::<String>(id.with(field).with("buf"));
+                    d.remove::<bool>(id.with(field).with("edited"));
+                }
             });
         }
         ui.add_enabled_ui(enabled, |ui| {
@@ -266,6 +268,14 @@ pub fn step(size: Option<f32>, sizes: &[f32], up: bool) -> f32 {
 
 const CHEVRON_W: f32 = 18.0;
 
+/// Drops a field's pending text and the record that it was edited.
+fn clear_pending(ui: &mut Ui, buf_id: Id, edited_id: Id) {
+    ui.data_mut(|d| {
+        d.remove::<String>(buf_id);
+        d.remove::<bool>(edited_id);
+    });
+}
+
 /// One rounded field with the chevron inside. Returns the committed text (Enter, a list pick or
 /// leaving the field after typing).
 #[allow(clippy::too_many_arguments)]
@@ -283,15 +293,19 @@ fn field(
     let (rect, _) = ui.allocate_exact_size(vec2(width, style.height), Sense::hover());
     let open_id = id.with("open");
     let buf_id = id.with("buf");
+    // Whether the user changed the buffer. A field that merely has focus is not an edit: the value
+    // the caller shows may still change under it, and leaving the field must not write back the
+    // value it had when focus arrived.
+    let edited_id = id.with("edited");
     // What the list is narrowed to. It is kept apart from the field's focus, so a press on a row
     // (which takes focus from the field first) leaves the rows where they were until the release.
     let filter_id = id.with("filter");
     let popup_id = id.with("popup");
     let mut open = ui.is_enabled() && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     // A pending edit outlives the focus change: egui moves focus at the start of the next pass, so
-    // the frame that sees `lost_focus()` is no longer the one that was editing. `shown` stands in
-    // only while nothing is pending.
-    let mut buf = ui.data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| shown.to_string());
+    // the frame that sees `lost_focus()` is no longer the one that was editing.
+    let edited = ui.data(|d| d.get_temp::<bool>(edited_id)).unwrap_or(false);
+    let mut buf = if edited { ui.data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| shown.to_string()) } else { shown.to_string() };
 
     let chevron = Rect::from_min_max(pos2(rect.right() - CHEVRON_W, rect.top()), rect.max);
     let text_rect = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(chevron.left(), rect.bottom()));
@@ -329,12 +343,13 @@ fn field(
     chev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label));
 
     let mut committed = None;
-    if edit.has_focus() {
-        ui.data_mut(|d| d.insert_temp(buf_id, buf.clone()));
-        if edit.changed() {
-            open = true;
-            ui.data_mut(|d| d.insert_temp(filter_id, buf.clone()));
-        }
+    if edit.has_focus() && edit.changed() {
+        open = true;
+        ui.data_mut(|d| {
+            d.insert_temp(buf_id, buf.clone());
+            d.insert_temp(edited_id, true);
+            d.insert_temp(filter_id, buf.clone());
+        });
     }
     // A click inside last frame's list takes focus from the field (egui does it on the release)
     // before the row sees the click: that is a pick in progress, not leaving the field.
@@ -344,11 +359,11 @@ fn field(
     if edit.lost_focus() && !press_in_popup {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
-        } else if buf != shown {
+        } else if edited && buf != shown {
             committed = Some(buf.clone());
             open = false;
         }
-        ui.data_mut(|d| d.remove::<String>(buf_id));
+        clear_pending(ui, buf_id, edited_id);
     }
     if chev.clicked() {
         open = !open;
@@ -381,7 +396,7 @@ fn field(
             // A click elsewhere only closes the list: the field loses focus on the release, and the
             // pending text is committed then — clearing it here would discard the edit.
             if committed.is_some() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| d.remove::<String>(buf_id));
+                clear_pending(ui, buf_id, edited_id);
             }
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));

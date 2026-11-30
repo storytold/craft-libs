@@ -179,7 +179,11 @@ impl<'a> Ribbon<'a> {
         let captions = self.captions;
         // The row folds the groups that no longer fit. Groups are planned in drawing order, so a
         // group reads its level by its position on the row.
-        let levels = self.groups.map(|groups| fit::plan(groups, inner_rect.width(), 0.0, self.collapse).levels).unwrap_or_default();
+        let plan = self.groups.map(|groups| fit::plan(groups, inner_rect.width(), 0.0, self.collapse));
+        let levels = plan.as_ref().map(|plan| plan.levels.clone()).unwrap_or_default();
+        // Even every group folded can be wider than the body; the row then scrolls, so the groups
+        // past the edge stay reachable instead of being hidden by the body's clip.
+        let overflow = plan.as_ref().is_some_and(|plan| plan.overflow);
         // The groups take their ids from this one and their position on the row, so a group that
         // folds does not hand its id to the group after it.
         let ribbon_id = response.id.with("craft_ribbon");
@@ -189,13 +193,20 @@ impl<'a> Ribbon<'a> {
                 // paints and takes input only where both allow.
                 ui.shrink_clip_rect(body);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                ui.data_mut(|d| {
-                    d.insert_temp(captions_id(), captions);
-                    d.insert_temp(levels_id(), levels);
-                    d.insert_temp(group_index_id(), 0usize);
-                    d.insert_temp(ribbon_id_key(), ribbon_id);
-                });
-                add(ui)
+                let row = |ui: &mut Ui| {
+                    ui.data_mut(|d| {
+                        d.insert_temp(captions_id(), captions);
+                        d.insert_temp(levels_id(), levels);
+                        d.insert_temp(group_index_id(), 0usize);
+                        d.insert_temp(ribbon_id_key(), ribbon_id);
+                    });
+                    add(ui)
+                };
+                if overflow {
+                    egui::ScrollArea::horizontal().id_salt("craft_ribbon_row").max_height(inner_rect.height()).show(ui, row).inner
+                } else {
+                    row(ui)
+                }
             })
             .inner;
         InnerResponse::new(inner, response)

@@ -206,3 +206,26 @@ fn a_click_outside_the_list_still_commits_the_typed_size() {
     assert!(changed, "the outside click commits the typed size");
     assert_ne!(size, Some(11.0), "the typed size reached the caller");
 }
+
+/// A field that merely has focus is not an edit: a value the caller changes under it survives the
+/// focus leaving, instead of the value shown when focus arrived being written back.
+#[test]
+fn an_untouched_field_keeps_the_value_the_caller_changed() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(field), click(field, true)]);
+    run(&ctx, &mut family, &mut size, vec![click(field, false)]);
+    size = Some(24.0);
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+    let mut changed = false;
+    for events in [vec![tab], vec![]] {
+        let (r, _) = run(&ctx, &mut family, &mut size, events);
+        changed |= r.size_changed;
+    }
+    assert!(!changed, "an untouched field commits nothing");
+    assert_eq!(size, Some(24.0), "the caller's newer value stands");
+}

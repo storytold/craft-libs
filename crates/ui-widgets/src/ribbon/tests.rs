@@ -266,6 +266,12 @@ fn a_caption_never_reaches_into_its_launcher() {
         assert!(launcher.height() <= fit::LAUNCHER_BOX);
     }
     assert!((text.height() - band.height()).abs() < 0.01);
+    // A band lower than the launcher box keeps the square inside the band.
+    let low = Rect::from_min_size(egui::Pos2::ZERO, vec2(120.0, 8.0));
+    let (_, low_launcher) = fit::caption_slots(low, LAUNCHER_W);
+    let low_launcher = low_launcher.expect("room was asked for");
+    assert!(low_launcher.height() <= 8.0 + 0.01, "{low_launcher:?}");
+    assert!(low.contains_rect(low_launcher), "{low_launcher:?}");
     // No launcher, no reserved room; a hostile room reserves nothing either.
     assert_eq!(fit::caption_slots(band, 0.0), (band, None));
     assert_eq!(fit::caption_slots(band, f32::NEG_INFINITY), (band, None));

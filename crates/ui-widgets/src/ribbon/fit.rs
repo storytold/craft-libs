@@ -303,7 +303,8 @@ pub fn caption_slots(band: Rect, launcher: f32) -> (Rect, Option<Rect>) {
         return (band, None);
     }
     let text = Rect::from_min_max(band.min, pos2(band.right() - room, band.max.y));
-    let side = room.min(LAUNCHER_BOX);
+    // Never taller than the band: a band lower than the launcher box keeps the square inside it.
+    let side = room.min(LAUNCHER_BOX).min(extent(band.height()));
     let square = Rect::from_center_size(pos2(band.right() - room * 0.5, band.center().y), vec2(side, side));
     (text, Some(square))
 }

@@ -189,8 +189,10 @@ impl<'a> Slider<'a> {
     /// this frame (by pointer, keyboard, accessibility action or the field) and
     /// `drag_stopped()` when a drag on the track ended.
     pub fn show(self, ui: &mut Ui) -> Response {
-        // The track and its value field stay on one row, whatever the surrounding layout.
-        if self.field.is_some() && !ui.layout().is_horizontal() {
+        // The track and its value field stay on one row, whatever the surrounding layout: a vertical
+        // parent, or a wrapping one that would otherwise move the field to the next line.
+        let parent_wraps = ui.layout().main_wrap();
+        if self.field.is_some() && (!ui.layout().is_horizontal() || parent_wraps) {
             return ui.horizontal(|ui| self.show_row(ui)).inner;
         }
         self.show_row(ui)
