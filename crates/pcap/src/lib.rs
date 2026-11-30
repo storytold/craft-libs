@@ -1197,6 +1197,9 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
             out.answers.push(DnsAnswer { name, rtype: qtype_name(rt), ttl, value });
             off = rd_off + usize::from(rdlen);
         }
+        if an > 64 {
+            out.incomplete = true;
+        }
     }
     out.incomplete |= flags & 0x0200 != 0;
     d.dns = Some(out);
