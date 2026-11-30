@@ -17,7 +17,7 @@ use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
     Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
-use crate::display::{Shade, Text};
+use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
@@ -778,6 +778,12 @@ impl<'p> Pass<'p> {
             Head::Group { open } => {
                 Section::new(title).initially_open(open).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
             }
+            Head::Rule => {
+                Stack::new().id_salt(head.key.as_str()).fill_width().show(ui, |ui, _| {
+                    Divider::horizontal().show(ui);
+                    self.body(ui, body);
+                });
+            }
             Head::Check => {
                 Stack::new().id_salt(head.key.as_str()).show(ui, |ui, _| {
                     self.row(ui, head, false);
@@ -1294,9 +1300,14 @@ impl<'p> Pass<'p> {
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
     /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
-    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
+    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]). A row with
+    /// [`options_after_caption`](Param::options_after_caption) is a field: its caption, then its options side by side.
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
+        if line.param.option().options_after_caption() {
+            line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
+            return;
+        }
         if line.param.option().options_in_row() {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             return;

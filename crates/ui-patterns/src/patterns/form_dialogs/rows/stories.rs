@@ -85,7 +85,7 @@ fn param_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The rows of an app that sets `FormLook::Plain` at its root: the section headings plain label text with no rule,
-/// and the note no caption names in the muted ink at the row's start.
+/// and the note no caption names in the muted ink at the row's start; a divider line sets the last row apart.
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Plain form prose")]
 fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let params = vec![
@@ -94,6 +94,8 @@ fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         Param::new("opacity", "Opacity", ParamKind::bool(true)),
         Param::section("Effects"),
         Param::read_only_text("noEffects", "", "No effects"),
+        Param::separator("scaleRule"),
+        Param::new("scaleTimes", "Scale Attribute Times", ParamKind::bool(true)),
     ];
     let (fields, fields_at) = data.value_at("fields", DialogFields::new());
     crate::runtime::env::with_env(
@@ -103,6 +105,21 @@ fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
         |ui| ParamRows::new("Paste", &params, fields_at.bind(fields)).show(ui).into(),
     )
+}
+
+/// Radio rows whose options stand in a row after their caption, under the label column a number row shares, beside an
+/// uncaptioned check box row.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Radio options after their caption")]
+fn param_rows_options_after_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rates = vec![("44100".to_owned(), "44100".into()), ("48000".to_owned(), "48000".into()), ("96000".to_owned(), "96000".into())];
+    let bits = vec![("16".to_owned(), "16".into()), ("24".to_owned(), "24".into())];
+    let params = vec![
+        Param::new("mixdown", "Mixdown video", ParamKind::bool(false)),
+        Param::new("rate", "Sample Rate:", ParamKind::radio(rates, Some("48000".to_owned()))).options_after_caption(),
+        Param::new("bits", "Bits per Sample:", ParamKind::radio(bits, Some("16".to_owned()))).options_after_caption(),
+        Param::new("handles", "Handle Frames:", ParamKind::int(Some(0), Some(1000), 0)),
+    ];
+    rows_story(ui, data, &params, |_| {})
 }
 
 /// Number, int and range rows with unit text no `UnitKind` names (`kbps`, `s`, `MiB`) beside a row in milliseconds.
