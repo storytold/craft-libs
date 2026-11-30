@@ -16,7 +16,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
   positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
   An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
-  Both paths use the stored UVs. The generated corner frames of a triangle with usable UV gradients
+  Both paths read the stored glTF UVs (v down) with v negated, so an unmirrored mapping gets
+  `w = +1`. The generated corner frames of a triangle with usable UV gradients
   share one handedness sign. With `compute_tangents`, a vertex shared by mirrored triangles keeps
   the first triangle's frame, so the stored signs of the other triangle can differ; use
   `compute_tangents_split` when both sides of a mirrored seam need their own frames. It splits only
