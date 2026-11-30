@@ -31,9 +31,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Lathe profile lengths and direction normalization use `f64` before the UVs and normals are stored as `f32`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
-  queries. Ray tests use double precision for non-finite or underflowing intermediate values and
-  hits near triangle edges, where exact edge-function signs decide whether the ray crosses the
-  triangle. Slab intervals include a floating-point rounding margin, and subnormal intervals are
+  queries. Ray and triangle tests run in double precision and sum a value exactly when it is too
+  close to zero for its rounding error, so the edge-function signs that decide whether the ray
+  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
+  intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries keep squared distances in double
   precision, skip triangles with no area, and find nothing for a negative distance.
 - **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays.

@@ -312,78 +312,45 @@ impl Bvh {
         (tn - margin <= tf + margin).then_some((tn - margin).max(0.0) as f32)
     }
 
-    /// Möller–Trumbore, double sided.
+    /// Ray and triangle, double sided, in `f64`. The three edge functions
+    /// `d · ((p - o) × (q - o))` of the edges `p → q` decide whether the ray's line crosses the
+    /// triangle (edges included): it does when no two have opposite signs and not all three are
+    /// zero, so a ray in the triangle's plane misses. Each edge function, and the numerator
+    /// `(a - o) · ((b - o) × (c - o))` of the ray parameter, is taken from plain `f64` arithmetic
+    /// when its rounding error bound is below 2^-26 of its size, and otherwise summed exactly from
+    /// its products of `f32` coordinates. The ray parameter is that numerator over the sum of the
+    /// edge functions, and the barycentrics are the edge functions over their sum.
     fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
-        const NEAR: f32 = 1e-4;
-        let e1 = t[1] - t[0];
-        let e2 = t[2] - t[0];
-        let p = d.cross(e2);
-        let det = e1.dot(p);
-        if !det.is_finite() || det.abs() <= 1e-6 * e1.length() * p.length() {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        let inv = 1.0 / det;
-        if !inv.is_finite() {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        let s = o - t[0];
-        let u = s.dot(p) * inv;
-        let q = s.cross(e1);
-        let v = d.dot(q) * inv;
-        let w = 1.0 - u - v;
-        if !(u.is_finite() && v.is_finite() && w.is_finite()) {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        if u.min(v).min(w) < -NEAR {
-            return None;
-        }
-        if u.min(v).min(w) <= NEAR {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        let num = e2.dot(q);
-        let tt = num * inv;
-        // A zero or subnormal numerator or distance may have lost a positive distance to underflow.
-        if !num.is_normal() || !tt.is_normal() {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        (tt > 0.0).then_some((tt, u, v))
-    }
-
-    /// The double-precision test. Whether the ray's line crosses the triangle (edges included)
-    /// comes from the exact signs of the three edge functions, and the barycentrics from their
-    /// compensated values, since `o - a` can lose the triangle's offsets even in `f64` when the
-    /// origin is far from it.
-    fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
-        let (a, b, c) = (t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3());
+        let [a, b, c] = t.map(|p| p.as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
-        let (e1, e2) = (b - a, c - a);
-        let p = d.cross(e2);
-        let det = e1.dot(p);
-        let products = e1.abs().dot(glam::DVec3::new(
-            (d.y * e2.z).abs() + (d.z * e2.y).abs(),
-            (d.z * e2.x).abs() + (d.x * e2.z).abs(),
-            (d.x * e2.y).abs() + (d.y * e2.x).abs(),
-        ));
-        if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
+        let [pa, pb, pc] = [a, b, c].map(|p| p - o);
+        // With m the largest coordinate of a corner less the origin, an edge function's sum of
+        // absolute products is at most 2·m²·|d|₁, and the numerator's at most 6·m³.
+        let m = pa.abs().max(pb.abs()).max(pc.abs()).max_element();
+        let edge_permanent = 2.0 * m * m * d.abs().element_sum();
+        let edge = |p: DVec3, q: DVec3, p0: DVec3, p1: DVec3| {
+            certain(d.dot(p.cross(q)), edge_permanent).unwrap_or_else(|| exact_sum(&edge_terms(p0, p1, o, d)))
+        };
+        let opposite = |x: f64, y: f64| (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0);
+        // The edge functions opposite vertices a, b and c. The exact sum rounds to a value with
+        // the exact sign.
+        let (wa, wb) = (edge(pb, pc, b, c), edge(pc, pa, c, a));
+        if opposite(wa, wb) {
             return None;
         }
-        // The edge functions opposite vertices a, b and c.
-        let edges = [expansion(&edge_terms(b, c, o, d)), expansion(&edge_terms(c, a, o, d)), expansion(&edge_terms(a, b, o, d))];
-        let signs = edges.map(|(e, n)| expansion_sign(&e, n));
-        if signs.iter().any(|&s| s > 0.0) && signs.iter().any(|&s| s < 0.0) {
+        let wc = edge(pa, pb, a, b);
+        if opposite(wa, wc) || opposite(wb, wc) {
             return None;
         }
-        let [wa, wb, wc] = edges.map(|(e, n)| expansion_value(&e, n));
+        // The three share a sign, so the sum is zero only when all three are.
         let total = wa + wb + wc;
         if total == 0.0 || !total.is_finite() {
             return None;
         }
         let u = (wb / total).clamp(0.0, 1.0);
         let v = (wc / total).clamp(0.0, 1.0 - u);
-        let inv = 1.0 / det;
-        let q = (o - a).cross(e1);
-        let tt = e2.dot(q) * inv;
-        let distance = tt as f32;
+        let volume = certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)));
+        let distance = (volume / total) as f32;
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
     }
 
@@ -458,7 +425,7 @@ impl Bvh {
     /// negative or NaN `max_dist` finds nothing, and triangles with no area are never nearest.
     /// Squared distances are kept in `f64`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
-        if !(max_dist >= 0.0) {
+        if max_dist.is_nan() || max_dist < 0.0 {
             return None;
         }
         let root = self.nodes.first().filter(|_| !self.tris.is_empty() && p.is_finite())?;
@@ -535,10 +502,27 @@ fn two_product(a: f64, b: f64) -> [f64; 2] {
     [p, a.mul_add(b, -p)]
 }
 
-/// The exact sum of `terms` (at most 36) as `n` non-overlapping components in increasing
+/// A triple product computed in `f64` from `f32` coordinates, when its rounding error is below
+/// 2^-26 of its size. `permanent` is at least the same sum with every product taken as positive;
+/// the differences, products and sums move the value by less than 8 ε of it.
+fn certain(value: f64, permanent: f64) -> Option<f64> {
+    // 8 ε × 2^26.
+    const BOUND: f64 = 8.0 * f64::EPSILON * 67_108_864.0;
+    (value.abs() > BOUND * permanent).then_some(value)
+}
+
+/// The exact sum of `terms`, rounded to one double with its exact sign.
+#[cold]
+#[inline(never)]
+fn exact_sum(terms: &[f64]) -> f64 {
+    let (e, n) = expansion(terms);
+    expansion_value(&e, n)
+}
+
+/// The exact sum of `terms` (at most 48) as `n` non-overlapping components in increasing
 /// magnitude: Shewchuk's grow-expansion (Adaptive Precision Floating-Point Arithmetic, 1997).
-fn expansion(terms: &[f64]) -> ([f64; 36], usize) {
-    let mut e = [0.0_f64; 36];
+fn expansion(terms: &[f64]) -> ([f64; 48], usize) {
+    let mut e = [0.0_f64; 48];
     let mut n = 0;
     for &t in terms {
         let mut q = t;
@@ -568,12 +552,12 @@ fn expansion(terms: &[f64]) -> ([f64; 36], usize) {
 }
 
 /// The sign of an expansion: the last nonzero component carries it.
-fn expansion_sign(e: &[f64; 36], n: usize) -> f64 {
+fn expansion_sign(e: &[f64; 48], n: usize) -> f64 {
     n.checked_sub(1).and_then(|i| e.get(i)).map_or(0.0, |c| c.signum())
 }
 
 /// An expansion rounded to one double, summing its components from the smallest.
-fn expansion_value(e: &[f64; 36], n: usize) -> f64 {
+fn expansion_value(e: &[f64; 48], n: usize) -> f64 {
     e.iter().take(n).sum()
 }
 
@@ -600,6 +584,25 @@ fn edge_terms(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> [f64; 36] {
         for (di, plus, minus) in [(d.x, x.y * y.z, x.z * y.y), (d.y, x.z * y.x, x.x * y.z), (d.z, x.x * y.y, x.y * y.x)] {
             // A product of two `f32` values is exact in `f64`.
             for part in two_product(di, plus).into_iter().chain(two_product(di, -minus)) {
+                if let Some(slot) = slots.next() {
+                    *slot = part;
+                }
+            }
+        }
+    }
+    terms
+}
+
+/// The terms of `(a - o) · ((b - o) × (c - o)) = a · (b × c) - o · (a × b + b × c + c × a)` for
+/// coordinates that are `f32` values: 24 products of three coordinates, each held exactly as two
+/// doubles.
+fn volume_terms(a: DVec3, b: DVec3, c: DVec3, o: DVec3) -> [f64; 48] {
+    let mut terms = [0.0_f64; 48];
+    let mut slots = terms.iter_mut();
+    for (r, x, y) in [(a, b, c), (-o, a, b), (-o, b, c), (-o, c, a)] {
+        for (ri, plus, minus) in [(r.x, x.y * y.z, x.z * y.y), (r.y, x.z * y.x, x.x * y.z), (r.z, x.x * y.y, x.y * y.x)] {
+            // A product of two `f32` values is exact in `f64`.
+            for part in two_product(ri, plus).into_iter().chain(two_product(ri, -minus)) {
                 if let Some(slot) = slots.next() {
                     *slot = part;
                 }
@@ -761,6 +764,149 @@ mod tests {
             assert!((hit.t - 1.0).abs() < 1e-6, "{hit:?}");
             assert!((hit.u - u).abs() < 1e-6 && (hit.v - v).abs() < 1e-6, "{hit:?}");
         }
+    }
+
+    #[test]
+    fn ray_parameters_stay_exact_for_rays_nearly_along_a_triangle() {
+        // The ray runs along edge 0 → 1, tilted by 2^-19, and crosses the triangle at
+        // p = (2·a + b + c) / 4 at t = 1. Single-precision Möller–Trumbore puts the hit near t = 1.067.
+        let bvh = review_triangle([Vec3::new(3.0, -7.0, 6.0), Vec3::new(2.0, -7.0, 6.0), Vec3::new(7.0, 8.0, -8.0)]);
+        let d = Vec3::new(-1.0, 0.0, 2.0_f32.powi(-19));
+        let o = Vec3::new(3.75, -3.25, 2.5) - d;
+        assert_eq!(o + d, Vec3::new(3.75, -3.25, 2.5));
+        let hit = bvh.closest(o, d, 3.0).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.25, 0.25));
+    }
+
+    #[test]
+    fn rays_just_outside_an_edge_miss_the_triangle() {
+        // Triangle 0 is [0, X, Y] at z = 0. Triangle 1 lies at y > 2 and reaches x = -1, so the
+        // leaf's bounds take in the points beside triangle 0's edges.
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(-1.0, 3.0, 0.0), Vec3::new(1.0, 3.0, 0.0), Vec3::new(0.0, 4.0, 0.0)],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            ..Mesh::default()
+        };
+        let bvh = Bvh::new(&m);
+        let only_first = |t: u32| t == 0;
+        let gap = 2.0_f32.powi(-32);
+        // Points just outside the edges x = 0, y = 0 and x + y = 1, and just inside them.
+        let outside = [Vec3::new(-gap, 0.25, 0.0), Vec3::new(0.25, -gap, 0.0), Vec3::new(gap, 1.0, 0.0), Vec3::new(-2.0_f32.powi(-20), 0.25, 0.0)];
+        let inside = [Vec3::new(gap, 0.25, 0.0), Vec3::new(0.25, gap, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.25, 0.0, 0.0)];
+        // Straight down, and slanted. The origin is a short step above the point, so that it is
+        // exact in f32 and the ray passes through the point itself.
+        let step = 2.0_f32.powi(-8);
+        for d in [Vec3::NEG_Z, Vec3::new(0.25, -0.125, -1.0), Vec3::new(-0.5, 0.375, -1.0)] {
+            let origin = |p: Vec3| {
+                let o = p - d * step;
+                assert_eq!(o + d * step, p, "{p} along {d}");
+                o
+            };
+            for p in outside {
+                let o = origin(p);
+                assert!(bvh.closest_filtered(o, d, 10.0, &only_first).is_none(), "{p} along {d}");
+                assert!(bvh.closest(o, d, 10.0).is_none(), "{p} along {d}");
+                assert!(!bvh.occluded(o, d, 10.0), "{p} along {d}");
+            }
+            for p in inside {
+                let o = origin(p);
+                let hit = bvh.closest_filtered(o, d, 10.0, &only_first).unwrap_or_else(|| panic!("{p} along {d}"));
+                assert_eq!(hit.tri, 0, "{p} along {d}");
+                assert!((hit.t - step).abs() < 1e-9, "{p} along {d}: {hit:?}");
+                assert!((hit.u - p.x).abs() < 1e-6 && (hit.v - p.y).abs() < 1e-6, "{p} along {d}: {hit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rays_from_far_away_keep_hits_on_small_triangles() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        // Through the corner at the origin, from 2^30 and 2^60 away on every axis.
+        for exponent in [30, 60] {
+            let o = Vec3::splat(2.0_f32.powi(exponent));
+            let hit = bvh.closest(o, -o, 2.0).unwrap_or_else(|| panic!("2^{exponent}"));
+            assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.0, 0.0), "2^{exponent}");
+        }
+        // Through a point inside and a point outside, from 2^20 away.
+        let far = Vec3::splat(2.0_f32.powi(20));
+        let hit = bvh.closest(Vec3::new(0.25, 0.25, 0.0) + far, -far, 2.0).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.25, 0.25));
+        assert!(bvh.closest(Vec3::new(-0.25, 0.25, 0.0) + far, -far, 2.0).is_none());
+    }
+
+    #[test]
+    fn ray_parameters_stay_exact_for_long_thin_triangles() {
+        // The ray reaches corner 1 at t = 2, nearly along the triangle's plane; the normal from
+        // rounded edges puts the hit near t = 0.0001.
+        let big = 2.0_f32.powi(48);
+        let bvh = review_triangle([Vec3::new(-3.0 * big, -7.0 * big, 0.0), Vec3::new(3.0, 7.0, 0.0), Vec3::new(1.0, 1.0, 15.0)]);
+        let (o, d) = (Vec3::new(-3.0, -7.0, 2.0_f32.powi(-59)), Vec3::new(3.0, 7.0, -2.0_f32.powi(-60)));
+        assert!(!bvh.occluded(o, d, 1.0));
+        let hit = bvh.closest(o, d, 3.0).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (2.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn rays_in_the_plane_of_a_triangle_miss_it() {
+        // Each ray passes through corner 0 and lies in the triangle's plane: in the second case,
+        // the edge values rounded to f64 are -512, -256 and -256 instead of 0.
+        let cases = [
+            ([Vec3::ZERO, Vec3::new(-9.0, -31.0, 0.0), Vec3::new(33.0, -44.0, -41.0)], Vec3::new(-48.0, 150.0, 82.0), Vec3::new(24.0, -75.0, -41.0)),
+            (
+                [Vec3::new(45676.0, 910461.0, -1853839.0), Vec3::new(1854449.0, 902514.0, -3516015.0), Vec3::new(-735712.0, -237051.0, -832163.0)],
+                Vec3::new(-981709.0, 2065920.0, -1213339.0),
+                Vec3::new(1027385.0, -1155459.0, -640500.0),
+            ),
+        ];
+        for (corners, o, d) in cases {
+            // The coordinates are integers below 2^24, so the exact normal fits in i128.
+            let [a, b, c] = corners.map(|p| p.to_array().map(|x| x as i128));
+            let int = |v: Vec3| v.to_array().map(|x| x as i128);
+            let sub = |p: [i128; 3], q: [i128; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            let (e1, e2) = (sub(b, a), sub(c, a));
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            let dot = |v: [i128; 3]| n[0] * v[0] + n[1] * v[1] + n[2] * v[2];
+            assert_eq!((dot(int(d)), dot(sub(int(o), a))), (0, 0), "{o} {d}");
+            let bvh = review_triangle(corners);
+            assert!(bvh.closest(o, d, 10.0).is_none(), "{o} {d}");
+            assert!(!bvh.occluded(o, d, 10.0), "{o} {d}");
+        }
+    }
+
+    #[test]
+    fn rays_through_shared_edges_and_corners_hit_one_of_the_triangles() {
+        // A plane of 8 × 8 quads, each split into two triangles, with a plate below it.
+        let mut m = primitives::plane(2.0, 8);
+        let first = m.positions.len() as u32;
+        m.positions.extend([Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, -1.0, -5.0), Vec3::new(0.0, -1.0, 5.0)]);
+        m.indices.extend([first, first + 1, first + 2]);
+        let plate = m.triangle_count() as u32 - 1;
+        let bvh = Bvh::new(&m);
+        let mut seed = 11u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut tested = 0;
+        for t in 0..plate as usize {
+            let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
+            // The middle of each edge, and each corner.
+            for p in [(a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5, a, b, c] {
+                // Corners and edges on the plane's border have nothing on their outer side.
+                if p.x.abs() >= 0.999 || p.z.abs() >= 0.999 {
+                    continue;
+                }
+                for _ in 0..4 {
+                    let o = p + Vec3::new(rnd() * 3.0, 1.0 + rnd().abs() * 3.0, rnd() * 3.0);
+                    let d = p - o;
+                    let hit = bvh.closest(o, d, 10.0).unwrap_or_else(|| panic!("{p} from {o}"));
+                    assert_ne!(hit.tri, plate, "{p} from {o} slipped through to the plate");
+                    assert!((hit.t - 1.0).abs() < 1e-5, "{p} from {o}: {hit:?}");
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested > 1000, "{tested}");
     }
 
     #[test]
