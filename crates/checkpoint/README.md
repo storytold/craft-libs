@@ -20,8 +20,8 @@ Storages are named by their persistent ids and read from exactly `<root>/data/<k
 is read through `craft-zip`.
 
 Refused: half, double and integer tensors; tensors that are not contiguous or reach past their
-storage, or that carry flags such as negation; a parameter or tensor whose saved state could replace its numbers (a `data` attribute, or a
-tensor's legacy `(storage, offset, size, stride)` state); a
+storage, or that carry flags such as negation; a parameter whose saved state sets `data`; a tensor given a saved state at all
+(`torch.save` writes none, and Python reads one by position, where it can be new numbers); a
 tensor or parameter rebuild with arguments it cannot use; strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
 archives with no `data.pkl`, more than one, or a file listed twice.
 

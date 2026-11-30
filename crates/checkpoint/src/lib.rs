@@ -296,13 +296,13 @@ impl<'a> Machine<'a> {
         })
     }
 
-    /// Whether the saved state of a parameter or tensor (none, a dictionary of attributes, or that and a dictionary of
-    /// slots) leaves its numbers alone: an attribute called `data` would replace them, and any other form (a tensor's
-    /// legacy `(storage, offset, size, stride)`) may.
+    /// Whether a parameter's saved state (none, a dictionary of attributes, or that and a dictionary of slots) leaves its
+    /// numbers alone: an attribute called `data` would replace them. A dictionary is checked through its key index, so
+    /// a pickle that hands the same large dictionary over and over costs one look-up each time, not a scan.
     fn harmless_state(&self, state: Option<&Value>) -> bool {
         let plain = |v: &Value| match v {
             Value::None => true,
-            Value::Dict(d) => self.dicts.get(*d).is_some_and(|e| !e.iter().any(|(k, _)| matches!(k, Value::Str(n) if n == "data"))),
+            Value::Dict(d) => self.keys.get(*d).is_some_and(|k| !k.contains_key("data")),
             _ => false,
         };
         match state {
@@ -483,11 +483,12 @@ impl<'a> Machine<'a> {
                     self.push(Value::Opaque)?
                 }
                 b'b' => {
-                    // the state of an object we do not build, dropped; a tensor's state may replace its numbers
-                    // (`set_` from a legacy tuple, or a `data` attribute), and is refused then
-                    let state = self.pop()?;
-                    if matches!(self.top()?, Value::TensorRef { .. }) && !self.harmless_state(Some(&state)) {
-                        return format("a tensor's saved state replaces its numbers, which this reader does not apply");
+                    // the state of an object we do not build, dropped. A tensor's is refused: `torch.save` never
+                    // writes one, and `Tensor.__setstate__` reads it by position, where a four-item state is a new
+                    // storage and the first of a five-item one (a dictionary keyed 0 to 4 included) new numbers
+                    self.pop()?;
+                    if matches!(self.top()?, Value::TensorRef { .. }) {
+                        return format("a tensor is given a saved state, which this reader does not apply");
                     }
                 }
                 b'Q' => {
@@ -865,11 +866,19 @@ mod tests {
         replaced.extend(tensor("1", Some(0), &[2], &[1], None));
         replaced.extend_from_slice(b"utR");
         assert!(matches!(describe(&bare(&[(b"w", replaced)])), Err(Error::Format(m)) if m.contains("saved state")));
-        // a tensor given a state (BUILD) keeps its numbers only when that state cannot replace them
+        // a tensor given a state (BUILD) is refused, whatever the state: Python reads it by position, so even a
+        // dictionary keyed 0 to 4 gives new numbers
         let built = |state: &[u8]| [tensor("0", Some(0), &[2], &[1], None), state.to_vec(), b"b".to_vec()].concat();
-        assert_eq!(names(&bare(&[(b"w", built(b"}"))])).unwrap(), vec![("w".to_string(), vec![2])]);
         let legacy = built(b"(J\x00\x00\x00\x00J\x00\x00\x00\x00J\x02\x00\x00\x00J\x01\x00\x00\x00t");
-        assert!(matches!(describe(&bare(&[(b"w", legacy)])), Err(Error::Format(m)) if m.contains("tensor's saved state")));
+        let mut keyed = b"}(".to_vec();
+        for i in 0u8..5 {
+            keyed.extend_from_slice(&[b'K', i]);
+            keyed.extend(if i == 0 { tensor("1", Some(0), &[2], &[1], None) } else { vec![b'N'] });
+        }
+        keyed.push(b'u');
+        for state in [built(b"}"), legacy, built(&keyed)] {
+            assert!(matches!(describe(&bare(&[(b"w", state)])), Err(Error::Format(m)) if m.contains("given a saved state")));
+        }
         // refused, where a weight would otherwise be dropped or misread while the others load
         let negated = bare(&[(b"w", tensor("0", Some(0), &[2], &[1], Some("neg")))]);
         assert!(matches!(describe(&negated), Err(Error::Format(m)) if m.contains("flags")));
