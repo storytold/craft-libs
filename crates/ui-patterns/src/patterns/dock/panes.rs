@@ -16,7 +16,7 @@ use crate::contract::{
 use crate::display::Divider;
 use crate::docking::{DockRoot, DockWords, DragUnit, FloatingGroup, GroupDrag, PanelKey};
 use crate::menu::MenuItem;
-use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::windows::ResizeEdge;
@@ -895,6 +895,14 @@ fn pane_menu<P: Clone>(ui: &mut Ui, cx: &mut BodyCx<'_>, pane: &Shown<P>, conten
         commands.push(PaneCommands::Close);
     }
     for command in commands {
-        MenuItem::command(command).show(ui);
+        // A bound menu row shows the command's registry label, which is the library's English wording.
+        // Name the row ourselves from the Host's command service when one is installed, so the pane
+        // menu follows the interface language.
+        let reference: CommandRef = command.into();
+        let def = PaneCommands::defs().ok().and_then(|defs| defs.into_iter().find(|def| def.command == reference));
+        let id = def.as_ref().map_or_else(|| reference.id.clone(), |def| def.command.id.clone());
+        let english = def.as_ref().map_or("Command", |def| def.label.as_str());
+        let label = cx.env.host().map_or_else(|| english.to_owned(), |host| host.commands().label(&id, english));
+        MenuItem::new(Label::from(label)).command(command).show(ui);
     }
 }
