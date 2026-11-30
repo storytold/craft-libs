@@ -65,7 +65,7 @@ pub use keyframes::{
     KeyframeNavigatorOutput, KeyframeWords,
 };
 pub use markers::{
-    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerSpan, MarkerStrip,
+    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerSpan, MarkerStrip,
     MarkerStripOutput, MarkerWords,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};

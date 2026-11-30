@@ -35,6 +35,19 @@ use crate::timecode::format_time;
 /// the strip, not a size.
 pub const MARKER_POINT: f32 = 0.6;
 
+/// Where a marker strip shows its markers' names, app-wide. An app sets it once at its root (`RootEnv::values`); the
+/// strips read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MarkerNames {
+    /// Each name in a box beside its flag where there is room, the strip a control high (After Effects').
+    #[default]
+    Beside,
+    /// Flags only, each name in its flag's tooltip, the strip a small icon high (Premiere's, FilmCraft's).
+    Tooltip,
+}
+
 craft_ui::words! {
     /// The marker strip's and the Marker dialog's words, English by default.
     #[non_exhaustive]
@@ -129,6 +142,8 @@ pub struct MarkerStripStyle {
     /// The bin's glyph, idle and while a marker is dragged out of it.
     bin_idle: StyleColor,
     bin_hot: StyleColor,
+    /// Where the names show.
+    names: MarkerNames,
     /// The flag's width and the strip's height.
     flag_width: f32,
     height: f32,
@@ -173,7 +188,7 @@ struct Report {
 
 /// A row of markers in the rect it is shown at (the ruler's marker band, a clip or layer bar): a flag pointing down
 /// at its time (the point at [`MARKER_POINT`] of the height), coloured by its label, a duration bar for range markers,
-/// the name beside it when there is room.
+/// the name beside it when there is room, or only in the flag's tooltip, as the app's [`MarkerNames`] says.
 ///
 /// After Effects' gestures (EffectCraft `markers_ui.rs:1`): a press reports [`MarkerEdit::Pressed`], drag moves (snapping to [`snap`](Self::snap)), Alt-drag
 /// sets the duration, Cmd-click (Ctrl-click on Windows and Linux) deletes, a double-click opens the dialog, a secondary
@@ -311,15 +326,20 @@ impl Component for MarkerStrip<'_> {
 
     fn style(cx: &StyleCx<'_>, _: MarkerStripStyleKey) -> MarkerStripStyle {
         let tokens = cx.tokens;
+        let names = cx.env::<MarkerNames>();
         MarkerStripStyle {
             metrics: Metrics::new(),
+            names,
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
             bin_idle: cx.color(tokens.color.text.muted),
             bin_hot: cx.color(tokens.color.accent.solid),
             flag_width: tokens.size.handle.md,
-            height: cx.control().height,
+            height: match names {
+                MarkerNames::Beside => cx.control().height,
+                MarkerNames::Tooltip => tokens.size.icon.sm,
+            },
             reach: tokens.size.hit.target,
             pad: tokens.space.gap.inline,
             cap_gap: tokens.space.gap.tight,
@@ -519,7 +539,7 @@ impl Component for MarkerStrip<'_> {
                 let bar = Rect::from_min_max(pos2(x, rect.top()), pos2(end, rect.top() + height));
                 draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), DataColor::new(paint_of(marker).gamma_multiply(Opacity::SPAN)));
             }
-            if marker.name.is_empty() {
+            if marker.name.is_empty() || style.names == MarkerNames::Tooltip {
                 continue;
             }
             let run = TextRun::new(marker.name.as_str()).role(TypeRole::Caption).color(style.name);
