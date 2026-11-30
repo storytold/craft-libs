@@ -6,7 +6,7 @@ use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
 use craft_ui::contract::MemoProps;
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
@@ -208,11 +208,18 @@ impl RibbonRow<'_> {
             _ => LEVELS.len(),
         };
         // A scrolling row shows whole groups only: a group that does not lie wholly inside the view, short of the edge
-        // chevrons' slots when the row overflows on that side, is not drawn and takes no pointer.
+        // chevrons' slots when groups run past that edge (as the chevrons show), is not drawn and takes no pointer. The
+        // body's room is unbounded along the row, so the groups' run is the first group's start edge to the end the
+        // content's extent reaches.
         let (body, view, chevron) = (self.ui.max_rect(), self.ui.clip_rect(), self.chevron);
-        let slots = (if body.min.x < view.min.x - 0.5 { chevron } else { 0.0 }, if body.max.x > view.max.x + 0.5 { chevron } else { 0.0 });
+        let rtl = Env::of(self.ui).direction.is_rtl();
+        let extent = scroll_extent(self.ui.ctx(), self.owner).x;
+        let first = self.groups.first().copied();
         levelled_unit(self.ui, id, levels, |ui, at| {
             let unit = ui.max_rect();
+            let first = first.unwrap_or(unit);
+            let (start, end) = if rtl { (body.max.x - extent, first.max.x) } else { (first.min.x, body.min.x + extent) };
+            let slots = (if start < view.min.x - 0.5 { chevron } else { 0.0 }, if end > view.max.x + 0.5 { chevron } else { 0.0 });
             if unit.min.x < view.min.x + slots.0 - 0.5 || unit.max.x > view.max.x - slots.1 + 0.5 {
                 ui.set_clip_rect(Rect::NOTHING);
             }
