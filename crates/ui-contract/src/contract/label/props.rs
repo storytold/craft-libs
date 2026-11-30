@@ -210,6 +210,26 @@ impl crate::runtime::env::EnvValue for UncaptionedRows {
     }
 }
 
+/// How wide the control beside a form's label is ([`LabelScheme::Form`]). An app sets it once at its root
+/// (`RootEnv::values`). An inspector's controls fill their rows whatever it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum FormControls {
+    /// Each control keeps its own width.
+    #[default]
+    Own,
+    /// A select or a text field fills the width its label leaves, so a form's selects and text fields end at one
+    /// edge; a number field, a button and every other control keep their own width. FilmCraft's dialogs, as
+    /// production drew them.
+    Fill,
+}
+
+impl crate::runtime::env::EnvValue for FormControls {
+    fn root() -> Self {
+        FormControls::Own
+    }
+}
+
 /// Where a side label sits relative to its control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]

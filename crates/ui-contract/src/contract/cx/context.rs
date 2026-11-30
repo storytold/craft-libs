@@ -483,7 +483,7 @@ pub(crate) fn child_env(env: &Env, under: &Under) -> Env {
         scoped.enabled &= under.enabled;
         scoped.size = under.size;
         scoped.inside_label = under.inside.clone().map(|inside| inside as crate::runtime::env::Held);
-        scoped.cell_fills = false;
+        scoped.cell_fills = crate::runtime::env::CellFill::Own;
         scoped.egui_cell = false;
     })
 }
