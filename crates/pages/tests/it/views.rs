@@ -157,6 +157,32 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
 }
 
 #[trial]
+fn gapless_raster_pages_meet_on_device_pixels() {
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        let pages = DemoPages::new(3);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.43;
+            s.page_gaps = false;
+            s.continuous = true;
+        });
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let out = PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, _| {});
+            *result.borrow_mut() = out.pages.iter().map(|p| p.rect).collect();
+        });
+        fixture.room(vec2(907.0, 831.0)).idle(4);
+        let rects = rects.borrow();
+        assert!(rects.len() >= 2);
+        for pair in rects.windows(2) {
+            assert_eq!(pair[0].bottom(), pair[1].top());
+        }
+    }
+}
+
+#[trial]
 fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() {
     let measure = |floating: bool| {
         let pages = DemoPages::new(4);
