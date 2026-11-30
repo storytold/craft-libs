@@ -313,6 +313,8 @@ impl ViewCommands {
                     zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
                 }
             }
+            // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
+            ViewCommands::FillScreen if target.is_unbounded() => {}
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
@@ -358,6 +360,7 @@ impl ViewCommands {
     ) -> bool {
         match self {
             ViewCommands::ZoomIn | ViewCommands::ZoomOut => self.apply(&mut view.clone(), target, None, pixels_per_point, scheme),
+            ViewCommands::FillScreen => !target.is_unbounded(),
             ViewCommands::PrintSize => !target.is_unbounded() && target.print_zoom().is_some(),
             ViewCommands::FitArtboard => !target.is_unbounded() && with_area(target.artboard).is_some(),
             ViewCommands::FitLayers => layers.is_some(),
