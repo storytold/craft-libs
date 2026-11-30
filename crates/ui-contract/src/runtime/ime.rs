@@ -42,6 +42,8 @@ struct Engine {
     published: Option<u64>,
     composing: bool,
     guard: u8,
+    /// The commits queued this pass that set the key guard and have not been dropped.
+    guarded_commits: usize,
     /// A reset was asked for; events of the old composition are dropped until its completion arrives.
     stale: bool,
     /// The reset request `stale` waits for, as the pass that published it got it back. `None` before it is published,
@@ -249,6 +251,7 @@ impl Engine {
                         continue;
                     }
                     self.guard = GUARD_FRAMES;
+                    self.guarded_commits += 1;
                     self.edits.push((EditorInput::ImeCommit, place));
                     self.edits.push((EditorInput::Text(text.into()), place));
                 }
@@ -385,6 +388,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         let start = engine.queue.len();
         engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
         engine.guard = engine.guard.saturating_sub(1);
+        engine.guarded_commits = 0;
         for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
             engine.host_answered(&arrived.event, start, place);
         }
@@ -501,21 +505,38 @@ pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -
 }
 
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
-/// A later composition update is dropped; later committed text stays queued.
+/// A later composition update, and an empty commit that ends the dropped composition, are dropped; later committed
+/// text stays queued.
 pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
     current(ctx, |engine| {
         if engine.owner != Some(owner) {
             return Vec::new();
         }
+        // The pass's queue is folded into edits only when the owner reads them (`Engine::deliver`).
+        engine.deliver();
         let mut before = Vec::new();
-        engine.edits.retain(|(edit, at)| {
-            if *at <= place {
-                before.push(edit.clone());
-                false
+        let mut later = Vec::new();
+        for (edit, at) in std::mem::take(&mut engine.edits) {
+            if at <= place {
+                before.push(edit);
             } else {
-                !matches!(edit, EditorInput::Preedit { .. })
+                later.push((edit, at));
             }
-        });
+        }
+        let mut later = later.into_iter().peekable();
+        while let Some((edit, at)) = later.next() {
+            match edit {
+                EditorInput::Preedit { .. } => {}
+                EditorInput::ImeCommit if later.peek().is_some_and(|(next, _)| matches!(next, EditorInput::Text(text) if text.is_empty())) => {
+                    later.next();
+                    engine.guarded_commits = engine.guarded_commits.saturating_sub(1);
+                    if engine.guarded_commits == 0 {
+                        engine.guard = 0;
+                    }
+                }
+                edit => engine.edits.push((edit, at)),
+            }
+        }
         before
     })
 }
@@ -526,6 +547,7 @@ pub(crate) fn take_before(ctx: &Context, owner: Id, place: usize) -> Vec<EditorI
         if engine.owner != Some(owner) {
             return Vec::new();
         }
+        engine.deliver();
         let mut before = Vec::new();
         engine.edits.retain(|(edit, at)| {
             if *at <= place {

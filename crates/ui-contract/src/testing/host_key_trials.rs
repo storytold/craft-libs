@@ -372,21 +372,21 @@ fn an_app_editor_s_reset_completion_held_after_tab_keeps_the_late_commit_before_
     let Some(later) = later else { return };
     let late = Rc::new(Cell::new(false));
     let seen = Rc::clone(&late);
+    let events = vec![
+        key_press(Key::A, Modifiers::NONE),
+        key_release(Key::A, Modifiers::NONE),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_release(Key::Tab, Modifiers::NONE),
+        Event::Ime(ImeEvent::Commit("Q".to_owned())),
+        Event::ImeResetCompleted { request_id: later },
+    ];
+    let commit = events.iter().find(|event| matches!(event, Event::Ime(ImeEvent::Commit(text)) if text == "Q")).cloned();
+    assert!(commit.is_some(), "the frame carries the late commit");
     let mut show = move |ui: &mut Ui| {
-        seen.set(seen.get() || ui.input(|input| input.events.contains(&Event::Ime(ImeEvent::Commit("Q".to_owned())))));
+        seen.set(seen.get() || ui.input(|input| commit.as_ref().is_some_and(|late| input.events.contains(late))));
         draw(ui);
     };
-    frames.frame(
-        vec![
-            key_press(Key::A, Modifiers::NONE),
-            key_release(Key::A, Modifiers::NONE),
-            key_press(Key::Tab, Modifiers::NONE),
-            key_release(Key::Tab, Modifiers::NONE),
-            Event::Ime(ImeEvent::Commit("Q".to_owned())),
-            Event::ImeResetCompleted { request_id: later },
-        ],
-        &mut show,
-    );
+    frames.frame(events, &mut show);
     assert_eq!(editor.borrow().reset, Some(later), "the key stage holds the completion after Tab for the next frame");
     frames.frame(Vec::new(), &mut show);
     assert_eq!(editor.borrow().reset, None, "the held completion reaches the editor");
