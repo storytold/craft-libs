@@ -118,26 +118,33 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
 /// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
-/// as much as that edge does and keep each character where it was.
+/// as much as that edge does and keep each character where it was. Each character's span is then cut to the clipped
+/// run, so a character the clip cuts keeps only its part in view.
 fn clip_bounds(update: &mut accesskit::TreeUpdate, clips: &HashMap<accesskit::NodeId, egui::Rect>) {
     for (id, node) in &mut update.nodes {
         let (Some(clip), Some(bounds)) = (clips.get(id), node.bounds()) else { continue };
         let shown = node::clipped(bounds, *clip);
         node.set_bounds(shown);
-        let moved = match node.text_direction() {
-            Some(accesskit::TextDirection::LeftToRight) => shown.x0 - bounds.x0,
-            Some(accesskit::TextDirection::RightToLeft) => bounds.x1 - shown.x1,
-            Some(accesskit::TextDirection::TopToBottom) => shown.y0 - bounds.y0,
-            Some(accesskit::TextDirection::BottomToTop) => bounds.y1 - shown.y1,
+        let (moved, length) = match node.text_direction() {
+            Some(accesskit::TextDirection::LeftToRight) => (shown.x0 - bounds.x0, shown.x1 - shown.x0),
+            Some(accesskit::TextDirection::RightToLeft) => (bounds.x1 - shown.x1, shown.x1 - shown.x0),
+            Some(accesskit::TextDirection::TopToBottom) => (shown.y0 - bounds.y0, shown.y1 - shown.y0),
+            Some(accesskit::TextDirection::BottomToTop) => (bounds.y1 - shown.y1, shown.y1 - shown.y0),
             None => continue,
         };
-        let moved = moved as f32;
-        if moved != 0.0
-            && let Some(positions) = node.character_positions()
-        {
-            let positions: Vec<f32> = positions.iter().map(|at| at - moved).collect();
-            node.set_character_positions(positions);
-        }
+        let (moved, length) = (moved as f32, length.max(0.0) as f32);
+        let (Some(positions), Some(widths)) = (node.character_positions(), node.character_widths()) else { continue };
+        let (positions, widths): (Vec<f32>, Vec<f32>) = positions
+            .iter()
+            .zip(widths)
+            .map(|(&at, &width)| {
+                let start = (at - moved).clamp(0.0, length);
+                let end = (at - moved + width).clamp(0.0, length);
+                (start, end - start)
+            })
+            .unzip();
+        node.set_character_positions(positions);
+        node.set_character_widths(widths);
     }
 }
 

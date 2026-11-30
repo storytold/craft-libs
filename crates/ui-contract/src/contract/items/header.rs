@@ -439,7 +439,11 @@ impl Header {
             // The span from `start` to `end` kept inside the cell, so the grip and the remove control of a column
             // narrower than them stay out of the cell before it.
             let within = |start: f32, end: f32| clamp_x(Rect::from_x_y_ranges(start..=end, rect.y_range()), rect);
+            // Every removable column keeps a strip at its end outside the remove control, at most half its width; a
+            // resizable one's grip is that strip, so the two press areas do not overlap.
+            let reserve = if spec.remove.is_some() { grip.min(rect.width() / 2.0) } else { grip };
             if spec.resizable {
+                let grip = reserve;
                 let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 pcx.part(GRIP.at(hash), shown(edge))
                     .sense(Sense::DRAG | Sense::CLICK)
@@ -448,8 +452,6 @@ impl Header {
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
             let remove = spec.remove.as_ref().map(|remove| {
-                // Every column keeps a strip at its end outside the remove control, at most half its width.
-                let reserve = grip.min(rect.width() / 2.0);
                 let side = self.height.min(rect.width() - reserve);
                 let end = if rtl { rect.min.x + reserve } else { rect.max.x - reserve };
                 let place = if rtl { within(end, end + side) } else { within(end - side, end) };

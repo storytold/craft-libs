@@ -147,3 +147,21 @@ fn a_clipped_right_to_left_run_keeps_each_character_in_place() {
     assert_eq!(bounds.map(|bounds| (bounds.x0, bounds.x1)), Some((25.0, 85.0)), "the platform's run is clipped on both sides");
     assert_eq!(clipped, &placed, "the clip keeps each character of the run in place");
 }
+
+/// A clip that cuts through characters of a run gives the platform only the part of each character inside the run's
+/// clipped bounds, so no character's span reaches past the clip.
+#[trial]
+fn a_clip_through_characters_keeps_their_spans_inside_the_run() {
+    const AT: Rect = Rect::from_min_max(Pos2::new(10.0, 10.0), Pos2::new(110.0, 40.0));
+    const CLIP: Rect = Rect::from_min_max(Pos2::new(35.0, 0.0), Pos2::new(75.0, 100.0));
+    let mut fixture = Fixture::new(|ui| {
+        ui.scope(|ui| {
+            ui.set_clip_rect(CLIP);
+            Words { common: Common::new() }.label("Words").show_at(ui, AT);
+        });
+    });
+    fixture.settle();
+    let platform = character_spans(fixture.platform_tree().update());
+    let [(_, true, clipped)] = &platform[..] else { panic!("the platform gets one right-to-left run: {platform:?}") };
+    assert_eq!(clipped, &vec![(35.0, 40.0), (70.0, 75.0)], "each character's span is cut at the clip");
+}
