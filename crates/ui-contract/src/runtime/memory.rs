@@ -968,11 +968,15 @@ pub trait StageAccess: sealed::Sealed {
     /// The id this context keys its memory by: the component id for `Cx`, `sub(id, "body")` for a body, the
     /// item id for an item, the popup id for a popup body.
     fn base(&self) -> Id;
+    /// The id `Remember::key` derives child ids from: `base` unless the context reads another body's memory.
+    fn key_base(&self) -> Id {
+        self.base()
+    }
 }
 
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
-        self.base().with(part)
+        self.key_base().with(part)
     }
 
     fn memory<T: Slot>(&mut self) -> &mut T {
@@ -1145,6 +1149,17 @@ pub(crate) fn claim_id(ctx: &Context, id: Id, what: &'static str) {
 pub fn with_session<T: Slot, R>(ctx: &Context, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
     let mut stage = MemoryStage::new(ctx, id, id, false);
     let out = f(stage.session::<T>(id));
+    stage.write_back();
+    out
+}
+
+/// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
+/// written back in one call, and it is evicted with `owner`'s other shown entries. A caller that runs before
+/// `owner`'s `show` in a pass (a measuring probe) keeps state for that component without its context.
+#[doc(hidden)]
+pub fn with_shown<T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    let mut stage = MemoryStage::new(ctx, id, owner, false);
+    let out = f(stage.shown::<T>(id));
     stage.write_back();
     out
 }

@@ -174,6 +174,8 @@ pub struct OpenEntry {
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
     pub(crate) closes_on_commands: bool,
+    /// A modal opened above it closes it (`Dismiss::modal`).
+    pub(crate) closes_under_modal: bool,
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
     /// layer is shown for it.
     pub(crate) window: bool,
@@ -235,6 +237,7 @@ impl OpenEntry {
             scoped: false,
             absorbs: false,
             closes_on_commands: true,
+            closes_under_modal: true,
             window: false,
             popup: false,
             region: None,
@@ -330,7 +333,8 @@ pub(crate) struct Persist {
     appeared: IdMap<(u64, u64)>,
     /// The roots whose asked raise ran in a pass where a floating window (re)appeared: egui raises every layer that
     /// shows again, and its area order keeps the old order among the layers raised in one pass, so the raise is asked
-    /// again in the next pass.
+    /// again in the next pass. Also the roots raised in a pass that moved only its own raises up, past a carried one
+    /// that stood above them, asked again in the order they were asked.
     raise_again: Vec<Id>,
 }
 
@@ -403,6 +407,16 @@ pub fn close_popups(ctx: &Context) {
 
 /// `close_popups`, keeping the layers `inside` and the layers each was opened from.
 pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
+    close_popups_except(ctx, inside, false);
+}
+
+/// The popups a modal layer `modal` closes in the pass it first shows: those `close_popups_outside` closes, except the
+/// ones that stay open under a modal (`Dismiss::modal` off).
+pub(crate) fn close_popups_under_modal(ctx: &Context, modal: Id) {
+    close_popups_except(ctx, &[modal], true);
+}
+
+fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
     if !crate::runtime::measure::effect(ctx, "overlay::close_popups") {
         return;
     }
@@ -418,6 +432,7 @@ pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
         pass.last
             .iter()
             .filter(|entry| entry.rank == Rank::Popup && entry.closes_on_commands && !entry.exiting && !kept.contains(&entry.id))
+            .filter(|entry| !for_modal || entry.closes_under_modal)
             .map(|entry| entry.id)
             .collect()
     });
@@ -834,14 +849,20 @@ pub fn take_keys_for_new_dialog(ctx: &Context) {
 /// A dialog host removed `dialog`: the layers it showed for it (`stack_place`) in the running or the last pass end
 /// their shown life at once (`memory::end_shown`), as a container that shows nothing does, and forget the open state
 /// they kept for the session (`memory::open_slot`), so the next open of the dialog is a first pass and starts open: the
-/// close that ended the dialog wrote that state closed.
+/// close that ended the dialog wrote that state closed. The layers leave this pass's stack, so its end hook records no
+/// modal and no top layer for them, and their focus scopes close (`focus::end_scope`): the end hook of this pass moves
+/// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> =
-        with_pass(ctx, |pass| pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect());
+    let shown: Vec<Id> = with_pass(ctx, |pass| {
+        let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
+        pass.current.retain(|entry| entry.dialog != Some(dialog));
+        shown
+    });
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
+        crate::runtime::focus::end_scope(ctx, id);
     }
 }
 
@@ -922,8 +943,10 @@ pub(crate) fn end_pass(ctx: &Context) {
     });
     let pressed = pointer::frame_raw(ctx).press.map(|press| press.origin);
     let now = pass::root_frame_nr(ctx);
-    let (order, to_top, floats, asked) = with_persist(ctx, viewport, |persist| {
-        let raise: Vec<Id> = std::mem::take(&mut persist.raise_again).into_iter().chain(raise).collect();
+    let (order, lifted, floats, asked) = with_persist(ctx, viewport, |persist| {
+        let carried = std::mem::take(&mut persist.raise_again);
+        let carried_count = carried.len();
+        let raise: Vec<Id> = carried.into_iter().chain(raise).collect();
         let stamp = |id: Id, persist: &mut Persist| {
             persist.counter += 1;
             persist.raised.insert(id, persist.counter);
@@ -935,6 +958,8 @@ pub(crate) fn end_pass(ctx: &Context) {
             .map(|entry| entry.id)
             .collect();
         let mut asked: Vec<Id> = Vec::new();
+        // The roots raised by this pass's own reasons, without the raises carried from the last pass.
+        let mut fresh: Vec<Id> = Vec::new();
         for root in &roots {
             let shown = current.iter().find(|entry| entry.id == *root);
             // A root the last pass did not have appears, and so does one that faded out then and is open again
@@ -949,9 +974,10 @@ pub(crate) fn end_pass(ctx: &Context) {
             // its area in the pass before, so it raises none. A root that first shows there is raised by egui itself.
             if reopened && shown.is_some_and(|entry| !entry.window && (entry.rank == Rank::Window || entry.among_windows)) {
                 asked.push(*root);
+                fresh.push(*root);
             }
         }
-        for id in raise {
+        for (at_raise, id) in raise.into_iter().enumerate() {
             let mut at = current.iter().find(|entry| entry.id == id);
             while let Some(parent) = at.and_then(|entry| entry.parent).and_then(|parent| current.iter().find(|other| other.id == parent)) {
                 at = Some(parent);
@@ -959,8 +985,20 @@ pub(crate) fn end_pass(ctx: &Context) {
             if let Some(root) = at {
                 stamp(root.id, persist);
                 asked.push(root.id);
+                if at_raise >= carried_count {
+                    fresh.push(root.id);
+                }
             }
         }
+        // A root asked more than once keeps its last place, so a raise asked again in every pass carries one entry.
+        let mut once: Vec<Id> = Vec::new();
+        for id in asked.iter().rev() {
+            if !once.contains(id) {
+                once.push(*id);
+            }
+        }
+        once.reverse();
+        let asked = once;
         persist.raised.retain(|id, _| roots.contains(id));
         persist.appeared.retain(|id, _| current.iter().any(|entry| entry.id == *id));
         let before = families(&current, &persist.raised);
@@ -976,7 +1014,9 @@ pub(crate) fn end_pass(ctx: &Context) {
         let families = families(&current, &persist.raised);
         let mut order: Vec<Layer> = Vec::new();
         let mut listed: Vec<Id> = Vec::new();
-        let mut to_top: Vec<Layer> = Vec::new();
+        // The layers an asked raise moves to the top of egui's area order, in the raise order, each with whether this
+        // pass asked for it.
+        let mut lifted: Vec<(Layer, bool)> = Vec::new();
         let mut floats: Vec<Layer> = Vec::new();
         persist.stack.clear();
         for members in &families {
@@ -996,9 +1036,9 @@ pub(crate) fn end_pass(ctx: &Context) {
                     listed.push(member.id);
                 } else if !member.window {
                     floats.push(member.layer);
-                    if members.first().is_some_and(|root| asked.contains(&root.id)) {
+                    if let Some(root) = members.first().filter(|root| asked.contains(&root.id)) {
                         // An asked raise of a layer left to egui's area order raises it there, as a press on it does.
-                        to_top.push(member.layer);
+                        lifted.push((member.layer, fresh.contains(&root.id)));
                     }
                 }
                 persist.stack.push(member.id);
@@ -1026,13 +1066,22 @@ pub(crate) fn end_pass(ctx: &Context) {
             .map(|(_, members)| {
                 members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
             });
-        (order, to_top, floats, asked)
+        (order, lifted, floats, asked)
     });
+    // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
+    // raise order, a raise carried from the last pass and a raise asked in this one cannot go up together: the carried
+    // one would stay above the newer one. Only this pass's raises go up then, and `held_back` asks every raise again in
+    // the next pass, where this pass's raises already stand above the carried ones.
+    let stacked = areas::area_order(ctx);
+    let place = |layer: &Layer| stacked.iter().position(|at| at == layer).unwrap_or(stacked.len());
+    let in_order = lifted.windows(2).all(|pair| place(&pair[0].0) <= place(&pair[1].0));
+    let held_back = !in_order && lifted.iter().any(|(_, fresh)| *fresh) && lifted.iter().any(|(_, fresh)| !fresh);
+    let to_top: Vec<Layer> = lifted.into_iter().filter(|(_, fresh)| *fresh || !held_back).map(|(layer, _)| layer).collect();
     areas::set_layer_order(ctx, &order);
     for layer in &to_top {
         areas::move_to_top(ctx, *layer);
     }
-    if !to_top.is_empty() && floats.iter().any(|layer| !areas::visible_last_frame(ctx, *layer)) {
+    if held_back || (!to_top.is_empty() && floats.iter().any(|layer| !areas::visible_last_frame(ctx, *layer))) {
         with_persist(ctx, viewport, |persist| persist.raise_again = asked);
     }
     // An owner takes a close in the frame after the request at the latest; one nobody took is for a layer that is not shown.
@@ -1119,6 +1168,19 @@ pub(crate) fn beneath(ctx: &Context, layer: Id) -> (bool, Option<Id>) {
             .map(|(_, id)| id)
     });
     (root.is_some() || modal_elsewhere(ctx, viewport), root)
+}
+
+/// Whether a modal layer stands above the layer `layer` in the running viewport, as of the last pass: a dialog or alert
+/// opened over a popup that stays open under it (`Dismiss::modal` off), whose press and focus move are not the popup's
+/// to close on.
+pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let Some(floor) = at(layer) else { return false };
+    with_pass(ctx, |pass| {
+        pass.last.iter().any(|entry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown > floor))
+    })
 }
 
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last

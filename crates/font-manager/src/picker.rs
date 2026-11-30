@@ -491,6 +491,20 @@ pub enum FontPickerKind {
     Plain,
 }
 
+/// What a click on the name of a closed [`FontPicker`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameClick {
+    /// The kind's own: the library picker opens the list on every family and selects the name; the `Plain` box
+    /// selects the name on the click that focuses the field, without opening the list, and later clicks place the
+    /// caret.
+    #[default]
+    ByKind,
+    /// Opens the list on every family and selects the name in either kind, so typing still replaces it (a slide
+    /// editor's font box, which opens on a click).
+    OpensList,
+}
+
 /// What the note of a shown font that is not installed advises.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -742,7 +756,7 @@ enum Stop {
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
-/// the list (subsequent clicks place the caret). The chevron and Alt+Down open the list on every family, and Alt+Up
+/// the list (subsequent clicks place the caret), unless [`NameClick::OpensList`] opens it there too. The chevron and Alt+Down open the list on every family, and Alt+Up
 /// closes it. Rows: a star, the
 /// family name in the interface face, the sample text (the preview text, else "Sample") in the family's own face at the
 /// preview size and the class mark.
@@ -792,6 +806,9 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// What a click on the closed field's name does.
+    #[prop]
+    name_click: NameClick,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -853,6 +870,7 @@ impl<'a> FontPicker<'a> {
             scripts: &[],
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
+            name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -1088,7 +1106,7 @@ impl Component for FontPicker<'_> {
         // auto-opening the popup list so the user can immediately type a replacement family. Subsequent clicks on
         // an already-focused plain field place the caret rather than re-selecting all text.
         if !list.is_open(cx) && cx.text(&text_key()).is_some_and(|outcome| outcome.clicked) {
-            if self.kind == FontPickerKind::Plain {
+            if self.kind == FontPickerKind::Plain && self.name_click == NameClick::ByKind {
                 if !was_focused {
                     cx.select_all_text();
                 }
