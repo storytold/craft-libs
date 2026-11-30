@@ -877,19 +877,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
-    let (captured, dragging) = (pointer::press_captured(&ctx), drag::running(&ctx));
-    let escapes = keys::begin(&ctx, captured || dragging);
-    if std::thread::current().name().and_then(|name| name.rsplit("::").next())
-        == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-        && (captured || escapes.cancels_press || escapes.to_components > 0)
-    {
-        eprintln!(
-            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: key stage frame {} captured {captured} dragging {dragging} cancels_press {} to_components {}",
-            ctx.cumulative_frame_nr(),
-            escapes.cancels_press,
-            escapes.to_components
-        );
-    }
+    let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || drag::running(&ctx));
     if escapes.cancels_press {
         pointer::cancel_press(&ctx, craft_behavior::PressCancel::Escape);
         drag::cancel(&ctx, craft_behavior::CancelReason::Escape);
