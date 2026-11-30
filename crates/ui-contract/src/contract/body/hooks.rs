@@ -57,6 +57,8 @@ struct FooterFit {
     frame: Vec2,
     /// The measured body, header, footer and end region.
     sizes: [Vec2; 4],
+    /// The individual content measurements, including buttons narrower than the column.
+    content: Vec<(Id, Vec<Vec2>)>,
     /// The inline header gap, end gap with its rule, upper rule band and stacked header space.
     spacing: [f32; 4],
     /// Whether the settled footer uses a row.
@@ -311,6 +313,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                         self.measured_footer,
                         self.measured_end.unwrap_or(Vec2::ZERO),
                     ],
+                    content: layout_memory::content_measurements(&ctx, id),
                     spacing: [
                         self.region_gap,
                         self.end_gap + self.rules.end,
@@ -320,7 +323,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                     squeezed,
                 });
                 if let Some(cached) = cached.take() {
-                    if squeezed && fit.as_ref() == Some(&cached) {
+                    if fit.as_ref() == Some(&cached) {
                         return (extent, true);
                     }
                     if squeezed {
@@ -2194,10 +2197,12 @@ impl BodyHooks<'_> {
     /// The measuring run of a layer with a footer (photocraft#16326): while what the regions took fits the room it
     /// stands; taller (a body that fills, such as a scrolling list, took the room the footer needs), the run is taken
     /// back and the body is laid out again beside the footer this run measured, so the layer keeps to its room with
-    /// the footer as its last row.
+    /// the footer as its last row. An end-region footer in a row also reserves its width before the body is measured again.
     fn measure_footed_layer<C: Container>(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
-        let (took, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(comp, at, cx, plan.key.clone(), None), |took| took.y <= fits);
+        let reserve = self.squeezed && footer_in_end(&self.props);
+        let (took, kept) =
+            crate::contract::draft(&plan.ctx, || self.measure_run(comp, at, cx, plan.key.clone(), None), |took| took.y <= fits && !reserve);
         if kept {
             return took;
         }

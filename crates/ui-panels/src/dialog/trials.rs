@@ -805,6 +805,151 @@ fn side_buttons_keep_their_column_when_a_row_is_wider_than_the_window() {
     assert!((rects[0].width() - ok.width()).abs() <= 0.5, "OK keeps its column width: {:?} {ok:?}", rects[0]);
 }
 
+/// A paragraph wraps in the width beside a row of side buttons in a short window.
+#[trial]
+fn side_buttons_leave_a_wrapping_paragraph_its_remaining_width() {
+    let open = Rc::new(Cell::new(true));
+    let paragraph = "The document has changes from an earlier run that were saved automatically five minutes ago.";
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| {
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Copy", DialogRole::Other),
+                FooterButton::new("Reset", DialogRole::Other),
+            ])
+        },
+        move |ui| {
+            Text::new(paragraph).show(ui);
+        },
+    );
+    fixture.window(Vec2::new(640.0, 140.0)).settle();
+    let ok = fixture.by_label("OK").expect("OK is shown").rect;
+    let cancel = fixture.by_label("Cancel").expect("Cancel is shown").rect;
+    assert!(!same_column(ok, cancel), "the buttons fit in a row beside the paragraph");
+    let text = fixture.by_label(paragraph).expect("the paragraph is shown").rect;
+    assert!(text.max.x <= ok.min.x, "the paragraph wraps beside the buttons: {text:?} {ok:?}");
+    for label in ["OK", "Cancel", "Copy", "Reset"] {
+        let button = fixture.by_label(label).expect("the button is shown").rect;
+        assert!(fixture.ctx().content_rect().contains_rect(button), "the button stays in the window: {label} {button:?}");
+    }
+}
+
+/// Custom footer controls stay in a column below side buttons that reflow into a row.
+#[trial]
+fn side_button_rows_keep_two_footer_checkboxes_stacked() {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| {
+            dialog
+                .button_place(ButtonPlace::Side)
+                .buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Copy", DialogRole::Other),
+                    FooterButton::new("Reset", DialogRole::Other),
+                ])
+                .footer(|ui, _| {
+                    Checkbox::new(Bind::given(true)).label("Preview").show(ui);
+                    Checkbox::new(Bind::given(false)).label("Remember").show(ui);
+                })
+        },
+        |ui| {
+            Text::new("Body").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(1200.0, 180.0)).settle();
+    let ok = fixture.by_label("OK").expect("OK is shown").rect;
+    let cancel = fixture.by_label("Cancel").expect("Cancel is shown").rect;
+    assert!(!same_column(ok, cancel), "the buttons reflow into a row");
+    let preview = fixture.by_label("Preview").expect("Preview is shown").rect;
+    let remember = fixture.by_label("Remember").expect("Remember is shown").rect;
+    assert!(preview.min.y >= ok.max.y, "the controls stay below the buttons");
+    assert!(aligned_left(preview, remember) && remember.min.y >= preview.max.y, "the controls stay stacked: {preview:?} {remember:?}");
+}
+
+/// A rejected side-button row is not measured again while its room and content stay the same.
+#[trial]
+fn side_buttons_reuse_a_rejected_row_fit() {
+    let open = Rc::new(Cell::new(true));
+    let rows = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&rows);
+    let mut fixture = dialog_fixture(
+        &open,
+        move |dialog| {
+            let counted = Rc::clone(&counted);
+            dialog
+                .button_place(ButtonPlace::Side)
+                .buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Copy", DialogRole::Other),
+                    FooterButton::new("Reset", DialogRole::Other),
+                ])
+                .settle_buttons(move |cx, _| {
+                    if cx.footer_across() {
+                        counted.set(counted.get() + 1);
+                    }
+                })
+        },
+        |ui| {
+            Text::new("Body").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(240.0, 140.0)).settle();
+    assert!(rows.get() > 0, "the row was tried before it was rejected");
+    rows.set(0);
+    fixture.frame(Vec::new());
+    assert_eq!(rows.get(), 0, "the unchanged rejected row is not measured again");
+    let ok = fixture.by_label("OK").expect("OK is shown").rect;
+    let cancel = fixture.by_label("Cancel").expect("Cancel is shown").rect;
+    assert!(same_column(ok, cancel), "the buttons keep their column");
+}
+
+/// Shorter labels retry a rejected row even when the widest button keeps its width.
+#[trial]
+fn side_buttons_retry_a_rejected_row_when_other_labels_shorten() {
+    let open = Rc::new(Cell::new(true));
+    let short = Rc::new(Cell::new(false));
+    let changed = Rc::clone(&short);
+    let longest = "Keep this longest button label unchanged";
+    let mut fixture = dialog_fixture(
+        &open,
+        move |dialog| {
+            let labels = if changed.get() {
+                ["Cancel", "Copy", "Reset"]
+            } else {
+                ["Cancel the current operation", "Copy the current document", "Reset the current options"]
+            };
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new(longest, DialogRole::Accept),
+                FooterButton::new(labels[0], DialogRole::Cancel),
+                FooterButton::new(labels[1], DialogRole::Other),
+                FooterButton::new(labels[2], DialogRole::Other),
+            ])
+        },
+        |ui| {
+            Text::new("The document has changes from an earlier run that were saved automatically five minutes ago.").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(800.0, 140.0)).settle();
+    let before = fixture.by_label(longest).expect("the longest button is shown").rect;
+    let cancel = fixture.by_label("Cancel the current operation").expect("Cancel is shown").rect;
+    assert!(same_column(before, cancel), "the long labels keep their column");
+    short.set(true);
+    fixture.settle();
+    let after = fixture.by_label(longest).expect("the longest button stays shown").rect;
+    let cancel = fixture.by_label("Cancel").expect("the shorter Cancel is shown").rect;
+    assert!(!same_column(after, cancel), "the shorter labels allow the row");
+    assert!((before.width() - after.width()).abs() <= 0.5, "the widest button keeps its width: {before:?} {after:?}");
+    for label in [longest, "Cancel", "Copy", "Reset"] {
+        let button = fixture.by_label(label).expect("the button is shown").rect;
+        assert!(fixture.ctx().content_rect().contains_rect(button), "the button stays in the window: {label} {button:?}");
+    }
+}
+
 /// The painted frames of the buttons labeled `label`, each with the part of the window it can be seen in: for each
 /// painted label, the smallest rect shape around its text, and the clip that shape paints under within the window.
 fn button_frames(fixture: &mut Fixture, label: &str) -> Vec<(Rect, Rect)> {
