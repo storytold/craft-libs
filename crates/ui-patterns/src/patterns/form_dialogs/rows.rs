@@ -1007,6 +1007,9 @@ impl<'p> Pass<'p> {
             if let Some(arrows) = option.step_arrows() {
                 field = field.step_arrows(arrows);
             }
+            if option.whole_only() {
+                field = field.whole_only(true);
+            }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
