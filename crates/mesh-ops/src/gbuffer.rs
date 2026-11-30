@@ -338,11 +338,13 @@ fn edge_wedge(e0: DVec2, e1: DVec2, c: DVec2) -> Wedge {
 
 /// The wedge of the triangle's corner at `v` between its edges toward `q` and `r`.
 fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
-    // Both sweeps come from one difference and its negation, so swapping `q` and `r` gives the
-    // same wedge.
+    // The shorter sweep is the corner. When both sweeps round to the same value (pi), the
+    // corner's orientation picks the covered side, as in `edge_wedge`, so swapping `q` and `r`
+    // gives the same wedge.
     let (a, b) = (angle(q - v), angle(r - v));
     let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
-    if from_a <= from_b { (a, from_a) } else { (b, from_b) }
+    let pick_a = if from_a == from_b { orientation(v, q, r) >= 0.0 } else { from_a < from_b };
+    if pick_a { (a, from_a) } else { (b, from_b) }
 }
 
 /// Returns whether wedges are equal with a sweep, share more than the tolerance, or one lies
@@ -972,6 +974,21 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 1, MAX_SIDE).unwrap();
         // The texel centers at u = 0.5 lie inside the triangle down to v = 0.5.
         assert_eq!(g.covered_count(), MAX_SIDE as usize / 2);
+    }
+
+    #[test]
+    fn corner_wedge_does_not_depend_on_edge_order_when_sweeps_round_to_pi() {
+        // The corner at v turns left by a tiny angle less than pi, and both sweeps round to pi.
+        let v = DVec2::new(0.5, 0.5);
+        let q = DVec2::new(2f64.powi(30), 0.5);
+        let r = DVec2::new(-(2f64.powi(30)), 0.5 + 2f64.powi(-24));
+        let (forward, backward) = (corner_wedge(v, q, r), corner_wedge(v, r, q));
+        assert_eq!(forward, backward);
+        assert!(wedges_overlap(forward, backward));
+        // A convex corner gives the same wedge as before.
+        let (p0, p1, p2) = (DVec2::ZERO, DVec2::X, DVec2::Y);
+        assert_eq!(corner_wedge(p0, p1, p2), (0.0, std::f64::consts::FRAC_PI_2));
+        assert_eq!(corner_wedge(p0, p2, p1), (0.0, std::f64::consts::FRAC_PI_2));
     }
 
     #[test]
