@@ -8,11 +8,11 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, PagerStep, PanePager, Param, ParamDialog, ParamKind, ParamLayout,
-    ParamResult, PreviewState,
+    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, NumberUnit, PagerStep, PanePager, Param, ParamDialog, ParamKind,
+    ParamLayout, ParamResult, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -1014,6 +1014,87 @@ fn a_row_whose_text_does_not_parse_holds_ok() {
     assert!(!fixture.tree().is_disabled_key(ok.node), "text that parses frees OK");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(answered.borrow().as_ref().and_then(|fields| fields.int("size")), Some(42), "OK answers the typed value");
+}
+
+/// Where a test dialog files the values of its answer.
+type Answered = Rc<RefCell<Option<DialogFields>>>;
+
+/// An Opacity row of whole percents from 1 to 100.
+fn opacity() -> Param {
+    Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
+}
+
+/// Runs a one-row dialog over `row`, labelled Opacity; the values of its answer and the number of range alerts it
+/// raised are filed in the returned cells.
+fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
+    let (answered, alerts) = (Rc::new(RefCell::new(None::<DialogFields>)), Rc::new(Cell::new(0)));
+    let (out, seen) = (Rc::clone(&answered), Rc::clone(&alerts));
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = ParamDialog::new("row", "Row", vec![row.clone()]).show(ui);
+        if shown.rows.is_some_and(|rows| rows.out_of_range.is_some()) {
+            seen.set(seen.get() + 1);
+        }
+        if let Some(result) = shown.result {
+            *out.borrow_mut() = Some(result.fields);
+        }
+    });
+    // A decimal point, whatever the machine's region is. English is the source language, not a catalog.
+    let (i18n, problems) = craft_i18n::I18n::from_owned(
+        [(
+            "de".to_owned(),
+            String::new(),
+            "@id	trial.save	Speichern
+"
+            .to_owned(),
+        )],
+        &["de"],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    fixture.host(std::sync::Arc::new(
+        craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(std::sync::Arc::new(i18n)).build(),
+    ));
+    (fixture, answered, alerts)
+}
+
+// In a whole-only row, the Enter that commits a typed fraction raises the range alert and leaves the dialog open with
+// the rounded value, which the next Enter answers; a whole number answers at once. A row shown in a shared unit does
+// the same. A row that is not whole-only keeps the fraction and answers it.
+#[trial]
+fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
+    let typed_enter = |fixture: &mut Fixture, text: &str| {
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+
+    let percent = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
+    let rows = [
+        ("a plain row", opacity().whole_only()),
+        ("a row in a shared unit", Param::number_in_units("opacity", "Opacity", 100.0, 1.0, 0, "units", percent).whole_only()),
+    ];
+    for (kind, row) in rows {
+        let (mut fixture, answered, alerts) = opacity_row(row);
+        fixture.settle();
+        typed_enter(&mut fixture, "20.5");
+        assert_eq!(alerts.get(), 1, "{kind}: the fraction raises the range alert");
+        assert!(answered.borrow().is_none(), "{kind}: the Enter that raised it answers nothing");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(opacity_of(&answered), Some(21.0), "{kind}: the next Enter answers the rounded value");
+        assert_eq!(alerts.get(), 1, "{kind}: and raises no second alert");
+    }
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only());
+    fixture.settle();
+    typed_enter(&mut fixture, "50.0");
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(50.0), 0), "a whole number answers at once");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity());
+    fixture.settle();
+    typed_enter(&mut fixture, "20.5");
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
 // Shift+Enter in a row's field confirms the dialog with the typed value.
