@@ -1,13 +1,15 @@
 //! The Brush Preset picker: Rename Brush… in the gear opens the browser's name field on the current preset; the app
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
-//! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert; the
-//! recent row under the search row picks its presets and Show Recent Brushes hides it.
+//! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert, and the
+//! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
+//! presets and Show Recent Brushes hides it.
 
 use craft_draw::ui::brush_presets::{
     BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::env::Env;
@@ -276,6 +278,66 @@ fn size_and_hardness_typed_out_of_range_report_the_range_alert() {
     let host = host.borrow();
     assert_eq!(host.values.diameter, 40.0);
     assert_eq!(host.alerts.len(), 3, "a value in range and a slider press alert nothing: {:?}", host.alerts);
+}
+
+/// The app's side of a picker that shows the range alert it reports on a dialog host, as an app does.
+struct Alerting {
+    current: Option<u32>,
+    state: BrushPickerState<u32>,
+    values: BrushPickerValues,
+    open: bool,
+    dialogs: DialogHost,
+}
+
+/// A picker opened at [`POINT`] whose range alerts open on `dialogs`, drawn after the picker.
+fn alerting_rig() -> (Fixture, Rc<RefCell<Alerting>>) {
+    let host = Rc::new(RefCell::new(Alerting {
+        current: Some(HARD),
+        state: BrushPickerState::new(),
+        values: OPENED,
+        open: true,
+        dialogs: DialogHost::new(),
+    }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Alerting { current, state, values, open, dialogs } = &mut *host;
+        let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+        let out = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
+            .open_at(POINT, Bind::bound(open))
+            .show(ui);
+        if let Some(diameter) = out.diameter.landed() {
+            values.diameter = *diameter;
+        }
+        if let Some(alert) = &out.out_of_range {
+            let _ = dialogs.open(HostedAlert::new(Alert::range("Alert", alert, &Env::of(ui))));
+        }
+        dialogs.run(ui);
+    });
+    fixture.room(Vec2::new(640.0, 760.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+/// The range alert the picker raises opens over it, and the picker stays open under the alert and after its OK, so
+/// the next value can be typed; a typed Size fraction is cut off without an alert.
+#[trial]
+fn the_picker_stays_open_under_its_range_alert_and_after_ok() {
+    let (mut fixture, host) = alerting_rig();
+    type_into(&mut fixture, "Size", "2.5");
+    assert_eq!(host.borrow().values.diameter, 2.0, "a typed fraction is cut off, not rounded");
+    assert!(host.borrow().dialogs.is_empty(), "a value in range opens no alert");
+    type_into(&mut fixture, "Size", "9999");
+    fixture.idle(4);
+    assert_eq!(host.borrow().values.diameter, 5000.0);
+    assert!(!host.borrow().dialogs.is_empty(), "the alert is open");
+    assert!(host.borrow().open, "the picker stays open under the alert");
+    let ok = fixture.by_label("OK").expect("the alert's OK shows");
+    fixture.click(&ok);
+    fixture.idle(4);
+    assert!(host.borrow().dialogs.is_empty(), "OK closes the alert");
+    assert!(host.borrow().open, "the picker stays open after OK");
+    assert_eq!(host.borrow().values.diameter, 5000.0, "OK keeps the closest value");
 }
 
 /// The memoized views of `props` that ran in the last frame.

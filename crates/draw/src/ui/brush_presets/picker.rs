@@ -544,6 +544,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .toolbar(true)
                 .search(before.search)
                 .keep_open()
+                .stays_under_modal()
                 .thumb_range(BRUSH_THUMBS)
                 .footer(PresetFooterOptions::new().new_group(false))
                 .browser_id(browser_id)

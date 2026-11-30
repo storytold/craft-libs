@@ -200,6 +200,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// A typed value is cut toward zero to the commit decimals instead of rounded: with `commit_decimals(0)`, 2.5 is 2
+    /// and -2.5 is -2. The range alert still reports the number as typed.
+    #[prop(flag)]
+    truncate_typed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -321,6 +325,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            truncate_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -598,6 +603,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed,
+            truncate: self.truncate_typed,
             decimals: self.commit_places(),
             whole_only: self.whole_only,
             mixed,
