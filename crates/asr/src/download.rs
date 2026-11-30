@@ -164,7 +164,9 @@ struct FileJob<'a, T> {
 impl<T: Transport> FileJob<'_, T> {
     fn run(mut self, done: &mut u64, progress: &mut dyn FnMut(u64, u64)) -> Result<(), DownloadError> {
         let (written, exceeded, fetched, flushed) = {
-            let file = self.part.file.as_mut().expect("the temporary file is open");
+            let Some(file) = self.part.file.as_mut() else {
+                return Err(DownloadError::Io(std::io::Error::other("the temporary file was already closed")));
+            };
             let mut sink = BoundedWriter { file, limit: self.file.bytes, written: 0, exceeded: false };
             let fetched = self.transport.fetch(&self.file.url, &mut sink);
             let (written, exceeded) = (sink.written, sink.exceeded);
@@ -190,7 +192,7 @@ impl<T: Transport> FileJob<'_, T> {
         if std::fs::symlink_metadata(&self.destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(DownloadError::UnsafeDestination(self.destination.display().to_string()));
         }
-        self.part.close()?;
+        self.part.close();
         std::fs::rename(&self.part.path, &self.destination)?;
         self.part.disarm();
         *done = done.saturating_add(self.file.bytes).min(self.total);
@@ -214,14 +216,8 @@ impl PartFile {
     }
 
     /// Close the handle, as the rename needs on platforms that cannot move an open file.
-    fn close(&mut self) -> std::io::Result<()> {
-        match self.file.take() {
-            Some(file) => {
-                drop(file);
-                Ok(())
-            }
-            None => Ok(()),
-        }
+    fn close(&mut self) {
+        drop(self.file.take());
     }
 
     /// The rename installed the file at its destination; there is nothing to remove.
