@@ -339,6 +339,37 @@ pub(crate) mod binding_tests {
         address
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[trial]
+    fn worker_repaints_leave_the_ui_threads_pass_state_owned_by_its_pass() {
+        use crate::runtime::egui::repaint;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let ctx = Context::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        ctx.set_request_repaint_callback(move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        hold(&ctx);
+        let original = address(&ctx);
+        let worker = ctx.clone();
+        let result = std::thread::spawn(move || {
+            repaint::request(&worker);
+            repaint::request_of(&worker, egui::ViewportId::ROOT);
+            repaint::request_after(&worker, egui::ViewportId::ROOT, 0.1);
+        })
+        .join();
+        let after = address(&ctx);
+        super::release(&ctx);
+        assert!(result.is_ok(), "a worker may wake the window during an active UI pass");
+        assert_eq!(after, original, "the worker leaves the UI thread's state in place");
+        assert!(calls.load(Ordering::Relaxed) > 0, "the window still wakes");
+    }
+
     #[trial]
     fn component_tree_restores_its_state_after_nested_context_access_and_unwind() {
         let outer = Context::default();
