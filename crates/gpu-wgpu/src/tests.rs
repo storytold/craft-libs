@@ -1325,6 +1325,48 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_validation_error_recorded_by_a_second_pass_map_error_probe_fails_the_waiting_reads() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let failed = ctx.request_read(handle).expect("failed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        opened.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("complete the maps");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        d.pending[0].state = Arc::new(std::sync::Mutex::new(None));
+        d.pending[1].state = Arc::new(std::sync::Mutex::new(None));
+        let failed_state = Arc::clone(&d.pending[0].state);
+        let recorded = Arc::new(AtomicBool::new(false));
+        let recorded_flag = Arc::clone(&recorded);
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            let queue_next = queue.clone();
+            queue.on_submitted_work_done(move || {
+                *failed_state.lock().expect("map state") = Some(Err("mapping failed".into()));
+                queue_next.on_submitted_work_done(move || {
+                    health.mark(Fault::Error("Validation Error".into()));
+                    recorded_flag.store(true, Ordering::Release);
+                });
+            });
+        });
+
+        let outcomes = ctx.poll_reads();
+        assert!(recorded.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 2);
+        for request in [failed, waiting] {
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            assert!(outcome.result.is_err());
+        }
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
     fn a_read_completed_during_a_blocking_poll_with_validation_and_loss_is_not_copied() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};

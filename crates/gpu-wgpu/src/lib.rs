@@ -185,10 +185,12 @@ struct DeviceBacking {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 impl DeviceBacking {
+    /// Copies reads whose map succeeded. Health is read before each copy, so an error another
+    /// user of the device records during the copies leaves the reads not yet copied pending.
     fn collect_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
         let mut remaining = Vec::with_capacity(self.pending.len());
         for pending in std::mem::take(&mut self.pending) {
-            let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+            let mapped = !self.health.has_non_oom_error() && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
             if mapped {
                 outcomes.push(resolve_pending(&pending));
             } else {
@@ -201,7 +203,7 @@ impl DeviceBacking {
     fn collect_readable_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
         let mut remaining = Vec::with_capacity(self.pending.len());
         for pending in std::mem::take(&mut self.pending) {
-            let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+            let mapped = !self.health.has_non_oom_error() && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
             if mapped {
                 let outcome = resolve_pending(&pending);
                 if outcome.result.is_ok() {
@@ -759,7 +761,17 @@ impl GpuContext for WgpuContext {
             let lost_at_entry = d.health.device_status().is_err();
             // The first pass polls and collects completed reads. A validity check runs on the
             // first pass when nothing is pending, and on a second pass for reads still waiting.
-            for check_validity in [d.pending.is_empty(), true] {
+            // A third pass runs only when a map error probe on the second pass recorded a fault,
+            // so the reads still waiting fail in this call.
+            for pass in 0..3 {
+                if pass == 2 && d.health.polling_fault().is_none() {
+                    break;
+                }
+                let check_validity = match pass {
+                    0 => d.pending.is_empty(),
+                    1 => true,
+                    _ => false,
+                };
                 let validity = if check_validity {
                     d.check_device_valid()
                 } else {
@@ -774,9 +786,9 @@ impl GpuContext for WgpuContext {
                 if let Some(fault) = fault {
                     let fault = d.prefer_device_loss(fault);
                     // A validation error recorded after the first read and before the loss is
-                    // hidden by `polling_fault`, so the flag is read again before any copy.
-                    disqualified |= d.health.has_non_oom_error();
+                    // hidden by `polling_fault`, so the flag is read again before each copy.
                     for pending in d.pending.drain(..) {
+                        disqualified |= d.health.has_non_oom_error();
                         let completed = !lost_at_entry
                             && !disqualified
                             && matches!(&fault, GpuFault::DeviceLost(_))
@@ -796,7 +808,10 @@ impl GpuContext for WgpuContext {
                     let outcomes_start = outcomes.len();
                     for pending in std::mem::take(&mut d.pending) {
                         let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
-                        if is_ready {
+                        // A mapped read is not copied once the device has recorded an error other
+                        // than out of memory; it stays pending and the fault handling fails it.
+                        let mapped = pending.state.lock().map(|g| matches!(*g, Some(Ok(())))).unwrap_or(false);
+                        if is_ready && !(mapped && d.health.has_non_oom_error()) {
                             outcomes.push(resolve_pending(&pending));
                         } else {
                             remaining.push(pending);
