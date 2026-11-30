@@ -5,6 +5,21 @@
 /// Nesting limit for groups and arguments (hostile input).
 const MAX_NEST: usize = 32;
 
+// Each character the linear-format writer reads or copies: the input of every (nested) call, each
+// group copied out, and each letter looked back at for a control word.
+#[cfg(test)]
+std::thread_local! {
+    static LINEAR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` characters read by the linear-format writer (tests check that they stay linear).
+fn linear_reads(n: usize) {
+    #[cfg(test)]
+    LINEAR_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Equations: WordCraft keeps them in the linear format (`x=(-b±√(b^2-4ac))/2a`).
 
@@ -224,6 +239,7 @@ pub fn closers(chars: &[char], l: char, r: char) -> Vec<Option<usize>> {
 /// The balanced group opening at `open` (see [`closers`]): its content and the index after it.
 pub fn balanced(chars: &[char], closers: &[Option<usize>], open: usize) -> Option<(String, usize)> {
     let close = (*closers.get(open)?)?;
+    linear_reads(close.saturating_sub(open));
     Some((chars.get(open + 1..close).unwrap_or_default().iter().collect(), close + 1))
 }
 
@@ -234,6 +250,7 @@ pub fn linear_to_latex(linear: &str) -> String {
 
 fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     let chars: Vec<char> = linear.chars().collect();
+    linear_reads(chars.len());
     let parens = closers(&chars, '(', ')');
     let brackets = closers(&chars, '〖', '〗');
     let mut o = String::new();
@@ -360,6 +377,7 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
 /// Does `o` end in a control word (`\` and letters), which a following letter would extend?
 fn ends_with_control_word(o: &str) -> bool {
     let head = o.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    linear_reads(o.len() - head.len() + 1);
     head.len() < o.len() && head.ends_with('\\')
 }
 
@@ -646,6 +664,13 @@ mod tests {
         }
     }
 
+    /// Characters read and copied while converting `linear`, counted rather than timed.
+    fn reads(linear: &str) -> usize {
+        LINEAR_READS.with(|reads| reads.set(0));
+        let _ = linear_to_latex(linear);
+        LINEAR_READS.with(std::cell::Cell::get)
+    }
+
     /// Unmatched and deeply nested groups convert in linear time; nothing the text says becomes a
     /// TeX command (from WordCraft's cross-format tests).
     #[test]
@@ -653,6 +678,16 @@ mod tests {
         assert_eq!(linear_to_latex(&"(".repeat(200_000)).len(), 200_000);
         let nested = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
         assert_eq!(linear_to_latex(&nested).len(), 200_001);
+        let cases: [fn(usize) -> String; 3] =
+            [|n| "(".repeat(n), |n| format!("{}x{}", "(".repeat(n), ")".repeat(n)), |n| format!("{}x{}/y", "(".repeat(n), ")".repeat(n))];
+        for (shape, make) in cases.into_iter().enumerate() {
+            let (small, large) = (reads(&make(1_000)), reads(&make(8_000)));
+            // Each character is read a few times at most; copying every group of a nested
+            // equation reads tens of millions at 8,000 levels.
+            let size = make(8_000).chars().count();
+            assert!(small > 0 && large <= size * 4, "shape {shape}: {large} characters read for {size}");
+            assert!(large <= small * 16, "shape {shape}: {small} characters read at 1,000, {large} at 8,000");
+        }
         let tex = linear_to_latex("\\input secret.txt \\immediate\\write18");
         assert!(!tex.contains("\\input") && !tex.contains("\\write") && tex.contains("\\backslash input"), "{tex}");
         for linear in ["a^^5cinput", "x^(^^5cinput)"] {
@@ -673,6 +708,11 @@ mod tests {
         assert_eq!(linear_to_latex("∈x"), "\\in x");
         assert_eq!(linear_to_latex("〖a+b〗^2"), "{a+b}^2");
         // The check stays linear: a long run of letters, plain or after a command, is one pass.
+        for make in [|n: usize| "a".repeat(n), |n: usize| format!("∈〗{}", "a".repeat(n))] {
+            let (small, large) = (reads(&make(1_000)), reads(&make(8_000)));
+            assert!(small > 0 && large <= 8_002 * 4, "{large} characters read for 8,000 letters");
+            assert!(large <= small * 16, "{small} characters read for 1,000 letters, {large} for 8,000");
+        }
         let letters = "a".repeat(400_000);
         assert_eq!(linear_to_latex(&letters).len(), 400_000);
         assert_eq!(linear_to_latex(&format!("∈〗{letters}")), format!("\\in {letters}"));
