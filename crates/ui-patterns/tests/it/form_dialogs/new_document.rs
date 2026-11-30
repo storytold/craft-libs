@@ -8,9 +8,10 @@ use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
     BackgroundContents, BitDepth, CardCx, CardSource, ColorMode, DetailsCx, DocumentCard, DocumentOptions, DocumentSettings, HostedNewDocument,
-    NewDocumentDialog,
+    NewDocumentDialog, PresetCategory,
 };
 use craft_ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
+use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::memory::MemoryStage;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Ui, Vec2};
@@ -94,7 +95,11 @@ impl DocumentSettings for Counted {
     }
 
     fn preset_card(_preset: &(), _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
-        DocumentCard::new("Preset".to_owned(), String::new(), Counted::default(), CardSource::preset(None))
+        DocumentCard::new("Preset".to_owned(), "Two".to_owned(), Counted { name: String::new(), count: 2 }, CardSource::preset(None)).thumbnail(
+            FacePaint::new(1, |painter, rect| {
+                painter.painter.circle_filled(rect.center(), rect.height().min(rect.width()) * 0.2, painter.ink());
+            }),
+        )
     }
 
     fn recent_cards(_cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>> {
@@ -117,6 +122,38 @@ impl DocumentSettings for Counted {
         }
         Text::new(format!("Noted {}", cx.memory().join(" "))).show(ui);
     }
+}
+
+/// A host's artwork replaces the default card picture but leaves the shared card and its selection in charge.
+#[trial]
+fn new_document_cards_can_show_app_owned_thumbnail_art() {
+    let settings = Rc::new(RefCell::new(Counted::default()));
+    let bound = Rc::clone(&settings);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::over(Bind::bound(&mut *bound.borrow_mut()))
+            .categories(vec![PresetCategory::new("custom", "Custom Presets", vec![()])])
+            .show(ui);
+    });
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let tab = fixture.by_label("Custom Presets").expect("the category tab");
+    fixture.click(&tab).settle();
+    let card = fixture
+        .by_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.starts_with("Preset")))
+        .expect("the shared preset card");
+    let title = fixture.texts().iter().find(|line| line.text == "Preset").expect("the preset title").rect;
+    let painted = fixture.frame_clipped_shapes().iter().any(|(clip, shape)| match shape {
+        egui::Shape::Circle(circle) => {
+            let bounds = circle.visual_bounding_rect();
+            card.rect.contains_rect(bounds) && clip.contains_rect(bounds) && bounds.bottom() < title.top()
+        }
+        _ => false,
+    });
+    assert!(painted, "the host's circle is visible in the shared card picture above its title");
+    fixture.click(&card).settle();
+    assert_eq!(settings.borrow().count, 2, "selecting the card still applies its actual settings");
+    assert_eq!(fixture.tree().selected_of(card.node), Some(true), "the shared card reports its selection");
 }
 
 /// What automation sets reaches the memory the details rows read: a set field is noted there, and a saved preset set
