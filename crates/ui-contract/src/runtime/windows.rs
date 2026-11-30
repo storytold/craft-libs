@@ -51,6 +51,8 @@ use shell::{refresh, window_info};
 pub(crate) use shell::{set_chrome, set_os};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
+#[cfg(feature = "suite")]
+pub(crate) use viewport::dialog_position;
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 
 /// Seconds between writes of a changed placement store.
