@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[package.metadata.craft]
+# The headless test compares the wasm32 example's build time with these sources.
+reads = [
+    "crates/pbr/src",
+]
+
 [features]
 default = []
 parallel = ["dep:rayon"]
