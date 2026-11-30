@@ -669,7 +669,8 @@ impl Header {
                     _ => {}
                 }
             }
-            if active == Some(at) && cx.core.intents.take(Intent::ContextMenu) {
+            // The Menu key on the focused cell, or AccessKit's context-menu action on the cell's node.
+            if (active == Some(at) && cx.core.intents.take(Intent::ContextMenu)) || cx.core.intents.take_access_context(HEADER.at(hash)) {
                 self.ask_menu(&ctx, Some(key.clone()), rect.left_bottom());
             }
             if active == Some(at) {
@@ -879,7 +880,7 @@ impl Header {
             .enumerate()
             .map(|(at, (cell, name))| HeaderCell {
                 part: HEADER.at(cell.hash),
-                column: &self.specs[cell.spec].key,
+                key_part: self.specs[cell.spec].key_part(),
                 name,
                 rect: cell.rect,
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
@@ -895,7 +896,7 @@ impl Header {
                 let name = cx.core.env.resolve(&spec.header).as_str().to_owned();
                 node.name = Name::Text(name.clone());
                 if let Some(owner) = cx.core.resolved.automation_key {
-                    node.full_key(part_key(&part_key(owner, "resize"), &spec.key.part()));
+                    node.full_key(part_key(&part_key(owner, "resize"), &spec.key_part()));
                 }
                 report_sub(
                     ctx,
