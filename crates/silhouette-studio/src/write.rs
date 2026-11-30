@@ -9,7 +9,7 @@
 //! Only section 0 (the objects) is written: Silhouette Studio opens a document whose other
 //! twelve sections are absent.
 
-use crate::Error;
+use crate::{Error, MAX_FILE_BYTES};
 
 /// A document to write: the page size and the shapes, in millimetres from the page's
 /// top-left corner, y down.
@@ -126,7 +126,7 @@ impl WriteContour {
 
 /// The most shapes one written document holds.
 pub const MAX_WRITE_SHAPES: usize = 100_000;
-/// The most points one written shape holds.
+/// The most points one written document holds.
 pub const MAX_WRITE_POINTS: usize = 1_000_000;
 /// The largest page side, in millimetres.
 pub const MAX_PAGE_MM: f64 = 10_000.0;
@@ -138,8 +138,8 @@ const TEN_MM: f32 = f32::from_bits(0x411F_FFEB);
 /// The constant at 0x3E8 of every file saved here.
 const HEADER_MAGIC: u32 = 0x1DCD_672C;
 
-/// Write `doc` as a `.studio3` file. Errors on a page or point that is not finite and
-/// positive (pages) or within ±[`MAX_PAGE_MM`], or on too many shapes or points.
+/// Write `doc` as a `.studio3` file. Page sides must be finite and 1–10,000 mm;
+/// points must be finite and within ±10,000 mm. Excess shapes, points or bytes are errors.
 pub fn write(doc: &WriteDocument) -> Result<Vec<u8>, Error> {
     write_as(doc, false)
 }
@@ -147,16 +147,16 @@ pub fn write(doc: &WriteDocument) -> Result<Vec<u8>, Error> {
 /// Write `doc` as a `.studio` (Studio V2, header `silhouette04;`) file, the legacy format
 /// Silhouette Studio's Save As offers as "Silhouette Studio V2". It is the `.studio3` objects
 /// section without the 1024-byte header, with a shorter page record, no layer objects and the
-/// V2 tool defaults. Same checks as [`write`].
+/// V2 tool defaults. Same checks as [`write()`].
 pub fn write_v2(doc: &WriteDocument) -> Result<Vec<u8>, Error> {
     write_as(doc, true)
 }
 
 fn write_as(doc: &WriteDocument, v2: bool) -> Result<Vec<u8>, Error> {
     let (pw, ph) = doc.page_mm;
-    let page_ok = |v: f64| v.is_finite() && v > 0.0 && v <= MAX_PAGE_MM;
+    let page_ok = |v: f64| v.is_finite() && (1.0..=MAX_PAGE_MM).contains(&v);
     if !(page_ok(pw) && page_ok(ph)) {
-        return Err(Error::Malformed(format!("page {pw} × {ph} mm is outside 0–{MAX_PAGE_MM} mm")));
+        return Err(Error::Malformed(format!("page {pw} × {ph} mm is outside 1–{MAX_PAGE_MM} mm")));
     }
     if doc.shapes.len() > MAX_WRITE_SHAPES {
         return Err(Error::Malformed(format!("more than {MAX_WRITE_SHAPES} shapes")));
@@ -182,10 +182,19 @@ fn write_as(doc: &WriteDocument, v2: bool) -> Result<Vec<u8>, Error> {
             return Err(Error::Malformed("line width must be 0 to 100 mm".to_string()));
         }
     }
-    let mut w = W::default();
-    w.raw(if v2 { b"silhouette04;" } else { b"silhouette05;" });
+    let magic: &[u8] = if v2 { b"silhouette04;" } else { b"silhouette05;" };
+    let limit = MAX_FILE_BYTES - if v2 { 0 } else { 0x400 };
+    // Account for exactly the same record framing as the serializer, without
+    // allocating the output until we know it fits the reader's size limit.
+    let mut count = W::counting(limit);
+    count.raw(magic);
+    root(&mut count, doc, v2);
+    let section_len = count.checked_len()?;
+    let mut w = W::writing(limit, section_len);
+    w.raw(magic);
     root(&mut w, doc, v2);
-    let section = w.0;
+    w.checked_len()?;
+    let section = w.bytes.unwrap_or_default();
     if v2 {
         return Ok(section);
     }
@@ -200,18 +209,55 @@ fn write_as(doc: &WriteDocument, v2: bool) -> Result<Vec<u8>, Error> {
 }
 
 /// A little-endian byte builder with Silhouette's record framing.
-#[derive(Default)]
-struct W(Vec<u8>);
+/// A bounded byte builder. Counting and writing share the same encoding logic.
+struct W {
+    bytes: Option<Vec<u8>>,
+    len: usize,
+    limit: usize,
+    failed: bool,
+}
 
 impl W {
+    fn counting(limit: usize) -> Self {
+        Self { bytes: None, len: 0, limit, failed: false }
+    }
+    fn writing(limit: usize, capacity: usize) -> Self {
+        Self { bytes: Some(Vec::with_capacity(capacity)), ..Self::counting(limit) }
+    }
+    fn checked_len(&self) -> Result<usize, Error> {
+        if self.failed { Err(Error::TooLarge) } else { Ok(self.len) }
+    }
+    fn advance(&mut self, n: usize) -> bool {
+        if self.failed {
+            return false;
+        }
+        match self.len.checked_add(n) {
+            Some(len) if len <= self.limit => {
+                self.len = len;
+                true
+            }
+            _ => {
+                self.failed = true;
+                false
+            }
+        }
+    }
     fn raw(&mut self, b: &[u8]) {
-        self.0.extend_from_slice(b);
+        if self.advance(b.len())
+            && let Some(bytes) = &mut self.bytes
+        {
+            bytes.extend_from_slice(b);
+        }
     }
     fn u8(&mut self, v: u8) {
-        self.0.push(v);
+        self.raw(&[v]);
     }
     fn zeros(&mut self, n: usize) {
-        self.0.resize(self.0.len() + n, 0);
+        if self.advance(n)
+            && let Some(bytes) = &mut self.bytes
+        {
+            bytes.resize(self.len, 0);
+        }
     }
     fn u32(&mut self, v: u32) {
         self.raw(&v.to_le_bytes());
@@ -228,7 +274,11 @@ impl W {
     }
     /// A length-prefixed string.
     fn s(&mut self, t: &str) {
-        self.u32(t.len() as u32);
+        let Ok(len) = u32::try_from(t.len()) else {
+            self.failed = true;
+            return;
+        };
+        self.u32(len);
         self.raw(t.as_bytes());
     }
     /// A record: marker 0x01, a u32 length counting itself, the payload.
@@ -236,19 +286,29 @@ impl W {
         self.u8(1);
         self.sized(f);
     }
-    /// A record with its own marker byte: object records mark their kind this way (0x01 a
-    /// rectangle, 0x02 a polygon, 0x24 a layer, 0x25 the Default Layer).
+    /// A record with its own marker byte.
     fn tagged(&mut self, tag: u8, f: impl FnOnce(&mut W)) {
         self.u8(tag);
         self.sized(f);
     }
     /// A payload prefixed by a u32 length counting itself.
     fn sized(&mut self, f: impl FnOnce(&mut W)) {
-        let at = self.0.len();
+        if self.failed {
+            return;
+        }
+        let at = self.len;
         self.u32(0);
         f(self);
-        let len = (self.0.len() - at) as u32;
-        self.0[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        if self.failed {
+            return;
+        }
+        let Ok(len) = u32::try_from(self.len - at) else {
+            self.failed = true;
+            return;
+        };
+        if let Some(bytes) = &mut self.bytes {
+            bytes[at..at + 4].copy_from_slice(&len.to_le_bytes());
+        }
     }
 }
 
@@ -778,9 +838,10 @@ fn group_all(w: &mut W) {
 fn default_layer(w: &mut W) {
     let doc_id = uid(0);
     // The tail is built apart: its first 272 bytes close the inner record, the rest follow it.
-    let mut tail = W::default();
+    let mut tail = W::writing(MAX_FILE_BYTES, 1024);
     default_layer_tail(&mut tail, &doc_id);
-    let (inside, outside) = tail.0.split_at(tail.0.len().min(272));
+    let bytes = tail.bytes.unwrap_or_default();
+    let (inside, outside) = bytes.split_at(bytes.len().min(272));
     w.rec(|w| {
         w.u8(0);
         w.rec(|w| {
@@ -1064,6 +1125,32 @@ mod tests {
         let back = crate::import(&bytes).unwrap();
         assert!(back.shapes.is_empty());
         assert_eq!(back.page_mm, Some((304.8, 304.8)));
+    }
+
+    #[test]
+    fn supported_page_range_round_trips() {
+        for writer in [write, write_v2] {
+            let mut doc = WriteDocument { page_mm: (1.0, 1.0), shapes: Vec::new() };
+            let bytes = writer(&doc).unwrap();
+            assert_eq!(crate::import(&bytes).unwrap().page_mm, Some((1.0, 1.0)));
+            doc.page_mm.0 = 0.5;
+            assert!(writer(&doc).is_err());
+        }
+    }
+
+    #[test]
+    fn record_counter_matches_serialized_document_size() {
+        let doc = WriteDocument { page_mm: (30.0, 20.0), shapes: Vec::new() };
+        let mut count = W::counting(MAX_FILE_BYTES);
+        count.raw(b"silhouette04;");
+        root(&mut count, &doc, true);
+        let size = count.checked_len().unwrap();
+        assert_eq!(write_v2(&doc).unwrap().len(), size);
+        let mut small_budget = W::counting(size - 1);
+        small_budget.raw(b"silhouette04;");
+        root(&mut small_budget, &doc, true);
+        assert_eq!(small_budget.checked_len(), Err(Error::TooLarge));
+        assert!(small_budget.bytes.is_none());
     }
 
     #[test]

@@ -23,8 +23,9 @@ use craft_ui::contract::{
 use craft_ui::dialog::{
     ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
+use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, GridFit};
-use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{HostRequests, ResetFooter};
 use craft_ui::pickers::Select;
@@ -41,7 +42,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::picker::TWO_COLUMNS;
-use super::{ColorPicker, ColorPickerLayout, ColorWarning, Gamut, PickedColor, ScreenPickGesture, SwatchPalette};
+use super::{ColorPicker, ColorPickerLayout, ColorPickerWords, ColorWarning, CompareSwatch, Gamut, PickedColor, ScreenPickGesture, SwatchPalette};
 use crate::{AreaMode, CmykModel, not_web_safe, web_safe};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -65,6 +66,7 @@ craft_ui::words! {
         custom_tab: "colorPickerDialog.customTab" = "Custom";
         standard_colors: "colorPickerDialog.standardColors" = "Standard colors";
         greys: "colorPickerDialog.greys" = "Shades of gray";
+        colors_heading: "colorPickerDialog.colorsHeading" = "Colors:";
     }
 }
 
@@ -237,6 +239,8 @@ pub struct ColorPickerDialog {
     /// The colour as it stands; `None` until the first pick when the dialog opened without one.
     current: Option<PickedColor>,
     compare: bool,
+    /// [`no_current`](Self::no_current).
+    no_current: bool,
     remember: bool,
     add_to_swatches: bool,
     cmyk: Option<CmykConverter>,
@@ -273,6 +277,8 @@ struct TabbedBody<'a> {
     words: &'a ColorPickerDialogWords,
     standard: Option<&'a StandardColors>,
     compare: Option<Mixed<PickedColor>>,
+    /// The compare block's current half shows no colour and restores nothing.
+    no_current: bool,
 }
 
 /// The built-in models `on` takes, the host's working RGB in place of the built-in RGB.
@@ -318,26 +324,47 @@ impl TabbedBody<'_> {
         let (cells, greys) = self.standard.map_or((&[][..], &[][..]), |(cells, greys)| (cells.as_slice(), greys.as_slice()));
         let current = held.same().map(|picked| picked.color);
         let mut pick = None;
-        Stack::new().show(ui, |ui, _| {
-            let honeycomb = SwatchTable::new(self.words.standard_colors.clone(), cells)
-                .arrangement(SwatchArrangement::Honeycomb)
-                .tips(true)
-                .selection(Bind::given(chosen(cells, current)))
-                .show_all(ui);
-            if let Some(at) = honeycomb.selected {
-                pick = cells.get(at).map(|(_, color)| *color);
-            }
-            let row = SwatchTable::new(self.words.greys.clone(), greys)
-                .per_row(greys.len().max(1))
-                .tips(true)
-                .selection(Bind::given(chosen(greys, current)))
-                .show_all(ui);
-            if let Some(at) = row.selected {
-                pick = greys.get(at).map(|(_, color)| *color);
+        let mut restore = None;
+        // The compare block stands beside the honeycomb, as it does beside the Custom page's area.
+        Row::new().show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Text::new(self.words.colors_heading.clone()).show(ui);
+                let honeycomb = SwatchTable::new(self.words.standard_colors.clone(), cells)
+                    .arrangement(SwatchArrangement::Honeycomb)
+                    .tips(true)
+                    .selection(Bind::given(chosen(cells, current)))
+                    .show_all(ui);
+                if let Some(at) = honeycomb.selected {
+                    pick = cells.get(at).map(|(_, color)| *color);
+                }
+                let row = SwatchTable::new(self.words.greys.clone(), greys)
+                    .per_row(greys.len().max(1))
+                    .tips(true)
+                    .selection(Bind::given(chosen(greys, current)))
+                    .show_all(ui);
+                if let Some(at) = row.selected {
+                    pick = greys.get(at).map(|(_, color)| *color);
+                }
+            });
+            if let Some(compare) = self.compare {
+                let new = held.same().map_or(Mixed::Mixed, |picked| Mixed::Same(picked.color));
+                let current = match compare {
+                    Mixed::Same(current) => Mixed::Same(current.color),
+                    Mixed::Mixed => Mixed::Mixed,
+                };
+                let label = Env::of(ui).words::<ColorPickerWords>().new_color.clone();
+                if CompareSwatch::new(label, new, current).no_current(self.no_current).show(ui).restore
+                    && let Mixed::Same(current) = compare
+                {
+                    restore = Some(current);
+                }
             }
         });
         if let Some(color) = pick {
             *held = Mixed::Same(PickedColor::rgb(color));
+        }
+        if let Some(current) = restore {
+            *held = Mixed::Same(current);
         }
     }
 
@@ -350,8 +377,9 @@ impl TabbedBody<'_> {
             .models(models)
             .shown_model(Bind::bound(&mut model));
         if let Some(compare) = self.compare {
-            picker = picker.compare(compare);
+            picker = picker.compare(compare).compare_none(self.no_current);
         }
+        Text::new(self.words.colors_heading.clone()).show(ui);
         let _ = picker.show(ui);
         memory.model = model.map(str::to_owned);
     }
@@ -393,6 +421,7 @@ impl ColorPickerDialog {
             opening,
             current: opening,
             compare: true,
+            no_current: false,
             remember: true,
             add_to_swatches: true,
             cmyk: None,
@@ -480,6 +509,20 @@ impl ColorPickerDialog {
     pub fn compare(mut self, on: bool) -> ColorPickerDialog {
         self.compare = on;
         self
+    }
+
+    /// The target has no colour to return to (unset or Automatic): the compare block's current half shows the "no
+    /// colour" diagonal and is not a restore button, while the dialog still opens on the colour it was given and
+    /// Reset returns to it.
+    #[must_use]
+    pub fn no_current(mut self) -> ColorPickerDialog {
+        self.no_current = true;
+        self
+    }
+
+    /// Whether the compare block has no current colour ([`no_current`](Self::no_current)).
+    pub fn has_no_current(&self) -> bool {
+        self.no_current
     }
 
     /// Whether the field's component and Only Web Colors are recalled on open and stored on OK
@@ -754,7 +797,20 @@ impl StackDialog for ColorPickerDialog {
         // Word's Colors dialog.
         let place = if full { ButtonPlace::Body } else { ButtonPlace::Side };
         let Self {
-            current, opening, compare, memory, screen_busy, sample, pending_screen, open, layout, standard, swatches: view, working_rgb, ..
+            current,
+            opening,
+            compare,
+            no_current,
+            memory,
+            screen_busy,
+            sample,
+            pending_screen,
+            open,
+            layout,
+            standard,
+            swatches: view,
+            working_rgb,
+            ..
         } = self;
         let working_rgb = working_rgb.as_deref().map(|model| model as &dyn ColorModel);
         let mut held: Mixed<PickedColor> = current.map_or(Mixed::Mixed, Mixed::Same);
@@ -776,7 +832,14 @@ impl StackDialog for ColorPickerDialog {
                     cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
                 }
                 if *layout == ColorPickerDialogLayout::Tabbed {
-                    let body = TabbedBody { title: &title, working_rgb, words: &words, standard: standard.as_ref(), compare: compare_with };
+                    let body = TabbedBody {
+                        title: &title,
+                        working_rgb,
+                        words: &words,
+                        standard: standard.as_ref(),
+                        compare: compare_with,
+                        no_current: *no_current,
+                    };
                     body.show(ui, &mut *memory, &mut held);
                     return;
                 }
@@ -815,6 +878,7 @@ impl StackDialog for ColorPickerDialog {
                 if let Some(compare) = compare_with {
                     picker = picker.compare(compare);
                 }
+                picker = picker.compare_none(*no_current);
                 if let Some(gesture) = picker.show(ui).screen_pick {
                     *pending_screen = Some(gesture);
                 }

@@ -18,7 +18,7 @@ use crate::testing::input::{key_press, key_reached, slop};
 use crate::testing::pointer::{self, moved, press, release};
 use crate::testing::sensing::{self, ProbeRoot};
 use crate::testing::{Frames, trial};
-use craft_behavior::{EditCommand, Input, Intent, Metrics, Sense};
+use craft_behavior::{EditCommand, EditorInput, Input, Intent, Metrics, Sense};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -380,6 +380,52 @@ fn an_app_editor_s_reset_asked_at_the_press_on_it_while_a_framework_field_compos
     assert_eq!(editor.borrow().reset, None, "the completion of its request reaches the editor");
     frames.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(editor.borrow().text, "X", "the field's late commit is fenced and the editor takes the commit after the completion");
+}
+
+/// The app's editor asks for its own reset while a framework field keeps the focus and composes, so the field's
+/// composition is interrupted and fenced on the app's request. When the late commit, the completion and a new commit
+/// arrive in one frame, the field receives only the commit after the completion.
+#[trial]
+fn an_app_editor_s_reset_completing_while_a_framework_field_keeps_the_focus_drops_the_late_commit_before_it() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&edits);
+    let editor = Rc::new(RefCell::new(fixture::ResettingEditor::default()));
+    let held = Rc::clone(&editor);
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 30.0));
+    let framework = named_id("framework field");
+    let mut show = move |ui: &mut Ui| {
+        let field = widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Text)).text());
+        log.borrow_mut().extend(ime::take(ui.ctx(), framework, false));
+        ime::note_caret(ui.ctx(), framework, field, field, false);
+        fixture::host_resetting_ime_editor(ui, host_editor_id(), rect, &mut held.borrow_mut());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field composes");
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    let ime = frames.ime().cloned();
+    assert!(ime.as_ref().is_some_and(|ime| ime.owner == framework && ime.interrupt), "the request interrupts the field's composition");
+    let Some(own) = own else { return };
+    edits.borrow_mut().clear();
+    frames.frame(
+        vec![
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            Event::ImeResetCompleted { request_id: own },
+            Event::Ime(ImeEvent::Commit("X".to_owned())),
+        ],
+        &mut show,
+    );
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the field keeps the IME");
+    let texts: Vec<_> =
+        edits.borrow().iter().filter_map(|edit| if let EditorInput::Text(text) = edit { Some(text.to_string()) } else { None }).collect();
+    assert_eq!(texts, ["X"], "the late commit before the completion is fenced, and the commit after it reaches the field");
 }
 
 #[trial]
@@ -1385,6 +1431,48 @@ fn clipboard_with_canvas(keys: KeyUse, event: Event) -> (bool, Vec<String>) {
     frames.frame(Vec::new(), &mut show);
     let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
     (events.borrow().contains(&event), fired)
+}
+
+/// What `edit.cut` resolves to while a host canvas declares `keys` and the app holds Cut disabled with a translated
+/// title and a hint saying why: its label, whether it is enabled, its hint, and its label once the app retitles it.
+fn cut_with_canvas(keys: KeyUse) -> (String, bool, Option<String>, String) {
+    let canvas = named_id("host canvas");
+    let (_, mut base) = host_window();
+    let mut show = move |ui: &mut Ui| {
+        base(ui);
+        widget(ui, canvas);
+        host_canvas(ui.ctx(), canvas, keys);
+    };
+    let held = |title: &str| {
+        let mut states = crate::runtime::commands::CommandStates::new();
+        states.set(EditCommands::Cut, crate::runtime::commands::CommandState::new().title(title).hint("Nothing is selected").enabled(false));
+        CommandInput::new().states(&crate::contract::Tracked::new(states))
+    };
+    let mut frames = Frames::new();
+    frames.commands(held("Ausschneiden"));
+    frames.frame(Vec::new(), &mut show);
+    fixture::host_focus(&frames.ctx, canvas);
+    frames.idle(2, &mut show);
+    let cut = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    frames.commands(held("Couper"));
+    frames.idle(2, &mut show);
+    let retitled = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    (cut.label.to_string(), cut.enabled, cut.hint.as_deref().map(str::to_owned), retitled.label.to_string())
+}
+
+/// An edit the focused part declares answers for its own flags, but its label is still the app's title for it, and
+/// follows a new one, so the label of a library edit does not change language with the focus (#3569). The app's hint
+/// explains the app's own disabled state, so it does not describe an edit the part enables.
+#[trial]
+fn a_declared_edit_keeps_the_app_s_title() {
+    let (declared, enabled, declared_hint, declared_retitled) = cut_with_canvas(KeyUse::CANVAS.with_edits(EditSet::NONE.with(EditCommand::Cut)));
+    let (undeclared, app_enabled, app_hint, undeclared_retitled) = cut_with_canvas(KeyUse::CANVAS);
+    assert!(enabled && !app_enabled, "the canvas answers for Cut's flags, the app does without the canvas's Cut");
+    assert!(app_hint.is_some(), "the app answers for Cut: its hint says why Cut is unavailable");
+    assert_eq!(declared_hint, None, "the canvas enables Cut: the app's reason does not describe it");
+    assert_ne!(undeclared, undeclared_retitled, "the app answers for Cut: its title, then its new one");
+    assert_eq!(declared, undeclared, "the canvas answers for Cut: still the app's title");
+    assert_eq!(declared_retitled, undeclared_retitled, "and the app's new title");
 }
 
 #[trial]

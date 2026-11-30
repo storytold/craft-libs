@@ -20,6 +20,7 @@ use craft_ui::patterns::presets::{
 use craft_ui::primitives::{FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
 
 use super::panel::{BRUSH_THUMBS, picks_of};
@@ -156,6 +157,9 @@ pub struct BrushPresetPickerOutput<K> {
     pub hardness: EditEvents<f64>,
     /// The angle widget: the new angle and roundness.
     pub tip: EditEvents<TipAngle>,
+    /// A value typed into Size or Hardness outside its range and clamped, in the pass it committed; never for a drag or
+    /// a step. The host shows the range alert; the picker stays open.
+    pub out_of_range: Option<RangeAlert>,
     /// Escape closed the picker: the values to set back, each the one it had when the picker opened (or a preset
     /// picked since brought) while it still holds the value the picker's head last set; a value changed from
     /// elsewhere since keeps that change. `None` when nothing goes back.
@@ -355,13 +359,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let next_search = Cell::new(before.search);
             let tool_picks: RefCell<Vec<BrushPick<K>>> = RefCell::new(Vec::new());
             let (mut diameter, mut hardness, mut tip) = (EditEvents::new(), EditEvents::new(), EditEvents::new());
+            let mut out_of_range = None;
             let browser_id = ui.scope_id().with("browser");
             let head = |ui: &mut Ui, _: &mut BodyCx<'_>| {
                 let mut sent = Vec::new();
                 let props = HeadProps { values, max_diameter, sent: Outbox::new(&mut sent) };
                 let _ = MemoView::new("head", props, head_view).show(ui);
                 for edits in sent {
-                    (diameter, hardness, tip) = (edits.diameter, edits.hardness, edits.tip);
+                    (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
                 }
                 if let Some(rows) = app_rows.take() {
                     rows(ui);
@@ -431,6 +436,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 diameter,
                 hardness,
                 tip,
+                out_of_range,
                 reverted,
                 open: out.open,
                 picks,
@@ -445,6 +451,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 diameter: EditEvents::new(),
                 hardness: EditEvents::new(),
                 tip: EditEvents::new(),
+                out_of_range: None,
                 reverted: None,
                 open: false,
                 picks: Vec::new(),
@@ -462,11 +469,12 @@ struct HeadProps<'a> {
     sent: Outbox<'a, HeadEdits>,
 }
 
-/// What a run of the head reports: the Size, Hardness and angle widget edits.
+/// What a run of the head reports: the Size, Hardness and angle widget edits, and a value typed out of range.
 struct HeadEdits {
     diameter: EditEvents<f64>,
     hardness: EditEvents<f64>,
     tip: EditEvents<TipAngle>,
+    out_of_range: Option<RangeAlert>,
 }
 
 /// The head: the angle widget, Size and Hardness, then a divider. A memoized view, so a drag of its Size runs it
@@ -474,17 +482,20 @@ struct HeadEdits {
 fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
     let words = Env::of(ui).words::<BrushPresetWords>();
     let (values, max_diameter) = (props.values, props.max_diameter);
-    let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new() };
+    let mut edits = HeadEdits { diameter: EditEvents::new(), hardness: EditEvents::new(), tip: EditEvents::new(), out_of_range: None };
     Row::new().show(ui, |ui, _| {
         if let Some(angle) = values.tip {
             edits.tip = TipEllipse::new(words.tip.clone(), Bind::given(angle)).show(ui).events;
         }
         Stack::new().show(ui, |ui, _| {
-            edits.diameter = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).show(ui).edit.events;
+            let size = BrushSizeField::new(words.size.clone(), Bind::given(values.diameter), max_diameter).show(ui);
+            edits.diameter = size.edit.events;
+            edits.out_of_range = size.out_of_range;
             if let Some(value) = values.hardness {
                 let field =
                     SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0).step(1.0).unit_kind(UnitKind::Percent).show(ui);
                 edits.hardness = field.edit.events.map(|percent| (percent / 100.0).clamp(0.0, 1.0));
+                edits.out_of_range = field.out_of_range.or(edits.out_of_range.take());
             }
         });
     });
