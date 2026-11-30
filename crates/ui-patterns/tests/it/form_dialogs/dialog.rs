@@ -1518,6 +1518,23 @@ fn a_replacement_footer_button_keeps_its_own_enablement() {
     assert!(fixture.tree().is_disabled_key(ok.node));
     let replacement = fixture.by_label("Replacement").expect("the caller's replacement button");
     assert!(!fixture.tree().is_disabled_key(replacement.node));
+
+    let mut fixture = Fixture::new(|ui| {
+        ParamDialog::new("custom-footer", "Custom Footer", footer_params())
+            .ok_enabled(false)
+            .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", DialogRole::Accept))])
+            .shaped(|dialog| {
+                dialog.buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Replacement", DialogRole::Accept).stays_open(true),
+                ])
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    let replacement = fixture.by_label("Replacement").expect("the replacement of the Accept extra");
+    assert!(!fixture.tree().is_disabled_key(replacement.node), "a replaced Accept extra keeps the replacement's enablement");
 }
 
 // The presets row lists the presets; a pick writes the preset's values as one edit, and a value edited after it
