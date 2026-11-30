@@ -453,7 +453,28 @@ pub enum ShapeKind {
         /// back: (relationship id used in `xml`, relationship type, the part as a media item).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<(String, String, MediaId)>,
+        /// Relationships of these parts and the parts they reach, keeping their original ids.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        part_rels: Vec<PartRel>,
     },
+}
+
+/// A relationship belonging to a part retained by an unmodelled object.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartRel {
+    pub from: MediaId,
+    pub id: String,
+    pub rel_type: String,
+    pub target: PartRelTarget,
+}
+
+/// Internal retained part or an external target that is never fetched.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartRelTarget {
+    Part(MediaId),
+    External(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

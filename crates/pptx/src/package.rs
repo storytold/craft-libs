@@ -80,11 +80,42 @@ impl Package {
     pub fn rels(&self, part: &str) -> Rels {
         self.pkg.rels(part)
     }
+    /// Absent relationships are empty; unreadable or skipped relationships refuse preservation.
+    pub fn rels_checked(&self, part: &str) -> Option<Rels> {
+        let name = craft_opc::rels_path(part);
+        if self.get(&name).is_none() {
+            return (!self.pkg.skipped().iter().any(|n| craft_opc::normalize(n) == craft_opc::normalize(&name))).then(Rels::default);
+        }
+        let doc = self.xml(&name)?;
+        if !doc.root.is(craft_xml::Local("Relationships")) {
+            return None;
+        }
+        Some(self.pkg.rels(part))
+    }
     pub fn content_type(&self, part: &str) -> Option<String> {
         self.types.of(part).map(str::to_string)
     }
     /// The part name as stored in the archive.
     pub fn original_name(&self, name: &str) -> Option<&str> {
         self.pkg.canonical(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_relationships_are_unreadable_not_absent() {
+        let rel = "ppt/embeddings/_rels/a.bin.rels";
+        let bytes = craft_opc::zip_entries(&[("ppt/embeddings/a.bin".into(), vec![1]), (rel.into(), vec![b' '; 64])]).unwrap();
+        for (max_part, max_total, max_work) in [(32, 1000, 1000), (100, 32, 1000), (100, 1000, 1)] {
+            let limits = Limits { max_entries: 10, max_part, max_total, max_work, oversized: Oversized::Skip };
+            let pkg = craft_opc::Package::open(&bytes, &limits).unwrap();
+            let pkg = Package { types: pkg.content_types(), pkg };
+            assert!(pkg.get("ppt/embeddings/a.bin").is_some());
+            assert!(pkg.rels_checked("ppt/embeddings/a.bin").is_none(), "{limits:?}");
+            assert!(pkg.rels_checked("ppt/embeddings/absent.bin").is_some(), "genuinely absent relationships are empty");
+        }
     }
 }

@@ -5,6 +5,7 @@ mod common;
 
 mod comments;
 mod notes;
+mod object_rels;
 mod read;
 mod timing;
 mod write;

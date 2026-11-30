@@ -32,6 +32,16 @@ readable one, and the theme of a master that names none. `Plain` has no applicat
 `import_theme` reads the theme of a `.thmx`, or of a presentation's first master. `sniff` tells a
 package from other bytes.
 
+Unmodelled diagram and OLE objects retain their internal parts and those parts' own
+relationships, including cycles and external links (which are never fetched). A graph is checked
+before any media is retained: at most 256 parts, depth 8, 1024 relationships, and the 32 MiB
+presentation-wide retained-sidecar budget shared with charts. Opaque diagram definitions also
+have a 4 MiB per-part and 32 MiB aggregate budget. Internal targets must remain within
+`ppt/{embeddings,media,diagrams,drawings}`; missing, unreadable or unsafe relationships keep the
+preview fallback instead of writing a broken object. Package-absolute targets are accepted.
+On export, `ShapeKind::Opaque::part_rels` keeps each relationship's original id while internal
+targets are remapped to the retained parts' new names and content types.
+
 ## Writing
 
 `export(&presentation, &defaults)` writes a package PowerPoint opens without repair; `export_as`
