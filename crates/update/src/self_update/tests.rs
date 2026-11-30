@@ -1150,6 +1150,68 @@ fn only_the_packages_own_path_is_a_package_and_system_folders_are_left_alone() {
     }
 }
 
+/// storytold/effectcraft#4237: what an AppImage starts inherits its `APPIMAGE`, so only a copy
+/// inside the image's mount is that image. Any other copy would replace another program's file.
+#[cfg(target_os = "linux")]
+#[trial]
+fn only_a_copy_inside_the_mount_is_the_appimage() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = |at: &str| {
+        let exe = dir.path().join(at);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        exe
+    };
+    let own = copy(".mount_ab/usr/bin/app");
+    let mount = dir.path().join(".mount_ab");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&mount, &link).unwrap();
+    assert!(process::runs_from_image(&own, &mount));
+    assert!(process::runs_from_image(&own, &link), "a mount reached through a symlink");
+
+    let installed = copy("bin/app");
+    // Paths compare by component: this mount's name only starts like the other's.
+    let alike = copy(".mount_abc/usr/bin/app");
+    for other in [&installed, &alike] {
+        assert!(!process::runs_from_image(other, &mount), "{}", other.display());
+    }
+    for unclear in ["", ".", "/", "/nonexistent/.mount_ab"] {
+        assert!(!process::runs_from_image(&own, Path::new(unclear)), "{unclear:?}");
+    }
+}
+
+/// The whole check in a process that inherited another program's AppImage variables, and in one
+/// started by its own image.
+#[cfg(target_os = "linux")]
+#[trial]
+fn an_inherited_appimage_is_not_the_running_copy() {
+    const CHILD: &str = "CRAFT_UPDATE_TEST_APPIMAGE_CHILD";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        let exe = std::env::current_exe().unwrap();
+        let found = detect(&crate::suite::LAUNCHER, &exe);
+        let image = Install::AppImage(PathBuf::from(std::env::var_os("APPIMAGE").unwrap()));
+        assert_eq!(found == Some(image), expected == "own", "{found:?}");
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let own = exe.parent().unwrap();
+    for (expected, appdir) in [("other", Some(elsewhere.path())), ("other", None), ("own", Some(own))] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["--exact", "self_update::tests::an_inherited_appimage_is_not_the_running_copy"])
+            .env(CHILD, expected)
+            .env("APPIMAGE", elsewhere.path().join("Other.AppImage"));
+        match appdir {
+            Some(dir) => cmd.env("APPDIR", dir),
+            None => cmd.env_remove("APPDIR"),
+        };
+        let output = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{expected} {appdir:?}: {text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+}
+
 /// storytold/craft-launcher#764: a self-update downloads only its own release's link. One into
 /// another app's releases, with the right tag and name, is refused before anything is fetched.
 #[trial]
