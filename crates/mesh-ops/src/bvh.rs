@@ -453,10 +453,10 @@ impl Bvh {
                         continue;
                     }
                     let corners = [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()];
-                    let (q, u, v) = closest_on_triangle(pd, corners);
-                    let dd = (q - pd).length_squared();
-                    if dd < best_d2 {
-                        best_d2 = dd;
+                    let (offset, u, v, distance) = closest_on_triangle(pd, corners);
+                    let dd = offset.length_squared();
+                    if distance.less_than(best_d2) {
+                        best_d2 = best_d2.min(dd);
                         best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
                     }
                 }
@@ -501,58 +501,203 @@ impl Bvh {
     }
 }
 
-/// Returns the nearest point and the weights of vertices 1 and 2. Ericson's Voronoi region
-/// tests use exact floating-point expansions of the finite f32 inputs before rounding the result.
-fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64) {
+/// Returns the offset from `p` to the nearest point, the weights of vertices 1 and 2, and the squared distance.
+/// A vertex region whose tests `vertex_region` decides in f64 returns from there; every other
+/// case runs the exact path, so both give the same result.
+fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64, TriangleDistance) {
+    match vertex_region(p, t) {
+        Some(i @ 0..=2) => {
+            let offset = t[i] - p;
+            (offset, if i == 1 { 1.0 } else { 0.0 }, if i == 2 { 1.0 } else { 0.0 }, TriangleDistance::Vertex(offset))
+        }
+        _ => closest_on_triangle_exact(p, t),
+    }
+}
+
+/// The squared distance supports exact cutoff comparisons.
+enum TriangleDistance {
+    Vertex(DVec3),
+    Exact { numerator: TriangleExpansion, denominator: TriangleExpansion },
+}
+
+impl TriangleDistance {
+    fn less_than(&self, limit: f64) -> bool {
+        if limit.is_nan() || limit <= 0.0 {
+            return false;
+        }
+        if limit == f64::INFINITY {
+            return true;
+        }
+        match self {
+            Self::Vertex(offset) => {
+                let x = offset.to_array().map(|v| Bounded { v, m: v.abs(), d: 0 });
+                let difference = x[0].mul(x[0]).add(x[1].mul(x[1])).add(x[2].mul(x[2])).sub(Bounded { v: limit, m: limit, d: 0 });
+                if let Some(sign) = difference.sign() {
+                    return sign < 0.0;
+                }
+                let x = offset.to_array().map(TriangleExpansion::scalar);
+                x[0].mul(&x[0]).add(&x[1].mul(&x[1])).add(&x[2].mul(&x[2])).sub(&TriangleExpansion::scalar(limit)).sign() < 0.0
+            }
+            Self::Exact { numerator, denominator } => {
+                // The denominator is below 2^524. The comparison scales tiny limits and numerators before multiplying.
+                // Numerator terms are multiples of 2^-894; denominator terms are multiples of 2^-596.
+                let (scale, ceiling) = if limit < 2.0_f64.powi(-512) {
+                    (2.0_f64.powi(768), 2.0_f64.powi(64))
+                } else if limit < 2.0_f64.powi(-298) {
+                    (2.0_f64.powi(256), 2.0_f64.powi(256))
+                } else {
+                    (1.0, f64::INFINITY)
+                };
+                if numerator.sign() >= ceiling {
+                    return false;
+                }
+                numerator.mul(&TriangleExpansion::scalar(scale)).sub(&denominator.mul(&TriangleExpansion::scalar(limit * scale))).sign() < 0.0
+            }
+        }
+    }
+}
+
+/// The vertex whose Voronoi region holds `p`, when f64 decides every test on the way to it.
+/// `None` means the region is an edge or the face, or a test was too close to zero to decide.
+///
+/// Each coordinate difference must be exact in f64. Every later value is a sum of products of
+/// those differences, evaluated in f64 together with its magnitude `m` (the same expression on
+/// absolute values) and its depth `d` (a product adds the operand depths plus one, a sum takes
+/// the larger depth plus one). The rounding error is then at most `gamma(d) * M`, with
+/// `gamma(d) = d u / (1 - d u)` and `u = 2^-53`, and the computed `m` is at least
+/// `M (1 - gamma(d))`, so the error is below `3 d u m` for `d <= 8`. Finite f32 differences are
+/// multiples of 2^-149 and at most 2^129 in size, so no value of degree four or less overflows,
+/// and every nonzero value stays far above the f64 subnormal range.
+fn vertex_region(p: DVec3, t: [DVec3; 3]) -> Option<usize> {
+    let [a, b, c] = t;
+    let difference = |x: DVec3, y: DVec3| -> Option<[Bounded; 3]> {
+        let mut out = [Bounded::default(); 3];
+        for i in 0..3 {
+            let s = x[i] - y[i];
+            let virtual_y = s - x[i];
+            let error = (x[i] - (s - virtual_y)) + (-y[i] - virtual_y);
+            if !s.is_finite() || error != 0.0 {
+                return None;
+            }
+            out[i] = Bounded { v: s, m: s.abs(), d: 0 };
+        }
+        Some(out)
+    };
+    let dot = |x: &[Bounded; 3], y: &[Bounded; 3]| x[0].mul(y[0]).add(x[1].mul(y[1])).add(x[2].mul(y[2]));
+    let (ab, ac, ap) = (difference(b, a)?, difference(c, a)?, difference(p, a)?);
+    let (d1, d2) = (dot(&ab, &ap), dot(&ac, &ap));
+    if all([d1.le0()?, d2.le0()?]) {
+        return Some(0);
+    }
+    let bp = difference(p, b)?;
+    let (d3, d4) = (dot(&ab, &bp), dot(&ac, &bp));
+    if all([d3.ge0()?, d4.sub(d3).le0()?]) {
+        return Some(1);
+    }
+    let vc = d1.mul(d4).sub(d3.mul(d2));
+    if all([vc.le0()?, d1.ge0()?, d3.le0()?]) {
+        return None;
+    }
+    let cp = difference(p, c)?;
+    let (d5, d6) = (dot(&ab, &cp), dot(&ac, &cp));
+    if all([d6.ge0()?, d5.sub(d6).le0()?]) {
+        return Some(2);
+    }
+    None
+}
+
+fn all<const N: usize>(tests: [bool; N]) -> bool {
+    tests.iter().all(|&x| x)
+}
+
+/// An f64 value with its magnitude bound and evaluation depth; see `vertex_region`.
+#[derive(Clone, Copy, Default)]
+struct Bounded {
+    v: f64,
+    m: f64,
+    d: u32,
+}
+
+impl Bounded {
+    fn add(self, rhs: Self) -> Self {
+        Self { v: self.v + rhs.v, m: self.m + rhs.m, d: self.d.max(rhs.d) + 1 }
+    }
+
+    fn sub(self, rhs: Self) -> Self {
+        Self { v: self.v - rhs.v, m: self.m + rhs.m, d: self.d.max(rhs.d) + 1 }
+    }
+
+    fn mul(self, rhs: Self) -> Self {
+        Self { v: self.v * rhs.v, m: self.m * rhs.m, d: self.d + rhs.d + 1 }
+    }
+
+    /// The sign of the exact value, when the error bound decides it.
+    fn sign(self) -> Option<f64> {
+        let bound = 3.0 * f64::from(self.d) * (f64::EPSILON / 2.0) * self.m;
+        (self.m.is_finite() && self.v.abs() > bound).then_some(self.v)
+    }
+
+    fn le0(self) -> Option<bool> {
+        self.sign().map(|v| v <= 0.0)
+    }
+
+    fn ge0(self) -> Option<bool> {
+        self.sign().map(|v| v >= 0.0)
+    }
+}
+
+/// Returns the offset from `p` to the nearest point, the weights of vertices 1 and 2, and the squared distance.
+/// Ericson's Voronoi region tests use exact floating-point expansions of the finite f32 inputs,
+/// and the offset is summed from the vertex differences before it is rounded.
+fn closest_on_triangle_exact(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64, TriangleDistance) {
     let [a, b, c] = t;
     let difference = |x: DVec3, y: DVec3| std::array::from_fn::<_, 3, _>(|i| TriangleExpansion::scalar(x[i]).sub(&TriangleExpansion::scalar(y[i])));
     let dot = |x: &[TriangleExpansion; 3], y: &[TriangleExpansion; 3]| x[0].mul(&y[0]).add(&x[1].mul(&y[1])).add(&x[2].mul(&y[2]));
-    let (ab, ac, ap) = (difference(b, a), difference(c, a), difference(p, a));
+    let (ab, ac) = (difference(b, a), difference(c, a));
+    let (ap, bp, cp) = (difference(p, a), difference(p, b), difference(p, c));
+    let vertex = |v: &[TriangleExpansion; 3], u, w| {
+        let offset = DVec3::from_array(std::array::from_fn(|i| -v[i].value()));
+        (offset, u, w, TriangleDistance::Exact { numerator: dot(v, v), denominator: TriangleExpansion::scalar(1.0) })
+    };
     let (d1, d2) = (dot(&ab, &ap), dot(&ac, &ap));
     if d1.sign() <= 0.0 && d2.sign() <= 0.0 {
-        return (a, 0.0, 0.0);
+        return vertex(&ap, 0.0, 0.0);
     }
-    let bp = difference(p, b);
     let (d3, d4) = (dot(&ab, &bp), dot(&ac, &bp));
     let d43 = d4.sub(&d3);
     if d3.sign() >= 0.0 && d43.sign() <= 0.0 {
-        return (b, 1.0, 0.0);
+        return vertex(&bp, 1.0, 0.0);
     }
-    let point = |weights: [TriangleExpansion; 3]| {
-        let denominator = weights[0].add(&weights[1]).add(&weights[2]).value();
-        let q = DVec3::from_array(std::array::from_fn(|i| {
-            weights[0]
-                .mul(&TriangleExpansion::scalar(a[i]))
-                .add(&weights[1].mul(&TriangleExpansion::scalar(b[i])))
-                .add(&weights[2].mul(&TriangleExpansion::scalar(c[i])))
-                .value()
-                / denominator
-        }));
-        (q, weights[1].value() / denominator, weights[2].value() / denominator)
+    let point = |weights: [TriangleExpansion; 3], origin: &[TriangleExpansion; 3]| {
+        let denominator = weights[0].add(&weights[1]).add(&weights[2]);
+        let offset: [_; 3] = std::array::from_fn(|i| weights[0].mul(&ap[i]).add(&weights[1].mul(&bp[i])).add(&weights[2].mul(&cp[i])));
+        let q = DVec3::from_array(std::array::from_fn(|i| -offset[i].quotient(&denominator)));
+        // The squared distance is offset dot origin / denominator for the selected edge or face.
+        let numerator = dot(&offset, origin);
+        (q, weights[1].quotient(&denominator), weights[2].quotient(&denominator), TriangleDistance::Exact { numerator, denominator })
     };
     let vc = d1.mul(&d4).sub(&d3.mul(&d2));
     if vc.sign() <= 0.0 && d1.sign() >= 0.0 && d3.sign() <= 0.0 {
-        return point([TriangleExpansion::default().sub(&d3), d1, TriangleExpansion::default()]);
+        return point([TriangleExpansion::default().sub(&d3), d1, TriangleExpansion::default()], &ap);
     }
-    let cp = difference(p, c);
     let (d5, d6) = (dot(&ab, &cp), dot(&ac, &cp));
     let d56 = d5.sub(&d6);
     if d6.sign() >= 0.0 && d56.sign() <= 0.0 {
-        return (c, 0.0, 1.0);
+        return vertex(&cp, 0.0, 1.0);
     }
     let vb = d5.mul(&d2).sub(&d1.mul(&d6));
     if vb.sign() <= 0.0 && d2.sign() >= 0.0 && d6.sign() <= 0.0 {
-        return point([TriangleExpansion::default().sub(&d6), TriangleExpansion::default(), d2]);
+        return point([TriangleExpansion::default().sub(&d6), TriangleExpansion::default(), d2], &ap);
     }
     let va = d3.mul(&d6).sub(&d5.mul(&d4));
     if va.sign() <= 0.0 && d43.sign() >= 0.0 && d56.sign() >= 0.0 {
-        return point([TriangleExpansion::default(), d56, d43]);
+        return point([TriangleExpansion::default(), d56, d43], &bp);
     }
-    point([va, vb, vc])
+    point([va, vb, vc], &ap)
 }
 
 /// Nonoverlapping f64 terms in increasing magnitude, with zero terms omitted.
-/// Products have degree at most five in finite f32 coordinates and fit the f64 exponent range.
+/// Coordinate products have degree at most six in finite f32 inputs and fit the f64 exponent range.
 #[derive(Clone, Default)]
 struct TriangleExpansion {
     inline: [f64; 4],
@@ -643,6 +788,17 @@ impl TriangleExpansion {
 
     fn value(&self) -> f64 {
         self.terms().sum()
+    }
+
+    /// `self / rhs`, with the rounded quotient corrected once by its exact remainder, so a
+    /// quotient that f64 represents comes out exact.
+    fn quotient(&self, rhs: &Self) -> f64 {
+        let d = rhs.value();
+        let q = self.value() / d;
+        if !q.is_finite() {
+            return q;
+        }
+        q + self.sub(&rhs.mul(&Self::scalar(q))).value() / d
     }
 }
 
@@ -744,6 +900,70 @@ mod tests {
     }
 
     #[test]
+    fn nearest_point_finds_a_query_on_a_distant_triangle() {
+        // Rounding the weighted vertex coordinates before subtracting the query moves x by 0.25.
+        let (x, k) = (33.0 * 2.0_f32.powi(45), 2.0_f32.powi(24) - 1.0);
+        let bvh = review_triangle([Vec3::new(x, 0.0, 0.0), Vec3::new(x, k, 0.0), Vec3::new(x, 0.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(x, k / 4.0, 0.25), 0.125, &|_| true).unwrap();
+        assert!(hit.t == 0.0, "t = {}", hit.t);
+        assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.25).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_keeps_a_hit_just_past_the_limit_out() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(0.0, 65539.0, 0.0), Vec3::Z]);
+        assert!(bvh.nearest(Vec3::new(-16_777_215.0, 16384.75, -0.000_976_562_5), 16_777_215.0, &|_| true).is_none());
+        let l = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::new(l, l, 0.0), Vec3::new(-l, -l, 0.0), Vec3::new(0.0, 0.0, l)]);
+        assert!(bvh.nearest(Vec3::new(1.0, -1.0, 0.0), 1.0, &|_| true).is_none());
+        let s = 2.0_f32.powi(-30);
+        let bvh = review_triangle([Vec3::new(11.0, -1.0, s), Vec3::new(-29.0, 8.0, s), Vec3::new(11.0, -1.0, 1.0)]);
+        assert!(bvh.nearest(Vec3::new(2.0, 0.0, 0.0), 1.0, &|_| true).is_none());
+    }
+
+    #[test]
+    fn nearest_point_fast_path_matches_the_exact_path() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as u32
+        };
+        let mut coordinate = || {
+            let scale = 2.0_f32.powi((next() % 60) as i32 - 20);
+            ((next() % 2001) as f32 - 1000.0) / 64.0 * scale
+        };
+        let (mut fast, mut total) = (0, 0);
+        for _ in 0..20_000 {
+            let mut vector = || DVec3::new(f64::from(coordinate()), f64::from(coordinate()), f64::from(coordinate()));
+            let (p, t) = (vector(), [vector(), vector(), vector()]);
+            let bits = |(o, u, v, _): &(DVec3, f64, f64, TriangleDistance)| (o.to_array().map(f64::to_bits), u.to_bits(), v.to_bits());
+            let (approximate, exact) = (closest_on_triangle(p, t), closest_on_triangle_exact(p, t));
+            assert_eq!(bits(&approximate), bits(&exact), "p = {p}, t = {t:?}");
+            let d2 = approximate.0.length_squared();
+            for limit in [d2.next_down(), d2, d2.next_up()] {
+                assert_eq!(approximate.3.less_than(limit), exact.3.less_than(limit), "p = {p}, t = {t:?}, limit = {limit}");
+            }
+            fast += usize::from(vertex_region(p, t).is_some());
+            total += 1;
+        }
+        assert!(fast * 10 > total, "the fast path decided {fast} of {total}");
+    }
+
+    #[test]
+    fn nearest_point_compares_distances_below_the_f32_range() {
+        let s = f64::from(f32::from_bits(1));
+        for exponent in [-60, 120] {
+            let l = f64::from(2.0_f32.powi(exponent));
+            let p = DVec3::new(s, 0.0, 0.0);
+            let t = [DVec3::ZERO, DVec3::new(l, s, 0.0), DVec3::Z * l];
+            let (_, _, _, distance) = closest_on_triangle(p, t);
+            let limit = s * s * s * s / (l * l);
+            assert!(distance.less_than(limit), "exponent = {exponent}");
+            assert!(!distance.less_than(limit.next_down()), "exponent = {exponent}");
+        }
+    }
+
+    #[test]
     fn nearest_point_finds_distances_whose_square_overflows_f32() {
         let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
         let hit = bvh.nearest(Vec3::new(0.25, 0.25, 1e20), 2e20, &|_| true).unwrap();
@@ -797,7 +1017,7 @@ mod tests {
             let brute = (0..m.triangle_count())
                 .map(|t| {
                     let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
-                    (closest_on_triangle(p.as_dvec3(), [a.as_dvec3(), b.as_dvec3(), c.as_dvec3()]).0 - p.as_dvec3()).length() as f32
+                    (closest_on_triangle(p.as_dvec3(), [a.as_dvec3(), b.as_dvec3(), c.as_dvec3()]).0).length() as f32
                 })
                 .fold(f32::MAX, f32::min);
             assert!((hit.t - brute).abs() < 1e-5, "{} vs {brute}", hit.t);
