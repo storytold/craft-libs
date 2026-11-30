@@ -190,6 +190,24 @@ impl<'a> Dialog<'a> {
         Dialog { props: self.props.mount(mount), ..self }
     }
 
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    #[must_use]
+    pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
+        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
+        let mount = Mount::viewport_with(overlay, spec);
+        Dialog { props: self.props.mount(mount), ..self }
+    }
+
+    /// A window of the app rather than a dialog: the body fills the window edge to edge, unpadded, and where the dialog
+    /// stands in an OS window of its own with the OS's frame, the OS title bar stands for its title row
+    /// (`HeaderRegion::os_title`). As a layer it keeps the title row.
+    #[must_use]
+    pub fn fills_os_window(mut self) -> Self {
+        self.props.pad = Pad::None;
+        self.props.header = self.props.header.map(|header| header.os_title(true));
+        self
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {

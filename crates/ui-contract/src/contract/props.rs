@@ -264,6 +264,12 @@ pub struct Resolved<'p> {
 }
 
 impl Resolved<'_> {
+    /// Whether the bound command itself is enabled, independently of the component's other actions.
+    /// An unbound component has no command restriction.
+    pub fn command_enabled(&self) -> bool {
+        self.command.is_none_or(|command| command.enabled)
+    }
+
     /// The sizing the host set on this component, if any: a leaf with `Sizing::Content` sizes to its content.
     pub fn sizing(&self) -> Option<Sizing> {
         self.sizing

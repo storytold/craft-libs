@@ -115,17 +115,18 @@ impl TextRuler<'_> {
             held.anchor = None;
         }
 
-        for item in RulerItem::all(&values) {
+        for item in RulerItem::all(&values, self.model) {
             self.run_item(cx, &layout.g, step, &mut held, &text, item);
         }
         self.run_strip(cx, &layout.g, step, &mut held, &text, &values);
         self.run_columns(cx, &layout.g, step, &mut held);
         self.run_gaps(cx, &layout.g, step, &mut held);
         if self.kind.is_some() {
+            // runtime::pointer::begin feeds the pass's own events; an event-free second pass repeats no selector step.
             let press = cx.part(super::items::SELECTOR).press;
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 let kind = self.kind.unwrap_or_default();
-                self.report.kind = Some(kind.next(start.button == PointerButton::Secondary));
+                self.report.kind = Some(self.model.next(kind, start.button == PointerButton::Secondary));
             }
         }
         self.run_keys(cx, &layout.g, step, &mut held);
@@ -140,10 +141,13 @@ impl TextRuler<'_> {
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 self.report.picked = Some(item);
-                if matches!(item, RulerItem::Stop(_)) && start.clicks >= 2 {
-                    self.report.open_tabs_dialog = true;
-                }
                 cx.focus_part(part);
+            }
+            // A second press that goes on to drag moves the stop: only a released double click asks for the dialog.
+            PressPhase::Release { start, click: true, .. }
+                if start.button == PointerButton::Primary && start.clicks >= 2 && matches!(item, RulerItem::Stop(_)) =>
+            {
+                self.report.open_tabs_dialog = true;
             }
             PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                 let anchor = cx.value().cloned().unwrap_or_default();
@@ -368,7 +372,7 @@ impl TextRuler<'_> {
             return;
         }
         let values = cx.value().cloned().unwrap_or_default();
-        for item in RulerItem::all(&values) {
+        for item in RulerItem::all(&values, self.model) {
             if let Some(to) = cx.intents().take_set_value_at(item.part()) {
                 let (value, now) = moved(&values, item, to as f32, g.width);
                 cx.set(value);

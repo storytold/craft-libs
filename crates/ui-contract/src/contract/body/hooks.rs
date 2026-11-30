@@ -208,6 +208,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at);
         self.fixed_height = self.fixed_height(props, at);
+        self.least_width = self.least_width_of(props, env, scx.tokens);
         self.passes = self.passes_width(props, env, at);
         self.held = self.held(props, env);
         self.across = self.held && matches!(env.column, Some(ColumnSweep::Column(..)));
@@ -724,6 +725,14 @@ impl BodyHooks<'_> {
     /// Whether the stage only peeks (a peek or a measuring pass), which the rest of the step needs too.
     fn read_before_open(&mut self, stage: &mut MemoryStage, id: Id, env: &Env) -> bool {
         let ctx = stage.ctx().clone();
+        // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
+        // region reads the props without it.
+        if let Mount::Viewport { spec, .. } = &self.props.mount
+            && self.props.header.is_some_and(|header| header.os_title)
+            && windows::os_title_bar(&ctx, id, spec.as_ref())
+        {
+            Arc::make_mut(&mut self.props).header = None;
+        }
         let props = Arc::clone(&self.props);
         let props = &*props;
         self.save = props.save.clone();
@@ -767,7 +776,7 @@ impl BodyHooks<'_> {
             // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
             // never sizes as a layer's content.
             Mount::Viewport { fallback, .. } if fallback.is_full_window() => true,
-            Mount::Viewport { .. } if windows::mount_window(&ctx, id) => true,
+            Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => true,
             Mount::Layer(_) | Mount::Viewport { .. } => {
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
@@ -922,7 +931,11 @@ impl BodyHooks<'_> {
             self.window_movable(viewport, core);
         }
         self.pane_drag(props, core);
-        if layer && !(matches!(props.mount, Mount::Viewport { .. }) && windows::mount_window(core.memory.ctx(), core.id)) {
+        let own_window = match &props.mount {
+            Mount::Viewport { spec, .. } => windows::mount_window(core.memory.ctx(), core.id, spec.as_ref()),
+            _ => false,
+        };
+        if layer && !own_window {
             self.window_keys(props, core, style_min);
             self.window_drag(props, core, style_min);
         }
@@ -2094,7 +2107,6 @@ impl BodyHooks<'_> {
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
-        self.least_width = least_of(&at.env.tokens, props.least_width);
         self.room = match at.width {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
@@ -2104,6 +2116,7 @@ impl BodyHooks<'_> {
         self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
+        self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.held = self.held(&props, at.env);
         self.across = self.held && matches!(at.env.column, Some(ColumnSweep::Column(..)));
