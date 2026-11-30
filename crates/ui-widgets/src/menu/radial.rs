@@ -383,12 +383,33 @@ pub struct RadialMenu<'a> {
     at: Option<Pos2>,
     /// The ring opened in this pass: it starts with the first enabled item highlighted.
     fresh: bool,
+    /// The key the app opened the ring with while it is held down.
+    held: Option<Key>,
 }
 
 impl<'a> RadialMenu<'a> {
     /// A ring of `items` (the first [`MAX_ITEMS`]) open around the point `open` holds.
     pub fn new(open: Bind<'a, Option<Pos2>>, items: &'a [RadialItem]) -> Self {
-        RadialMenu { common: Common::new(), open, items, radius: RADIUS, button_size: BUTTON, picked: None, closed: None, at: None, fresh: false }
+        RadialMenu {
+            common: Common::new(),
+            open,
+            items,
+            radius: RADIUS,
+            button_size: BUTTON,
+            picked: None,
+            closed: None,
+            at: None,
+            fresh: false,
+            held: None,
+        }
+    }
+
+    /// The ring was opened by a press of `key` that is still held down. Releasing the key picks the enabled item in
+    /// the direction the pointer moved from the open point. The ring stays open when the pointer has not moved, or
+    /// when the arrows or Tab moved the highlight before the release; Enter then picks.
+    pub fn held_key(mut self, key: Key) -> Self {
+        self.held = Some(key);
+        self
     }
 
     fn shown_items(&self) -> &'a [RadialItem] {
@@ -492,10 +513,22 @@ impl Component for RadialMenu<'_> {
         let items = self.shown_items();
         let style = cx.style.clone();
         let fresh = self.fresh;
+        let held = self.held;
         let shown = ui.show_container(popup, RingLayer::new(overlay), |ui, _| {
-            Ring { common: Common::new(), items, size, style: style.clone(), close: close.as_str().to_owned(), pick: None, closing: None, fresh }
-                .label(menu.clone())
-                .show(ui)
+            Ring {
+                common: Common::new(),
+                items,
+                size,
+                style: style.clone(),
+                close: close.as_str().to_owned(),
+                pick: None,
+                closing: None,
+                fresh,
+                held,
+                origin: at,
+            }
+            .label(menu.clone())
+            .show(ui)
         });
         if let Some(why) = ui.closing(popup) {
             self.closed.get_or_insert(why);
@@ -600,7 +633,59 @@ struct RingMemory {
     keyed: bool,
     /// The enabled item under the pointer in the last pass.
     hovered: Option<usize>,
+    /// The key that opened the ring is still down: its release picks by the pointer's direction.
+    holding: bool,
+    /// The arrows or Tab moved the highlight while the opening key was held: its release leaves the ring open.
+    acted: bool,
+    /// The arrows the ring saw go down and not yet up, in the order they went down.
+    arrows: Vec<Key>,
+    /// The key the ring was opened with, kept from the pass it opened in until its release.
+    opener: Option<Key>,
 }
+
+/// A move or a key release the ring reads, in the order they arrived.
+enum Step {
+    Move(NavMove),
+    Up(Key, Option<Pos2>),
+}
+
+/// Takes the ring's moves and releases (of the opening key and of the arrows) in arrival order. An intent the ring does
+/// not read stops the ordered walk, which leaves it for its own reader; the moves and releases after it are then taken
+/// in turn.
+fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let push_move = |steps: &mut Vec<Step>, mv: NavMove, mods: crate::runtime::keys::MoveMods| {
+        if !mods.fine && !mods.lead {
+            steps.push(Step::Move(mv));
+        }
+    };
+    loop {
+        match intents.peek() {
+            Some(craft_behavior::Intent::Move(..)) => {
+                let Some((mv, mods)) = intents.take_move() else { break };
+                push_move(&mut steps, mv, mods);
+            }
+            Some(craft_behavior::Intent::Release { key, .. }) => {
+                let key = *key;
+                let Some(pointer) = intents.take_release(key) else { break };
+                steps.push(Step::Up(key, pointer));
+            }
+            _ => break,
+        }
+    }
+    while let Some((mv, mods)) = intents.take_move() {
+        push_move(&mut steps, mv, mods);
+    }
+    for key in held.into_iter().chain([Key::Up, Key::Down, Key::Left, Key::Right]).chain(arrows.iter().copied()) {
+        while let Some(pointer) = intents.take_release(key) {
+            steps.push(Step::Up(key, pointer));
+        }
+    }
+    steps
+}
+
+/// How far the pointer must move from the open point before a release of the opening key aims at an item.
+const FLICK: f32 = 4.0;
 
 /// What the ring reports to its menu.
 #[derive(Debug)]
@@ -632,6 +717,10 @@ struct Ring<'a> {
     closing: Option<CloseReason>,
     /// The ring opened in this pass: its memory starts over.
     fresh: bool,
+    /// The key the ring was opened with while it is held.
+    held: Option<Key>,
+    /// The point the ring was opened around, before it was kept on screen: a flick aims from here.
+    origin: Pos2,
 }
 
 impl Ring<'_> {
@@ -645,6 +734,18 @@ impl Ring<'_> {
 
     fn first_enabled(&self) -> Option<usize> {
         self.items.iter().position(|item| item.enabled)
+    }
+
+    /// Steps the highlight for each Tab and Shift+Tab of this pass.
+    fn read_tabs(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory) {
+        for (chord, forward) in [(TAB, true), (BACK_TAB, false)] {
+            cx.claim(chord);
+            while cx.take_claimed(chord) {
+                memory.highlight = self.stepped(memory.highlight, forward);
+                memory.keyed = true;
+                memory.acted = memory.holding;
+            }
+        }
     }
 
     /// The enabled item `step` places from `from` in drawn order, round the ring.
@@ -666,6 +767,30 @@ fn arrow_direction(mv: NavMove) -> Option<Vec2> {
         NavMove::Down => Some(vec2(0.0, 1.0)),
         NavMove::Forward => Some(vec2(1.0, 0.0)),
         NavMove::Back => Some(vec2(-1.0, 0.0)),
+        _ => None,
+    }
+}
+
+/// The direction among the items' clockwise angles a held arrow key adds to a diagonal; the arrows that run with the
+/// text swap sides in a right-to-left layout, as [`arrow_direction`]'s do.
+fn held_arrow(key: Key, rtl: bool) -> Option<Vec2> {
+    let forward = if rtl { -1.0 } else { 1.0 };
+    match key {
+        Key::Up => Some(vec2(0.0, -1.0)),
+        Key::Down => Some(vec2(0.0, 1.0)),
+        Key::Right => Some(vec2(forward, 0.0)),
+        Key::Left => Some(vec2(-forward, 0.0)),
+        _ => None,
+    }
+}
+
+/// The arrow key an arrow move came from.
+fn arrow_key(mv: NavMove, rtl: bool) -> Option<Key> {
+    match mv {
+        NavMove::Up => Some(Key::Up),
+        NavMove::Down => Some(Key::Down),
+        NavMove::Forward => Some(if rtl { Key::Left } else { Key::Right }),
+        NavMove::Back => Some(if rtl { Key::Right } else { Key::Left }),
         _ => None,
     }
 }
@@ -709,7 +834,14 @@ impl Component for Ring<'_> {
         let ids: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
         let mut memory = cx.memory::<RingMemory>().clone();
         if self.fresh || !memory.placed {
-            memory = RingMemory { highlight: first, placed: true, ids: ids.clone(), ..RingMemory::default() };
+            memory = RingMemory {
+                highlight: first,
+                placed: true,
+                ids: ids.clone(),
+                holding: self.held.is_some(),
+                opener: self.held,
+                ..RingMemory::default()
+            };
         }
         // A highlighted item the app disabled hands the highlight on for the next key; a key in this pass was aimed at
         // the item that is now disabled and picks nothing.
@@ -739,7 +871,8 @@ impl Component for Ring<'_> {
         }
         // A slot whose command the app replaced since the last pass picks nothing in this pass: the press or the key
         // was aimed at the command drawn before.
-        let same = |at: usize| memory.ids.get(at) == ids.get(at);
+        let drawn = memory.ids.clone();
+        let same = |at: usize| drawn.get(at) == ids.get(at);
         let mut pick = None;
         let mut close = None;
         if let PressPhase::Down { start, .. } = cx.press().phase {
@@ -766,23 +899,58 @@ impl Component for Ring<'_> {
         if cx.part_activated(CLOSE).is_some() {
             close = Some(CloseReason::Requested);
         }
-        while let Some((mv, mods)) = cx.intents().take_move() {
-            if mods.fine || mods.lead {
-                continue;
-            }
-            if let Some(direction) = arrow_direction(mv)
-                && let Some(next) = nearest_enabled(direction, &enabled)
-            {
-                memory.highlight = Some(next);
-                memory.keyed = true;
+        // Moves and releases are read in the order they arrived, so a release after an arrow leaves the ring open for
+        // Enter and a release before it picks by the flick. Tab is read as a claimed chord, not in arrival order with
+        // them: while the opening key is held it is read first, so a Tab in the pass the key goes up leaves the pick to
+        // Enter rather than to the flick; otherwise it steps on from where the arrows moved the highlight.
+        let tabs_first = memory.holding;
+        if tabs_first {
+            self.read_tabs(cx, &mut memory);
+        }
+        let rtl = cx.flow.is_rtl();
+        for step in ring_steps(cx.intents(), memory.opener, &memory.arrows) {
+            match step {
+                Step::Move(mv) => {
+                    let Some(base) = arrow_direction(mv) else { continue };
+                    let mut direction = base;
+                    // Another arrow the ring saw go down and not yet up gives a diagonal with this one.
+                    for other in memory.arrows.iter().filter_map(|key| held_arrow(*key, rtl)) {
+                        if other != base && other != -base {
+                            direction += other;
+                        }
+                    }
+                    if let Some(key) = arrow_key(mv, rtl)
+                        && !memory.arrows.contains(&key)
+                    {
+                        memory.arrows.push(key);
+                    }
+                    if let Some(next) = nearest_enabled(direction, &enabled) {
+                        memory.highlight = Some(next);
+                        memory.keyed = true;
+                        memory.acted = memory.holding;
+                    }
+                }
+                Step::Up(key, pointer) => {
+                    memory.arrows.retain(|arrow| *arrow != key);
+                    if !memory.holding || Some(key) != memory.opener || pick.is_some() || close.is_some() {
+                        continue;
+                    }
+                    memory.holding = false;
+                    if memory.acted {
+                        continue;
+                    }
+                    let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= FLICK);
+                    if let Some(aim) = aim
+                        && let Some(at) = nearest_enabled(mirrored(aim, rtl), &enabled)
+                        && same(at)
+                    {
+                        pick = Some(at);
+                    }
+                }
             }
         }
-        for (chord, forward) in [(TAB, true), (BACK_TAB, false)] {
-            cx.claim(chord);
-            while cx.take_claimed(chord) {
-                memory.highlight = self.stepped(memory.highlight, forward);
-                memory.keyed = true;
-            }
+        if !tabs_first {
+            self.read_tabs(cx, &mut memory);
         }
         if let Some(activation) = cx.activation()
             && activation.by_key
@@ -877,7 +1045,7 @@ impl Component for Ring<'_> {
         if let Some(item) = captioned.and_then(|at| self.items.get(at)) {
             let below =
                 Rect::from_center_size(center + vec2(0.0, self.size.outer_radius() + CAPTION / 2.0), vec2(self.size.outer_radius() * 2.0, CAPTION));
-            draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)));
+            draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).elide());
         }
     }
 

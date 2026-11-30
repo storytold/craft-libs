@@ -1,11 +1,14 @@
 //! `RadialMenu`: a ring opened around a point picks an item by a click, by Enter on the highlight the arrows and Tab
 //! move, and closes without a pick on Escape, the close button or a press outside.
 
+use craft_keymap::Key as KeymapKey;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::menu::{RadialItem, RadialMenu};
 use craft_ui::runtime::env::Direction;
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Vec2, pos2};
+use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,6 +20,7 @@ struct State {
     items: Vec<RadialItem>,
     picked: Vec<String>,
     closed: usize,
+    held: Option<KeymapKey>,
 }
 
 fn items() -> Vec<RadialItem> {
@@ -39,7 +43,12 @@ fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
         let mut state = shared.borrow_mut();
         let list = state.items.clone();
         let mut open = state.open;
-        let shown = RadialMenu::new(Bind::bound(&mut open), &list).label("Commands").show(ui);
+        let menu = RadialMenu::new(Bind::bound(&mut open), &list).label("Commands");
+        let menu = match state.held {
+            Some(key) => menu.held_key(key),
+            None => menu,
+        };
+        let shown = menu.show(ui);
         state.open = open;
         if let Some(picked) = shown.picked {
             state.picked.push(picked);
@@ -56,6 +65,20 @@ fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
 
 fn opened() -> (Fixture, Rc<RefCell<State>>) {
     ring(Direction::Ltr)
+}
+
+/// A ring opened by a press of Q that is still held down, with the pointer resting on the open point.
+fn held_open() -> (Fixture, Rc<RefCell<State>>) {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(MIDDLE), key_press(Key::Q, Modifiers::NONE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(MIDDLE);
+    }
+    fixture.settle();
+    (fixture, state)
 }
 
 fn key(fixture: &mut Fixture, key: Key, modifiers: Modifiers) {
@@ -300,4 +323,77 @@ fn a_ring_near_an_edge_stays_in_the_window() {
     fixture.settle();
     let copy = item_center(&fixture, "Copy");
     assert!(copy.x > 0.0 && copy.y > 0.0, "the ring moved in from the corner: {copy:?}");
+}
+
+#[trial]
+fn releasing_the_key_picks_the_item_the_pointer_moved_toward() {
+    let (mut fixture, state) = held_open();
+    assert!(is_open(&state));
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "a flick to the right picks Cut at any distance");
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn releasing_without_moving_leaves_the_ring_open() {
+    let (mut fixture, state) = held_open();
+    fixture.frame(vec![key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(is_open(&state) && picked(&state).is_empty(), "a release with no flick leaves the ring open");
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state), vec!["copy".to_owned()]);
+}
+
+#[trial]
+fn after_the_arrows_releasing_the_key_leaves_the_ring_open_for_enter() {
+    let (mut fixture, state) = held_open();
+    fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(is_open(&state) && picked(&state).is_empty(), "an arrow before the release leaves the pick to Enter");
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state), vec!["group".to_owned()]);
+}
+
+#[trial]
+fn a_release_before_an_arrow_in_one_pass_picks_by_the_flick() {
+    let (mut fixture, state) = held_open();
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(-30.0, 0.0)), key_release(Key::Q, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["undo".to_owned()], "the release came first, so the flick to the left picks Undo");
+}
+
+#[trial]
+fn two_arrows_held_together_give_a_diagonal() {
+    let (mut fixture, state) = opened();
+    fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), key_press(Key::ArrowRight, Modifiers::NONE)]);
+    fixture.frame(vec![key_release(Key::ArrowUp, Modifiers::NONE), key_release(Key::ArrowRight, Modifiers::NONE)]);
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state), vec!["paste".to_owned()], "Up and Right held together reach the top-right item");
+
+    state.borrow_mut().open = Some(MIDDLE);
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
+    fixture.frame(vec![key_press(Key::ArrowRight, Modifiers::NONE), key_release(Key::ArrowUp, Modifiers::NONE)]);
+    fixture.frame(vec![key_release(Key::ArrowRight, Modifiers::NONE)]);
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state)[1], "paste", "Up still held when Right went down gives the diagonal though it went up in that pass");
+}
+
+#[trial]
+fn a_long_caption_is_cut_to_the_ring() {
+    let (mut fixture, state) = opened();
+    let long = "Copy ".repeat(40);
+    state.borrow_mut().items[0] = RadialItem::new("copy", long.trim_end());
+    fixture.settle();
+    let ring = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
+    let shapes = fixture.frame_shapes();
+    let caption = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with("Copy Copy") => Some(text.visual_bounding_rect().width()),
+            _ => None,
+        })
+        .expect("the caption names the highlighted item");
+    assert!(caption <= ring.width() + 1.0, "the caption fits the ring's width: {caption} > {}", ring.width());
 }
