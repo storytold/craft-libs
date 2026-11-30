@@ -149,6 +149,10 @@ pub enum PacketFormat {
     LengthPrefixed,
 }
 
+/// Most slices per picture. Hardware H.264 decoders commonly handle no more than 32 slices per picture
+/// and leave the macroblocks of any further slice undecoded.
+const MAX_SLICES: usize = 32;
+
 #[derive(Clone, Debug)]
 pub struct EncoderConfig {
     pub width: u32,
@@ -173,7 +177,8 @@ pub struct EncoderConfig {
     pub sar: (u16, u16),
     /// Insert IDR frames at detected scene cuts.
     pub scenecut: bool,
-    /// Number of slices per picture (0 = derived from `threads`).
+    /// Number of slices per picture (0 = derived from `threads`), at most 32: common hardware decoders
+    /// leave the rest of a picture with more slices undecoded.
     pub slices: usize,
     /// Access unit delimiters in Annex-B output.
     pub aud: bool,
@@ -671,11 +676,11 @@ impl<P: Pixel> Core<P> {
         #[cfg(feature = "threads")]
         let threads = if cfg.threads == 0 { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { cfg.threads };
         let slices = if cfg.slices > 0 {
-            cfg.slices.min(mbh)
+            cfg.slices.min(mbh).min(MAX_SLICES)
         } else {
             #[cfg(feature = "threads")]
             {
-                threads.min(mbh.div_ceil(4)).max(1)
+                threads.min(mbh.div_ceil(4)).clamp(1, MAX_SLICES)
             }
             #[cfg(not(feature = "threads"))]
             {
