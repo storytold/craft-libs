@@ -533,6 +533,30 @@ const PAST_THE_EDGE: Vec2 = Vec2::new(5000.0, 5000.0);
 const SHORT_ROOM: Vec2 = Vec2::new(600.0, 320.0);
 /// One wheel turn down the body.
 const WHEEL_DOWN: Vec2 = Vec2::new(0.0, -400.0);
+/// The width of a window with room for four side buttons in a row.
+const WIDE: f32 = 1200.0;
+/// The height of a window too short for a column of four side buttons.
+const SHORT_HEIGHT: f32 = 140.0;
+/// The height of a window with room for a column of four side buttons.
+const TALL_HEIGHT: f32 = 600.0;
+/// A window too short for the column of side buttons and wide enough for their row.
+const SHORT_WIDE: Vec2 = Vec2::new(WIDE, SHORT_HEIGHT);
+/// A window with room for the column of side buttons.
+const TALL_WIDE: Vec2 = Vec2::new(WIDE, TALL_HEIGHT);
+/// A window too short for the column of side buttons and for a paragraph's one line beside their row.
+const PARAGRAPH_ROOM: Vec2 = Vec2::new(640.0, SHORT_HEIGHT);
+/// A window too short for the column of side buttons with two footer checkboxes under it.
+const TWO_CHECKS_ROOM: Vec2 = Vec2::new(WIDE, 180.0);
+/// A window too short for the column of side buttons and too narrow for their row.
+const NARROW_ROOM: Vec2 = Vec2::new(240.0, SHORT_HEIGHT);
+/// A window too short for the column of side buttons and too narrow for a row of long labels.
+const MEDIUM_ROOM: Vec2 = Vec2::new(800.0, SHORT_HEIGHT);
+/// The room a window has past the dialog's width in a tall window.
+const PAST_THE_DIALOG: f32 = 8.0;
+/// How far two measured edges or widths may differ: half a point of rounding.
+const HALF_POINT: f32 = 0.5;
+/// How much narrower one-letter labels make a row of four side buttons, at least.
+const SHORTER_ROW: f32 = 12.0;
 
 #[trial]
 fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
@@ -674,7 +698,7 @@ fn side_buttons_stay_in_a_window_shorter_than_their_column() {
             }
         },
     );
-    fixture.window(Vec2::new(1200.0, 140.0));
+    fixture.window(SHORT_WIDE);
     fixture.settle();
     let screen = fixture.ctx().content_rect();
     for label in labels {
@@ -727,7 +751,7 @@ fn side_buttons_keep_focus_when_the_window_height_changes() {
                 }
             },
         );
-        fixture.window(Vec2::new(1200.0, 600.0)).settle();
+        fixture.window(TALL_WIDE).settle();
         let cancel = fixture.by_label("Cancel").expect("Cancel is shown");
         let ok = fixture.by_label("OK").expect("OK is shown").rect;
         assert!(same_column(ok, cancel.rect), "the buttons start in a column");
@@ -739,13 +763,13 @@ fn side_buttons_keep_focus_when_the_window_height_changes() {
         }
         assert_eq!(crate::testing::access::focused_key(fixture.tree()), cancel.node, "Tab focuses Cancel");
         let focused = fixture.focused_stop().expect("Cancel holds focus");
-        fixture.window(Vec2::new(1200.0, 140.0)).settle();
+        fixture.window(SHORT_WIDE).settle();
         let cancel = fixture.by_label("Cancel").expect("Cancel is shown in the row");
         let ok = fixture.by_label("OK").expect("OK is shown in the row").rect;
         assert!(!same_column(ok, cancel.rect), "the buttons move into a row");
         assert_eq!(fixture.focused_stop(), Some(focused), "Cancel keeps its focus after reflow");
         assert_eq!(crate::testing::access::focused_key(fixture.tree()), cancel.node, "Cancel remains the focused button");
-        fixture.window(Vec2::new(1200.0, 600.0)).settle();
+        fixture.window(TALL_WIDE).settle();
         let cancel = fixture.by_label("Cancel").expect("Cancel is shown in the column");
         let ok = fixture.by_label("OK").expect("OK is shown in the column").rect;
         assert!(same_column(ok, cancel.rect), "the buttons return to a column");
@@ -760,13 +784,13 @@ fn side_buttons_keep_focus_when_the_window_height_changes() {
             }
             assert_eq!(crate::testing::access::focused_key(fixture.tree()), checkbox.node, "Tab focuses Preview");
             let focused = fixture.focused_stop().expect("Preview holds focus");
-            for height in [600.0, 140.0, 600.0] {
-                fixture.window(Vec2::new(1200.0, height)).settle();
+            for height in [TALL_HEIGHT, SHORT_HEIGHT, TALL_HEIGHT] {
+                fixture.window(Vec2::new(WIDE, height)).settle();
                 assert!(fixture.by_label("Preview").is_some(), "Preview stays shown");
                 assert_eq!(fixture.focused_stop(), Some(focused), "Preview keeps its focus after reflow");
                 let ok = fixture.by_label("OK").expect("OK stays shown").rect;
                 let cancel = fixture.by_label("Cancel").expect("Cancel stays shown").rect;
-                assert_eq!(same_column(ok, cancel), height > 140.0, "the buttons reflow with the window height");
+                assert_eq!(same_column(ok, cancel), height > SHORT_HEIGHT, "the buttons reflow with the window height");
             }
         }
     }
@@ -799,16 +823,16 @@ fn side_buttons_keep_their_column_when_a_row_is_wider_than_the_window() {
     let ok = fixture.by_label("OK").expect("OK is shown").rect;
     let width = dialog(&fixture).width();
     // Four buttons in a row are wider than the dialog's column of them and the body's lines together.
-    fixture.window(Vec2::new(width + 8.0, 140.0));
+    fixture.window(Vec2::new(width + PAST_THE_DIALOG, SHORT_HEIGHT));
     fixture.settle();
     let shown = dialog(&fixture);
-    assert!(shown.width() <= width + 0.5, "the dialog is no wider than in a tall window: {shown:?} {width}");
+    assert!(shown.width() <= width + HALF_POINT, "the dialog is no wider than in a tall window: {shown:?} {width}");
     let rects: Vec<Rect> = labels.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect).collect();
     for (label, button) in labels.iter().zip(&rects) {
-        assert!(button.max.x <= shown.max.x + 0.5, "{label} stays inside the dialog's side: {button:?} in {shown:?}");
+        assert!(button.max.x <= shown.max.x + HALF_POINT, "{label} stays inside the dialog's side: {button:?} in {shown:?}");
     }
-    assert!(rects.windows(2).all(|pair| pair[1].min.y >= pair[0].max.y - 0.5), "the buttons keep their column: {rects:?}");
-    assert!((rects[0].width() - ok.width()).abs() <= 0.5, "OK keeps its column width: {:?} {ok:?}", rects[0]);
+    assert!(rects.windows(2).all(|pair| pair[1].min.y >= pair[0].max.y - HALF_POINT), "the buttons keep their column: {rects:?}");
+    assert!((rects[0].width() - ok.width()).abs() <= HALF_POINT, "OK keeps its column width: {:?} {ok:?}", rects[0]);
 }
 
 /// A paragraph wraps in the width beside a row of side buttons in a short window.
@@ -830,7 +854,7 @@ fn side_buttons_leave_a_wrapping_paragraph_its_remaining_width() {
             Text::new(paragraph).show(ui);
         },
     );
-    fixture.window(Vec2::new(640.0, 140.0)).settle();
+    fixture.window(PARAGRAPH_ROOM).settle();
     let ok = fixture.by_label("OK").expect("OK is shown").rect;
     let cancel = fixture.by_label("Cancel").expect("Cancel is shown").rect;
     assert!(!same_column(ok, cancel), "the buttons fit in a row beside the paragraph");
@@ -866,7 +890,7 @@ fn side_button_rows_keep_two_footer_checkboxes_stacked() {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(1200.0, 180.0)).settle();
+    fixture.window(TWO_CHECKS_ROOM).settle();
     let ok = fixture.by_label("OK").expect("OK is shown").rect;
     let cancel = fixture.by_label("Cancel").expect("Cancel is shown").rect;
     assert!(!same_column(ok, cancel), "the buttons reflow into a row");
@@ -904,7 +928,7 @@ fn side_buttons_reuse_a_rejected_row_fit() {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(240.0, 140.0)).settle();
+    fixture.window(NARROW_ROOM).settle();
     assert!(rows.get() > 0, "the row was tried before it was rejected");
     rows.set(0);
     fixture.frame(Vec::new());
@@ -940,7 +964,7 @@ fn side_buttons_retry_a_rejected_row_when_other_labels_shorten() {
             Text::new("The document has changes from an earlier run that were saved automatically five minutes ago.").show(ui);
         },
     );
-    fixture.window(Vec2::new(800.0, 140.0)).settle();
+    fixture.window(MEDIUM_ROOM).settle();
     let before = fixture.by_label(longest).expect("the longest button is shown").rect;
     let cancel = fixture.by_label("Cancel the current operation").expect("Cancel is shown").rect;
     assert!(same_column(before, cancel), "the long labels keep their column");
@@ -949,7 +973,7 @@ fn side_buttons_retry_a_rejected_row_when_other_labels_shorten() {
     let after = fixture.by_label(longest).expect("the longest button stays shown").rect;
     let cancel = fixture.by_label("Cancel").expect("the shorter Cancel is shown").rect;
     assert!(!same_column(after, cancel), "the shorter labels allow the row");
-    assert!((before.width() - after.width()).abs() <= 0.5, "the widest button keeps its width: {before:?} {after:?}");
+    assert!((before.width() - after.width()).abs() <= HALF_POINT, "the widest button keeps its width: {before:?} {after:?}");
     for label in [longest, "Cancel", "Copy", "Reset"] {
         let button = fixture.by_label(label).expect("the button is shown").rect;
         assert!(fixture.ctx().content_rect().contains_rect(button), "the button stays in the window: {label} {button:?}");
@@ -974,7 +998,7 @@ fn side_row_at(width: f32, labels: [&'static str; 4]) -> (bool, Vec<f32>) {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(width, 140.0)).settle();
+    fixture.window(Vec2::new(width, SHORT_HEIGHT)).settle();
     let rects: Vec<Rect> = labels.iter().map(|label| fixture.by_label(label).expect("the button is shown").rect).collect();
     (!same_column(rects[0], rects[1]), rects.iter().map(Rect::width).collect())
 }
@@ -990,7 +1014,7 @@ fn side_buttons_retry_a_rejected_row_when_the_column_hides_shorter_labels() {
     let (_, widths) = side_row_at(row, LONG);
     let (_, short) = side_row_at(1200.0, SHORT);
     let saved: f32 = widths.iter().zip(&short).map(|(long, short)| long - short).sum();
-    assert!(saved >= 12.0, "the shorter labels make the row narrower: {widths:?} {short:?}");
+    assert!(saved >= SHORTER_ROW, "the shorter labels make the row narrower: {widths:?} {short:?}");
     let width = row - 4.0;
     let shorter = Rc::new(Cell::new(false));
     let changed = Rc::clone(&shorter);
@@ -1010,7 +1034,7 @@ fn side_buttons_retry_a_rejected_row_when_the_column_hides_shorter_labels() {
             Text::new("Body").show(ui);
         },
     );
-    fixture.window(Vec2::new(width, 140.0)).settle();
+    fixture.window(Vec2::new(width, SHORT_HEIGHT)).settle();
     let first = fixture.by_label(LONG[0]).expect("the first button is shown").rect;
     let second = fixture.by_label(LONG[1]).expect("the second button is shown").rect;
     assert!(same_column(first, second), "the long labels keep their column");

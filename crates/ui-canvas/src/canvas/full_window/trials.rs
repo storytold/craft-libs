@@ -11,6 +11,9 @@ use crate::testing::{Frames, trial};
 use egui::{Key, Modifiers, Ui};
 use std::cell::Cell;
 
+/// A wide window too short for the side columns of a full-window dialog.
+const SHORT_WINDOW: egui::Vec2 = egui::Vec2::new(1200.0, 60.0);
+
 /// A full-window dialog has no overlay layer; its footer letters follow its own focus scope.
 #[trial]
 fn a_footer_letter_activates_its_button_in_a_full_window_dialog() {
@@ -64,7 +67,7 @@ fn a_short_full_window_dialog_keeps_its_footer_layout() {
                 crate::display::Text::new("Canvas").show(ui);
             });
     });
-    fixture.window(egui::Vec2::new(1200.0, 60.0)).settle();
+    fixture.window(SHORT_WINDOW).settle();
     assert!(!across.get(), "the footer never stands across");
     let ok = fixture.by_label("OK").expect("OK is shown").rect;
     let preview = fixture.by_label("Preview").expect("Preview is shown").rect;
