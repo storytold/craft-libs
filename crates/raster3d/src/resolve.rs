@@ -1,11 +1,9 @@
 //! The box resolve of a supersampled target and the sRGB encoding of its pixels.
 
-use rayon::prelude::*;
-
 use crate::raster::{Target, try_render};
 use crate::scene::Scene;
 use crate::shade::linear_to_srgb;
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_chunk_pair, map_collect};
 
 /// An image of premultiplied RGBA pixels, row-major from the top row.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +45,8 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
     let (w, h) = (t.width / k, t.height / k);
     // Fits: at most `expected`.
     let out = area(w, h).unwrap_or(0);
-    let mut img = Image { width: w, height: h, data: vec![[0.0; 4]; out] };
-    let mut depth = vec![f32::INFINITY; out];
+    let mut img = Image { width: w, height: h, data: filled(out, [0.0; 4])? };
+    let mut depth = filled(out, f32::INFINITY)?;
     if out == 0 {
         return Ok((img, depth));
     }
@@ -56,7 +54,7 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
     // An f32 sum drops the low bits of each sample as it grows, so a block of more than
     // `F32_SAMPLES` subsamples is averaged in f64.
     let wide = u64::from(k) * u64::from(k) > F32_SAMPLES;
-    img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
+    for_each_chunk_pair(&mut img.data, &mut depth, w as usize, |y, row, drow| {
         for x in 0..w as usize {
             if wide {
                 (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
@@ -86,7 +84,8 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
                 (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
             }
         }
-    });
+        Ok(())
+    })?;
     Ok((img, depth))
 }
 
@@ -128,23 +127,19 @@ pub fn try_encode(img: &mut Image) -> Result<(), RenderError> {
     };
     // A pixel that fails the checks above is written as NaN, so the first invalid pixel is
     // reported.
-    let encoded: Vec<[f32; 4]> = img
-        .data
-        .par_iter()
-        .map(|&p| {
-            if bad(&p) {
-                return [f32::NAN; 4];
+    let encoded: Vec<[f32; 4]> = map_collect(&img.data, |&p| {
+        if bad(&p) {
+            return [f32::NAN; 4];
+        }
+        let mut p = p;
+        let a = p[3];
+        if a > 1e-6 {
+            for c in &mut p[..3] {
+                *c = linear_to_srgb(*c / a) * a;
             }
-            let mut p = p;
-            let a = p[3];
-            if a > 1e-6 {
-                for c in &mut p[..3] {
-                    *c = linear_to_srgb(*c / a) * a;
-                }
-            }
-            p
-        })
-        .collect();
+        }
+        p
+    })?;
     if let Some(i) = encoded.iter().position(|p| !p.iter().all(|c| c.is_finite())) {
         return Err(RenderError::BadPixel(i));
     }

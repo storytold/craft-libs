@@ -1149,6 +1149,17 @@ pub fn with_session<T: Slot, R>(ctx: &Context, id: Id, f: impl FnOnce(&mut T) ->
     out
 }
 
+/// Runs `f` on the shown slot of `id`, owned by the component shown under `owner`: the slot is read, changed and
+/// written back in one call, and it is evicted with `owner`'s other shown entries. A caller that runs before
+/// `owner`'s `show` in a pass (a measuring probe) keeps state for that component without its context.
+#[doc(hidden)]
+pub fn with_shown<T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: impl FnOnce(&mut T) -> R) -> R {
+    let mut stage = MemoryStage::new(ctx, id, owner, false);
+    let out = f(stage.shown::<T>(id));
+    stage.write_back();
+    out
+}
+
 /// An id no other `source` shares: the id of something with a stable key and no component of its own.
 #[doc(hidden)]
 pub fn unique(source: impl std::hash::Hash + std::fmt::Debug) -> Id {
