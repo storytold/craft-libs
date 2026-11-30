@@ -33,6 +33,7 @@ pub struct Frames {
     tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
     copied: Vec<String>,
+    requested_paste: bool,
     opened: Vec<(String, bool)>,
     texts: Vec<fixture::PaintedText>,
     bounds: Vec<egui::Rect>,
@@ -133,6 +134,7 @@ impl Frames {
             tree: None,
             ime: None,
             copied: Vec::new(),
+            requested_paste: false,
             opened: Vec::new(),
             texts: Vec::new(),
             bounds: Vec::new(),
@@ -343,6 +345,7 @@ impl Frames {
         self.tree = result.tree;
         self.ime = result.ime;
         self.copied = result.copied;
+        self.requested_paste = result.requested_paste;
         self.opened.extend(result.opened);
         self.texts = result.texts;
         self.bounds = result.bounds;
@@ -358,6 +361,11 @@ impl Frames {
     /// The texts the last frame put on the clipboard.
     pub fn copied(&self) -> &[String] {
         &self.copied
+    }
+
+    /// Whether the last frame asked the platform for the clipboard's text (`ViewportCommand::RequestPaste`).
+    pub fn requested_paste(&self) -> bool {
+        self.requested_paste
     }
 
     /// Every URL the frames so far asked to open, in order, each with whether it asked for a new tab.

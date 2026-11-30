@@ -181,6 +181,15 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
     let mut clips = batch.clips.clone();
     clips.dedup_by_key(|(command, _)| *command);
+    // A paste chord the focused component takes as an edit reaches it with no clipboard text: only a platform paste
+    // event carries text, and a key chord sends none. Read the installed clipboard here, as the app's own Paste does,
+    // so the component gets the text with the command. A backend with no read (egui's) asks the platform instead, and
+    // the paste event that carries the text arrives next pass.
+    let paste_chord = clips.iter().any(|(command, _)| *command == EditCommand::Paste);
+    let pasted_text = (paste_chord && batch.paste.is_none()).then(|| crate::runtime::egui::clipboard::read_text(ctx)).flatten();
+    if paste_chord && batch.paste.is_none() && pasted_text.is_none() {
+        crate::runtime::egui::clipboard::request_paste(ctx);
+    }
     for (command, place) in clips {
         let source = Some(Source { place, shift: false });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source });
@@ -194,7 +203,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
+    let pasted = match batch.paste.clone() {
+        Some(content) => focused.map(|id| (id, content)),
+        // The text the clipboard held at the chord, for the component the chord reaches.
+        None => focused.zip(pasted_text).map(|(id, text)| (id, ClipContent { text: Some(text.into()), ..ClipContent::default() })),
+    };
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();

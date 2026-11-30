@@ -164,3 +164,9 @@ pub(crate) fn copy_text(ctx: &Context, text: String) {
 pub(crate) fn request_paste(ctx: &Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
 }
+
+/// The text the installed clipboard holds, read now: `None` when it holds none, cannot be read (egui's backend has no
+/// read) or holds an empty string.
+pub(crate) fn read_text(ctx: &Context) -> Option<String> {
+    with(ctx, |clipboard| clipboard.read_text().ok().flatten()).filter(|text| !text.is_empty())
+}

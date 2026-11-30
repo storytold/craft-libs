@@ -1620,6 +1620,24 @@ fn a_paste_with_no_text_is_the_paste_chord_and_reads_as_textless() {
     assert!(!read.get(), "the pass after it");
 }
 
+/// A Ctrl+V that reaches a framework text field carries no clipboard text of its own: the field asks the platform for
+/// the clipboard, which answers with the paste event that holds it (egui's backend has no read here). Without the ask
+/// the field took the edit intent and had nothing to insert.
+#[trial]
+fn a_paste_chord_on_a_framework_field_asks_the_platform_for_the_text() {
+    let id = named_id("framework field");
+    let mut show = move |ui: &mut Ui| framework_field(ui, id);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(id));
+    frames.idle(2, &mut show);
+    assert!(!frames.requested_paste(), "nothing asked for a paste yet");
+    frames.frame(vec![key_press(Key::V, Modifiers::COMMAND)], &mut show);
+    assert!(frames.requested_paste(), "the field's paste chord asks the platform for the clipboard's text");
+    frames.frame(Vec::new(), &mut show);
+    assert!(!frames.requested_paste(), "a later pass asks nothing more");
+}
+
 /// A pasted image is the same Paste as pasted text: in a window whose canvas does not take it, the app's Paste runs,
 /// and the app reads the image; a canvas that lists Paste reads it from egui, as it does text.
 #[trial]
