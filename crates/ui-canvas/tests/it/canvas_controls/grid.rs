@@ -74,6 +74,21 @@ fn a_thinned_grid_doubles_its_step_until_it_fits_and_a_hiding_one_draws_nothing(
     assert!(majors(&grid(GridCrowding::Thin), 1e-12).is_empty(), "a grid that needs more than 32 doublings draws nothing");
 }
 
+/// A dense grid keeps its spacing zoomed out, where a thinned one doubles it, until its lines would come closer than a
+/// screen point.
+#[trial]
+fn a_dense_grid_keeps_its_spacing_down_to_a_screen_point() {
+    const STEP: f64 = 6.0;
+    let grid = |crowding| CanvasGrid::new("Grid").spacing((STEP, STEP).into()).crowding(crowding);
+    // At 25 % the step is a point and a half: under the six-point minimum, over one point.
+    let dense = majors(&grid(GridCrowding::Dense), 0.25);
+    assert!(dense.len() >= 2, "a dense grid draws at 25 %");
+    assert!(dense.windows(2).all(|pair| pair[1] - pair[0] == STEP), "the dense lines stay one spacing apart");
+    let thin = majors(&grid(GridCrowding::Thin), 0.25);
+    assert!(thin[1] - thin[0] > dense[1] - dense[0], "the thinned grid is coarser where the dense one keeps its step");
+    assert!(majors(&grid(GridCrowding::Dense), 0.1).is_empty(), "under a point apart, a dense grid draws nothing");
+}
+
 #[trial]
 fn grid_step_follows_spacing_and_rejects_unusable_values() {
     const STEP: f64 = 72.0;

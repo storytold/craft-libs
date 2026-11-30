@@ -478,6 +478,22 @@ pub enum GridCrowding {
     Hide,
     /// Doubles the step, at most 32 times, until the lines fit.
     Thin,
+    /// Draws lines down to [`DENSE_STEP`] screen points apart, a faint wash zoomed out (DeckCraft's slide grid), and
+    /// nothing for an axis whose lines come closer.
+    Dense,
+}
+
+/// The smallest step, in screen points, at which a [`GridCrowding::Dense`] grid axis draws.
+const DENSE_STEP: f64 = 1.0;
+
+impl GridCrowding {
+    /// The smallest step, in screen points, at which an axis draws.
+    fn min_step(self) -> f64 {
+        match self {
+            GridCrowding::Hide | GridCrowding::Thin => MIN_STEP,
+            GridCrowding::Dense => DENSE_STEP,
+        }
+    }
 }
 
 /// The lines of one axis: positions along it, in the grid's space.
@@ -490,34 +506,35 @@ pub struct GridAxis {
     pub major: Vec<f64>,
 }
 
-/// The major step an axis draws at `zoom`: `step` when it is at least [`MIN_STEP`] screen points; else, for `Thin`, the
-/// step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and crossings both read it, so
-/// crossings follow what is drawn.
+/// The major step an axis draws at `zoom`: `step` when it is at least the crowding's minimum step in screen points;
+/// else, for `Thin`, the step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and
+/// crossings both read it, so crossings follow what is drawn.
 fn fitted_step(step: f64, zoom: f64, crowding: GridCrowding) -> Option<f64> {
     if !(step.is_finite() && step > 0.0 && zoom.is_finite() && zoom > 0.0) {
         return None;
     }
+    let min = crowding.min_step();
     let mut step = step;
     if crowding == GridCrowding::Thin {
         for _ in 0..MAX_DOUBLINGS {
-            if step * zoom >= MIN_STEP || !step.is_finite() {
+            if step * zoom >= min || !step.is_finite() {
                 break;
             }
             step *= 2.0;
         }
     }
-    (step.is_finite() && step * zoom >= MIN_STEP).then_some(step)
+    (step.is_finite() && step * zoom >= min).then_some(step)
 }
 
 impl GridAxis {
     /// The lines of one axis between `lo` and `hi`: majors every `step` from `origin`, minors between them when the
-    /// minor step is at least [`MIN_STEP`] screen points at `zoom`. An axis whose major step is under `MIN_STEP`
-    /// draws nothing; at most [`MAX_LINES`] lines are given.
+    /// minor step is at least the crowding's minimum step in screen points at `zoom`. An axis whose major step is under
+    /// it draws nothing; at most [`MAX_LINES`] lines are given.
     fn spaced(step: f64, subdivisions: u32, origin: f64, (lo, hi): (f64, f64), zoom: f64, crowding: GridCrowding) -> GridAxis {
         let Some(step) = fitted_step(step, zoom, crowding) else {
             return GridAxis::default();
         };
-        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= MIN_STEP;
+        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= crowding.min_step();
         let pitch = if subdivided { step / f64::from(subdivisions) } else { step };
         let every = if subdivided { i64::from(subdivisions) } else { 1 };
         let (first, last) = (((lo - origin) / pitch).ceil(), ((hi - origin) / pitch).floor());

@@ -998,6 +998,18 @@ pub fn focused_rec(ctx: &Context) -> Option<StopRec> {
     })
 }
 
+/// The root of the framework text stop focus is on, the IME owner the next begin hook resolves, without noting a focus
+/// read: the IME engine's end hook keeps it for the next input hook. An app's own egui field reads the IME from egui.
+pub(crate) fn text_root(ctx: &Context) -> Option<Id> {
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        state.focus_now = focused;
+        state.stop_of_focus()
+    })
+    .filter(|rec| rec.stop.text && !rec.stop.host)
+    .map(|rec| rec.stop.root)
+}
+
 /// Whether the focus stop is a child of a collection row's roving group.
 pub(crate) fn in_row_child(ctx: &Context) -> bool {
     with(ctx, |state| {

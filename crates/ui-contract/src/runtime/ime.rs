@@ -26,6 +26,9 @@ struct Engine {
     /// pass's other events (`os::take_events`).
     queue: Vec<(os::Raw, usize)>,
     owner: Option<Id>,
+    /// The text stop focus was on at the last end hook: the owner the next begin hook resolves. An editor that took
+    /// the focus in that pass owns the next frame's IME events before it is the owner (`input_hook`).
+    next: Option<Id>,
     /// The egui fork's input-method context tracker of this viewport: each end hook observes the owner once, and the
     /// tracker gives the output its context generation, its bounded surrounding text and the cause of a change.
     tracker: ImeContextTracker,
@@ -313,7 +316,8 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
     with(ctx, pass::current_viewport(ctx), f)
 }
 
-/// The input hook: takes the IME events out of raw input while a framework editor owns the IME, or while the reset
+/// The input hook: takes the IME events out of raw input while a framework editor owns the IME or holds the focus the
+/// begin hook gives it the IME for (`Engine::next`), or while the reset
 /// the engine asked for is pending (the late events of the interrupted composition, and the OS's answer), and removes
 /// the keys that would end the composition. With no framework editor, the events after the reset's completion are
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
@@ -321,7 +325,7 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// completion ends the fence too.
 pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) {
     with(ctx, viewport, |engine| {
-        let take = engine.owner.is_some() || engine.reset.is_some();
+        let take = engine.owner.is_some() || engine.next.is_some() || engine.reset.is_some();
         let host_resets = engine.host_resets.clone();
         let host_answer = |event: &Event| match event {
             Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => host_resets.contains(request_id),
@@ -543,7 +547,9 @@ pub(crate) fn end_pass(ctx: &Context) {
     let app_wrote = ctx.output(|output| output.ime.as_ref().map(|ime| (ime.owner, ime.context_generation)));
     // egui publishes the app's request only in a pass that has an IME output.
     let app_reset = app_wrote.and(os::app_reset(ctx, viewport));
+    let next = crate::runtime::focus::text_root(ctx);
     let (owner, interrupt, caret, update, published, host) = with(ctx, viewport, |engine| {
+        engine.next = next;
         // Unshown owners still retire this pass's queue, including reset answers; their edits cannot leak to a later pass.
         engine.deliver();
         let ran = std::mem::take(&mut engine.ran);

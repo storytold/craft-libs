@@ -455,6 +455,33 @@ fn preedit(text: &str) -> Event {
     Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })
 }
 
+/// An editor that takes the focus as it opens (a click that starts editing a slide's text box) composes the preedit of
+/// the very next frame: the focus moved in the pass before, so that frame's IME input is the editor's, not left to the
+/// app's widgets.
+#[trial]
+fn an_editor_focused_as_it_opens_composes_the_next_frames_preedit() {
+    let open = Rc::new(Cell::new(false));
+    let fresh = Rc::new(Cell::new(false));
+    let host = Rc::new(RefCell::new(Host { text: "abc".to_owned(), ..Host::default() }));
+    let (shown_open, shown_fresh, shown_host) = (Rc::clone(&open), Rc::clone(&fresh), Rc::clone(&host));
+    let mut selection = TextSelection::caret_at(3);
+    let mut fixture = Fixture::new(move |ui| {
+        if !shown_open.get() {
+            return;
+        }
+        let rect = Rect::from_min_size(ui.max_rect().min + vec2(20.0, 20.0), vec2(200.0, 20.0));
+        let mut host = shown_host.borrow_mut();
+        let editor = TextEditor::new("Text", &mut *host, Bind::bound(&mut selection));
+        let editor = if shown_fresh.take() { editor.request_focus(FocusRequest::Take) } else { editor };
+        drop(editor.show_at(ui, rect));
+    });
+    fixture.settle();
+    open.set(true);
+    fresh.set(true);
+    fixture.frame(Vec::new()).frame(vec![preedit("kzk")]).settle();
+    assert_eq!(host.borrow().text, "abckzk", "the marked text is written at the caret");
+}
+
 /// Composing on a canvas: the marked text is written at the caret, the IME opens at the editor's caret, and
 /// Command+Enter while composing commits nothing. A click in the text that arrives with its release and a late commit
 /// in one raw frame keeps the marked text as typed and interrupts the composition once: one press per pass holds the
