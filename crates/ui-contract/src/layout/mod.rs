@@ -14,7 +14,6 @@ pub use column_group::ambient_width;
 #[doc(hidden)]
 pub use column_group::report_beyond;
 pub(crate) use column_group::{Columns, GLYPHS, LABELS, Reached, ambient_room, note_beside};
-pub(crate) use label::record_baseline;
 pub use label::{control_baseline, place_label, record_control_baseline};
 pub use slot::measure_slot;
 

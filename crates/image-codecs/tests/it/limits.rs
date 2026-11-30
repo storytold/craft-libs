@@ -462,6 +462,7 @@ fn jpeg_bomb_header_rejected() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_bomb_header_rejected() {
     // Minimal little-endian TIFF claiming 1_000_000 x 1_000_000 8-bit gray.
     let mut b = b"II*\0\x08\0\0\0".to_vec();
