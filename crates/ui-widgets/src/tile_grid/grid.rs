@@ -184,13 +184,21 @@ struct GridSizes {
 }
 
 impl GridSizes {
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, rows: RowHeight, regular_card_padding: bool, action_place: TileActionPlace) -> GridSizes {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        rows: RowHeight,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+        name_lines: u8,
+    ) -> GridSizes {
         let spacing =
             ArrangeSpacing::new(if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack }, cx.tokens.space.gap.inline, rows.of(cx));
         GridSizes {
             card: cx.tokens.size.thumb.card,
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, text, regular_card_padding, action_place),
+            around: Tile::around(cx, card, text, regular_card_padding, action_place, name_lines),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
@@ -297,6 +305,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Framed cards use the theme's regular padding around their picture and caption.
     #[prop(flag)]
     regular_card_padding: bool,
+    /// The lines each plain tile's name wraps onto under its picture ([`Tile::name_lines`]); one by default.
+    #[prop]
+    name_lines: u8,
     /// The headers over runs of tiles, in display order.
     #[prop]
     groups: &'a [TileGroup<K>],
@@ -389,6 +400,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             card: false,
             card_text: CardText::File,
             regular_card_padding: false,
+            name_lines: 1,
             groups: &[],
             collapsible: false,
             tail: &[],
@@ -429,7 +441,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     fn sizes_in(&self, ui: &Ui) -> GridSizes {
         let env = crate::runtime::env::Env::of(ui);
         let cx = StyleCx::of_env(ui.ctx(), &env);
-        GridSizes::of(&cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place)
+        GridSizes::of(&cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place, self.name_lines)
     }
 
     /// The size of the tiles: a factor the host holds, or one the grid steps itself through a binding.
@@ -533,7 +545,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// The layout of this pass: `previous` when it was made from the same recipe, else a new arrangement. A card is
     /// the picture plus what the tile adds around it in every tiling.
     fn laid_out(&self, previous: Option<GridLayout>, source: &dyn ItemSource<K>, width: f32, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
-        let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style =
+            GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place, self.name_lines);
         let spacing = style.spacing(self.caption).ruled(self.group_heads == GroupHeads::Rule);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
@@ -1088,13 +1101,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn dress_inputs(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.caption, self.detail_line, self.card, self.card_text, self.regular_card_padding, self.action_place, self.checks).hash(&mut hasher);
+        (self.caption, self.detail_line, self.card, self.card_text, self.regular_card_padding, self.action_place, self.checks, self.name_lines)
+            .hash(&mut hasher);
         hasher.finish()
     }
 
     /// The last layout again while the width, the rows stamp and everything the arrangement reads are the same.
     fn ideal_width(&self, item: Option<Vec2>, _rows: usize, cx: &StyleCx<'_>) -> f32 {
-        let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style =
+            GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place, self.name_lines);
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let around = style.around.get(self.caption, self.detail_line);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
@@ -1120,8 +1135,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     /// Every tile gets the grid's caption place, detail line and actions' place, the card look, and its row's rename
     /// state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
-        let tile =
-            tile.caption(self.caption).detail_line(self.detail_line).action_place(self.action_place).renaming(row.renaming).selected(row.selected);
+        let tile = tile
+            .caption(self.caption)
+            .detail_line(self.detail_line)
+            .name_lines(self.name_lines)
+            .action_place(self.action_place)
+            .renaming(row.renaming)
+            .selected(row.selected);
         let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
         if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding) } else { tile }
     }
