@@ -160,7 +160,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
     }
     let spans = group_spans(body, &root);
     let group_parents = match spans.and_then(|spans| group_memberships(&spans, &starts)) {
-        Some((parents, members)) => {
+        Some(GroupMemberships { parents, members }) => {
             for (shape, group) in shapes.iter_mut().zip(members) {
                 shape.group = group;
             }
@@ -218,9 +218,14 @@ fn group_spans(d: &[u8], root: &Block) -> Option<Vec<(usize, usize)>> {
     Some(spans)
 }
 
+struct GroupMemberships {
+    parents: Vec<Option<usize>>,
+    members: Vec<Option<usize>>,
+}
+
 /// Resolve laminar group records and sorted outline intervals by a forward sweep.
 /// Crossing group intervals are not a tree; don't infer metadata from them.
-fn group_memberships(spans: &[(usize, usize)], outlines: &[(usize, usize)]) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)> {
+fn group_memberships(spans: &[(usize, usize)], outlines: &[(usize, usize)]) -> Option<GroupMemberships> {
     let mut parents = Vec::with_capacity(spans.len());
     let mut stack: Vec<usize> = Vec::new();
     for (i, &(start, end)) in spans.iter().enumerate() {
@@ -250,7 +255,7 @@ fn group_memberships(spans: &[(usize, usize)], outlines: &[(usize, usize)]) -> O
         }
         members.push(stack.last().copied());
     }
-    Some((parents, members))
+    Some(GroupMemberships { parents, members })
 }
 
 /// `.studio3`: the header is a table of little-endian u64 section lengths; the
@@ -563,7 +568,7 @@ mod tests {
         assert_eq!(spans.len(), 1);
         let (s, e) = spans[0];
         assert_eq!(e - s, group.len());
-        let (parents, members) = group_memberships(&spans, &[(s + 6, s + 7), (e + 1, e + 2)]).unwrap();
+        let GroupMemberships { parents, members } = group_memberships(&spans, &[(s + 6, s + 7), (e + 1, e + 2)]).unwrap();
         assert_eq!(parents, vec![None], "a group is not its own parent");
         assert_eq!(members, vec![Some(0), None]);
     }
@@ -572,7 +577,7 @@ mod tests {
     fn nested_groups_keep_innermost_members_and_outer_parent() {
         let spans = [(10, 100), (15, 35), (50, 90), (60, 80), (120, 140)];
         let outlines = [(12, 14), (20, 30), (40, 45), (65, 70), (110, 115), (125, 130)];
-        let (parents, members) = group_memberships(&spans, &outlines).unwrap();
+        let GroupMemberships { parents, members } = group_memberships(&spans, &outlines).unwrap();
         assert_eq!(parents, vec![None, Some(0), Some(0), Some(2), None]);
         assert_eq!(members, vec![Some(0), Some(1), Some(0), Some(3), None, Some(4)]);
     }
