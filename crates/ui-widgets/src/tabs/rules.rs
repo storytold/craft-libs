@@ -18,6 +18,10 @@ pub enum DocumentTabLook {
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
     /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
     Semibold,
+    /// FilmCraft's tabs: whole titles as [`Whole`](Self::Whole), on the strip's own surface with no fill and no
+    /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,
+    /// as a panel tab in [`PanelTabLook::Underline`] is.
+    Underline,
 }
 
 /// The look of a tab's close button app-wide. An app sets it once at its root (`RootEnv::values`); the default is

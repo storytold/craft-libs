@@ -102,7 +102,8 @@ struct Sizes {
     /// The height of the selected tab's indicator bar.
     indicator: f32,
     text_only: bool,
-    /// Whether the shown tab underlines its own label: a text tab, and a panel tab in [`PanelTabLook::Underline`].
+    /// Whether the shown tab underlines its own label: a text tab, a panel tab in [`PanelTabLook::Underline`] and a
+    /// document tab in [`DocumentTabLook::Underline`](super::DocumentTabLook::Underline).
     underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
     middle: bool,
@@ -427,10 +428,12 @@ impl Component for Tab<'_> {
         };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
-        let underlined_panel = key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Underline;
+        // FilmCraft's panel and document tabs: bare labels, the shown one underlined.
+        let bare_underlined = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Underline)
+            || (key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Underline);
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
-        } else if text_only || underlined_panel {
+        } else if text_only || bare_underlined {
             Stateful::new(c(clear))
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
@@ -461,7 +464,7 @@ impl Component for Tab<'_> {
             (true, _) if cx.env::<crate::buttons::RibbonLook>().tab_ink => ink(colors.text.normal, colors.accent.text),
             (true, _) => ink(colors.text.muted, colors.accent.text),
             // With no fill to show it, a tab under the pointer takes the shown tab's ink.
-            _ if underlined_panel => {
+            _ if bare_underlined => {
                 let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
                 Stateful::new(muted).off(States::new(muted, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
             }
@@ -478,7 +481,7 @@ impl Component for Tab<'_> {
             indicator: stroke.thick,
             text_only,
             // A strip that slides its underline paints the one underline itself.
-            underlined: (text_only && !key.kind.slides_underline()) || underlined_panel,
+            underlined: (text_only && !key.kind.slides_underline()) || bare_underlined,
             middle: ribbon,
         };
         let marker = MarkerStyle::of(cx);
@@ -491,7 +494,7 @@ impl Component for Tab<'_> {
             icon: IconLook::new(sizes.icon, label_ink),
             underline: c(colors.text.normal),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
-            divider: key.kind.trailing_divider(),
+            divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),

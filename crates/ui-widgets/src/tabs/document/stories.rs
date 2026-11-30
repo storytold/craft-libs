@@ -111,6 +111,21 @@ fn semibold_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// FilmCraft's tabs (`DocumentTabLook::Underline`): whole titles on the strip's surface with no fill or divider, the
+/// shown tab's label in the text colour and underlined.
+#[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "Underline")]
+fn underline_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tabs = [DocumentTab::new(0, "Main Edit"), DocumentTab::new(1, "Trailer Cut"), DocumentTab::new(2, "Interview")];
+    let shown = *data.value("shown", 0_usize);
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::DocumentTabLook::Underline);
+        },
+        |ui| DocumentTabs::new("Sequences", &tabs).selected(shown).reorderable(true).show(ui).response.into(),
+    )
+}
+
 /// VectorCraft's close buttons (`TabCloseLook::Glyph`): the × alone, a small muted glyph that turns to the text colour
 /// under the pointer, with no fill.
 #[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "Close glyph")]
