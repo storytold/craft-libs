@@ -7,6 +7,7 @@ mod content;
 mod draw;
 mod face;
 mod faces;
+pub(crate) mod flag_mark;
 mod focus_ring;
 #[doc(hidden)]
 pub mod glyph;
@@ -41,6 +42,7 @@ pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
 pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
 pub use face::FacePaint;
 pub use faces::FacesCx;
+pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
@@ -53,7 +55,7 @@ pub use kit::{
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;
-pub use pointer_art::painted_image;
+pub use pointer_art::{DrawingCursorLook, painted_image};
 pub use reset_mark::ResetMark;
 pub use rule::{RectSide, Rule, RuleKind};
 pub use scroll_bar::{HiddenContent, ScrollBar};
@@ -62,6 +64,8 @@ pub use state_layer::{StateLayer, StateLayerKind};
 pub(crate) use surface::{Frames as SurfaceFrames, SurfaceSlot, fit_to_frame};
 pub use surface::{Surface, frame_surfaces};
 pub use surround::paint_surround;
+#[cfg(feature = "suite")]
+pub(crate) use svg_set::Class;
 #[cfg(feature = "suite")]
 pub(crate) use svg_set::Layer;
 pub use svg_set::{AppIcons, register_app_icons};

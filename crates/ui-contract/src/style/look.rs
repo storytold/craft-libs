@@ -59,6 +59,9 @@ pub enum FieldLook {
     /// fill and edge, and the muted placeholder, which reads on the window background (`surface.background`) where
     /// the faint one does not.
     Quiet,
+    /// A field set in running text (an outline's titles and paragraphs): [`StyleCx::inline_field`](crate::style::StyleCx::inline_field)'s
+    /// look, no fill or edge at rest, and the muted placeholder, which reads on the surface under it.
+    Inline,
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
@@ -89,6 +92,8 @@ pub enum SurfaceKind {
     Dialog,
     /// Floating windows and panels.
     Floating,
+    /// A square-edged tool palette with a short shadow.
+    ToolPalette,
     /// The scrim behind a modal layer.
     Scrim,
     /// An outlined box without fill.
@@ -99,7 +104,7 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 15] = [
+    pub const ALL: [SurfaceKind; 16] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -112,6 +117,7 @@ impl SurfaceKind {
         SurfaceKind::Popup,
         SurfaceKind::Dialog,
         SurfaceKind::Floating,
+        SurfaceKind::ToolPalette,
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
         SurfaceKind::Brand,

@@ -57,12 +57,15 @@ type WholePaste = dyn Fn(&str) -> bool;
 pub struct TextOptions {
     /// Shown while the text is empty.
     pub placeholder: Option<Label>,
-    /// The field's look: a quiet one's placeholder takes the muted text colour instead of the faint one.
+    /// The field's look: a quiet or inline one's placeholder takes the muted text colour instead of the faint one.
     pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
     /// The maximum number of rows a growing field shows before scrolling.
     pub max_lines: Option<usize>,
+    /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
+    /// line up (a paragraph edited in place).
+    pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
@@ -112,6 +115,9 @@ pub struct TextOptions {
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
+    /// A layer that opens on this multi-line field puts the caret at its start with nothing selected, so the text
+    /// reads from its first line (a form dialog's multi-line row).
+    pub open_at_start: bool,
     /// Selects the current text before this pass's typing, unless an IME composition is active.
     pub select_all: bool,
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
@@ -228,6 +234,7 @@ impl Default for TextOptions {
             look: crate::style::FieldLook::Normal,
             lines: None,
             max_lines: None,
+            wraps: false,
             limit: None,
             mask: false,
             live: false,
@@ -248,6 +255,7 @@ impl Default for TextOptions {
             steps_value: false,
             select_on_focus: false,
             keep_caret_on_open: false,
+            open_at_start: false,
             select_all: false,
             submits: false,
             enter_leaves: false,
@@ -279,7 +287,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1) || self.max_lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1) || self.max_lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -287,6 +295,7 @@ impl std::fmt::Debug for TextOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextOptions")
             .field("lines", &self.lines)
+            .field("wraps", &self.wraps)
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)

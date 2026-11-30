@@ -12,7 +12,7 @@ use super::words::PreferencesWords;
 use crate::buttons::Button;
 use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
@@ -57,6 +57,8 @@ pub enum PreferencesMode {
     Staged,
     /// Apply changes as they happen; OK closes the window.
     Live,
+    /// Applies each change immediately with OK and Cancel, without keeping opening values.
+    LiveCancel,
 }
 
 /// What the window keeps between passes; the host owns it and binds it with [`PreferencesWindow::new`].
@@ -93,8 +95,9 @@ pub struct PreferencesState {
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
-/// - **Live mode.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
-///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
+/// - **Live modes.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
+///   applying again. [`PreferencesMode::LiveCancel`] also offers Cancel, reporting [`Closed::Cancel`] without a model
+///   call; the app owns any restoration. A failed apply shows its message until another edit.
 /// - **Page steps.** [`page_steps`](PreferencesWindow::page_steps) adds Previous and Next to the footer. They pick the
 ///   page before and after the shown one among the pages the search lists, and each is disabled at its end of the
 ///   list. They are keyed `prev` and `next` under the window's key. A window of cards, which scrolls from page to
@@ -120,7 +123,7 @@ pub struct PreferencesWindow<'a> {
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
-    /// Selects whether changes are staged or applied while the window is open.
+    /// Selects staged changes, Live with OK, or LiveCancel with OK and Cancel.
     #[prop]
     mode: PreferencesMode,
     /// Lays the page out as `layout` says ([`PreferencesPage::layout`]); the default is [`PreferencesLayout::Paged`].
@@ -132,7 +135,8 @@ pub struct PreferencesWindow<'a> {
     #[prop(quantity = "points, the window's opening size")]
     size: Option<Vec2>,
     /// Escape keeps the typing in the focused field ([`Dialog::escape_keeps_typing`]): in [`PreferencesMode::Live`]
-    /// the typed value stays applied when Escape closes the window. Off by default: Escape cancels the typing.
+    /// and [`PreferencesMode::LiveCancel`] the typed value stays applied when Escape closes the window.
+    /// Off by default: Escape cancels the typing.
     #[prop(flag)]
     escape_keeps_typing: bool,
     /// A Help footer button that opens `url` through `Cx::open_url`; the host opens nothing itself.
@@ -249,14 +253,15 @@ impl<'a> PreferencesWindow<'a> {
             ok = ok.disabled_reason(words.cannot_ok.clone());
         }
         let classic = layout == PreferencesLayout::Classic;
+        let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
         let mut buttons: Vec<FooterButton> =
             help.as_ref().map(|_| FooterButton::new(words.help.clone(), DialogRole::Other).stays_open(true).key(HELP_PART)).into_iter().collect();
         buttons.push(ok);
-        if mode == PreferencesMode::Staged {
-            if !classic {
+        if mode != PreferencesMode::Live {
+            if mode == PreferencesMode::Staged && !classic {
                 buttons.push(FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true).key(APPLY_PART));
             }
-            buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).key(CANCEL_PART));
+            buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested).key(CANCEL_PART));
         }
 
         let (size, least) = match layout {
@@ -295,7 +300,7 @@ impl<'a> PreferencesWindow<'a> {
                 }
                 _ => {}
             })
-            .close_guard(|button, cx| mode == PreferencesMode::Live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
+            .close_guard(|button, cx| live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if classic {
             dialog = dialog.button_place(ButtonPlace::Side);
         }
@@ -338,29 +343,34 @@ impl<'a> PreferencesWindow<'a> {
                 }
             })
             .opened(Bind::bound(&mut open))
-            .enabled(!nested)
             .buttons(buttons)
             .show(ui, |ui, cx| {
                 let mut guard = session.borrow_mut();
                 let session = &mut *guard;
                 session.begin(cx);
-                let page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
-                let page = match &automation_key {
-                    Some(key) => page.automation_key(key.clone()),
-                    None => page,
-                };
-                let shown = page.show(ui, &mut *session.host);
-                if let Some(request) = shown.pick_color {
+                // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
+                let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
+                Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
+                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                    let shown_page = match &automation_key {
+                        Some(key) => shown_page.automation_key(key.clone()),
+                        None => shown_page,
+                    };
+                    let shown = shown_page.show(ui, &mut *session.host);
+                    (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
+                });
+                if let Some(request) = color_request {
                     pick_color = Some(request);
                 }
                 session.host.nested(ui);
-                if mode == PreferencesMode::Live && session.work.error.is_none() && session.host.differs() {
+                // Each pass applies its own edits; a successful apply clears differs before any second pass.
+                if live && session.work.error.is_none() && session.host.differs() {
                     session.apply(cx);
                 }
                 if page_steps {
-                    session.steps = neighbors(&shown.pages, shown.page.as_deref());
+                    session.steps = neighbors(&pages, page.as_deref());
                 }
-                session.page = shown.page;
+                session.page = page;
                 session.commit(cx);
             });
 

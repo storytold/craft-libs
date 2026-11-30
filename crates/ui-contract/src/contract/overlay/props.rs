@@ -67,6 +67,10 @@ pub struct Dismiss {
     pub anchor_gone: bool,
     /// A command a key, a native menu pick or the palette ran, from outside the layer and the layers opened from it.
     pub commands: bool,
+    /// A modal layer opened above it: a popup closes in the pass the modal first shows. Off, it stays open under the
+    /// modal, and the presses and the focus the modal takes do not close it either (a picker whose field raised a
+    /// range alert, open again for the next value after OK).
+    pub modal: bool,
     /// Seconds after opening.
     pub timeout: Option<f32>,
 }
@@ -82,6 +86,7 @@ impl Dismiss {
             on_activate: false,
             anchor_gone: true,
             commands: true,
+            modal: true,
             timeout: None,
         }
     }
@@ -121,6 +126,12 @@ impl Dismiss {
     /// opens and closes, as a dock panel's flyout.
     pub const fn commands(mut self, on: bool) -> Self {
         self.commands = on;
+        self
+    }
+
+    /// Closes when a modal layer opens above it; off, it stays open under the modal ([`Dismiss::modal`]).
+    pub const fn modal(mut self, on: bool) -> Self {
+        self.modal = on;
         self
     }
 

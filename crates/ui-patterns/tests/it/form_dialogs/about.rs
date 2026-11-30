@@ -4,8 +4,9 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
 };
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
 use egui::Vec2;
 use serde_json::json;
@@ -159,6 +160,37 @@ fn the_centred_about_sets_its_blocks_apart_and_centres_the_button_and_links() {
     assert!(blurb.left() < chat.left() - 10.0, "the blurb still starts at the start edge");
 }
 
+// The column layout, as DeckCraft's About: the name, version, each blurb line, the links one to a line and the
+// built-with line stand in that order, every one centred in the dialog, and the button is Close.
+#[trial]
+fn the_column_about_centres_every_line_in_order_and_closes_with_close() {
+    let info = AboutInfo::new("DeckCraft", "Slides in Rust.\nAn open-source project, not affiliated with anyone.", "1.0")
+        .community(AboutLink::new("Chat", "https://chat.example"))
+        .links([AboutLink::new("Website", "https://example.org")])
+        .built_with("MIT");
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Column).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_label("OK").is_none() && fixture.by_label("Close").is_some(), "Close closes the column dialog");
+    let painted = |text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text shows");
+    let [chat, website] = ["Chat", "Website"].map(|name| fixture.by_label(name).expect("every link shows").rect);
+    let lines = [
+        painted("DeckCraft"),
+        painted("Version 1.0"),
+        painted("Slides in Rust."),
+        painted("An open-source project, not affiliated with anyone."),
+        chat,
+        website,
+        painted("MIT"),
+    ];
+    assert!(lines.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "one line under another, in order: {lines:?}");
+    let middle = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.center().x;
+    for line in lines {
+        assert!((line.center().x - middle).abs() < 1.0, "every line is centred: {line:?} against {middle}");
+    }
+}
+
 /// The listed layout is a wide dialog (`LeastWidth::WideDialog`), as WordCraft's About: wider than the centred one
 /// with the same text.
 #[trial]
@@ -173,6 +205,24 @@ fn the_listed_about_is_a_wide_dialog() {
     };
     let (listed, centred) = (width(AboutLayout::Listed), width(AboutLayout::Centred));
     assert!(listed > centred + 200.0, "the listed About is a wide dialog: {listed} against {centred}");
+}
+
+/// The column layout keeps its About tab narrow, as DeckCraft's, and opens its credit tables as wide as the listed
+/// layout's, so their toolbars and columns show whole.
+#[trial]
+fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
 }
 
 /// The listed layout's tabs are tab faces, as WordCraft's About's strip: each title is set in from its tab's start edge.
@@ -395,6 +445,51 @@ fn sort_by(fixture: &mut Fixture, head: &str) {
         .find(|cell| fixture.tree().name_of(cell.node) == Some(head))
         .expect("the table has the column");
     fixture.click(&cell).idle(30);
+}
+
+/// Timestamps and date-only credits share a calendar day; an absent date stays visibly undated.
+#[trial]
+fn a_commit_time_shows_as_its_day_and_no_date_as_a_mark() {
+    let credits = Credits::new(
+        vec![
+            Contributor::new("timestamp").active("2026-10-07T18:45:23Z", "2026-10-07T18:45:23Z"),
+            Contributor::new("day").active("2026-10-07", "2026-10-07"),
+            Contributor::new("undated"),
+        ],
+        Vec::new(),
+        0,
+    );
+    let labels = Rc::new(RefCell::new((String::new(), String::new())));
+    let resolved = labels.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<AboutWords>();
+        *resolved.borrow_mut() = (words.table.as_str().to_owned(), words.head_first.as_str().to_owned());
+        let _ = AboutDialog::new(&INFO, &credits).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let (table_label, first_label) = labels.borrow().clone();
+    let table = fixture.by_label(&table_label).expect("the table view choice");
+    fixture.click(&table).settle();
+    let tree = fixture.tree();
+    // Header nodes and cell indices both follow the table's declared column order.
+    let column = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .iter()
+        .position(|head| tree.name_of(head.node) == Some(first_label.as_str()))
+        .expect("the first-commit column");
+    let day_cell = |login: &str| {
+        let row = fixture.by_label(login).expect("the contributor row");
+        let cell = tree
+            .children_of(row.node)
+            .into_iter()
+            .find(|node| tree.role_of(*node) == Some(Role::CELL) && tree.grid_of(*node).column_index == Some(column))
+            .expect("the row's first-commit cell");
+        tree.name_of(cell).expect("the displayed date or mark").to_owned()
+    };
+    let (timestamp, day, undated) = (day_cell("@timestamp"), day_cell("@day"), day_cell("@undated"));
+    assert!(day.chars().any(|ch| ch.is_ascii_digit()), "a supplied day shows a date");
+    assert_eq!(timestamp, day, "the time of day does not change the displayed calendar day");
+    assert!(!undated.is_empty() && !undated.chars().any(|ch| ch.is_ascii_digit()), "an absent date shows a mark without a date");
 }
 
 /// Guards the contributors' order: names compare without the `@` and without case, a display name sorts among the

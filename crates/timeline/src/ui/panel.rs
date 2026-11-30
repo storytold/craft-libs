@@ -1863,7 +1863,7 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
         let add_marker = keyed(add_marker, head.key, "toggle.marker").show(ui).response;
         let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone());
         let settings = keyed(settings, head.key, "toggle.settings").show(ui).response;
-        (snap, linked, add_marker, settings, lead)
+        (snap.edit, linked.edit, add_marker, settings, lead)
     });
     shown.inner.map(|(snap, linked_selection, add_marker, settings, lead)| TimelineToolbar { snap, linked_selection, add_marker, settings, lead })
 }

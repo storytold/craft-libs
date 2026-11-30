@@ -48,7 +48,6 @@ pub struct ListRowStyle {
 
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
-    pub(super) thumb_frame_width: f32,
     /// The rule of a separator row and its room, as a menu's separator has.
     pub(super) separator: SeparatorRule,
     pub(super) sizes: Sizes,

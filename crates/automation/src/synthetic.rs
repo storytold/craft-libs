@@ -8,8 +8,10 @@
 //! move, a press, a release, a key's down and up and each
 //! composition step land on separate passes as real input does. A request is validated whole before anything of it is
 //! queued, so a refused one leaves no half-queued press. The host answers the
-//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]), and
-//! withdraws a step queued for a document or focus that changed before the pass consumed it.
+//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]). When
+//! the document, layout or focus changes before a pass consumed a step, it withdraws the input aimed at a point; keys,
+//! text and input-method steps go to the focus current when they run, and a node action to its node, failing only
+//! when the node is gone ([`gone`]).
 //!
 //! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, and `hover_only: true`
 //! on `ui.drop` leaves its files over the window, until `ui.release` (one with neither `button` nor `key` also ends
@@ -30,7 +32,7 @@
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
 //! missing, ambiguous, disabled or undeclared node is refused before anything is queued. A click of a node that
 //! repeats, holds, carries modifiers, takes the middle button or names a fraction is a pointer press at the node's
-//! place instead, as a user's is.
+//! place instead, as a user's is. A drag with a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
 
 use std::path::PathBuf;
 
@@ -60,8 +62,14 @@ pub const DRAG_STEPS: u64 = 12;
 pub const MAX_REST: f64 = 10.0;
 
 /// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew
-/// the queued input.
+/// queued input aimed at a point.
 pub const TARGET_CHANGED: &str = "the active document or focus changed while the input was queued";
+
+/// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew a node action
+/// because its node (`node`, its number and name) is gone.
+pub fn gone(node: &str) -> String {
+    format!("{node} is no longer on screen")
+}
 
 /// The error of a document point the application cannot place on the screen.
 pub const NO_DOCUMENT: &str = "no document canvas to place document coordinates on";
@@ -333,7 +341,7 @@ impl Click {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Move {
-    /// Target position.
+    /// Target position: a point, or a fraction of a node's rect ([`At::Node`]).
     pub at: At,
     /// Modifiers held from the move on.
     pub mods: Mods,
@@ -355,7 +363,7 @@ impl Move {
         })
     }
 
-    /// Queues the move in `viewport`.
+    /// Queues the move in `viewport`; a node is placed through the kept tree ([`access::node_rect`]).
     pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
         let at = self.at.place(host, viewport, map)?;
         host.inject_move(viewport, at, self.mods, self.rest);

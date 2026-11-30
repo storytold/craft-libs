@@ -744,6 +744,45 @@ mod tests {
         }
     }
 
+    fn point_light(pos: [f32; 3], falloff: u32, radius: f32) -> Light {
+        Light {
+            kind: 2,
+            pos,
+            dir: [0.0, 0.0, 1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 1.0,
+            falloff,
+            radius,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_light_difference_that_overflows_f32_is_taken_in_f64() {
+        let l = point_light([2e38, 0.0, 0.0], 0, 0.0);
+        let (d, len) = to_light(&l, [-2e38, 0.0, 0.0]);
+        assert_eq!(d, [1.0, 0.0, 0.0]);
+        assert!(len.is_infinite() || len > 3e38, "{len}");
+    }
+
+    #[test]
+    fn an_overflowing_perspective_denominator_compares_like_a_scaled_down_receiver() {
+        // Scaling the receiver, its depth and the texels by 2^126 keeps every ratio, but
+        // focal × z overflows f32 at that scale.
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 4.0, ortho: false, size: 16, offset: 0, bias: 0.0, radius: 0.0 };
+        let ng = [0.6, 0.0, -0.8];
+        let k = f32::from_bits(253 << 23); // 2^126
+        let small = shadow_factor(&m, &vec![0.95; 256], [0.0, 0.0, 1.0], ng, 1.0);
+        let big = shadow_factor(&m, &vec![0.95 * k; 256], [0.0, 0.0, k], ng, 1.0);
+        assert!(small > 0.0 && small < 1.0, "{small}");
+        assert!((big - small).abs() < 1e-6, "{big} vs {small}");
+    }
+
     #[test]
     fn overflowing_footprints_preserve_populated_shadow_comparisons() {
         let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];

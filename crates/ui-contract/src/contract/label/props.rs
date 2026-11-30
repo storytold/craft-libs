@@ -210,6 +210,25 @@ impl crate::runtime::env::EnvValue for UncaptionedRows {
     }
 }
 
+/// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
+/// container sets it for what it holds (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LabelGap {
+    /// `space.gap.inline`: the label reads with its control, as in a panel or a dialog.
+    #[default]
+    Inline,
+    /// `space.gap.section`: a page's property list, whose values stand in their own column apart from the names
+    /// (DeckCraft's Info page).
+    Section,
+}
+
+impl crate::runtime::env::EnvValue for LabelGap {
+    fn root() -> Self {
+        LabelGap::Inline
+    }
+}
+
 /// Where a side label sits relative to its control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]

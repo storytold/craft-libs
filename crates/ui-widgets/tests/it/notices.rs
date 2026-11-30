@@ -4,8 +4,10 @@ use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
-use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
+use craft_ui::runtime::env::WindowKey;
+use craft_ui::runtime::memory::set_saved_value;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer;
@@ -371,4 +373,50 @@ fn a_centred_notice_draws_a_large_icon_above_its_message() {
     fixture.settle();
     let text = fixture.texts().iter().find(|run| run.text.contains("no bookmarks")).map(|run| run.rect).expect("the message is painted");
     assert!(text.min.y >= 30.0, "the icon above the message is large: the message starts at {}", text.min.y);
+}
+
+/// Background senders share the shown center, which applies the policy at delivery and consumes each post once.
+#[trial]
+fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
+    let center = NoticeCenter::new();
+    let sender = center.clone();
+    let deliver = Rc::new(Cell::new(false));
+    let actions = Rc::new(Cell::new(0_usize));
+    let (shown, ended) = (deliver.clone(), actions.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown.get() {
+            let output = center.clone().show(ui);
+            ended.set(ended.get() + output.ends.iter().filter(|end| matches!(end, NoticeEnd::Action(_))).count());
+        }
+        ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("deliver notices across two layout passes");
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).motion(craft_behavior::MotionMode::Off).settle();
+
+    let delivered = "Background export complete";
+    let suppressed = "Background format reminder";
+    let action = "Review export";
+    let key = "background-format";
+    sender.enqueue(PostedNotice::new(delivered).action(action).sticky());
+    sender.enqueue(PostedNotice::new(suppressed).dismiss_key(key.to_owned()).sticky());
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+
+    // The preference changes after enqueueing, before the center can deliver either notice.
+    set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, vec![key.to_owned()]);
+    deliver.set(true);
+    fixture.settle();
+    assert_eq!(fixture.texts().iter().filter(|text| text.text == delivered).count(), 1);
+    assert!(!fixture.texts().iter().any(|text| text.text == suppressed));
+    let review = fixture.by_label(action).expect("the delivered notice's action");
+    fixture.click(&review).settle();
+    assert_eq!(actions.get(), 1);
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered));
+
+    set_saved_value(fixture.ctx(), &NoticeCenter::SILENCED, Vec::<String>::new());
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
+    assert_eq!(actions.get(), 1);
 }

@@ -647,7 +647,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({ "name": self.list.name() }))
+        Some(serde_json::json!({ "name": self.list.name_text() }))
     }
 
     /// `name` puts a workspace of the set, by name or id, in the name box, which picks its row.

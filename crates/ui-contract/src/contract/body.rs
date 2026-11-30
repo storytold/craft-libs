@@ -26,6 +26,7 @@ pub(crate) use size::EnvFacts;
 mod window;
 
 pub(crate) use open::unshown;
+pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::shown_placement;
 #[doc(hidden)]
 pub(crate) use regions::PartSlots;
@@ -81,6 +82,9 @@ pub(super) struct BodyHooks<'b> {
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
+    /// A footer placed in the end region lays its buttons out in a row this pass: the end region's column with the
+    /// footer in it is taller than the room, so its last buttons would lie outside it (`BodyHooks::decide_squeezed`).
+    squeezed: bool,
     /// What the view of a scroll area around the container shows along x from the container's start
     /// (`layout::view_room`), where that view scrolls along x and leaves the container's width unbounded: the rows of
     /// its body shrink to it.
@@ -225,6 +229,7 @@ impl<'b> BodyHooks<'b> {
             least_width: 0.0,
             overflow: 0.0,
             room: Vec2::ZERO,
+            squeezed: false,
             view_room: None,
             open: true,
             open_at_read: true,

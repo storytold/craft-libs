@@ -979,6 +979,8 @@ pub(crate) struct RawState {
     /// An Alt release in this hook's input ended an Alt code: the key stage takes it (`take_alt_code_ended`) in the
     /// same hook call, so it never carries to another pass.
     alt_code_ended: bool,
+    /// The host took digits typed in the Alt hold under way out of the input (`alt_code_digits_taken`).
+    host_alt_code: bool,
 }
 
 /// The input hook's raw-input step for every viewport, after the injected step joined the input and before the key
@@ -996,7 +998,7 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     if root.ctrl_wheel_pinch {
         fold_legacy_pinch(ctx, input);
     }
-    let pages = root.alt_codes;
+    let (pages, keys) = (root.alt_codes, root.alt_code_keys);
     scale_wheel(&mut input.events, root.wheel);
     let os = crate::runtime::windows::os_of(ctx);
     let macos = os == Os::Mac;
@@ -1005,11 +1007,22 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
-        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, os, &claimed);
+        // A hold whose digits the host took out ends a code the host composed, on every platform.
+        let folded = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, keys, os, &claimed);
+        state.alt_code_ended = super::alt_code::host_hold_ended(&mut state.host_alt_code, events) || folded;
     });
     cap_text(&mut input.events);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.control_click.normalize(events, macos));
+}
+
+/// For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input
+/// before egui reads it: tells the raw-input step that the Alt hold under way had digits typed in it. The key stage
+/// then does not read that hold's Alt release as a lone Alt, which would alert in a text field that holds drafts or
+/// focus the menu bar. Call it while Alt is held, before egui reads the input the digits were taken out of; a focus
+/// loss before the release clears it.
+pub fn alt_code_digits_taken(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.host_alt_code = true);
 }
 
 /// Takes whether an Alt release in this hook's input of `viewport` ended an Alt code (`prepare`), so the key stage

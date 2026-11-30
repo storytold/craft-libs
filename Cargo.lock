@@ -2254,6 +2254,7 @@ version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-cms",
+ "craft-drawingml",
  "craft-host",
  "craft-i18n",
  "craft-keymap",
@@ -4548,6 +4549,7 @@ name = "craft-ui-canvas"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-font-catalog",
  "craft-host",
  "craft-i18n",
  "craft-keymap",

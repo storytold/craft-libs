@@ -811,6 +811,5 @@ impl<'a> AnimationToggle<'a> {
         if let Some(key) = key {
             toggle = toggle.automation_key(key);
         }
-        toggle.show(ui)
-    }
+        toggle.show(ui).edit    }
 }
