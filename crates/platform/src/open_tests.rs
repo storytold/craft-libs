@@ -192,6 +192,18 @@ fn a_launcher_that_refuses_is_reported_with_its_message() {
     });
 }
 
+/// A launcher's standard error is read to its end but kept only from its start: a short refusal comes through whole,
+/// and a log far longer than the kept part is cut down.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launchers_standard_error_keeps_its_refusal_and_not_its_log() {
+    use crate::open::read_diagnostic;
+    assert_eq!(read_diagnostic(&b"nope"[..]), b"nope".to_vec());
+    let log = vec![b'x'; 1 << 20];
+    let kept = read_diagnostic(&log[..]);
+    assert!(!kept.is_empty() && kept.len() < log.len(), "kept {} of {}", kept.len(), log.len());
+}
+
 /// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
 /// reports the input rather than `NotFound`.
 #[cfg(not(target_arch = "wasm32"))]

@@ -516,17 +516,11 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(2);
 /// refuse: a nonzero exit is an error carrying what it wrote to standard error. A launcher still running after `wait`
 /// has started the application, so the launch is a success and the launcher is reaped off the caller's thread once it
 /// ends, leaving no zombie. Its standard error is read on a thread of its own, so a browser that keeps logging can't
-/// fill the pipe and stall the launcher.
+/// fill the pipe and stall the launcher; only its start is kept for the message ([`read_diagnostic`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Result<()> {
     let mut child = command.stderr(Stdio::piped()).spawn()?;
-    let errors = child.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut stderr, &mut text);
-            text
-        })
-    });
+    let errors = child.stderr.take().map(|stderr| std::thread::spawn(move || read_diagnostic(stderr)));
     let started = Instant::now();
     loop {
         match child.try_wait()? {
@@ -548,6 +542,22 @@ pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Res
             }
         }
     }
+}
+
+/// Most of a launcher's standard error kept for its refusal message. A refusal is a line or two; a browser that keeps
+/// logging is not held in memory.
+#[cfg(not(target_arch = "wasm32"))]
+const DIAGNOSTIC_LIMIT: u64 = 4096;
+
+/// Reads a launcher's standard error to its end, keeping the first [`DIAGNOSTIC_LIMIT`] bytes and discarding the rest.
+/// The pipe is drained until it closes, so the launcher never blocks on a full pipe, and the memory held stays bounded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_diagnostic(mut stderr: impl std::io::Read) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut kept = Vec::new();
+    let _ = stderr.by_ref().take(DIAGNOSTIC_LIMIT).read_to_end(&mut kept);
+    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+    kept
 }
 
 /// `open` returns once Launch Services has the request, so the brief wait in [`run_launcher`] reports an app it can't
