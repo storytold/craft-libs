@@ -863,6 +863,7 @@ fn a_slider_fields_scrub_keeps_the_steps_decimals_where_the_field_shows_fewer() 
 /// A per-point drag rate changes the distance, not the written precision of the field's value.
 #[trial]
 fn a_slider_fields_scrub_rate_does_not_set_its_value_precision() {
+    use craft_behavior::{NumberCodec, Reader};
     use craft_ui::form::SliderField;
     use craft_ui::testing::Fixture;
     use craft_ui::value_drag::{DragModifier, DragModifiers};
@@ -875,6 +876,7 @@ fn a_slider_fields_scrub_rate_does_not_set_its_value_precision() {
             let mut now = held.get();
             SliderField::new("Exposure", Bind::bound(&mut now), -5.0..=5.0)
                 .step(0.01)
+                .number_codec(NumberCodec::new(Reader::new(), 2))
                 .scrub_step(10.0 / 257.0)
                 .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
                 .show(ui);
