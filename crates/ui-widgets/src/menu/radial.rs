@@ -1032,7 +1032,8 @@ impl Component for Ring<'_> {
         let highlight = memory.highlight;
         draw.fill(&PaintShape::Circle(center, self.size.outer_radius()), cx.resolve(&style.disc));
         draw.stroke(&PaintShape::Circle(center, self.size.outer_radius()), StrokeWidth::Thin, cx.resolve(&style.edge));
-        let hovered = (0..count).find(|at| cx.part(Self::item(*at)).hovered);
+        // A disabled item under the pointer is not the highlight, so it names no command in the caption.
+        let hovered = (0..count).find(|at| self.items[*at].enabled && cx.part(Self::item(*at)).hovered);
         for (index, item) in self.items.iter().enumerate() {
             let at = self.size.item_center(center, index, count, rtl);
             let shape = PaintShape::Circle(at, self.size.button / 2.0);
