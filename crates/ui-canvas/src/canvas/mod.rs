@@ -551,7 +551,8 @@ impl<'a> Canvas<'a> {
         }
         // Under Autoscroll the middle button's press on the background (no tool region holds it) is the autoscroll's;
         // elsewhere a middle drag pans the view 1:1.
-        if let Some(delta) = self.middle_pan(cx, &press, on_region) {
+        let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region);
+        if let Some(delta) = middle_pan {
             pan(&mut view, delta);
             jumped = true;
         }
@@ -835,10 +836,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// The pan of this pass's middle drag, and its grabbing cursor: a drag of the background's own middle press
-    /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws.
-    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool) -> Option<Vec2> {
+    /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws. The second
+    /// value: the background's own middle press is a held pan.
+    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
-        if middle && self.middle_pans(on_region) && press.phase.is_drag() {
+        let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
+        if held_pan {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let (_, drag) = self.background_press(cx);
@@ -846,7 +849,7 @@ impl<'a> Canvas<'a> {
         if over_content.is_some() {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
-        drag.or(over_content)
+        (drag.or(over_content), held_pan)
     }
 
     /// The pan of a middle drag that began over what the canvas draws (a node graph's nodes, which take the press for
