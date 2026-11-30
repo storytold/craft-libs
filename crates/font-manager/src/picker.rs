@@ -16,7 +16,6 @@ use craft_behavior::{Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense,
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
-use craft_theme::variant::Tone;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
@@ -963,7 +962,7 @@ pub struct FontPickerStyle {
     metrics: Metrics,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
     field: FieldStyle,
-    /// The ink of the missing-font warning icon (`status.warn.fg`), dimmed to `text.disabled` while disabled.
+    /// The ink of the missing-font warning icon (`status.warn.solid, the 3:1 icon ink`), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
@@ -1006,7 +1005,7 @@ impl Component for FontPicker<'_> {
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
         let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
-        let warn = cx.tone(Tone::Warn);
+        let warn = cx.color(cx.tokens.color.status.warn.solid);
         let off = cx.color(cx.tokens.color.text.disabled);
         let thumb = &cx.tokens.size.thumb;
         let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };

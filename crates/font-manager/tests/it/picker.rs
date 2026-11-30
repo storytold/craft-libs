@@ -966,7 +966,7 @@ fn mesh_tints(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::Colo
 }
 
 /// The painted tint colours of the missing-font warning icon in `mode`/`contrast`, enabled or disabled, together with
-/// the theme's `status.warn.fg`, `text.normal` and `text.disabled` colours.
+/// the theme's `status.warn.solid`, `text.normal` and `text.disabled` colours.
 fn missing_warning_colors(
     mode: craft_theme::Mode,
     contrast: craft_theme::Contrast,
@@ -990,36 +990,36 @@ fn missing_warning_colors(
             .shown_as("Inter")
             .enabled(enabled)
             .show(ui);
-        held.set((Some(out.edit.response.id), color(tokens.status.warn.fg.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
+        held.set((Some(out.edit.response.id), color(tokens.status.warn.solid.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
     });
     fx.theme(mode, contrast);
     fx.in_room(Room::Window);
     fx.settle();
-    let (id, warn_fg, text_normal, text_disabled) = seen.get();
+    let (id, warn_solid, text_normal, text_disabled) = seen.get();
     let picker = id.expect("the picker");
     let mark = fx.part_rect(picker, PartKey::new("missing")).expect("the field carries a mark while the family is not installed");
     let mut tints = Vec::new();
     mesh_tints(&fx.frame_shapes(), mark, &mut tints);
     tints.dedup();
-    (tints, warn_fg, text_normal, text_disabled)
+    (tints, warn_solid, text_normal, text_disabled)
 }
 
 #[trial]
-fn the_missing_font_warning_icon_paints_in_status_warn_fg_and_dims_when_disabled() {
+fn the_missing_font_warning_icon_paints_in_status_warn_solid_and_dims_when_disabled() {
     use craft_theme::{Contrast, Mode};
 
     for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
-        let (tints, warn_fg, text_normal, _) = missing_warning_colors(mode, contrast, true);
-        assert_ne!(warn_fg, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
+        let (tints, warn_solid, text_normal, _) = missing_warning_colors(mode, contrast, true);
+        assert_ne!(warn_solid, text_normal, "{mode:?} {contrast:?}: warning ink differs from neutral text ink");
         assert!(!tints.is_empty(), "{mode:?} {contrast:?}: the missing-font warning icon paints");
         assert!(
-            tints.iter().all(|tint| *tint == warn_fg),
-            "{mode:?} {contrast:?}: the warning icon paints in status.warn.fg {warn_fg:?}, not {tints:?}"
+            tints.iter().all(|tint| *tint == warn_solid),
+            "{mode:?} {contrast:?}: the warning icon paints in status.warn.solid {warn_solid:?}, not {tints:?}"
         );
     }
 
-    let (tints, warn_fg, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
-    assert_ne!(text_disabled, warn_fg, "disabled ink differs from warning ink");
+    let (tints, warn_solid, _, text_disabled) = missing_warning_colors(Mode::Dark, Contrast::Standard, false);
+    assert_ne!(text_disabled, warn_solid, "disabled ink differs from warning ink");
     assert!(!tints.is_empty(), "a disabled picker still paints its warning icon");
     assert!(
         tints.iter().all(|tint| *tint == text_disabled),
