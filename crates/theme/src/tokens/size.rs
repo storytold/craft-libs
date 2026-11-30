@@ -424,7 +424,7 @@ pub struct LengthSizes {
     pub track: f32,
     /// The width of a short field, such as a number beside a slider.
     pub short: f32,
-    /// The most a document tab grows. A longer title is cut; the full title stays the tab's accessible name and its tooltip.
+    /// The most a document tab grows, padding included. A longer title is cut; the full title stays the tab's accessible name and its tooltip.
     pub tab: f32,
     /// The width of a number field over a slider, one per control size.
     pub number: ControlSizes,
