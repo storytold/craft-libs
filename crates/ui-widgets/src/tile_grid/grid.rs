@@ -511,7 +511,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// the picture plus what the tile adds around it in every tiling.
     fn laid_out(&self, previous: Option<GridLayout>, source: &dyn ItemSource<K>, width: f32, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
-        let spacing = style.spacing(self.caption);
+        let spacing = style.spacing(self.caption).ruled(self.group_heads == GroupHeads::Rule);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
@@ -532,6 +532,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             justified: self.justified,
             around,
             group_header: spacing.group_header,
+            ruled: spacing.ruled,
             groups: groups.iter().map(|group| (group.start, group.count, group.open)).collect(),
             tail: (self.tail.len(), tail_height),
         });
@@ -874,8 +875,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             let Some(group) = self.groups.get(placed.group) else { continue };
             let rect = placed.rect;
             if self.group_heads == GroupHeads::Rule {
+                // The divider runs through the middle of its row, as a list's rule head draws it, so the rows above
+                // and below it sit the same distance away.
                 if placed.group > 0 {
-                    ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Top);
+                    let y = rect.center().y;
+                    ui.draw().rule(RuleKind::Divider, pos2(rect.left(), y), pos2(rect.right(), y));
                 }
                 continue;
             }

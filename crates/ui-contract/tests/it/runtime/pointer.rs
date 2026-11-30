@@ -4,7 +4,7 @@ use craft_behavior::{CanvasTransform, HitLevel, PartKey, PointerButton, PressPha
 use craft_ui::contract::{MemoProps, MemoView};
 use craft_ui::testing::pointer::{self, drag};
 use craft_ui::testing::sensing::{ProbeMember, ProbePart, ProbeRoot, RootReport, SenseReport, egui_click_target, show};
-use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Frames, MemoRun, known_part_lookups, last_frame_memo_runs, trial};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -131,6 +131,28 @@ fn active_part_survives_a_drag_outside_its_shape() {
     frames.frame(vec![pointer::release(point + Vec2::new(150.0, 0.0))], &mut show_frame);
     frames.idle(1, &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), None);
+}
+
+/// A root with many parts reads them without searching its last-pass parts for each one: only a part that a hit of
+/// the pass names is looked up, and the hovered part still reads hover.
+#[trial]
+fn many_parts_read_their_press_without_a_search_for_each_part() {
+    const PARTS: u64 = 400;
+    let area = rect(0.0, 0.0, 400.0, 100.0);
+    let mut root = ProbeRoot::new("many-parts", area, Sense::empty());
+    for i in 0..PARTS {
+        root = root.part(ProbePart::new(BACKGROUND, rect(i as f32, 0.0, 1.0, 100.0), Sense::CLICK).at(i));
+    }
+    let (mut show_frame, log) = scene(vec![root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(10.5, 50.0))], &mut show_frame);
+    let before = known_part_lookups(&frames.ctx);
+    frames.idle(3, &mut show_frame);
+    let lookups = known_part_lookups(&frames.ctx) - before;
+    assert!(lookups <= 9, "{lookups} lookups of last-pass parts in 3 frames of {PARTS} parts");
+    let hovered: Vec<u64> = log.borrow().last().root.parts.iter().filter(|part| part.hovered).filter_map(|part| part.index).collect();
+    assert_eq!(hovered, vec![10]);
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
