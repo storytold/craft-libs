@@ -327,6 +327,11 @@ impl StackDialog for MarkerDialog {
         dialog_id("timeline-marker")
     }
 
+    /// The automation key the host gave the dialog, so the dialog host lists it under that key.
+    fn key(&self) -> Option<&str> {
+        self.automation_key.as_deref()
+    }
+
     // effectcraft: crates/ui-egui/src/panels/markers_ui.rs:124 `dialog`, `:47` `MarkerDraft`; layout as Premiere's
     // Marker dialog.
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {

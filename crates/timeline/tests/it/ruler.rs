@@ -771,7 +771,9 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
 fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
     let format = TimeFormat::timecode(FrameRate::FPS_30);
     let point = Marker { id: MarkerId(4), start: secs(1.0), name: "Cue".into(), ..Marker::default() };
-    let mut dialog = dialog(review(&point, format).automation_key("marker"));
+    let keyed = review(&point, format).automation_key("marker");
+    assert_eq!(craft_ui::dialog::StackDialog::key(&keyed), Some("marker"), "the dialog host lists the dialog under its key");
+    let mut dialog = dialog(keyed);
     let tree = dialog.fixture.tree();
     let apply = tree.find_key("marker.apply");
     eprintln!("DIAG a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves: apply {} ok {}", apply.len(), tree.find_key("marker.ok").len());
