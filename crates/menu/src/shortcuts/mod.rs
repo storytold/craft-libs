@@ -311,6 +311,9 @@ pub enum Layout {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String>>;
 
+/// The app's own controls under the set row ([`ShortcutsDialog::under_sets`]).
+type UnderSets<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
 /// The warning, already translated, for a free chord waiting in a shortcut cell ([`CellEdit::Pending`]); `None`
 /// shows none.
 pub type PendingNote = Box<dyn Fn(&CommandDef, &Binding) -> Option<String>>;
@@ -471,7 +474,7 @@ pub struct ShortcutsDialog<'a> {
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
     holds: Option<&'a mut HoldSetting>,
-    under_sets: Option<Box<dyn FnMut(&mut Ui) + 'a>>,
+    under_sets: Option<UnderSets<'a>>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
