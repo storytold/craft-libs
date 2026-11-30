@@ -1,15 +1,15 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark, TilePartEvent,
-    TileStatus, TileZoom,
+    BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark,
+    TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
 use crate::runtime::env::Message;
 use crate::style::DataColor;
 use crate::testing::pictures::StoryPictures;
-use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{IconId, Mixed};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -185,6 +185,39 @@ fn tile_start_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// An inline caption (`CaptionPlace::BelowInline`), as a media bin's clip cards set it: the label's swatch and the
+/// name at the reading start, the duration at the end, the name cut to leave the duration room.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_inline_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .label_color(Srgba::rgb(0.31, 0.47, 0.86))
+        .label_name("Iris")
+        .detail("00:01:12:05")
+        .show(ui)
+        .into()
+}
+
+/// Glyph badges on plates (`BadgeLook::Plate`), as a media bin marks a clip's kinds: small, side by side along the
+/// picture's bottom edge from its end corner, beside a text badge in the top corner.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plate_badges(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let glyph = |icon: &'static str, tip: &'static str| {
+        TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(icon)), Tone::Neutral, Some(tip.into()))
+    };
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .detail("00:01:12:05")
+        .badge(glyph("film", "Video"))
+        .badge(glyph("audio", "Audio"))
+        .badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy attached".into())))
+        .badge_look(BadgeLook::Plate)
+        .show(ui)
+        .into()
+}
+
 /// A disabled tile: its picture, badge, stars and label colour fade with it.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -218,6 +251,12 @@ fn thumbnail_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(ThumbnailSlider<'static>, covers = [], drive = Drive::Custom(larger))]
 fn thumbnail_slider_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ThumbnailSlider::new("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
+}
+
+/// `ThumbnailSlider::bare`: the track alone, as a media bin's footer shows it. Its thumb drags the size.
+#[story(ThumbnailSlider<'static>, covers = [], drive = Drive::DragChild(Grip::new(crate::value_drag::Slider::THUMB)))]
+fn thumbnail_slider_bare(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ThumbnailSlider::bare("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
 }
 
 #[story(ThumbnailSlider<'static>, covers = [Mixed], drive = Drive::Never)]

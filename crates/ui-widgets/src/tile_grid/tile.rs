@@ -77,6 +77,18 @@ pub enum StackLook {
     Sheets,
 }
 
+/// How a tile draws its glyph badges.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeLook {
+    /// Each glyph on a neutral pill a text badge high, the badges of a corner stacked toward the picture's middle.
+    #[default]
+    Pill,
+    /// Each glyph small on the badge bar's plate, the badges of a corner side by side along the picture's edge: a media
+    /// bin's kind marks, which leave the picture in view.
+    Plate,
+}
+
 /// What a tile returns.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -126,6 +138,8 @@ const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate th
 struct Sizes {
     card: bool,
     text: CardText,
+    /// The caption is one line under the picture (`CaptionPlace::BelowInline`), set from the reading start.
+    inline: bool,
     inset: f32,
     tight: f32,
     bar: f32,
@@ -134,6 +148,8 @@ struct Sizes {
     dot: f32,
     range_bar: f32,
     face: f32,
+    /// The side of a glyph badge on a plate.
+    plate_badge: f32,
     name_line: f32,
     detail_line: f32,
     start: f32,
@@ -150,6 +166,7 @@ struct Sizes {
 pub(super) struct AroundPicture {
     below: Around,
     below_detail: Around,
+    below_inline: Around,
     start: Around,
     bare: Around,
 }
@@ -170,6 +187,7 @@ impl AroundPicture {
         AroundPicture {
             below: around(CaptionPlace::Below, false),
             below_detail: around(CaptionPlace::Below, true),
+            below_inline: around(CaptionPlace::BelowInline, false),
             start: around(CaptionPlace::Start, false),
             bare: around(CaptionPlace::None, false),
         }
@@ -180,6 +198,7 @@ impl AroundPicture {
         match (place, detail) {
             (CaptionPlace::Below, false) => self.below,
             (CaptionPlace::Below, true) => self.below_detail,
+            (CaptionPlace::BelowInline, _) => self.below_inline,
             (CaptionPlace::Start, _) => self.start,
             _ => self.bare,
         }
@@ -202,6 +221,7 @@ impl Sizes {
         Sizes {
             card,
             text,
+            inline: place == CaptionPlace::BelowInline,
             inset,
             tight: tokens.space.gap.tight,
             bar: control.height,
@@ -210,6 +230,7 @@ impl Sizes {
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
             face: tokens.size.icon.lg,
+            plate_badge: tokens.size.icon.md,
             name_line,
             detail_line: line,
             start: control.height,
@@ -227,9 +248,11 @@ impl Sizes {
     /// The height of the caption band under the picture.
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowInline => {
                 let gaps = if self.card { self.inset } else { 2.0 * self.tight };
-                gaps + self.name_line + if detail { self.detail_line } else { 0.0 }
+                // An inline caption sets the detail beside the name.
+                let detail_line = detail && place == CaptionPlace::Below;
+                gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
             }
             _ => 0.0,
         }
@@ -283,6 +306,9 @@ pub struct TileStyle {
     /// The glyph of a glyph badge.
     #[style(icon)]
     pill_icon: IconLook,
+    /// The glyph of a glyph badge on a plate (`BadgeLook::Plate`).
+    #[style(icon)]
+    plate_icon: IconLook,
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
@@ -359,6 +385,8 @@ struct Placed {
     stars: Option<Rect>,
     flag: Option<Rect>,
     dot: Option<Rect>,
+    /// The colour label's swatch before the name of an inline caption.
+    swatch: Option<Rect>,
     check: Option<(Rect, Rect)>,
     pills: Vec<Rect>,
     /// The hover actions, in the order added; empty while they are hidden.
@@ -446,6 +474,9 @@ pub struct Tile<'a> {
     /// cell to make room for them. The count stays in the accessible name either way.
     #[prop]
     stack_look: StackLook,
+    /// How the glyph badges show: on pills, or small on plates along the picture's edge.
+    #[prop]
+    badge_look: BadgeLook,
     /// The picture under a veil, still selectable.
     #[prop(flag)]
     dimmed: bool,
@@ -513,6 +544,7 @@ impl<'a> Tile<'a> {
             bar: BadgeVisibility::Auto,
             stack: None,
             stack_look: StackLook::Badge,
+            badge_look: BadgeLook::Pill,
             dimmed: false,
             rejected: false,
             hidden: false,
@@ -628,11 +660,16 @@ impl<'a> Tile<'a> {
     }
 
     fn has_bar_content(&self) -> bool {
-        self.rating.is_some() || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some() || self.flag.is_some() || self.dot_on_bar()
     }
 
     fn has_bar_values(&self) -> bool {
-        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.dot_on_bar()
+    }
+
+    /// Whether the colour label shows as the badge bar's dot; an inline caption shows it as its swatch instead.
+    fn dot_on_bar(&self) -> bool {
+        self.label_color.is_some() && self.caption != CaptionPlace::BelowInline
     }
 
     /// The corner badges: the app's, the stack badge unless the stack shows as sheets, and the file status badge.
@@ -652,7 +689,7 @@ impl<'a> Tile<'a> {
 
     fn badge_face(badge: &TileBadge) -> Option<Badge> {
         match &badge.kind {
-            BadgeKind::Text(text) => Some(Badge::new(text.clone()).variant(pill_variant(badge.tone))),
+            BadgeKind::Text(text) => Some(Badge::new(text.clone()).shape(badge.shape).variant(pill_variant(badge.tone))),
             BadgeKind::Glyph(_) => None,
         }
     }
@@ -665,12 +702,27 @@ impl<'a> Tile<'a> {
         let controls = if self.action_place == TileActionPlace::Band { sizes.bar } else { 0.0 };
         let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
         let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max - Vec2::new(0.0, controls));
+        let mut swatch = None;
         let (caption, name, detail, marks) = match self.caption {
             CaptionPlace::Below => {
                 let above = if sizes.card { sizes.inset } else { sizes.tight };
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
                 (band, name, detail, Vec::new())
+            }
+            // The detail's share of the line is cut from the name's end once the detail is measured (`parts`).
+            CaptionPlace::BelowInline => {
+                let above = if sizes.card { sizes.inset } else { sizes.tight };
+                let line = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
+                let name = match self.label_color {
+                    Some(_) => {
+                        let (cell, rest) = Flow::new(line, rtl).take_start(sizes.dot);
+                        swatch = Some(Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+                        rest.take_start(sizes.tight).1.rect()
+                    }
+                    None => line,
+                };
+                (band, name, self.detail.as_ref().map(|_| name), Vec::new())
             }
             CaptionPlace::Start => {
                 let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), sizes.name_line));
@@ -717,7 +769,11 @@ impl<'a> Tile<'a> {
             };
             stars = self.rating.and_then(|_| take(faces.stars.x, false));
             flag = self.flag.and_then(|_| take(sizes.glyph, false)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.glyph)));
-            dot = self.label_color.and_then(|_| take(sizes.dot, true)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+            dot = self
+                .label_color
+                .filter(|_| self.dot_on_bar())
+                .and_then(|_| take(sizes.dot, true))
+                .map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
             floor = rect.top();
             bar = Some(rect);
         }
@@ -767,12 +823,14 @@ impl<'a> Tile<'a> {
                 (true, _, _) => check.map(|(_, plate)| plate),
                 _ => None,
             };
-            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top));
+            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top), self.badge_look);
             for (at, rect) in members.into_iter().zip(rects) {
-                pills[at] = rect;
+                // A badge that would touch one of an earlier corner on a small picture is left out.
+                let clear = !pills.iter().any(|placed| placed.is_positive() && placed.intersects(rect));
+                pills[at] = if clear { rect } else { Rect::NOTHING };
             }
         }
-        Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, check, pills, actions }
+        Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, swatch, check, pills, actions }
     }
 
     /// The picture and the sheets behind it: with `StackLook::Sheets` on a stack the picture gives up `sheet_room` at
@@ -789,25 +847,33 @@ impl<'a> Tile<'a> {
     }
 }
 
-/// The rects of the badges of one corner, inward from it. Badges stack toward the middle of the picture `tight`
-/// apart; one that would touch the plate of the check box or the corner button moves past it, away from the corner.
-fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool)) -> Vec<Rect> {
+/// The rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
+/// (`BadgeLook::Pill`) or side by side along its edge (`BadgeLook::Plate`). One that would touch the plate of the check
+/// box or the corner button moves past it, away from the corner; one that would then leave the picture is left out
+/// (`Rect::NOTHING`), so no badge covers the tile's edge or its caption.
+fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool), look: BadgeLook) -> Vec<Rect> {
     let (is_start, top) = corner;
     let area = flow.rect();
+    let along = look == BadgeLook::Plate;
     let mut edge = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset };
+    let mut lead = sizes.inset;
     dimensions
         .iter()
         .map(|&Vec2 { x: width, y: height }| {
             let width = width.min(area.shrink(sizes.inset).width().max(0.0));
             let y = if top { edge } else { edge - height };
-            let across = if is_start { flow.span(sizes.inset, width) } else { flow.span((area.width() - sizes.inset - width).max(0.0), width) };
+            let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
             let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
             if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
                 let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
                 rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
             }
-            edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
-            rect
+            if along {
+                lead += width + sizes.tight;
+            } else {
+                edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
+            }
+            if area.contains_rect(rect) { rect } else { Rect::NOTHING }
         })
         .collect()
 }
@@ -929,6 +995,7 @@ impl Component for Tile<'_> {
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
             face: IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken)),
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
+            plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
             dim: c(colors.surface.scrim.faded(DIM_VEIL)),
@@ -991,8 +1058,12 @@ impl Component for Tile<'_> {
                 .iter()
                 .fold(Vec2::ZERO, |most, (icon, command, _)| most.max(cx.face(IconButton::command(icon.clone(), command.clone())))),
         };
+        let glyph_side = match self.badge_look {
+            BadgeLook::Plate => sizes.plate_badge,
+            _ => faces.pill,
+        };
         let pill_sizes: Vec<Vec2> =
-            self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(faces.pill), |face| cx.face(face))).collect();
+            self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(glyph_side), |face| cx.face(face))).collect();
         let bar_shown = self.has_bar_content()
             && match self.bar {
                 BadgeVisibility::Always => true,
@@ -1002,6 +1073,15 @@ impl Component for Tile<'_> {
         let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
         if self.summary_action.is_some() {
             placed.picture = cx.content_rect;
+        }
+        if self.caption == CaptionPlace::BelowInline
+            && let Some(detail) = &self.detail
+        {
+            let line = placed.name;
+            let measured = cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size().x;
+            let (detail, rest) = Flow::new(line, rtl).take_end(measured.min(line.width()));
+            placed.detail = Some(detail);
+            placed.name = rest.take_end(sizes.inset).1.rect();
         }
         let _ = cx.part(PICTURE, placed.picture).sense(Sense::HOVER);
         if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status) {
@@ -1026,7 +1106,8 @@ impl Component for Tile<'_> {
             // A click rates by where it lands; AccessKit rates with Increment, Decrement and SetValue instead.
             cx.part(RATING, stars).sense(Sense::CLICK).access_click(false).pointer_only(RATING_REASON);
         }
-        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate() {
+        // A badge left out for want of room (`badge_rects`) has no part.
+        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate().filter(|(_, (_, rect))| rect.is_positive()) {
             let part = cx.part(PILL.at(at as u64), *rect);
             if let Some(tip) = &badge.tip {
                 let _ = part.tooltip(tip.clone());
@@ -1048,7 +1129,9 @@ impl Component for Tile<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rtl = cx.flow.is_rtl();
-        if let (Some(pos), Some(result)) = (cx.hover_pos(PICTURE), cx.part_if_declared(PICTURE)) {
+        // The badges lie on the picture: the pointer over one still scrubs.
+        let over = cx.hover_pos(PICTURE).or_else(|| (0..self.pills.len()).find_map(|at| cx.hover_pos(PILL.at(at as u64))));
+        if let (Some(pos), Some(result)) = (over, cx.part_if_declared(PICTURE)) {
             let rect = result.rect;
             let along = if rtl { rect.right() - pos.x } else { pos.x - rect.left() };
             self.event = Some(TilePartEvent::Scrub((along / rect.width().max(f32::EPSILON)).clamp(0.0, 1.0)));
@@ -1231,7 +1314,7 @@ impl Component for Tile<'_> {
         }
         self.paint_caption(ui, cx, &placed);
         self.caption_rect = match self.caption {
-            CaptionPlace::Below => Some(placed.caption),
+            CaptionPlace::Below | CaptionPlace::BelowInline => Some(placed.caption),
             CaptionPlace::Start => Some(placed.name),
             CaptionPlace::None => None,
         };
@@ -1257,7 +1340,12 @@ impl Tile<'_> {
             let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
             let run = TextRun::new(label).role(look.role);
             let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
-            let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
+            let run = match (lines > 1, self.caption) {
+                (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
+                // The detail keeps the line's end, so the name is cut at its own end.
+                (false, CaptionPlace::BelowInline) => run.elide(),
+                (false, _) => run.wrap(Wrap::ElideMiddle),
+            };
             Some((placed.name, run))
         } else {
             None
@@ -1405,7 +1493,7 @@ impl Tile<'_> {
 
     fn paint_pills(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let style = cx.style;
-        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate() {
+        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate().filter(|(_, (_, rect))| rect.is_positive()) {
             match &badge.kind {
                 BadgeKind::Text(_) => {
                     if let Some(face) = Self::badge_face(badge) {
@@ -1414,18 +1502,23 @@ impl Tile<'_> {
                 }
                 BadgeKind::Glyph(id) => {
                     let draw = ui.draw();
-                    draw.fill(&PaintShape::Rect(*rect, style.pill_radius), style.pill);
-                    let icon = Rect::from_center_size(rect.center(), Vec2::splat(style.pill_icon.side));
-                    draw.icon(icon, &IconSpec::svg(id.clone()).color(cx.resolve(&style.pill_icon.color)));
+                    let (fill, radius, look) = match self.badge_look {
+                        BadgeLook::Plate => (style.plate, style.plate_radius, &style.plate_icon),
+                        _ => (style.pill, style.pill_radius, &style.pill_icon),
+                    };
+                    draw.fill(&PaintShape::Rect(*rect, radius), fill);
+                    let icon = Rect::from_center_size(rect.center(), Vec2::splat(look.side));
+                    draw.icon(icon, &IconSpec::svg(id.clone()).color(cx.resolve(&look.color)));
                 }
             }
         }
     }
 
-    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card of files.
+    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card of files and in an
+    /// inline caption.
     fn text_x(rect: Rect, width: f32, cx: &Cx<'_, Self>) -> f32 {
         let sizes = &cx.style.sizes;
-        match (sizes.card && !sizes.text.centred(), cx.flow.is_rtl()) {
+        match ((sizes.card && !sizes.text.centred()) || sizes.inline, cx.flow.is_rtl()) {
             (false, _) => rect.center().x - width / 2.0,
             (true, false) => rect.left(),
             (true, true) => rect.right() - width,
@@ -1443,6 +1536,9 @@ impl Tile<'_> {
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
+        if let (Some(color), Some(rect)) = (self.label_color, placed.swatch) {
+            draw.data_fill(&PaintShape::Rect(rect, style.plate_radius), DataColor::new(Color32::from(color)));
+        }
         if !self.renaming
             && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed)
         {

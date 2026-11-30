@@ -110,12 +110,20 @@ pub struct ThumbnailSliderStyle {
     focus: FocusLook,
 }
 
-/// Where the thumbnail slider's three controls lie.
+/// Where the thumbnail slider's controls lie: the smaller and larger buttons, when it has them, and the track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placed {
-    smaller: Rect,
+    buttons: Option<(Rect, Rect)>,
     track: Rect,
-    larger: Rect,
+}
+
+/// Which controls a thumbnail slider has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ends {
+    /// A step button at each end of the track.
+    Buttons,
+    /// The track alone.
+    Bare,
 }
 
 /// The tile size slider: a small picture glyph button, a `Slider` over [`TileZoom::range`] and a large picture glyph
@@ -128,13 +136,20 @@ pub struct ThumbnailSlider<'a> {
     common: Common,
     value: Bind<'a, f64>,
     zoom: TileZoom,
+    ends: Ends,
     placed: Option<Placed>,
 }
 
 impl<'a> ThumbnailSlider<'a> {
     /// A slider of the tile size `value` stepping by `zoom`, named `label`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
-        ThumbnailSlider { common: Common::new(), value, zoom, placed: None }.label(label)
+        ThumbnailSlider { common: Common::new(), value, zoom, ends: Ends::Buttons, placed: None }.label(label)
+    }
+
+    /// The slider's track alone, with no step buttons at its ends: a media bin's footer, whose tile size also steps
+    /// by the zoom keys (Cmd/Ctrl + / - / 0).
+    pub fn bare(label: impl Into<Label>, value: Bind<'a, f64>, zoom: TileZoom) -> Self {
+        ThumbnailSlider { ends: Ends::Bare, ..Self::new(label, value, zoom) }
     }
 
     fn track(&self, shown: Mixed<f64>, name: Label) -> crate::value_drag::Slider<'static> {
@@ -162,14 +177,23 @@ impl Component for ThumbnailSlider<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let button = cx.face(IconButton::new(IconId::new(SMALLER_ICON)));
         let shown = cx.value().copied().map_or(Mixed::Mixed, Mixed::Same);
         let track = cx.child("slider", &mut self.track(shown, cx.label()), cx.proposal);
-        let width = 2.0 * (button.x + cx.gap()) + track.x;
-        Vec2::new(cx.room.map_or(width, |room| width.min(room)), button.y.max(track.y))
+        let (width, height) = match self.ends {
+            Ends::Buttons => {
+                let button = cx.face(IconButton::new(IconId::new(SMALLER_ICON)));
+                (2.0 * (button.x + cx.gap()) + track.x, button.y.max(track.y))
+            }
+            Ends::Bare => (track.x, track.y),
+        };
+        Vec2::new(cx.room.map_or(width, |room| width.min(room)), height)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.ends == Ends::Bare {
+            self.placed = Some(Placed { buttons: None, track: rect });
+            return;
+        }
         let button = cx.face(IconButton::new(IconId::new(SMALLER_ICON)));
         let gap = cx.style.metrics.gap;
         let value = cx.value().copied();
@@ -179,8 +203,8 @@ impl Component for ThumbnailSlider<'_> {
         let (larger, rest) = rest.take_start(gap).1.take_end(button.x);
         let track = rest.take_end(gap).1.rect();
         let centred = |cell: Rect| Rect::from_center_size(cell.center(), button);
-        let placed = Placed { smaller: centred(smaller), track, larger: centred(larger) };
-        let steps = [(OUT, placed.smaller, value.is_none_or(|v| v > *range.start())), (IN, placed.larger, value.is_none_or(|v| v < *range.end()))];
+        let (smaller, larger) = (centred(smaller), centred(larger));
+        let steps = [(OUT, smaller, value.is_none_or(|v| v > *range.start())), (IN, larger, value.is_none_or(|v| v < *range.end()))];
         for (key, at, usable) in steps {
             let part = cx.part(key, at);
             if usable {
@@ -188,7 +212,7 @@ impl Component for ThumbnailSlider<'_> {
             }
         }
         cx.roving(Roving::new(NavShape::Flat));
-        self.placed = Some(placed);
+        self.placed = Some(Placed { buttons: Some((smaller, larger)), track });
     }
 
     fn bind(&mut self) -> Option<crate::contract::BindMut<'_, f64>> {
@@ -196,6 +220,9 @@ impl Component for ThumbnailSlider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.ends == Ends::Bare {
+            return;
+        }
         let current = cx.value().copied().unwrap_or_else(|| self.zoom.default_value());
         for (key, step) in [(OUT, ZoomStep::Out), (IN, ZoomStep::In)] {
             let next = self.zoom.step(current, step);
@@ -206,6 +233,9 @@ impl Component for ThumbnailSlider<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.ends == Ends::Bare {
+            return;
+        }
         let words = cx.words::<TileWords>();
         access.node(OUT, Role::BUTTON).name = Name::Text(words.smaller.as_str().to_owned());
         access.node(IN, Role::BUTTON).name = Name::Text(words.larger.as_str().to_owned());
@@ -216,12 +246,16 @@ impl Component for ThumbnailSlider<'_> {
         let words = cx.words::<TileWords>();
         let value = cx.value().copied();
         let range = self.zoom.range();
-        let smaller = IconButton::new(IconId::new(SMALLER_ICON)).label(words.smaller.clone()).enabled(value.is_none_or(|v| v > *range.start()));
-        let larger = IconButton::new(IconId::new(LARGER_ICON)).label(words.larger.clone()).enabled(value.is_none_or(|v| v < *range.end()));
-        ui.face(OUT, smaller);
+        if placed.buttons.is_some() {
+            let smaller = IconButton::new(IconId::new(SMALLER_ICON)).label(words.smaller.clone()).enabled(value.is_none_or(|v| v > *range.start()));
+            ui.face(OUT, smaller);
+        }
         let shown = value.map_or(Mixed::Mixed, Mixed::Same);
         let track = ui.child("slider", placed.track, self.track(shown, cx.label()));
-        ui.face(IN, larger);
+        if placed.buttons.is_some() {
+            let larger = IconButton::new(IconId::new(LARGER_ICON)).label(words.larger.clone()).enabled(value.is_none_or(|v| v < *range.end()));
+            ui.face(IN, larger);
+        }
         cx.adopt(&track, &self.zoom.default_value(), |picked, mine| *mine = *picked);
     }
 

@@ -18,6 +18,17 @@ pub(crate) mod stories;
 /// The largest count a count badge shows; more reads `99+`.
 pub const MAX_COUNT: u32 = 99;
 
+/// The outline of a badge.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+pub enum BadgeShape {
+    /// Rounded as the theme's pill-shaped parts are (`shape.radius.pill`).
+    #[default]
+    Pill,
+    /// A rectangle with the small parts' corners (`shape.radius.sm`): a tag, as FilmCraft's proxy mark on a clip.
+    Tag,
+}
+
 /// The style of a badge.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[style(variants = [
@@ -65,12 +76,16 @@ pub struct Badge {
     /// it (a chip's remove button).
     #[prop(flag)]
     end_mark: bool,
+    /// The outline: a pill, or a tag with small corners.
+    #[style_key]
+    #[prop]
+    shape: BadgeShape,
 }
 
 impl Badge {
     /// A neutral, soft badge showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
-        Badge { common: Common::new(), muted: false, end_mark: false }.label(label)
+        Badge { common: Common::new(), muted: false, end_mark: false, shape: BadgeShape::Pill }.label(label)
     }
 
     /// A count: `99+` above `MAX_COUNT`.
@@ -96,11 +111,15 @@ impl Component for Badge {
     type Style = BadgeStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: BadgeStyleKey) -> BadgeStyle {
+    fn style(cx: &StyleCx<'_>, key: BadgeStyleKey) -> BadgeStyle {
         let parts = cx.variant_look();
         let control = cx.control();
         let pad_y = cx.tokens.space.pad.chip;
-        let mut surface = SurfaceLook::new(parts.fill.clone()).radius(crate::style::UiTokens::corner(cx.tokens.shape.radius.pill));
+        let radius = match key.shape {
+            BadgeShape::Pill => cx.tokens.shape.radius.pill,
+            BadgeShape::Tag => cx.tokens.shape.radius.sm,
+        };
+        let mut surface = SurfaceLook::new(parts.fill.clone()).radius(crate::style::UiTokens::corner(radius));
         if let Some(edge) = &parts.edge {
             surface = surface.border(edge.clone(), cx.tokens.stroke.thin);
         }

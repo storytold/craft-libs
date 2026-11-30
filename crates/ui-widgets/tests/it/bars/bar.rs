@@ -125,6 +125,34 @@ fn header(width: f32) -> Vec<Rect> {
     seen.borrow().clone()
 }
 
+/// A row that fills a bar of two rows spans the bar, so its members spread to both edges: a bin header's count sits at
+/// the end edge after a search field at the field length.
+#[trial]
+fn a_row_that_fills_a_two_row_bar_spans_it() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let bar = Bar::new("Header", BarKind::Tool).rows(std::num::NonZeroU8::MIN.saturating_add(1)).show(ui, |ui, _| {
+            Text::new("Path").show(ui);
+            Row::new().fill_width().align(craft_ui::contract::RowAlign::SpaceBetween).show(ui, |ui, _| {
+                let mut search = String::new();
+                let field = TextField::search("Search", Bind::bound(&mut search)).show(ui).response.rect;
+                let count = Text::new("12 items").show(ui).rect;
+                (field, count)
+            })
+        });
+        if let Some((field, count)) = bar.inner.and_then(|row| row.inner) {
+            out.set((bar.output.response.rect, field, count));
+        }
+    });
+    fixture.room(Vec2::new(600.0, 120.0)).settle();
+    let (bar, field, count) = seen.get();
+    assert!(
+        count.max.x > bar.center().x && count.min.x > field.max.x + field.width(),
+        "the count stays beside the field: {field:?} {count:?} in {bar:?}"
+    );
+}
+
 #[trial]
 fn the_members_of_a_tool_bar_never_overlap_as_it_narrows() {
     for width in [900.0, 342.0, 260.0] {

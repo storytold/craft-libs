@@ -181,7 +181,8 @@ pub enum HoverLead {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RowHeight {
-    /// A control high: `size.control` at the collection's control size.
+    /// A row to pick from: `size.row.item` at the collection's medium size, which is a control high unless the app
+    /// sets it; a small collection's rows stand a small control high.
     #[default]
     Control,
     /// One text line and a tight gap: `size.row.text`.
@@ -192,7 +193,7 @@ impl RowHeight {
     /// The height of one row under `cx`.
     pub fn of(self, cx: &StyleCx<'_>) -> f32 {
         match self {
-            RowHeight::Control => cx.control().height,
+            RowHeight::Control => cx.item_row_height(),
             RowHeight::Text => cx.tokens.size.row.text,
         }
     }

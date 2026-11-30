@@ -16,7 +16,7 @@ pub(crate) mod target_mark;
 pub(crate) mod text;
 mod words;
 
-pub use badge::{Badge, BadgeStyle};
+pub use badge::{Badge, BadgeShape, BadgeStyle};
 pub use divider::{Divider, DividerStyle};
 pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};

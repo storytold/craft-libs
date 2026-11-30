@@ -37,7 +37,7 @@ use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, Entry, ListDrag, NoValue,
-    OpenChange, Outcome, Pattern, Props as _, ReorderMove, Show as _, ShowContainer as _, Sizing, clicked,
+    OpenChange, Outcome, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -56,6 +56,11 @@ use super::freebin::{FreeBinMove, FreePlacement, FreeformCard};
 fn key(prefix: Option<&str>, part: &str) -> Option<Arc<str>> {
     prefix.map(|prefix| craft_ui::runtime::access::part_key(prefix, part))
 }
+
+/// The zoom of a bin's folder glyph on its tile, a factor on the tile's face size times the view's zoom: the folder
+/// fills most of its picture at every zoom, as a media bin's folders do, so a bin reads apart from a clip's picture.
+/// A host that draws folder tiles of its own (a file browser beside the bin) gives them the same.
+pub const FOLDER_ZOOM: f32 = 2.0;
 
 /// The default zoom: the card thumbnail.
 const ZOOM_DEFAULT: f64 = 1.0;
@@ -93,8 +98,14 @@ pub struct BinItem {
     pub icon: Option<IconId>,
     /// The label chip's colour (the app's).
     pub label_color: Option<Srgba>,
+    /// The colour of a bin's folder glyph in the Icon and Freeform views, as data (the app's); the face ink when
+    /// `None`.
+    pub hue: Option<Srgba>,
     /// Corner badges in the Icon view; in the List view they follow the name, a glyph as an icon.
     pub badges: Vec<TileBadge>,
+    /// Corner badges only the Icon and Freeform views show, after `badges`: marks a List row already shows another
+    /// way (a clip's kinds, which its row icon shows).
+    pub tile_badges: Vec<TileBadge>,
     /// Offline or unreadable: the name in the failure colour with the glyph and text (never colour
     /// alone).
     pub status: TileStatus,
@@ -304,7 +315,8 @@ pub enum BinEvent<K> {
     Column(ColumnEvent),
     /// The Sort Icons menu: the sort, `None` for User Order.
     IconSort(Option<ColumnSort>),
-    /// A click on a host footer action, by its place in the actions given.
+    /// A click on a host footer action, by its place among the host's actions: the end actions
+    /// (`MediaBin::footer_end_actions`) first, then the footer actions (`MediaBin::footer_actions`).
     #[non_exhaustive]
     Footer {
         /// The action's index.
@@ -346,8 +358,8 @@ pub struct BinOutput<K> {
     /// host hangs its menu from [`BinMenu::opener`] and its rows read what they act on from [`BinMenu::on`]. `None`
     /// once that menu closes, and once the item is no longer shown.
     pub menu: Option<BinMenu<K>>,
-    /// The responses of the host's footer actions (`MediaBin::footer_actions`), by their place in the actions given,
-    /// every pass the footer shows: a host opens a menu from one with `Menu::opened_by`.
+    /// The responses of the host's footer actions, by their place among them as [`BinEvent::Footer`] counts it (the
+    /// end actions first), every pass the footer shows: a host opens a menu from one with `Menu::opened_by`.
     pub footer: Vec<Response>,
 }
 
@@ -540,7 +552,7 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 /// - **Keys.** [`MediaBinCommand`] holds the zoom and stacking keys; Enter or a double click opens a bin
 ///   or activates an item; F2 renames; Delete and Backspace remove.
 /// - **Footer** (`footer.rs`): the view switch, the zoom slider, Sort Icons (Icon and Freeform), the
-///   host's actions, New Bin.
+///   host's actions, New Bin, the host's end actions.
 #[must_use = "show the bin with `show`"]
 #[derive(Pattern)]
 #[pattern(probe(MediaBin<'static, u32, dyn BinModel<u32>>))]
@@ -554,6 +566,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     hover_scrub: bool,
     header: Option<Slot<'a>>,
     actions: Vec<FooterAction>,
+    end_actions: Vec<FooterAction>,
     freeform: &'a [FreeformCard<K>],
     snap: Option<f32>,
     zoom_range: (f64, f64),
@@ -588,6 +601,7 @@ where
             hover_scrub: false,
             header: None,
             actions: Vec::new(),
+            end_actions: Vec::new(),
             freeform: &[],
             snap: None,
             zoom_range: (ZOOM_MIN, ZOOM_MAX),
@@ -642,6 +656,14 @@ where
     /// Hosts key their actions as `button.<id>`.
     pub fn footer_actions(mut self, actions: impl IntoIterator<Item = FooterAction>) -> Self {
         self.actions = actions.into_iter().collect();
+        self
+    }
+
+    /// The host's footer buttons between New Bin and the end edge, placed from the end edge as `FooterBar::actions`
+    /// places them: the first given sits at the end edge and New Bin follows the last. Without them New Bin sits at the
+    /// end edge. They report events and responses as the footer actions do, counted before them.
+    pub fn footer_end_actions(mut self, actions: impl IntoIterator<Item = FooterAction>) -> Self {
+        self.end_actions = actions.into_iter().collect();
         self
     }
 
@@ -806,6 +828,7 @@ where
             hover_scrub,
             header,
             actions,
+            end_actions,
             freeform,
             snap,
             zoom_range,
@@ -903,20 +926,27 @@ where
                         events.push(BinEvent::Navigate(target));
                     }
                 });
-                Row::new().fill_width().show(ui, |ui, _| {
-                    let typed = local.search.clone();
-                    let search = TextField::search(words.search.clone(), Bind::bound(&mut local.search))
-                        .placeholder(words.search.clone())
-                        .drives(list_id)
-                        .sizing(Sizing::FillWidth);
-                    let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
-                    search.show(ui);
-                    if local.search != typed {
-                        events.push(BinEvent::Search(local.search.clone()));
-                    }
-                    for (icon, command) in &search_actions {
-                        IconButton::command(icon.clone(), command.clone()).show(ui);
-                    }
+                // The field at the field length with the host's search actions after it, the count at the end edge.
+                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        let typed = local.search.clone();
+                        // The host's search actions after the field carry the search glyph.
+                        let bound = Bind::bound(&mut local.search);
+                        let search = if search_actions.is_empty() {
+                            TextField::search(words.search.clone(), bound)
+                        } else {
+                            TextField::search_beside(words.search.clone(), bound)
+                        };
+                        let search = search.placeholder(words.search.clone()).drives(list_id);
+                        let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
+                        search.show(ui);
+                        if local.search != typed {
+                            events.push(BinEvent::Search(local.search.clone()));
+                        }
+                        for (icon, command) in &search_actions {
+                            IconButton::command(icon.clone(), command.clone()).show(ui);
+                        }
+                    });
                     Text::new(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 });
             });
@@ -1015,7 +1045,8 @@ where
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let (events, responses) = footer::footer(ui, &local, &columns, &actions, &words, (zoom, list_thumb_zoom), prefix.as_deref());
+            let (events, responses) =
+                footer::footer(ui, &local, &columns, (&end_actions, &actions), &words, (zoom, list_thumb_zoom), prefix.as_deref());
             for event in &events {
                 local.apply(event);
             }

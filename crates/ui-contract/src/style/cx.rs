@@ -423,6 +423,15 @@ impl<'a> StyleCx<'a> {
         }
     }
 
+    /// The height of a row the user picks from in a list, tree or table at the ambient size: `size.row.item` at the
+    /// medium size, grown as a control's height is; a small collection's row stands a small control high.
+    pub fn item_row_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.row.item, self.line_ratio),
+        }
+    }
+
     /// The height of a dialog's footer button at the ambient size: `size.dialog.button_height` at the medium size, grown
     /// as a control's height is; a small button stands a small control high.
     pub fn dialog_button_height(&self) -> f32 {

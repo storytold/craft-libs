@@ -448,6 +448,9 @@ pub struct RowSizes {
     pub text: f32,
     /// The height of a menu's row. An app that sets `size.control.md` and not this keeps its menu rows a control high.
     pub menu: f32,
+    /// The height of a row the user picks from in a list, tree or table at the medium control size. An app that sets
+    /// `size.control.md` and not this keeps its rows a control high.
+    pub item: f32,
 }
 
 /// Thicknesses of gradient ramps, in logical pixels.

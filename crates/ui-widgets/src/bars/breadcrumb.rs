@@ -26,6 +26,20 @@ const CRUMB: PartKey = PartKey::new("crumb");
 /// What separates crumbs in the whole path a tooltip shows.
 const PATH_JOINT: &str = " \u{203a} ";
 
+/// How the current crumb of a `BreadcrumbBar` stands out from its ancestors app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the default is `Strong`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum BreadcrumbLook {
+    /// The current crumb in strong text.
+    #[default]
+    Strong,
+    /// The current crumb in the ancestors' plain text; its place at the end and its lack of a link mark it.
+    /// FilmCraft's.
+    Plain,
+}
+
 /// The style of a breadcrumb bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -45,6 +59,8 @@ pub struct BreadcrumbBarStyle {
     ellipsis_pad: f32,
     /// The most room an ancestor crumb asks for; a longer name elides.
     crumb_cap: f32,
+    /// The type role of the current crumb.
+    current: TypeRole,
 }
 
 /// What a breadcrumb bar reports.
@@ -103,10 +119,10 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         at + 1 == self.crumbs.len()
     }
 
-    /// The face crumb `at` wears: plain text for an ancestor, strong text for the current crumb.
-    fn crumb_face(&self, at: usize, label: &Label) -> CrumbFace {
+    /// The face crumb `at` wears: plain text for an ancestor, the `current` role for the current crumb.
+    fn crumb_face(&self, at: usize, label: &Label, current: TypeRole) -> CrumbFace {
         if self.is_last(at) {
-            CrumbFace::Current(Text::new(label.clone()).role(TypeRole::BodyStrong).elide(Elide::Middle))
+            CrumbFace::Current(Text::new(label.clone()).role(current).elide(Elide::Middle))
         } else {
             CrumbFace::Ancestor(Text::new(label.clone()).elide(Elide::Middle))
         }
@@ -114,7 +130,7 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
 
     /// The size crumb `at` shows whole.
     fn natural(&self, at: usize, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        match self.crumb_face(at, self.crumbs[at].label()) {
+        match self.crumb_face(at, self.crumbs[at].label(), cx.style.current) {
             CrumbFace::Current(text) => cx.face(text),
             CrumbFace::Ancestor(link) => cx.face(link),
         }
@@ -132,7 +148,8 @@ enum CrumbFace {
 }
 
 /// Widths for crumbs that want `natural` points each in `room` points: the shortest keep what they want and the rest
-/// share what is left equally.
+/// share what is left equally, each cut share on a whole point. A crumb that fits keeps its whole width, fraction
+/// included, so it paints uncut.
 fn fair_widths(natural: &[f32], room: f32) -> Vec<f32> {
     let mut order: Vec<usize> = (0..natural.len()).collect();
     order.sort_by(|&a, &b| natural[a].total_cmp(&natural[b]));
@@ -140,7 +157,7 @@ fn fair_widths(natural: &[f32], room: f32) -> Vec<f32> {
     let mut left = room;
     for (taken, &at) in order.iter().enumerate() {
         let share = left / (natural.len() - taken) as f32;
-        widths[at] = natural[at].min(share).floor();
+        widths[at] = if natural[at] <= share { natural[at] } else { share.floor() };
         left -= widths[at];
     }
     widths
@@ -187,6 +204,10 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             joint: icon + 2.0 * gap,
             ellipsis_pad: 2.0 * gap,
             crumb_cap: cx.control().field,
+            current: match cx.env::<BreadcrumbLook>() {
+                BreadcrumbLook::Plain => TypeRole::Body,
+                BreadcrumbLook::Strong => TypeRole::BodyStrong,
+            },
         }
     }
 
@@ -305,7 +326,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             ui.face(HIDDEN, Text::new("\u{2026}").shade(Shade::Muted));
         }
         for (at, _) in (self.laid.hidden..self.crumbs.len()).zip(&self.laid.cells) {
-            match self.crumb_face(at, self.crumbs[at].label()) {
+            match self.crumb_face(at, self.crumbs[at].label(), cx.style.current) {
                 CrumbFace::Current(text) => ui.face(Self::part(at), text),
                 CrumbFace::Ancestor(link) => ui.face(Self::part(at), link),
             }

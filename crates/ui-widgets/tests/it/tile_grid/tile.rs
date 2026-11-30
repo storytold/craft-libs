@@ -575,3 +575,64 @@ fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
     let (_, covering) = shown(CardText::Page);
     assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
 }
+
+/// Corner badges never cover the tile's edge or one another: at every width each badge shown lies inside the tile and
+/// apart from the others, and one that would leave the picture or touch another corner's is left out. On plates
+/// (`BadgeLook::Plate`) the badges of a corner run along the picture's edge, so on a card they all show, in one row.
+#[trial]
+fn corner_badges_stay_inside_the_tile_and_apart() {
+    use craft_behavior::IconId;
+    use craft_theme::variant::Tone;
+    use craft_ui::list::ThumbAspect;
+    use craft_ui::testing::Fixture;
+    use craft_ui::tile_grid::{BadgeKind, BadgeLook, BadgeSlot, TileBadge};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const PARTS: [&str; 4] = ["video", "audio", "sequence", "proxy"];
+    for look in [BadgeLook::Pill, BadgeLook::Plate] {
+        for width in [48.0, 80.0, 110.0, 240.0] {
+            let rect = Rc::new(Cell::new(Rect::NOTHING));
+            let seen = rect.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let glyph = |part: &'static str| {
+                    TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("film")), Tone::Neutral, Some(part.into())).keyed(part)
+                };
+                let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy".into())).keyed("proxy");
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+                seen.set(in_region(ui, region, |ui| {
+                    Tile::new("Clip.mov")
+                        .thumb(ThumbAspect::new(16, 9), |_, _| {})
+                        .badge(glyph("video"))
+                        .badge(glyph("audio"))
+                        .badge(glyph("sequence"))
+                        .badge(proxy)
+                        .badge_look(look)
+                        .automation_key("clip")
+                        .show(ui)
+                        .response
+                        .rect
+                }));
+            });
+            fixture.settle();
+            let shown: Vec<(&str, Rect)> = PARTS
+                .iter()
+                .filter_map(|part| {
+                    let nodes = fixture.tree().find_key(&format!("clip.{part}"));
+                    nodes.first().and_then(|node| fixture.tree().bounds_of(*node)).map(|bounds| (*part, bounds))
+                })
+                .collect();
+            let tile = rect.get();
+            for (at, (part, a)) in shown.iter().enumerate() {
+                assert!(tile.expand(0.5).contains_rect(*a), "{look:?} at {width}: {part} {a:?} is inside the tile {tile:?}");
+                for (other, b) in &shown[at + 1..] {
+                    assert!(!overlap(a, b), "{look:?} at {width}: {part} {a:?} and {other} {b:?} overlap");
+                }
+            }
+            if width >= 240.0 && look == BadgeLook::Plate {
+                assert_eq!(shown.len(), PARTS.len(), "a card this wide shows every plate");
+                let row = |part: &str| shown.iter().find(|(p, _)| *p == part).map(|(_, rect)| rect.center().y);
+                assert_eq!(row("video"), row("audio"), "plates of one corner share a row");
+            }
+        }
+    }
+}

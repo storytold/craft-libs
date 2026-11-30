@@ -178,7 +178,8 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
         let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut *selected)).show(ui);
     });
     fixture.room(vec2(600.0, 700.0)).settle();
-    let first = fixture.by_label("Footage").expect("the first tile").rect;
+    // A bin's tile is named by the bin and its item count.
+    let first = fixture.by_label("Footage, 1 item").expect("the first tile").rect;
     let from = first.left_top() - vec2(2.0, 2.0);
     fixture.drag_at(from, first.center() - from).settle();
     let selected = selection.borrow();
@@ -324,7 +325,8 @@ fn a_bin_opens_as_the_host_rule_says() {
             events.borrow_mut().extend(bin.show(ui).events);
         });
         fixture.room(vec2(600.0, 400.0)).settle();
-        let at = fixture.by_label("Footage").expect("the bin").center();
+        // The List view's row is named by the bin; a tile by the bin and its item count.
+        let at = fixture.by_label("Footage").or_else(|| fixture.by_label("Footage, 1 item")).expect("the bin").center();
         if enter {
             fixture.click_at(at);
             seen.borrow_mut().clear();
@@ -403,4 +405,44 @@ fn a_bin_menu_holds_its_target_while_the_menu_is_open_and_a_footer_action_opens_
     let new_item = fixture.by_label("New Item").expect("the host's footer action");
     fixture.click(&new_item).settle();
     assert!(fixture.by_label("Sequence").is_some(), "the footer action's response opens the host's menu");
+}
+
+/// The host's end actions stand between New Bin and the end edge, its other actions on New Bin's start side, and each
+/// reports by its place among the host's actions, the end actions counted first; New Bin reports itself.
+#[trial]
+fn end_actions_sit_between_new_bin_and_the_end_edge_and_report_first() {
+    use craft_ui::sections::FooterAction;
+
+    let picked: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::new(RefCell::new(Vec::new()));
+    let answered = Rc::new(RefCell::new(0));
+    let (seen, count) = (picked.clone(), answered.clone());
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Project)
+            .footer_end_actions([FooterAction::new(craft_behavior::IconId::new("trash"), "Clear")])
+            .footer_actions([FooterAction::new(craft_behavior::IconId::new("search"), "Find")])
+            .show(ui);
+        *count.borrow_mut() = out.footer.len();
+        seen.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::Footer { .. } | BinEvent::NewBin)));
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    assert_eq!(*answered.borrow(), 2, "one response per host action, end actions included");
+
+    let clear = fixture.by_label("Clear").expect("the end action");
+    let new_bin = fixture.by_label("New Bin").expect("New Bin");
+    let find = fixture.by_label("Find").expect("the host action");
+    assert!(clear.rect.left() >= new_bin.rect.right(), "the end action sits past New Bin, at the end edge");
+    assert!(find.rect.right() <= new_bin.rect.left(), "the other host action sits on New Bin's start side");
+
+    for (button, want) in [(clear, Some(0)), (find, Some(1)), (new_bin, None)] {
+        picked.borrow_mut().clear();
+        fixture.click(&button).settle();
+        let got = picked.borrow().iter().find_map(|event| match event {
+            BinEvent::Footer { action, .. } => Some(Some(*action)),
+            BinEvent::NewBin => Some(None),
+            _ => None,
+        });
+        assert_eq!(got, Some(want), "a click reports the button's own place");
+    }
 }

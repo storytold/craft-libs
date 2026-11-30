@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub use grid::{GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
 pub use layout::{Around, ArrangeSpacing, GridLayout, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
-pub use tile::{StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
+pub use tile::{BadgeLook, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
 pub use words::TileWords;
 
 /// Where a tile's caption goes.
@@ -30,6 +30,10 @@ pub enum CaptionPlace {
     /// Under the picture.
     #[default]
     Below,
+    /// Under the picture on one line (a media bin's clip cards): the colour label's swatch and the name at the reading
+    /// start, the detail at the reading end. The name gives way to the detail and is cut at its end. The label shows
+    /// as the swatch, not on the badge bar.
+    BelowInline,
     /// In a column at the picture's reading start, top aligned: the name, crossed by a slash on a hidden tile, and
     /// the tile's marks under it, one per line. The tile is that much wider than its picture.
     Start,
@@ -132,12 +136,21 @@ pub struct TileBadge {
     pub tip: Option<Label>,
     /// The part the badge is keyed as under the tile's key (`<tile>.<part>`), for automation.
     pub part: Option<Arc<str>>,
+    /// The outline of a text badge.
+    pub shape: crate::display::BadgeShape,
 }
 
 impl TileBadge {
     /// A badge of `kind` in `slot`, in `tone`, with the tooltip `tip`.
     pub fn new(slot: BadgeSlot, kind: BadgeKind, tone: Tone, tip: Option<Label>) -> Self {
-        TileBadge { slot, kind, tone, tip, part: None }
+        TileBadge { slot, kind, tone, tip, part: None, shape: crate::display::BadgeShape::Pill }
+    }
+
+    /// The outline of a text badge: a pill unless set.
+    #[must_use]
+    pub fn shape(mut self, shape: crate::display::BadgeShape) -> Self {
+        self.shape = shape;
+        self
     }
 
     /// Keys the badge `<tile>.<part>` under its tile's key, for automation.

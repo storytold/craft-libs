@@ -123,6 +123,14 @@ impl<'a> TextField<'a, PlainText> {
         field.search = true;
         field
     }
+
+    /// A search field whose search glyph stands outside it, on a find button after it (a media bin's header): the
+    /// field shows its placeholder alone, so the row shows one search glyph. It searches as [`search`](Self::search).
+    pub fn search_beside(label: impl Into<Label>, value: Bind<'a, String>) -> Self {
+        let mut field = TextField::search(label, value);
+        field.leading.clear();
+        field
+    }
 }
 
 impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
