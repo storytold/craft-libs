@@ -381,3 +381,36 @@ fn a_part_key_is_the_owner_key_and_the_part_name() {
     assert_eq!(oks.iter().filter(|key| tree.key_of(**key).is_some()).count(), 1, "the part of the unkeyed owner reports no key");
     assert_eq!(resolve(&tree, &NodeTarget::Key("dlg.ok".into()), Declared::Click), Ok(keyed[0]), "a click by the part key reaches it");
 }
+
+/// A `ui.click` on a node is processed, as the control channel answers it at a pass end, only once a widget drawn
+/// before the node shows what the click changed. Guards the reply going out with the pass the click acted in, whose
+/// earlier widgets still drew the state before it, so a client reading the window after the reply saw a half-updated
+/// frame (a toolbar above a clicked list without the buttons the pick enables).
+#[trial]
+fn a_click_is_processed_once_widgets_drawn_before_its_node_show_it() {
+    let (adds, waiting) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(false)));
+    let processed: Rc<Cell<Option<(u32, u32)>>> = Rc::default();
+    let (count, wait, seen) = (adds.clone(), waiting.clone(), processed.clone());
+    let mut fx = Fixture::new(move |ui| {
+        let shown = count.get();
+        ui.label(format!("{shown} added"));
+        if Button::new("Add").show(ui).clicked() {
+            count.set(count.get() + 1);
+        }
+        if wait.get() && WindowHost::of(ui.ctx()).injected_idle_at_pass_end() {
+            wait.set(false);
+            seen.set(Some((shown, count.get())));
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    input_method("ui.click", &json!({"label": "Add"}), &host, ViewportId::ROOT, &|_, _| None).expect("an input method").expect("Add is named");
+    waiting.set(true);
+    for _ in 0..8 {
+        fx.frame(Vec::new());
+    }
+    let (shown, added) = processed.get().expect("the click was processed");
+    assert_eq!(added, 1, "the click added once");
+    assert_eq!(shown, added, "the label drawn before Add showed the click when it was processed");
+}
