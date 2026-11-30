@@ -189,8 +189,8 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
     }
 }
 
-/// A gallery's More list hangs below the ribbon row, clear of a taller control beside the gallery, not from the
-/// gallery's own shorter rect.
+/// A gallery's More list hangs from its More button, below the ribbon row, clear of a taller control beside the
+/// gallery, not from the gallery's own shorter rect.
 #[trial]
 fn a_gallerys_more_list_hangs_below_the_whole_ribbon_row() {
     let mut fixture = Fixture::new(move |ui| {
@@ -222,6 +222,7 @@ fn a_gallerys_more_list_hangs_below_the_whole_ribbon_row() {
     let inside = fixture.by_label("Inside").expect("More opens the list").rect;
     let fourth = fixture.by_label("Fourth").expect("the tall group shows").rect;
     assert!(inside.top() >= fourth.bottom(), "the list starts below the tallest control in the row");
+    assert!(inside.left() >= more.rect.left(), "the list hangs from the More button, not from the gallery's start");
 }
 
 /// A row wider than its room stands as high as the same row in a room it fits: its overflow shows as the edge
