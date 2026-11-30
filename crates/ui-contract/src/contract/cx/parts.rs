@@ -492,4 +492,15 @@ impl<C: Component> PartsCx<'_, C> {
         });
         self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, ends, span, min_thumb });
     }
+
+    /// Notes a region the component scrolls itself: `view` shows it and cuts what lies outside, `content` is the whole
+    /// of what scrolls through it, laid out where the scroll puts it. A text the view cuts lies in the region, not
+    /// past the component's edge, as with a scroll area the framework shows. A bar declared with
+    /// [`PartsCx::scroll`] moves the region; this names what it moves.
+    pub fn scroll_view(&mut self, view: Rect, content: Rect) {
+        let ui = self.measure.ui;
+        if !ui.is_sizing_pass() {
+            crate::runtime::egui::widgets::note_scroll_region(ui.ctx(), view.intersect(ui.clip_rect()), content);
+        }
+    }
 }
