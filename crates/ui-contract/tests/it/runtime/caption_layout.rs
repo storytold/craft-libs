@@ -288,12 +288,13 @@ const CASES: &[Case] = &[
 ];
 
 /// A `gsettings` stand-in in `dir`, for `schema` only: `get` prints `value`'s text quoted, `monitor` prints a line each
-/// time it changes; anything else fails, as for a schema that is not installed.
+/// time it changes, once it has read the first text (`monitor.ready`); anything else fails, as for a schema that is not
+/// installed.
 fn stand_in(dir: &Path, schema: &str) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir_text = dir.display();
     let script = format!(
-        "#!/bin/sh\ndir=\"{dir_text}\"\n[ \"$2\" = \"{schema}\" ] && [ \"$3\" = button-layout ] || exit 1\ncase \"$1\" in\n  get) printf \"'%s'\\n\" \"$(cat \"$dir/value\")\" ;;\n  monitor) last=$(cat \"$dir/value\"); while sleep 0.05; do now=$(cat \"$dir/value\"); if [ \"$now\" != \"$last\" ]; then echo \"button-layout: '$now'\"; last=$now; fi; done ;;\n  *) exit 1 ;;\nesac\n"
+        "#!/bin/sh\ndir=\"{dir_text}\"\n[ \"$2\" = \"{schema}\" ] && [ \"$3\" = button-layout ] || exit 1\ncase \"$1\" in\n  get) printf \"'%s'\\n\" \"$(cat \"$dir/value\")\" ;;\n  monitor) last=$(cat \"$dir/value\"); echo > \"$dir/monitor.ready\"; while sleep 0.05; do now=$(cat \"$dir/value\"); if [ \"$now\" != \"$last\" ]; then echo \"button-layout: '$now'\"; last=$now; fi; done ;;\n  *) exit 1 ;;\nesac\n"
     );
     std::fs::write(dir.join("gsettings"), script)?;
     std::fs::set_permissions(dir.join("gsettings"), std::fs::Permissions::from_mode(0o755))
@@ -386,6 +387,13 @@ fn child() {
     assert_eq!(shows(&before), Some(Layout::parse(&before)), "{}: the desktop's setting at start", var(CHILD));
     // As a settings tool writes it: a new file renamed over the old one.
     let change = std::path::PathBuf::from(var(CHANGE));
+    if change.with_file_name("gsettings").exists() {
+        // The stand-in's monitor shows a change only once it has read the text it compares with.
+        let until = Instant::now() + Duration::from_secs(15);
+        while !change.with_file_name("monitor.ready").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     let fresh = change.with_extension("new");
     std::fs::write(&fresh, var(CHANGE_TO)).expect("the new setting");
     std::fs::rename(&fresh, &change).expect("the new setting in place");
