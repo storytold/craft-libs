@@ -555,6 +555,7 @@ impl UvGBuffer {
                                 if *slot == NO_TRI || *seen == Contact::Outside {
                                     *seen = match hit {
                                         Some(wedge) => {
+                                            wedges.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
                                             wedges.insert(
                                                 i,
                                                 Wedges { first: wedge, second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() },
