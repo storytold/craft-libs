@@ -30,6 +30,10 @@ mod java_array_operands;
 mod java_attribute_names;
 
 #[cfg(test)]
+#[path = "regressions/java_condy_values.rs"]
+mod java_condy_values;
+
+#[cfg(test)]
 #[path = "regressions/java_constant_pool_slots.rs"]
 mod java_constant_pool_slots;
 
