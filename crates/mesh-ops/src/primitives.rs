@@ -260,15 +260,34 @@ pub fn preview_orb() -> Mesh {
     let mut m = b.into_mesh("Preview");
     // Normals from the triangles: the panel walls are too steep for the sphere's directions
     m.compute_normals();
-    // Body and base both run U around the vertical axis, so the tangent is that direction (a
-    // fraction of the cost of the general tangent pass on this many triangles)
+    // Body and base both run U around the vertical axis, at a constant rate per grid column. The
+    // base is a surface of revolution, so its tangent is the direction around the axis (a fraction
+    // of the cost of the general tangent pass on this many triangles). The body's radius changes
+    // with longitude, so its tangent is the central difference of its positions along a grid row;
+    // both seam columns use the columns on either side of the seam. The pole rows, where the row
+    // has no length, use the direction around the axis.
+    let cols = ROWS * 2;
+    let body_vertices = (ROWS + 1) * (cols + 1);
+    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
     m.tangents = m
         .positions
         .iter()
         .zip(&m.normals)
-        .map(|(p, n)| {
-            let around = Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
-            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(1.0)
+        .enumerate()
+        .map(|(k, (p, n))| {
+            let (i, j) = (k / (cols + 1), k % (cols + 1));
+            let along_u = if k < body_vertices && i > 0 && i < ROWS {
+                let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
+                let row = i * (cols + 1);
+                m.positions[row + next] - m.positions[row + prev]
+            } else {
+                around(*p)
+            };
+            (along_u - *n * n.dot(along_u))
+                .try_normalize()
+                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .unwrap_or_else(|| n.any_orthonormal_vector())
+                .extend(1.0)
         })
         .collect();
     m
@@ -797,6 +816,26 @@ mod tests {
         let rim = (1.0 - ORB_CUT * ORB_CUT).sqrt() / ORB_CUT;
         let (dome, valley) = (front_depth(0.2), front_depth(rim * ORB_PANEL_VALLEY));
         assert!(dome > ORB_CUT && valley < ORB_CUT - 0.05, "dome {dome}, valley {valley}");
+    }
+
+    #[test]
+    fn preview_orb_tangents_follow_u_on_the_flat_back_face() {
+        let m = preview_orb();
+        let mut reference = m.clone();
+        reference.compute_tangents();
+        // Inside the flat back face, away from its rim blend and the slot, the general tangent
+        // pass follows the direction in which U grows on the deformed surface
+        let mut checked = 0;
+        for (k, (p, n)) in m.positions.iter().zip(&m.normals).enumerate() {
+            if n.dot(-Vec3::Z) < 0.99999 || p.z > -ORB_CUT + 1e-4 || Vec2::new(p.x, p.y).length() > 0.4 || (p.y + 0.03).abs() < 0.12 {
+                continue;
+            }
+            let (t, r) = (m.tangents[k], reference.tangents[k]);
+            assert!(t.truncate().dot(r.truncate()) > 0.9999, "vertex {k} at {p:?}: tangent {t:?}, surface tangent {r:?}");
+            assert_eq!(t.w, r.w, "vertex {k} at {p:?}: handedness");
+            checked += 1;
+        }
+        assert!(checked > 1000, "only {checked} back face vertices checked");
     }
 
     #[test]
