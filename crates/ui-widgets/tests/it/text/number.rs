@@ -210,6 +210,24 @@ fn a_localised_decimal_types_in() {
     assert_eq!(typed(Some(host), None, "12,5"), Some(12.5));
 }
 
+/// A field that truncates typed values cuts them toward zero to its committed decimals, and keeps a value already at
+/// that precision.
+#[trial]
+fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precision() {
+    for (text, decimals, want) in [
+        ("2.5", 0, 2.0),
+        ("-2.5", 0, -2.0),
+        ("1.159", 2, 1.15),
+        ("1.15", 2, 1.15),
+        ("-1.15", 2, -1.15),
+        ("0.29", 2, 0.29),
+        ("1.2345678919", 9, 1.234567891),
+    ] {
+        let committed = typed_with(Some(region_host("en")), text, |field| field.truncate_typed().commit_decimals(decimals));
+        assert_eq!(committed, Some(want), "{text} at {decimals} decimals");
+    }
+}
+
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
@@ -1182,4 +1200,26 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_composition() {
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(values[1].get(), Some(13.0), "the new target still accepts fresh input");
     }
+}
+
+/// A click on the text of a font size box (`PresetClick::OpensList`) opens its presets list, by pointer and by an
+/// accessibility click alike; a plain field with presets keeps the click for the caret.
+#[trial]
+fn a_click_on_the_text_opens_the_presets_list_when_the_field_asks_for_it() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PresetClick;
+    let open_after_click = |preset_click: PresetClick| {
+        let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = Some(START);
+            NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).preset_click(preset_click).show(ui);
+        });
+        fixture.in_room(craft_ui::testing::Room::Window);
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.by_label("12").is_some()
+    };
+    assert!(!open_after_click(PresetClick::Caret), "a plain field keeps a click on its text for the caret");
+    assert!(open_after_click(PresetClick::OpensList), "a font size box opens its list on a click on its text");
 }

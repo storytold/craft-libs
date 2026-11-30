@@ -298,6 +298,11 @@ pub struct ToolHostResponse {
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
+    /// URL requests in call order, owned by this result. The caller opens each once through `Cx::open_url` or
+    /// `BodyCx::open_url`; an input-free rerun does not replay requests from an earlier pass.
+    pub urls: Vec<String>,
+    /// Whether this call cancelled a running gesture.
+    pub cancelled: bool,
 }
 
 /// Where and how the app opens its canvas menu, from [`ToolHostResponse::context`].
@@ -638,7 +643,7 @@ impl<'m> ToolHost<'m> {
             hovered: false,
             answered: false,
         };
-        run.call(None, |tool, cx| tool.each_pass(cx));
+        run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
         run.lent = lent;
         run.glide();
@@ -693,6 +698,7 @@ impl<'m> ToolHost<'m> {
         let over_target = state.gesture.is_some_and(|active| active.started) && drag::mark(&ctx).is_some();
         let context = || {
             let cx = ToolContext::new(rect, space)
+                .pointer_motion(pointer::with_pass_pointer(&ctx, |pass| pass.moved))
                 .pointer(current)
                 .over_target(over_target)
                 .mods(input.mods)
@@ -750,6 +756,8 @@ impl<'m> ToolHost<'m> {
         if requests.repaint {
             frame::request_repaint(&ctx);
         }
+        // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
+        response.urls = requests.urls;
         for chord in claimed_chords(state.claims) {
             keys::claim(&ctx, pass.id, chord);
         }
@@ -793,8 +801,9 @@ impl<'m> ToolHost<'m> {
     /// documents, a modal opened). Build the host as for [`ToolHost::run`], with the same stand-ins and momentary
     /// set: it cancels the gesture with the tool that holds it, picked as the pass picks it (the stand-in or
     /// momentary tool the press latched, else `selected`). Call it before the app replaces its tools; it runs against
-    /// the canvas of the last pass. Returns whether a gesture was cancelled.
-    pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> bool {
+    /// the canvas of the last pass. Returns whether a gesture was cancelled and its ordered URL requests.
+    /// The caller opens each returned URL once through `Cx::open_url` or `BodyCx::open_url`.
+    pub fn cancel(self, ctx: &Context, canvas: Id, selected: &mut dyn CanvasTool, reason: CancelReason) -> ToolHostResponse {
         let ToolHost { mut momentary, command_stand_in, alt_stand_in, .. } = self;
         // The press is still held: its later moves and release are not the next gesture's.
         let taken = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
@@ -806,7 +815,7 @@ impl<'m> ToolHost<'m> {
             }
             taken
         });
-        let Some((active, rect, space)) = taken else { return false };
+        let Some((active, rect, space)) = taken else { return ToolHostResponse::default() };
         // A press that latched a stand-in ran without the momentary set, so the stand-in comes first.
         let stand_in = match active.stand_in {
             Some(StandInKey::Command) => command_stand_in,
@@ -830,11 +839,12 @@ impl<'m> ToolHost<'m> {
         if active.started {
             drag::cancel(ctx, reason);
         }
-        if let Some(view) = cx.take_requests().view {
+        let requests = cx.take_requests();
+        if let Some(view) = requests.view {
             with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
             frame::request_repaint(ctx);
         }
-        true
+        ToolHostResponse { urls: requests.urls, cancelled: true, ..ToolHostResponse::default() }
     }
 
     /// Whether the canvas `canvas` has a gesture in progress: the app finishes a drag with the tool it started
@@ -917,7 +927,11 @@ fn sub_decl(owner: Id, node: &SubNode, rect: Rect, parent: Id) -> SubDecl<'_> {
 fn paint_tool(ui: &Ui, env: &Env, tool: &dyn CanvasTool, cx: ToolContext<'_>) {
     let painter = ui.painter().clone();
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(&painter, &record, DrawEnv { tokens: &env.tokens, direction: env.direction, ink: env.ink });
+    let draw = Draw::new(
+        &painter,
+        &record,
+        DrawEnv { tokens: &env.tokens, direction: env.direction, ink: env.ink, mark: env.get::<crate::primitives::FlagMark>() },
+    );
     let content = ContentPainterCx::new(painter.clone(), env, env.ink);
     let march = March { policy: env.motion, dash: env.tokens.stroke.dash };
     tool.paint(&draw, &cx.painter(&content, march).styled(host_style(ui, env)));
@@ -938,6 +952,7 @@ fn host_style<'a>(ui: &'a Ui, env: &'a Env) -> StyleCx<'a> {
         env.key,
         env.line_ratio,
     )
+    .surface_ink(env.ink)
 }
 
 /// Paints the smart kinds of the snap `lines` over the canvas through the smart guides' one line loop, in `color` or
@@ -1065,6 +1080,7 @@ struct Run<'a, 't> {
 impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
+            .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)
             .time(self.time)
@@ -1110,6 +1126,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.hud = asked.hud.or(self.requests.hud.take());
         self.requests.tip = asked.tip.or(self.requests.tip.take());
         self.requests.snapped.extend(asked.snapped);
+        self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
         if let Some(request) = asked.drag {
             self.request_session(request);
@@ -1260,6 +1277,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
             _ => {
                 self.state.spent = true;
                 self.response.ignored_press = Some(pointer);
+                if pointer.button == PointerButton::Secondary {
+                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary, taken: false });
+                }
             }
         }
     }
@@ -1387,6 +1407,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.requests.readout = None;
             self.report(GesturePhase::Cancel);
             self.cancelled = true;
+            self.response.cancelled = true;
         }
     }
 

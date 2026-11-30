@@ -27,15 +27,15 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, CollectionEvent, NoValue, Outcome, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
-use craft_ui::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft_ui::display::Text;
+use craft_ui::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::style::SurfaceKind;
+use craft_ui::style::{SurfaceKind, TypeRole};
 use craft_ui::text::TextField;
 use egui::{Context, Response, Ui};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ craft_ui::words! {
     pub struct CheckSpellingWords {
         title: "checkSpelling.title" = "Check Spelling";
         not_in_dictionary: "checkSpelling.notInDictionary" = "Not in Dictionary:";
+        repeated: "checkSpelling.repeated" = "Repeated Word:";
+        delete: "checkSpelling.delete" = "Delete Repeated Word";
         change_to: "checkSpelling.changeTo" = "Change To:";
         suggestions: "checkSpelling.suggestions" = "Suggestions:";
         all_layers: "checkSpelling.allLayers" = "Check All Layers";
@@ -97,8 +99,10 @@ impl Section for SpellingSettings {
 pub struct SpellingItem {
     /// The text object holding it (the layer id, for example).
     pub object: u64,
-    /// Byte range of the word in that object's text.
+    /// Range of the word in the units supplied by the app; the dialog never slices text with it.
     pub range: Range<usize>,
+    /// Range Delete removes, in the app's units; the dialog never slices text with it.
+    pub delete: Option<Range<usize>>,
     /// The misspelled word.
     pub word: String,
     /// At most [`SUGGESTION_COUNT`], best first.
@@ -113,6 +117,12 @@ pub struct SpellingItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpellingAction {
+    /// Delete a repeated word using its app-supplied deletion range.
+    #[non_exhaustive]
+    Delete {
+        /// The repeated item to delete.
+        item: SpellingItem,
+    },
     /// Replace this one occurrence with `to`.
     #[non_exhaustive]
     Change {
@@ -142,9 +152,16 @@ pub enum SpellingAction {
 }
 
 impl SpellingItem {
+    /// Marks a repeated word with the range Delete removes, in the app's units.
+    #[must_use]
+    pub fn repeated(mut self, delete: Range<usize>) -> Self {
+        self.delete = Some(delete);
+        self
+    }
+
     /// The misspelling `word` at `range` of the text object `object`, with the `suggestions` best first.
     pub fn new(object: u64, range: Range<usize>, word: impl Into<String>, suggestions: Vec<String>) -> Self {
-        SpellingItem { object, range, word: word.into(), suggestions, before: String::new(), after: String::new() }
+        SpellingItem { object, range, delete: None, word: word.into(), suggestions, before: String::new(), after: String::new() }
     }
 
     /// Sets the sentence's text before and after the word.
@@ -174,6 +191,17 @@ impl Outcome for SpellingOutput {
     }
 }
 
+/// The scope of a spelling check and its Change All action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpellingScope {
+    /// Offers Check All Layers to choose the scope.
+    #[default]
+    Layers,
+    /// Checks the document without a layer checkbox; Change All includes every text object.
+    Document,
+}
+
 /// Edit › Check Spelling. Photoshop's layout: at the left, "Not in Dictionary:" with the word (read only),
 /// "Change To:" (a text field, opening with the first suggestion), "Suggestions:" (a list), Check All Layers, and
 /// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
@@ -186,20 +214,62 @@ impl Outcome for SpellingOutput {
 ///   box and the buttons.
 /// - Result: `()`; every close from inside (Done, Escape, the close action, automation's confirm) is
 ///   [`DialogResult::Ok`], and a close from outside is `Cancel`.
-/// - Automation fields: `word` and `count` (read only), `changeTo` and `allLayers`.
+/// - Automation fields: `word` and `count` (read only), `changeTo`, and `allLayers` under [`SpellingScope::Layers`].
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::Pattern)]
 pub struct CheckSpellingDialog {
+    key: Option<String>,
     items: Vec<SpellingItem>,
     index: usize,
     /// Ignore All words for this check.
     ignored: Vec<String>,
     change_to: String,
     all_layers: bool,
+    scope: SpellingScope,
+    note: Option<Label>,
+    modeless: bool,
     action: Option<SpellingAction>,
     open: bool,
 }
 
 impl CheckSpellingDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Chooses the check's scope; Document hides and refuses the allLayers field.
+    #[must_use]
+    pub fn scope(mut self, scope: SpellingScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Sets a muted caption at the end of the dialog body.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<Label>) -> Self {
+        self.set_note(Some(note.into()));
+        self
+    }
+
+    /// Sets or removes the muted caption at the end of the dialog body.
+    pub fn set_note(&mut self, note: Option<Label>) {
+        self.note = note;
+    }
+
+    /// The item currently shown, for the app to reveal in its document.
+    pub fn current(&self) -> Option<&SpellingItem> {
+        self.items.get(self.index)
+    }
+
+    /// Keeps the document editable behind the dialog; the default is modal.
+    #[must_use]
+    pub fn modeless(mut self) -> Self {
+        self.modeless = true;
+        self
+    }
+
     /// The misspellings the dialog lists.
     pub fn items(&self) -> &[SpellingItem] {
         &self.items
@@ -208,7 +278,19 @@ impl CheckSpellingDialog {
     /// Over `items` from a first search (the current layer: Check All Layers off).
     pub fn new(items: Vec<SpellingItem>) -> Self {
         let change_to = items.first().and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
-        CheckSpellingDialog { items, index: 0, ignored: Vec::new(), change_to, all_layers: false, action: None, open: true }
+        CheckSpellingDialog {
+            key: None,
+            items,
+            index: 0,
+            ignored: Vec::new(),
+            change_to,
+            all_layers: false,
+            scope: SpellingScope::Layers,
+            note: None,
+            modeless: false,
+            action: None,
+            open: true,
+        }
     }
 
     /// Open with Check All Layers on.
@@ -263,33 +345,39 @@ impl CheckSpellingDialog {
     /// Shows the dialog.
     pub fn show(&mut self, ui: &mut Ui) -> SpellingOutput {
         let words = Env::of(ui).words::<CheckSpellingWords>();
-        let item = self.items.get(self.index).cloned();
+        let item = self.current().cloned();
         let has_item = item.is_some();
+        let repeated = item.as_ref().is_some_and(|item| item.delete.is_some());
+        let word_label = if repeated { &words.repeated } else { &words.not_in_dictionary };
         let body_press = Cell::new(None::<Press>);
-        let CheckSpellingDialog { change_to, all_layers, open, .. } = self;
+        let CheckSpellingDialog { change_to, all_layers, scope, note, modeless, open, .. } = self;
 
         let actions = [
             (&words.ignore, Press::Ignore),
             (&words.ignore_all, Press::IgnoreAll),
-            (&words.change, Press::Change),
+            (if repeated { &words.delete } else { &words.change }, Press::Change),
             (&words.change_all, Press::ChangeAll),
             (&words.add, Press::Add),
         ];
-        let buttons = std::iter::once(FooterButton::new(words.done.clone(), DialogRole::Accept))
-            .chain(actions.iter().map(|(label, _)| FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true).enabled(has_item)));
-        let dialog = Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).close_on_enter(true).opened(Bind::bound(open));
+        let buttons = std::iter::once(FooterButton::new(words.done.clone(), DialogRole::Accept)).chain(actions.iter().map(|(label, press)| {
+            let enabled = has_item && (!repeated || !matches!(press, Press::ChangeAll | Press::Add));
+            FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true).enabled(enabled)
+        }));
+        let mut dialog =
+            Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).close_on_enter(true).opened(Bind::bound(open));
+        if *modeless {
+            dialog = dialog.modeless();
+        }
         let shown = dialog.show(ui, |ui, _| {
             let word = item.as_ref().map_or_else(String::new, |i| i.word.clone());
-            Field::new(words.not_in_dictionary.clone()).id_salt("word").show(ui, |ui, _| {
-                // PLAN: the word should be strong, underlined and in the accent ink inside the sunken field; no display
-                // component takes a run of `Span`s (`Text::spans` wants `DocRun`s with fonts and data colours) and `Span`
-                // has no colour (contract-03 OQ1), so the context reads as one wrapped line.
+            Field::new(word_label.clone()).id_salt("word").show(ui, |ui, _| {
+                // PLAN: plan error: no display component accepts styled spans for the spelling context's emphasized word.
                 match item.as_ref().filter(|i| !i.before.is_empty() || !i.after.is_empty()) {
                     Some(i) => {
                         Text::new(format!("{}{}{}", i.before, i.word, i.after)).show(ui);
                     }
                     None => {
-                        TextField::new(words.not_in_dictionary.clone(), Bind::given(word.clone())).enabled(false).show(ui);
+                        TextField::new(word_label.clone(), Bind::given(word.clone())).enabled(false).show(ui);
                     }
                 }
             });
@@ -324,13 +412,18 @@ impl CheckSpellingDialog {
                     _ => {}
                 }
             }
-            let mut checked = *all_layers;
-            Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).show(ui);
-            if checked != *all_layers {
-                body_press.set(Some(Press::Relist(checked)));
+            if *scope == SpellingScope::Layers {
+                let mut checked = *all_layers;
+                Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).show(ui);
+                if checked != *all_layers {
+                    body_press.set(Some(Press::Relist(checked)));
+                }
             }
             if !has_item {
                 Notice::new(Tone::Neutral, words.complete.clone()).layout(NoticeLayout::Centred).show(ui);
+            }
+            if let Some(note) = note {
+                Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
         });
         let DialogOutput { response, closed, picked } = shown.output;
@@ -352,16 +445,21 @@ impl CheckSpellingDialog {
             }
             Some(Press::Change) => {
                 if let Some(item) = item {
-                    self.action = Some(SpellingAction::Change { item, to: self.change_to.clone() });
+                    self.action =
+                        Some(if repeated { SpellingAction::Delete { item } } else { SpellingAction::Change { item, to: self.change_to.clone() } });
                 }
             }
             Some(Press::ChangeAll) => {
-                if let Some(item) = item {
-                    self.action = Some(SpellingAction::ChangeAll { item, to: self.change_to.clone(), all_layers: self.all_layers });
+                if let Some(item) = item.filter(|_| !repeated) {
+                    self.action = Some(SpellingAction::ChangeAll {
+                        item,
+                        to: self.change_to.clone(),
+                        all_layers: self.scope == SpellingScope::Document || self.all_layers,
+                    });
                 }
             }
             Some(Press::Add) => {
-                if let Some(item) = item {
+                if let Some(item) = item.filter(|_| !repeated) {
                     self.action = Some(SpellingAction::Add(item.word));
                 }
             }
@@ -375,6 +473,15 @@ impl CheckSpellingDialog {
 impl StackDialog for CheckSpellingDialog {
     type Result = ();
 
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// Whether the document stays editable behind the dialog.
+    fn modeless(&self) -> bool {
+        self.modeless
+    }
+
     fn id(&self) -> DialogId {
         dialog_id("check-spelling")
     }
@@ -385,8 +492,12 @@ impl StackDialog for CheckSpellingDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        let word = self.items.get(self.index).map(|item| item.word.as_str());
-        Some(json!({ "word": word, "changeTo": self.change_to, "allLayers": self.all_layers, "count": self.items.len() }))
+        let word = self.current().map(|item| item.word.as_str());
+        let mut fields = json!({ "word": word, "changeTo": self.change_to, "count": self.items.len() });
+        if self.scope == SpellingScope::Layers {
+            fields["allLayers"] = json!(self.all_layers);
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
@@ -395,17 +506,17 @@ impl StackDialog for CheckSpellingDialog {
                 if self.items.is_empty() {
                     return Err("`changeTo` takes no input: the list of misspellings is empty".to_owned());
                 }
-                let text = value.as_str().ok_or_else(|| "`changeTo` takes a string".to_owned())?;
+                let text = value.as_str().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.change_to = text.to_owned();
                 Ok(())
             }
-            "allLayers" => {
-                let on = value.as_bool().ok_or_else(|| "`allLayers` takes true or false".to_owned())?;
+            "allLayers" if self.scope == SpellingScope::Layers => {
+                let on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.relist_all_layers(on);
                 Ok(())
             }
-            "word" | "count" => Err(format!("`{field}` is read only")),
-            _ => Err(format!("unknown field `{field}`: this dialog has `word`, `changeTo`, `allLayers` and `count`")),
+            "word" | "count" => Err(FieldRefusal::ReadOnly.message(field)),
+            _ => Err(FieldRefusal::Unknown.message(field)),
         }
     }
 
