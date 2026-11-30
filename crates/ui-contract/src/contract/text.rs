@@ -344,13 +344,13 @@ struct FieldFacts {
 }
 
 /// The text facts AccessKit reads this pass, built only while AccessKit runs.
-fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, rect: Rect, field: FieldFacts) {
+fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, field: FieldFacts) {
     let FieldFacts { masked, read_only, enabled } = field;
     if !text_access::exposed(&core.ctx, widget) {
         state.rows = None;
         return;
     }
-    let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
+    let rows = adapter::Rows::of(&out.layout, out.layout.full(), out.origin);
     let text = out.layout.full().to_owned();
     let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() =
@@ -664,7 +664,7 @@ pub(crate) fn run<C: Component>(
         cx.core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
     let enabled = cx.core.resolved.enabled && part.options.enabled;
-    facts(cx.core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
+    facts(cx.core, &mut state, widget, &out, FieldFacts { masked: part.options.mask, read_only, enabled });
     cx.core.text_invalid = state.invalid;
     cx.core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     cx.core.escape_to_list = state.completions.open || list_open;
