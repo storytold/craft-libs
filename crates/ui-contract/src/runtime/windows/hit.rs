@@ -248,11 +248,17 @@ fn regions_of(ctx: &Context, viewport: ViewportId, parts: &[ExclusivePart]) -> O
 /// clipped to the band: each interactive egui widget of the running pass that egui's hit test puts above the
 /// component's widgets, and each of the component's own shapes that a press there goes to instead of the band (a
 /// member over it, a higher part). The component's widgets resolve as the component (8.3), so they are not hits
-/// over the band themselves.
+/// over the band themselves. Another component's widget resolves the same way: only its parts that take a press
+/// cover the band, so a dialog's title row covers it with its close button and not with its whole row, whose title
+/// leaves the press to the band (photocraft: Preferences in its own window did not move by its title row).
 fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band: Rect) -> Vec<Rect> {
     let over = pointer::over_part(ctx, viewport, owner, part);
     widgets::above(ctx, owner, &over.widgets)
         .into_iter()
+        .flat_map(|(widget, rect)| match pointer::press_shapes_of_widget(ctx, viewport, widget) {
+            Some(shapes) => shapes.into_iter().map(|shape| shape.intersect(rect)).collect(),
+            None => vec![rect],
+        })
         .chain(over.above)
         .map(|cover| cover.intersect(band))
         .filter(|cover| cover.is_positive())
