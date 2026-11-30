@@ -324,6 +324,8 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 ///   split rows. An end drags where its mark is set and the band drags with both set, by the work area's rule,
 ///   reported in [`TimelineRulerResponse::in_out`]; Esc cancels. The playhead's head sits over them and scrubs. With
 ///   [`in_out_fixed`](Self::in_out_fixed) the band is drawn but nothing grabs it: a press there scrubs.
+/// - [`RulerLook::Lane`]: the label line over the ticks, In and Out shading, no work, render or split rows: the header
+///   of an inspector's keyframe lanes.
 /// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
 ///   and the end; each a `Set`.
 /// - A secondary click reports the time under it in [`TimelineRulerResponse::context`]; the Menu key, Shift+F10 or
@@ -663,6 +665,7 @@ impl Component for TimelineRuler<'_> {
         let height = match self.look {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
+            RulerLook::Lane => cx.style.line + cx.style.band,
         };
         Vec2::new(0.0, height)
     }
@@ -690,6 +693,9 @@ impl Component for TimelineRuler<'_> {
             if !self.in_out_fixed {
                 self.in_out_parts(rect, &axis, cx);
             }
+            return;
+        }
+        if self.look == RulerLook::Lane {
             return;
         }
         if let Some(area) = self.work_area.filter(|area| !area.is_empty()) {
@@ -850,6 +856,8 @@ impl Component for TimelineRuler<'_> {
         let style = cx.style;
         let rect = cx.rect;
         let (band, body, strip) = rows(rect, style);
+        // A lane header is all tick body: it has no work band or render bar.
+        let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
         let draw = ui.draw();
         let shape = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
         draw.fill(&shape(rect), style.fill);
@@ -873,7 +881,7 @@ impl Component for TimelineRuler<'_> {
                 Rect::from_min_max(Pos2::new(axis.x_of(from, left), body.top()), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
         }
-        for span in self.render_bar.iter().filter(|span| !span.range.is_empty()) {
+        for span in self.render_bar.iter().filter(|span| !lane && !span.range.is_empty()) {
             let fill = match span.state {
                 RenderBarState::Rendered => style.rendered,
                 RenderBarState::RealTime => style.real_time,
@@ -891,7 +899,7 @@ impl Component for TimelineRuler<'_> {
             Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range) | DragEvent::Set(range)) => Some(range),
             _ => self.work_area,
         };
-        if let Some(area) = area.filter(|area| !area.is_empty()) {
+        if let Some(area) = area.filter(|area| !lane && !area.is_empty()) {
             let bar = Rect::from_min_max(Pos2::new(axis.x_of(area.start, left), band.top()), Pos2::new(axis.x_of(area.end(), left), band.bottom()));
             draw.fill(&shape(bar.intersect(rect)), style.bar);
             for x in [bar.left(), bar.right()] {
@@ -915,7 +923,7 @@ impl Component for TimelineRuler<'_> {
 
         let words = cx.words::<TimelineRulerWords>();
         let split_row = mark_row(body, style);
-        for bracket in self.split_marks.listed().into_iter().flatten() {
+        for bracket in self.split_marks.listed().into_iter().flatten().filter(|_| !lane) {
             let (centre, top) = bracket_points(&axis, rect, style, bracket);
             let arm = style.bracket_height * SPLIT_ARM_SHARE * if bracket.is_in { 1.0 } else { -1.0 };
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x, top.y + style.bracket_height)]), StrokeWidth::Medium, style.bracket);
@@ -1071,6 +1079,9 @@ pub enum RulerLook {
     Timeline,
     /// A monitor's: ticks without labels, no work, render or split rows, the In/Out band with brace ends.
     Monitor,
+    /// An inspector's lane header (over keyframe lanes): the label line over a tick row as tall as the work band, with
+    /// no work, render or split rows; In and Out shade it as the timeline's does.
+    Lane,
 }
 
 /// What an In/Out drag grabbed.

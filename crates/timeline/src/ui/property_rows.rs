@@ -298,7 +298,9 @@ impl<'a> PropertyRows<'a> {
         let sizes = RowSizes::of(&env.tokens).column(value_column(ui, &env, rows, list_width));
         let words = env.words::<PropertyRowsWords>();
         let key_words = env.words::<KeyframeWords>();
-        // A detail row is as tall as the taller of its two cells measures.
+        // A detail row is as tall as the taller of its two cells measures; a heading a control tall, without the gap
+        // that stands the fields of neighbouring property rows apart.
+        let heading = StyleCx::of_env(ui.ctx(), &env).control().height;
         let heights: Vec<Option<f32>> = rows
             .iter()
             .enumerate()
@@ -311,6 +313,7 @@ impl<'a> PropertyRows<'a> {
                     let list = measure(Cell::DetailList);
                     Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
                 }
+                RowKind::Heading => Some(heading),
                 _ => None,
             })
             .collect();
@@ -691,9 +694,13 @@ fn show_controls(
             if let (Some(on), Some(rect)) = (gate, places.gate) {
                 // The switch is its glyph, `fx` or the struck-out `fx`, with no plate.
                 let gate = toggle(row, "gate", &words.gate, *on, "fx_off", "fx");
-                let gate = with_env(ui, |overrides| {
-                    overrides.values.set(ActiveLook::Bare);
-                }, |ui| gate.show_at(ui, rect));
+                let gate = with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ActiveLook::Bare);
+                    },
+                    |ui| gate.show_at(ui, rect),
+                );
                 if let Some(on) = gate.value() {
                     report(RowEvent::Gate(*on));
                 }
@@ -709,9 +716,13 @@ fn show_controls(
             if let (Some(on), Some(rect)) = (animation, places.stopwatch) {
                 // The stopwatch is its glyph with no plate, in the accent while the property animates.
                 let watch = toggle(row, "stopwatch", &keys.toggle_animation, *on, "clock", "clock");
-                let watch = with_env(ui, |overrides| {
-                    overrides.values.set(ActiveLook::Ink);
-                }, |ui| watch.show_at(ui, rect));
+                let watch = with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ActiveLook::Ink);
+                    },
+                    |ui| watch.show_at(ui, rect),
+                );
                 if let Some(on) = watch.value() {
                     report(RowEvent::Animate(*on));
                 }
@@ -834,7 +845,7 @@ pub struct RowsCollection {
     #[container]
     props: ContainerProps,
     items: CollectionProps,
-    /// The height of each row that is not the control height: a detail row's.
+    /// The height of each row that is not a control and the tight gap tall: a detail row's and a heading's.
     heights: Vec<Option<f32>>,
 }
 
