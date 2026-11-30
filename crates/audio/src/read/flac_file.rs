@@ -53,7 +53,7 @@ fn malformed(why: &str) -> AudioError {
 
 /// Open the `.flac` stream that starts at `at` (after any ID3v2 tags).
 pub(super) fn open(src: &Src<'_>, at: u64) -> Result<FlacFile> {
-    if src.bytes(at, 4).as_deref() != Some(b"fLaC") {
+    if src.read(at, 4)? != b"fLaC" {
         return Err(malformed("missing fLaC marker"));
     }
     let size = src.size();
@@ -66,7 +66,8 @@ pub(super) fn open(src: &Src<'_>, at: u64) -> Result<FlacFile> {
         if blocks > MAX_BLOCKS {
             return Err(malformed("too many metadata blocks"));
         }
-        let head = src.be_u32(pos).ok_or_else(|| malformed("truncated metadata"))?;
+        let head = src.read(pos, 4)?;
+        let head = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
         let (last, kind, len) = (head >> 31 == 1, (head >> 24) & 0x7F, u64::from(head & 0x00FF_FFFF));
         let body = pos + 4;
         if body + len > size {
@@ -213,12 +214,14 @@ impl<'s, 'a> Indexer<'s, 'a> {
         let mut first_after = None;
         let mut crc = 0u16;
         let mut p = s;
+        // Whether the frame has been decoded to find its end; once is enough.
+        let mut decoded = false;
         loop {
             if p == self.size {
                 if crc == 0 {
                     return Ok(End::Whole(p, None));
                 }
-                return self.tail(s, h, first_after);
+                return self.tail(s, h, first_after, decoded);
             }
             if p >= s + MIN_FRAME
                 && let Some(next) = self.header_at(p)?
@@ -226,17 +229,34 @@ impl<'s, 'a> Indexer<'s, 'a> {
                 if crc == 0 {
                     return Ok(End::Whole(p, Some(next)));
                 }
-                // The next frame's header, by its number: this frame is damaged.
+                // The next frame's header, by its number. The frame's samples may hold a copy of
+                // it, so the frame is damaged only if it does not decode past it with its CRC-16.
                 if self.coded(&next) == successor {
+                    if !decoded && let Some(e) = self.decoded_end(s, h)? {
+                        return Ok(End::Whole(e, None));
+                    }
                     return Ok(End::Damaged(Some((p, next)), p));
                 }
                 first_after.get_or_insert((p, next));
             }
             if p >= limit {
-                return Ok(End::Damaged(first_after, p));
+                // The frame may end before other data longer than the bound (a tag at the end of
+                // the file), which its decode finds.
+                if !decoded {
+                    decoded = true;
+                    if let Some(e) = self.decoded_end(s, h)? {
+                        return Ok(End::Whole(e, None));
+                    }
+                }
+                if first_after.is_some() {
+                    return Ok(End::Damaged(first_after, p));
+                }
+                // No header yet: the bound is not a limit on a frame's length (Rice codes may
+                // take more bits than verbatim samples), so the search goes on to the next
+                // header, which a damaged frame's search would step to anyway.
             }
             // Step over the window's bytes up to the next possible sync code at once.
-            let stop = limit.min(self.size);
+            let stop = if p < limit { limit.min(self.size) } else { self.size };
             let b = self.get(p, HEADER)?;
             let room = usize::try_from(stop - p).unwrap_or(usize::MAX).min(b.len());
             let run = b[..room].iter().skip(1).position(|&x| x == 0xFF).map_or(room, |i| i + 1).max(1);
@@ -247,14 +267,21 @@ impl<'s, 'a> Indexer<'s, 'a> {
         }
     }
 
+    /// Where the frame `h` at `s` ends by decoding it, if it decodes and passes its CRC-16 within
+    /// the bound.
+    fn decoded_end(&mut self, s: u64, h: &HeaderFields) -> Result<Option<u64>> {
+        let bytes = self.src.read_upto(s, usize::try_from(self.bound(h)).unwrap_or(usize::MAX))?;
+        self.spend(bytes.len() as u64)?;
+        Ok(self.dec.decode_frame(&bytes).ok().map(|frame| s + frame.size as u64))
+    }
+
     /// The last frame, when the bytes to the end of the file do not pass its CRC-16: other data
     /// may follow it (an ID3v1 or APE tag), so the frame is decoded to find its length.
-    fn tail(&mut self, s: u64, h: &HeaderFields, first_after: Option<(u64, HeaderFields)>) -> Result<End> {
-        let bytes = self.src.read_upto(s, usize::try_from(self.bound(h)).unwrap_or(usize::MAX))?;
-        match self.dec.decode_frame(&bytes) {
-            Ok(frame) => Ok(End::Whole(s + frame.size as u64, None)),
-            Err(_) => Ok(End::Damaged(first_after, self.size)),
+    fn tail(&mut self, s: u64, h: &HeaderFields, first_after: Option<(u64, HeaderFields)>, decoded: bool) -> Result<End> {
+        if !decoded && let Some(e) = self.decoded_end(s, h)? {
+            return Ok(End::Whole(e, None));
         }
+        Ok(End::Damaged(first_after, self.size))
     }
 
     /// The index of the frames from `first`, and the end of the decoded timeline.
@@ -319,9 +346,9 @@ mod tests {
         h
     }
 
-    /// A `.flac` file of verbatim frames holding `frames`.
-    fn file(frames: &[[i16; BLOCK]]) -> Vec<u8> {
-        let total = (frames.len() * BLOCK) as u64;
+    /// A `.flac` file of `count` frames, frame `n` holding `body(n)` after its header.
+    fn stream(count: usize, body: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+        let total = (count * BLOCK) as u64;
         let packed: u64 = 48_000 << 44 | 15 << 36 | total;
         let mut out = b"fLaC".to_vec();
         out.extend_from_slice(&[0x80, 0, 0, 34]);
@@ -330,32 +357,98 @@ mod tests {
         out.extend_from_slice(&[0; 6]);
         out.extend_from_slice(&packed.to_be_bytes());
         out.extend_from_slice(&[0; 16]);
-        for (n, samples) in frames.iter().enumerate() {
+        for n in 0..count {
             let mut f = header(n as u8);
-            f.push(0x02);
-            f.extend(samples.iter().flat_map(|s| s.to_be_bytes()));
+            f.extend(body(n));
             f.extend_from_slice(&crc16_update(0, &f).to_be_bytes());
             out.extend_from_slice(&f);
         }
         out
     }
 
+    /// A `.flac` file of verbatim frames holding `frames`.
+    fn file(frames: &[[i16; BLOCK]]) -> Vec<u8> {
+        stream(frames.len(), |n| {
+            let mut body = vec![0x02];
+            body.extend(frames[n].iter().flat_map(|s| s.to_be_bytes()));
+            body
+        })
+    }
+
+    /// Distinct samples for `count` frames.
+    fn ramps(count: usize) -> Vec<[i16; BLOCK]> {
+        (0..count).map(|n| std::array::from_fn(|i| (n * 1000 + i * 37) as i16)).collect()
+    }
+
+    /// Write `h` into `frame`'s samples, from the third on.
+    fn embed(frame: &mut [i16; BLOCK], h: &[u8]) {
+        for (i, pair) in h.chunks(2).enumerate() {
+            frame[2 + i] = i16::from_be_bytes([pair[0], *pair.get(1).unwrap_or(&0)]);
+        }
+    }
+
+    fn samples(frames: &[[i16; BLOCK]]) -> Vec<f32> {
+        frames.iter().flatten().map(|&s| f32::from(s) / 32768.0).collect()
+    }
+
     /// A sync code with a valid header inside a frame's samples does not split the frame.
     #[test]
     fn a_header_inside_frame_data_is_not_a_frame() {
-        let mut frames = [[0i16; BLOCK]; 3];
-        for (n, f) in frames.iter_mut().enumerate() {
-            for (i, s) in f.iter_mut().enumerate() {
-                *s = (n * 1000 + i * 37) as i16;
-            }
-        }
+        let mut frames = ramps(3);
         // Frame 1's samples hold a copy of its own header.
-        for (i, pair) in header(1).chunks(2).enumerate() {
-            frames[1][2 + i] = i16::from_be_bytes([pair[0], *pair.get(1).unwrap_or(&0)]);
-        }
+        embed(&mut frames[1], &header(1));
         let (info, buf) = crate::decode(&file(&frames), None).unwrap();
         assert_eq!(info.damaged, 0);
-        let want: Vec<f32> = frames.iter().flatten().map(|&s| f32::from(s) / 32768.0).collect();
-        assert_eq!(buf.channels, vec![want]);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// A copy of the next frame's header inside an intact frame's samples does not mark the
+    /// frame damaged.
+    #[test]
+    fn the_next_frames_header_inside_frame_data_is_not_damage() {
+        let mut frames = ramps(3);
+        embed(&mut frames[1], &header(2));
+        let (info, buf) = crate::decode(&file(&frames), None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// The last frame is kept when the data after it (a tag) is longer than a frame can be.
+    #[test]
+    fn the_last_frame_before_a_long_trailer_is_kept() {
+        let frames = ramps(3);
+        let mut bytes = file(&frames);
+        bytes.extend(std::iter::repeat_n(b'T', 4096));
+        let (info, buf) = crate::decode(&bytes, None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// A Rice-coded frame longer than its samples would be verbatim is not taken for damage.
+    #[test]
+    fn a_frame_longer_than_verbatim_is_kept() {
+        // Frame 1: fixed order 0, one Rice partition with parameter 0, every sample -32768, so
+        // each residual takes 65,536 bits.
+        let rice = |n: usize| {
+            if n != 1 {
+                // Verbatim silence.
+                let mut body = vec![0x02];
+                body.extend_from_slice(&[0; 2 * BLOCK]);
+                return body;
+            }
+            let mut bits = vec![false; 10];
+            for _ in 0..BLOCK {
+                bits.extend(std::iter::repeat_n(false, 65_535));
+                bits.push(true);
+            }
+            let mut body = vec![0x10];
+            body.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
+            body
+        };
+        let (info, buf) = crate::decode(&stream(3, rice), None).unwrap();
+        assert_eq!(info.damaged, 0);
+        let ch = &buf.channels[0];
+        assert_eq!(ch.len(), 3 * BLOCK);
+        assert!(ch[BLOCK..2 * BLOCK].iter().all(|&s| s == -1.0));
     }
 }
