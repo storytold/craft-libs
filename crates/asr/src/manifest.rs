@@ -171,6 +171,9 @@ impl ModelManifest {
         if self.id.is_empty() || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(ManifestError::InvalidId(self.id.clone()));
         }
+        if self.id.chars().count() > MAX_FIELD_CHARS {
+            return Err(ManifestError::FieldTooLong { field: "id", max: MAX_FIELD_CHARS });
+        }
         for (field, value) in
             [("name", self.name.as_str()), ("repo", self.repo.as_str()), ("revision", self.revision.as_str()), ("license", self.license.as_str())]
         {
@@ -655,6 +658,11 @@ mod tests {
             assert!(manifest.files[0].safe_name().is_none(), "{name}");
         }
         let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
+        manifest.id = "a".repeat(MAX_FIELD_CHARS);
+        assert_eq!(manifest.validate(), Ok(()), "an id at the documented limit is accepted");
+        manifest.id = "a".repeat(MAX_FIELD_CHARS + 1);
+        assert!(matches!(manifest.validate(), Err(ManifestError::FieldTooLong { field: "id", .. })), "an over-long id is refused");
+        let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
         manifest.files[0].sha256 = "nothex".into();
         assert!(matches!(manifest.validate(), Err(ManifestError::BadHash { .. })));
         let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
@@ -734,8 +742,8 @@ mod tests {
         std::fs::write(d.join(SIDECAR).join("blocker"), b"x").unwrap_or(());
         assert!(write_sidecar(&d, &manifest).is_err(), "a directory at the final name refuses the rename");
         let leftovers: Vec<_> = std::fs::read_dir(&d)
-            .unwrap_or_else(|_| std::fs::read_dir(".").expect("cwd"))
-            .filter_map(Result::ok)
+            .expect("read the model directory")
+            .map(|entry| entry.expect("directory entry"))
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "a failed write leaves no temporary file to block the next attempt");
@@ -763,8 +771,8 @@ mod tests {
         let back: ModelManifest = serde_json::from_slice(&std::fs::read(&path).unwrap_or_default()).unwrap_or_else(|_| tiny_manifest(&[]));
         assert_eq!(back, manifest);
         let leftovers: Vec<_> = std::fs::read_dir(&d)
-            .unwrap_or_else(|_| std::fs::read_dir(".").expect("cwd"))
-            .filter_map(Result::ok)
+            .expect("read the model directory")
+            .map(|entry| entry.expect("directory entry"))
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "the temporary file is renamed away");

@@ -21,7 +21,7 @@ use candle_nn::VarBuilder;
 use candle_transformers::models::whisper::{self, Config, N_FRAMES, N_SAMPLES, audio, model::Whisper};
 use tokenizers::Tokenizer;
 
-use crate::audio::{AudioBuffer, AudioError, Limits, TARGET_RATE};
+use crate::audio::{AudioBuffer, AudioError, Limits, StreamResampler, TARGET_RATE};
 use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
 
@@ -191,6 +191,9 @@ pub struct WhisperRecognizer {
     limits: Limits,
     engine: Option<WhisperEngine>,
     buffer: Vec<f32>,
+    /// Carries the resampling phase across [`Recognizer::feed`] blocks, so the retained audio does
+    /// not depend on where the host divides its captures.
+    resampler: StreamResampler,
     queue: VecDeque<Segment>,
     status: Status,
     started: bool,
@@ -204,10 +207,42 @@ impl WhisperRecognizer {
             limits,
             engine: None,
             buffer: Vec::new(),
+            resampler: StreamResampler::new(TARGET_RATE),
             queue: VecDeque::new(),
             status: Status::idle(),
             started: false,
         }
+    }
+
+    /// Decode the retained audio as one final line. A zero segment cap is refused before any
+    /// inference, so a bad limit does not cost a decode.
+    fn decode_last_window(&mut self) -> Result<(), AsrError> {
+        if !self.started || self.buffer.is_empty() {
+            return Ok(());
+        }
+        if self.limits.max_segments == 0 {
+            self.status = Status::failed("the segment limit is zero");
+            return Err(AsrError::SegmentLimit { max: 0 });
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            let error = AsrError::provider("the model is not loaded");
+            self.status = Status::failed(error.to_string());
+            return Err(error);
+        };
+        let text = match engine.transcribe(&self.buffer, self.language.as_deref()) {
+            Ok(text) => text,
+            Err(error) => {
+                self.status = Status::failed(error.to_string());
+                return Err(error);
+            }
+        };
+        let seconds = self.buffer.len() as f64 / f64::from(TARGET_RATE);
+        if seconds > 0.0 {
+            // Only the retained window was decoded, so the line starts where that window does;
+            // a stream shorter than the window starts at zero.
+            self.queue.push_back(Segment::final_line(window_start(seconds), seconds, text));
+        }
+        Ok(())
     }
 }
 
@@ -218,6 +253,7 @@ impl Recognizer for WhisperRecognizer {
             Ok(engine) => {
                 self.engine = Some(engine);
                 self.buffer.clear();
+                self.resampler = StreamResampler::new(TARGET_RATE);
                 self.queue.clear();
                 self.started = true;
                 self.status = Status::running(crate::WHISPER_TINY_ID, self.language.clone());
@@ -237,44 +273,31 @@ impl Recognizer for WhisperRecognizer {
             return Err(AsrError::NotRunning);
         }
         audio.validate(&self.limits)?;
-        let mono = audio.mono_16k();
+        // The resampler keeps its phase across blocks: one stream gives the same 16 kHz samples
+        // whether the host sends it in one block or many.
+        self.resampler.set_rate(audio.sample_rate);
+        let mut mono = Vec::new();
+        self.resampler.push(&audio.mono(), &mut mono);
         let total = self.buffer.len().saturating_add(mono.len());
         if total > self.limits.max_samples {
             return Err(AsrError::Audio(AudioError::TooManySamples { samples: total, max: self.limits.max_samples }));
         }
-        self.buffer.extend_from_slice(&mono);
+        self.buffer.append(&mut mono);
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), AsrError> {
-        if self.started && !self.buffer.is_empty() {
-            let Some(engine) = self.engine.as_mut() else {
-                return Err(AsrError::provider("the model is not loaded"));
-            };
-            let text = match engine.transcribe(&self.buffer, self.language.as_deref()) {
-                Ok(text) => text,
-                Err(error) => {
-                    self.status = Status::failed(error.to_string());
-                    self.started = false;
-                    return Err(error);
-                }
-            };
-            let seconds = self.buffer.len() as f64 / f64::from(TARGET_RATE);
-            if seconds > 0.0 {
-                if self.limits.max_segments == 0 {
-                    self.status = Status::failed("the segment limit is zero");
-                    return Err(AsrError::SegmentLimit { max: 0 });
-                }
-                // Only the retained window was decoded, so the line starts where that window does;
-                // a stream shorter than the window starts at zero.
-                self.queue.push_back(Segment::final_line(window_start(seconds), seconds, text));
-            }
-        }
+        self.resampler.flush(&mut self.buffer);
+        let result = self.decode_last_window();
+        // Release the model and the audio whichever way the session ended: a failed stream keeps
+        // its failure, so a second finish neither decodes again nor reports it as stopped.
         self.buffer.clear();
         self.engine = None;
         self.started = false;
-        self.status = Status::stopped();
-        Ok(())
+        if result.is_ok() && self.status.state != State::Failed {
+            self.status = Status::stopped();
+        }
+        result
     }
 
     fn poll(&mut self) -> Vec<Segment> {
@@ -420,10 +443,13 @@ mod tests {
     #[test]
     fn the_window_is_exactly_thirty_seconds_and_hostile_samples_are_clamped() {
         assert_eq!(window(&[0.5; 100]).len(), N_SAMPLES);
-        let long = vec![0.25f32; N_SAMPLES + 10];
+        let mut long = vec![0.25f32; N_SAMPLES + 10];
+        for sample in &mut long[..10] {
+            *sample = -0.25;
+        }
         let windowed = window(&long);
         assert_eq!(windowed.len(), N_SAMPLES);
-        assert!(windowed.iter().all(|sample| (*sample - 0.25).abs() < 1e-9), "the last 30 seconds are kept");
+        assert!(windowed.iter().all(|sample| (*sample - 0.25).abs() < 1e-9), "the last 30 seconds are kept, not the discarded first samples");
         let hostile = [f32::NAN, f32::INFINITY, -4.0, 0.5];
         assert_eq!(&window(&hostile)[..4], &[0.0, 1.0, -1.0, 0.5]);
     }
@@ -523,6 +549,30 @@ mod tests {
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a replaced file is refused");
         std::fs::remove_file(dir.path().join("model.bin")).expect("remove");
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a missing file is refused");
+    }
+
+    #[test]
+    fn a_zero_segment_cap_is_refused_before_any_inference() {
+        let mut recognizer = WhisperRecognizer::new("nowhere", None, Limits { max_segments: 0, ..Limits::default() });
+        recognizer.started = true;
+        recognizer.buffer = vec![0.0; TARGET_RATE as usize];
+        assert_eq!(recognizer.decode_last_window(), Err(AsrError::SegmentLimit { max: 0 }));
+        assert_eq!(recognizer.status.state, State::Failed);
+        assert!(recognizer.poll().is_empty(), "a refused cap emits nothing");
+    }
+
+    #[test]
+    fn a_failed_finish_releases_the_session_and_keeps_the_failure() {
+        let mut recognizer = WhisperRecognizer::new("nowhere", None, Limits::default());
+        recognizer.started = true;
+        recognizer.buffer = vec![0.0; TARGET_RATE as usize];
+        assert!(recognizer.finish().is_err(), "there is no model to decode with");
+        assert!(!recognizer.started, "the session is over");
+        assert!(recognizer.buffer.is_empty(), "the audio is released");
+        assert!(recognizer.engine.is_none(), "the model is released");
+        assert_eq!(recognizer.status.state, State::Failed);
+        assert!(recognizer.finish().is_ok(), "a second finish has nothing left to decode");
+        assert_eq!(recognizer.status.state, State::Failed, "and does not report the failure as stopped");
     }
 
     #[test]

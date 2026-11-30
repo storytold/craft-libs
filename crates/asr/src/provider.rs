@@ -291,8 +291,11 @@ impl Recognizer for FakeRecognizer {
             return Err(AsrError::provider(message));
         }
         self.started = true;
-        // The cap applies to one session; starting again begins a fresh count.
+        // A new session starts clean: the cap counts its lines, and the previous session's lines
+        // are not reported by its polls. They stay in the queue until `start`, so a host can still
+        // drain the final line after `finish`.
         self.emitted = 0;
+        self.queue.clear();
         self.status = Status::running("fake", Some("en".into()));
         Ok(())
     }
@@ -311,10 +314,12 @@ impl Recognizer for FakeRecognizer {
         }
         let Some(line) = self.current.clone() else { return Ok(()) };
         if self.showing_partial {
-            self.push(Segment::final_line(0.0, audio.duration_seconds(), line))?;
+            // The final line replaces the partial it was grown from, so it keeps that interval
+            // even when this block is shorter than the one the partial described.
+            let (start, end) = self.partial_span.take().unwrap_or((0.0, audio.duration_seconds()));
+            self.push(Segment::final_line(start, end, line))?;
             self.current = None;
             self.showing_partial = false;
-            self.partial_span = None;
         } else {
             let end = audio.duration_seconds();
             self.push(Segment::partial(0.0, end, line))?;
@@ -444,6 +449,33 @@ mod tests {
         fake.start().unwrap_or(());
         fake.feed(&one_second()).expect("a new session starts with a fresh segment count");
         assert_eq!(fake.poll().len(), 1);
+    }
+
+    #[test]
+    fn a_new_session_starts_with_an_empty_queue() {
+        let limits = Limits { max_segments: 2, ..Limits::default() };
+        let mut fake = FakeRecognizer::scripted(&["one", "two"]).with_limits(limits);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        fake.finish().unwrap_or(());
+        assert_eq!(fake.poll().len(), 2, "the finished session's lines stay until the host drains them");
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        let lines = fake.poll();
+        assert_eq!(lines.len(), 1, "a new session does not report the previous one's lines");
+        assert_eq!(lines[0].text, "two");
+    }
+
+    #[test]
+    fn a_final_line_from_feed_keeps_the_partial_line_interval() {
+        let mut fake = FakeRecognizer::scripted(&["hello"]);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::partial(0.0, 1.0, "hello")]);
+        let quarter = AudioBuffer::new(vec![0.25; TARGET_RATE as usize / 4], TARGET_RATE, 1);
+        fake.feed(&quarter).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::final_line(0.0, 1.0, "hello")], "the final keeps the partial's interval");
     }
 
     #[test]

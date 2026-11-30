@@ -208,6 +208,94 @@ fn clean(value: f32) -> f32 {
     if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
+/// A resampler that keeps its position across blocks, so a stream's 16 kHz output does not depend
+/// on where the capture blocks divide.
+///
+/// [`resample_linear`] rounds each block's length on its own: three one-frame blocks at 48 kHz
+/// each round to zero samples while the same three frames together give one. This type carries the
+/// interpolation phase and the previous block's last sample, so the same stream gives the same
+/// samples however it is split. A format change resets the phase, because samples at two rates are
+/// not one stream.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamResampler {
+    from: u32,
+    /// The position of the next output sample, in input samples from the stream's start.
+    next: f64,
+    /// The input sample immediately before `next`.
+    previous: Option<f32>,
+    /// Input samples taken so far.
+    taken: u64,
+}
+
+impl StreamResampler {
+    /// A resampler for `from` Hz mono audio into [`TARGET_RATE`].
+    pub fn new(from: u32) -> Self {
+        StreamResampler { from, next: 0.0, previous: None, taken: 0 }
+    }
+
+    /// The input rate this resampler holds the phase for.
+    pub fn from_rate(&self) -> u32 {
+        self.from
+    }
+
+    /// Set the input rate; a different rate starts a new stream, so the phase and the carried
+    /// sample are dropped.
+    pub fn set_rate(&mut self, from: u32) {
+        if from != self.from {
+            *self = StreamResampler::new(from);
+        }
+    }
+
+    /// Resample one block, appending its 16 kHz samples to `out`. Output that still needs the
+    /// block's next sample waits for the following block, so a position is written once.
+    pub fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) {
+        if self.from == 0 || TARGET_RATE == 0 {
+            return;
+        }
+        self.taken = self.taken.saturating_add(samples.len() as u64);
+        if samples.is_empty() {
+            return;
+        }
+        if self.from == TARGET_RATE {
+            out.extend(samples.iter().copied().map(clean));
+            self.previous = samples.last().copied().map(clean);
+            return;
+        }
+        let step = f64::from(self.from) / f64::from(TARGET_RATE);
+        let base = (self.taken - samples.len() as u64) as f64;
+        while self.next < base + samples.len() as f64 - 1.0 {
+            let local = self.next - base;
+            // A negative `local` is the first output of a block that needs the sample carried
+            // from the previous one; it interpolates from there into this block's first sample.
+            let (a, b, frac) = if local < 0.0 {
+                (self.previous.unwrap_or_else(|| clean(samples[0])), clean(samples[0]), (local + 1.0) as f32)
+            } else {
+                let index = (local.floor() as usize).min(samples.len() - 1);
+                let a = clean(samples[index]);
+                let b = samples.get(index + 1).copied().map_or(a, clean);
+                (a, b, (local - index as f64) as f32)
+            };
+            out.push(clean(a + (b - a) * frac));
+            self.next += step;
+        }
+        self.previous = samples.last().copied().map(clean);
+    }
+
+    /// Append the last samples a stream of `push`ed blocks still owes: the positions from the
+    /// final carried sample to the stream's end.
+    pub fn flush(&mut self, out: &mut Vec<f32>) {
+        if self.from == 0 || self.from == TARGET_RATE {
+            return;
+        }
+        let step = f64::from(self.from) / f64::from(TARGET_RATE);
+        let last = self.previous.unwrap_or(0.0);
+        while self.next < self.taken as f64 {
+            out.push(last);
+            self.next += step;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +351,55 @@ mod tests {
         let hostile = vec![0.0; MAX_SAMPLES];
         assert_eq!(resample_linear(&hostile, 1, MAX_SAMPLE_RATE).len(), MAX_SAMPLES, "a hostile ratio is capped");
         assert_eq!(resample_linear(&[f32::NAN, f32::INFINITY, 4.0], 1, 1), vec![0.0, 0.0, 1.0], "non-finite samples become silence");
+    }
+
+    #[test]
+    fn a_streaming_resampler_does_not_depend_on_block_boundaries() {
+        let source: Vec<f32> = (0..4_800).map(|i| (i as f32 / 4_800.0) * 2.0 - 1.0).collect();
+        let mut whole = Vec::new();
+        let mut resampler = StreamResampler::new(48_000);
+        resampler.push(&source, &mut whole);
+        resampler.flush(&mut whole);
+        assert_eq!(whole.len(), 1_600);
+
+        let mut split = Vec::new();
+        let mut resampler = StreamResampler::new(48_000);
+        for block in source.chunks(1) {
+            resampler.push(block, &mut split);
+        }
+        resampler.flush(&mut split);
+        assert_eq!(split, whole, "one sample per block resamples to the same stream as one block");
+
+        let mut uneven = Vec::new();
+        let mut resampler = StreamResampler::new(48_000);
+        for block in source.chunks(700) {
+            resampler.push(block, &mut uneven);
+        }
+        resampler.flush(&mut uneven);
+        assert_eq!(uneven, whole, "an uneven split resamples to the same stream");
+    }
+
+    #[test]
+    fn one_frame_blocks_at_forty_eight_kilohertz_still_reach_a_sample() {
+        let mut split = Vec::new();
+        let mut resampler = StreamResampler::new(48_000);
+        for _ in 0..3 {
+            resampler.push(&[0.5], &mut split);
+        }
+        resampler.flush(&mut split);
+        assert_eq!(split, vec![0.5], "three one-frame feeds are one sample, as in a single block");
+    }
+
+    #[test]
+    fn a_sixteen_kilohertz_stream_is_passed_through_unchanged() {
+        let mut out = Vec::new();
+        let mut resampler = StreamResampler::new(TARGET_RATE);
+        resampler.push(&[0.25, f32::NAN, 4.0], &mut out);
+        resampler.flush(&mut out);
+        assert_eq!(out, vec![0.25, 0.0, 1.0], "same-rate samples are only cleaned");
+        let mut changed = StreamResampler::new(TARGET_RATE);
+        changed.set_rate(8_000);
+        assert_eq!(changed.from_rate(), 8_000, "a format change starts a new phase");
     }
 
     #[test]

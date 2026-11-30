@@ -12,7 +12,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::download::{DownloadError, Transport, download_with};
-use crate::manifest::{ManifestError, ModelFile, ModelManifest};
+use crate::manifest::{ManifestError, ModelManifest};
 
 /// What the user decided about one manifest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,8 +152,8 @@ impl Consent {
 }
 
 /// A hex SHA-256 over everything that makes this manifest the one the user agreed to: the id and
-/// revision, and every field [`Disclosure`] shows. The encoding is deterministic and versioned;
-/// it is not a file format.
+/// revision, every field [`Disclosure`] shows, and every file in manifest order. The encoding is
+/// deterministic and versioned; it is not a file format.
 pub fn fingerprint(manifest: &ModelManifest) -> Result<String, ManifestError> {
     manifest.validate()?;
     let mut hasher = Sha256::new();
@@ -164,9 +164,9 @@ pub fn fingerprint(manifest: &ModelManifest) -> Result<String, ManifestError> {
     field(&mut hasher, &manifest.repo);
     field(&mut hasher, &manifest.license);
     field(&mut hasher, &manifest.source_url);
-    let mut files: Vec<&ModelFile> = manifest.files.iter().collect();
-    files.sort_by(|a, b| a.name.cmp(&b.name));
-    for file in files {
+    // In the manifest's own order: a reordered list is a different download (the loop installs in
+    // order), so it needs a fresh consent rather than inheriting one for the same set of files.
+    for file in &manifest.files {
         field(&mut hasher, &file.name);
         hasher.update(file.bytes.to_le_bytes());
         field(&mut hasher, &file.sha256.to_ascii_lowercase());
@@ -187,7 +187,7 @@ fn field(hasher: &mut Sha256, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::sha256_hex;
+    use crate::manifest::{ModelFile, sha256_hex};
 
     fn manifest() -> ModelManifest {
         ModelManifest {
@@ -225,7 +225,9 @@ mod tests {
     fn any_change_to_the_manifest_invalidates_an_acceptance() {
         let original = manifest();
         let mut consent = Consent::new();
-        consent.accept(&original).unwrap_or_else(|_| Acceptance { id: String::new(), revision: String::new(), fingerprint: String::new() });
+        let acceptance = consent.accept(&original).expect("the test manifest is accepted");
+        assert_eq!(acceptance.fingerprint, fingerprint(&original).expect("fingerprint"));
+        assert!(consent.permits(&original), "the accepted manifest permits its own download");
         let mut changed = original.clone();
         changed.files[0].sha256 = sha256_hex(b"different");
         assert!(!consent.permits(&changed), "a changed digest");
@@ -250,6 +252,9 @@ mod tests {
         let mut changed = original.clone();
         changed.repo = "owner/another".into();
         assert!(!consent.permits(&changed), "a changed disclosed repository");
+        let mut changed = original.clone();
+        changed.files.reverse();
+        assert!(!consent.permits(&changed), "a reordered file list");
         consent.revoke();
         assert!(!consent.permits(&original), "a revoked consent permits nothing");
     }
