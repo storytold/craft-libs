@@ -122,16 +122,17 @@ pub struct ModelFile {
 impl ModelFile {
     /// The name when it is one portable, safe path component; `None` for `..`, separators, an
     /// absolute path, a hidden file, an over-long name, a name Windows would normalize (a trailing
-    /// period or space, which `manifest.json.` would turn into the sidecar's name), or a name
-    /// outside ASCII — `ä.bin` and `Ä.bin` are one file on a case-insensitive filesystem, and a
-    /// normalization alias is one file on macOS, so only ASCII names are portable.
+    /// period or space, which `manifest.json.` would turn into the sidecar's name), a character
+    /// Windows reserves (`? * " < > |`), or a name outside ASCII — `ä.bin` and `Ä.bin` are one
+    /// file on a case-insensitive filesystem, and a normalization alias is one file on macOS, so
+    /// only ASCII names are portable.
     pub fn safe_name(&self) -> Option<&str> {
         let name = self.name.as_str();
         let ok = !name.is_empty()
             && name.chars().count() <= 128
             && name.is_ascii()
             && !name.starts_with('.')
-            && !name.contains(['/', '\\', ':'])
+            && !name.contains(['/', '\\', ':', '?', '*', '"', '<', '>', '|'])
             && !name.ends_with(['.', ' '])
             && !name.chars().any(|c| c.is_control());
         ok.then_some(name)
@@ -656,7 +657,25 @@ mod tests {
 
     #[test]
     fn unsafe_names_and_damaged_manifests_are_rejected() {
-        for name in ["../escape", "a/b", "C:evil", "", ".hidden", "a\\b", "manifest.json.", "model.bin ", "ä.bin", "Ä.bin", "naïve.bin"] {
+        for name in [
+            "../escape",
+            "a/b",
+            "C:evil",
+            "",
+            ".hidden",
+            "a\\b",
+            "manifest.json.",
+            "model.bin ",
+            "ä.bin",
+            "Ä.bin",
+            "naïve.bin",
+            "model?.bin",
+            "a*b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+        ] {
             let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
             manifest.files[0].name = name.into();
             assert!(manifest.validate().is_err(), "{name}");
