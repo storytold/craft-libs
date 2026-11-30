@@ -92,6 +92,7 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     if visible {
         flags |= Flags::FOCUS_VISIBLE;
     }
+    let core_live = core.looks_enabled() && core.resolved.enabled;
     let state = if !core.looks_enabled() {
         State::Disabled
     } else if !core.resolved.enabled {
@@ -118,7 +119,8 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         *core.memory.shown::<Hover>(super::ShownState::hover_slot(core.id)) = report;
     }
     // An open control (`Flags::OPEN`) shows the press it counts as.
-    let t = ease(p, [hovered, pressed || state == State::Pressed, flags.intersects(Flags::ON)]);
+    let open = flags.contains(Flags::OPEN) && core_live;
+    let t = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON)]);
     let core = p.core();
     core.state = StateSet::new(state, flags, t);
     core.ink = surface_ink(style.surface(), &core.state, inherited);
