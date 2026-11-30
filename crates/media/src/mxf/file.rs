@@ -1198,13 +1198,17 @@ fn build_pictures(
     let (entries, eubc) = index_entries(index, t.index_sid, required_body);
     let expected = t.duration.map(|d| d.saturating_add(t.first_edit_unit()).max(0) as usize);
     let mut candidates = elements.iter().filter(|e| required_body.is_none() || e.size > 0);
-    let single_element = candidates.next().filter(|_| candidates.next().is_none());
+    let mut single_element = candidates.next().filter(|_| candidates.next().is_none());
     if required_body.is_some()
         && let Some(element) = single_element
         && !has_recovered_boundaries(element, expected, &entries, eubc)
     {
-        warnings.push("recovered picture element has no verified edit-unit boundaries".into());
-        return Ok(());
+        if elements.len() == 1 {
+            warnings.push("recovered picture element has no verified edit-unit boundaries".into());
+            return Ok(());
+        }
+        // Separate frame elements where one slot alone holds a picture keep every slot.
+        single_element = None;
     }
     let clip = single_element.filter(|_| expected.is_none_or(|n| n > 1) && (eubc > 0 || entries.len() > 1));
     if clip.is_some() {
