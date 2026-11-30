@@ -923,6 +923,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     layout_memory::end_hook(&ctx);
     motion::end_pass(&ctx);
     windows::end(&ctx);
+    pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]
