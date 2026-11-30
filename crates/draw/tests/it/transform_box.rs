@@ -73,6 +73,7 @@ struct Config {
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
     session_commit: bool,
+    enabled: bool,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -128,6 +129,7 @@ fn defaults() -> Config {
         twice: false,
         reach: TransformReach::Box,
         session_commit: true,
+        enabled: true,
     }
 }
 
@@ -224,7 +226,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             if let Some(side) = config.handle_side {
                 control = control.handle_side(side);
             }
-            control = control.reach(config.reach).session_commit(config.session_commit);
+            control = control.reach(config.reach).session_commit(config.session_commit).enabled(config.enabled);
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -1717,6 +1719,31 @@ fn a_host_point_in_the_document_look_takes_the_box_handles_rim() {
     let mut h = harness(BoxState::from_rect(RECT), |config| config.look = BoxLook::Document);
     let painted = stroke_colors(&h.fixture.frame_shapes());
     assert!(painted.contains(&document), "the box's own handles take the same rim: {document:?} in {painted:?}");
+}
+
+/// A disabled box in the document look (a locked shape) fills its handles with their rim's ink, where an enabled one
+/// fills them light: the lock shows on the handles.
+#[trial]
+fn a_disabled_document_box_fills_its_handles_with_their_rim() {
+    let fills = |enabled: bool| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.look = BoxLook::Document;
+            config.enabled = enabled;
+        });
+        let shapes = h.fixture.frame_shapes();
+        let fills: Vec<egui::Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) if circle.fill.a() > 0 => Some(circle.fill),
+                _ => None,
+            })
+            .collect();
+        (fills, stroke_colors(&shapes))
+    };
+    let ((enabled, enabled_rims), (locked, locked_rims)) = (fills(true), fills(false));
+    assert!(!enabled.is_empty() && !locked.is_empty(), "both boxes paint filled handles");
+    assert!(enabled.iter().all(|fill| !enabled_rims.contains(fill)), "an enabled box's handles are light: {enabled:?} {enabled_rims:?}");
+    assert!(locked.iter().all(|fill| locked_rims.contains(fill)), "a locked box's handles take their rim's ink: {locked:?} {locked_rims:?}");
 }
 
 /// A host's handle side draws the corner and side handles at that side: a larger side draws a larger square.
