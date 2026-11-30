@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopDrop, StopRef, StopRows};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, vec2};
 
@@ -126,6 +127,22 @@ fn a_colour_request_carries_the_rect_of_what_asked() {
     let requested = std::mem::take(&mut rig.seen.borrow_mut().requested);
     let Some(&(2, Some(rect))) = requested.last() else { panic!("the well asks for the selected stop's colour at a place: {requested:?}") };
     assert!(rect.intersects(well.rect), "at the well: {rect:?}, well {:?}", well.rect);
+}
+
+/// A second press on a colour marker requests that stop's picker once, anchored beneath that marker.
+#[trial]
+fn a_double_click_on_a_colour_stop_requests_its_colour() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let tag = rig.stops.borrow().color[1].tag;
+    rig.fixture.click(&marker).click(&marker).settle();
+    let seen = rig.seen.borrow();
+    let [(index, Some(rect))] = seen.requested.as_slice() else { panic!("one colour request at its marker: {:?}", seen.requested) };
+    let selected = seen.selected.expect("the double-clicked stop is selected");
+    assert_eq!(selected, StopRef::Color(*index), "the requested colour belongs to the selected stop");
+    assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
+    assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
+    assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
 }
 
 #[trial]
@@ -299,6 +316,39 @@ fn ramp_ends(enabled: bool) -> (Vec<Color32>, Vec<Color32>) {
         .collect();
     let hue = |keep: fn(Color32) -> bool| colors.iter().copied().filter(|&c| c.a() > 0 && keep(c)).collect::<Vec<_>>();
     (hue(|c| c.r() > 0 && c.g() == 0 && c.b() == 0), hue(|c| c.b() > 0 && c.r() == 0 && c.g() == 0))
+}
+
+/// Under `StopFields::Transparency` the selected stop's Transparency is its opacity turned round: a 60 % opaque stop
+/// reads 40 % transparent, a transparency set on the slider leaves the stop that much less opaque, and Remove stop
+/// takes the stop off.
+#[trial]
+fn transparency_stop_fields_edit_the_opacity_turned_round_and_remove_the_stop() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.0, Srgba { a: 0.6, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba::BLACK).with_tag(2),
+        ColorStop::new(1.0, BLUE).with_tag(3),
+    ]);
+    let stops = Rc::new(RefCell::new(start));
+    let shared = stops.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut stops = shared.borrow_mut();
+        let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops))
+            .rules(StopRules::new(StopRows::Combined))
+            .stop_fields(StopFields::Transparency)
+            .show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Opacity").is_none() && fixture.by_label("Location").is_none(), "no Opacity or Location field");
+    assert!(fixture.by_label("Position").is_some(), "the location reads as Position");
+    let transparency = fixture.by_label("Transparency").expect("the Transparency slider");
+    let shown = fixture.tree().value_of(transparency.node).unwrap_or_default().to_owned();
+    assert!(shown.starts_with("40"), "a 60 % opaque stop reads 40 % transparent: {shown:?}");
+    fixture.access(AccessActionKind::SetValue(25.0), &transparency).settle();
+    let alpha = stops.borrow().color[0].color.a;
+    assert!((alpha - 0.75).abs() < 1e-3, "25 % transparent leaves the stop 75 % opaque: {alpha}");
+    let remove = fixture.by_label("Remove stop").expect("the Remove stop button");
+    fixture.click(&remove).settle();
+    assert_eq!(stops.borrow().color.iter().map(|s| s.tag).collect::<Vec<_>>(), vec![2, 3], "Remove stop takes the selected stop off");
 }
 
 /// A disabled editor paints its ramp, data painted with its content painter, dimmer than an enabled one, and the

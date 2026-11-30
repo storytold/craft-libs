@@ -141,7 +141,10 @@ impl WheelNavigation {
         // The fingers' pinch counts only with Enable Gestures; the trackpad's whatever it says.
         let factor = input.zoom * if options.touch_gestures { input.touch_zoom } else { 1.0 };
         let pinch = factor.is_finite() && factor > 0.0 && factor != 1.0;
-        if options.pinch_zooms && pinch {
+        // The wheel under the zoom modifier (Cmd or Ctrl) arrives as a factor too, never as scroll; Zoom with Trackpad
+        // Pinch does not turn it off.
+        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
+        if pinch && (options.pinch_zooms || modifier_wheel) {
             self.residual = 0.0;
             return Some(WheelAction::Zoom(f64::from(factor)));
         }

@@ -6,7 +6,7 @@ use crate::runtime::env::{AppValues, EnvValue};
 use craft_behavior::NavMove;
 use craft_i18n::Folder;
 use craft_keymap::mnemonic;
-use egui::{Id, Pos2, Rect, pos2};
+use egui::{Id, IdMap, Pos2, Rect, pos2};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Whether the pointer at `now`, having come from `from`, heads for `submenu`: it lies inside the triangle from
@@ -21,12 +21,12 @@ pub fn heads_toward(from: Pos2, now: Pos2, submenu: Rect) -> bool {
 }
 
 /// A row as it registered with its level in one pass.
-pub(super) struct Row {
-    pub(super) id: Id,
-    pub(super) text: String,
+struct Row {
+    id: Id,
+    text: String,
     /// The letter the row asks for in place of the level's pick, shown or not in its text.
-    pub(super) own: Option<char>,
-    pub(super) enabled: bool,
+    own: Option<char>,
+    enabled: bool,
 }
 
 /// A row's mnemonic as the level assigned it when the user last saw the rows: the letter and its character index
@@ -61,6 +61,8 @@ struct LevelState {
     keyboard: bool,
     /// A value menu: every row is a radio item.
     values: bool,
+    /// How the value menu marks its current value.
+    value_mark: ValueMark,
     /// The row a typed letter runs in this pass.
     run: Option<Id>,
     close: bool,
@@ -77,21 +79,36 @@ struct LevelState {
     /// letter in every pass, and assigning them all for each row made opening a long menu or submenu cost many times
     /// a plain row's frame: the letters are assigned again only when the labels or the folder change.
     letters: Option<KeptLetters>,
+    /// How many rows of `now`, from the first, are known to match the labels `letters` was assigned for.
+    matched: usize,
+    /// The shortcut width each row measured in the pass `widths_pass`, at the ideal and at the least proposal.
+    widths: IdMap<[Option<f32>; 2]>,
+    widths_pass: u64,
 }
 
 impl LevelState {
-    /// The letter of each row of this pass, in order, assigned once for these labels.
-    fn letters(&mut self, folder: Folder) -> &[Option<(char, Option<usize>)>] {
-        let same = self.letters.as_ref().is_some_and(|(kept, labels, _)| {
-            *kept == folder
-                && labels.len() == self.now.len()
-                && labels.iter().zip(&self.now).all(|((text, own), row)| *text == row.text && *own == row.own)
-        });
+    /// The letter of each row of this pass, in order, assigned once for these labels. A pass in which no measuring
+    /// run registered the rows registers them one at a time as each row runs: while the rows so far match the start of
+    /// the kept labels, the kept letters of the whole level serve, so a row gets the letter it has among all its
+    /// siblings and not among the rows before it. `whole` asks for letters assigned for exactly the rows of `now`.
+    fn letters(&mut self, folder: Folder, whole: bool) -> &[Option<(char, Option<usize>)>] {
+        let same = match &self.letters {
+            Some((kept, labels, _)) if *kept == folder && labels.len() >= self.now.len() && (!whole || labels.len() == self.now.len()) => {
+                let start = self.matched.min(self.now.len());
+                let rest = labels[start..].iter().zip(&self.now[start..]).all(|((text, own), row)| *text == row.text && *own == row.own);
+                if rest {
+                    self.matched = self.now.len();
+                }
+                rest
+            }
+            _ => false,
+        };
         if !same {
             let labels: Vec<&str> = self.now.iter().map(|row| row.text.as_str()).collect();
             let own: Vec<Option<char>> = self.now.iter().map(|row| row.own).collect();
             let assigned = mnemonic::assign_with(&labels, &own, &folder);
             self.letters = Some((folder, self.now.iter().map(|row| (row.text.clone(), row.own)).collect(), assigned));
+            self.matched = self.now.len();
         }
         self.letters.as_ref().map_or(&[], |(_, _, assigned)| assigned.as_slice())
     }
@@ -149,13 +166,14 @@ impl MenuLevel {
     /// Starts a body run over the level. The rows of this pass register in the measuring run and again in the real
     /// run; the first row a pass registers drops the rows of the passes before.
     /// Rows get no mnemonic when `lettered` is `None`: a Mac menu has no access letters.
-    fn begin(&self, submenu: bool, values: bool, keyboard: bool, lettered: Option<Folder>, pointer: Option<Pos2>, pad: f32) {
+    fn begin(&self, submenu: bool, values: Option<ValueMark>, keyboard: bool, lettered: Option<Folder>, pointer: Option<Pos2>, pad: f32) {
         self.with(|state| {
             state.pad = pad;
             state.keyboard = keyboard;
             state.lettered = lettered;
             state.submenu = submenu;
-            state.values = values;
+            state.values = values.is_some();
+            state.value_mark = values.unwrap_or_default();
             if state.pointer != pointer {
                 state.previous_pointer = state.pointer;
                 state.pointer = pointer;
@@ -191,30 +209,69 @@ impl MenuLevel {
                 state.pass = pass;
                 state.now.clear();
             }
-            let letters = if let Some(folder) = state.lettered { state.letters(folder).to_vec() } else { vec![None; state.now.len()] };
+            let letters = if let Some(folder) = state.lettered { state.letters(folder, true).to_vec() } else { vec![None; state.now.len()] };
             state.shown = state.now.iter().zip(letters).map(|(row, mnemonic)| Assigned { id: row.id, mnemonic, enabled: row.enabled }).collect();
         });
     }
 
-    pub(super) fn register(&self, pass: u64, row: Row) {
+    /// Registers the row `id` for the pass `pass`. A row registers several times in a pass, in the measuring run and
+    /// in the real run, each time right after the one before it: the last row registered is looked at first.
+    pub(super) fn register(&self, pass: u64, id: Id, text: &str, own: Option<char>, enabled: bool) {
         self.with(|state| {
             if state.pass != pass {
                 state.pass = pass;
                 state.now.clear();
+                state.matched = 0;
             }
-            match state.now.iter_mut().find(|known| known.id == row.id) {
-                Some(known) => *known = row,
-                None => state.now.push(row),
+            let at = match state.now.last() {
+                Some(last) if last.id == id => Some(state.now.len() - 1),
+                _ => state.now.iter().position(|known| known.id == id),
             };
+            match at {
+                Some(at) => {
+                    let known = &mut state.now[at];
+                    if known.text != text || known.own != own {
+                        known.text = text.to_owned();
+                        known.own = own;
+                        state.matched = state.matched.min(at);
+                    }
+                    known.enabled = enabled;
+                }
+                None => state.now.push(Row { id, text: text.to_owned(), own, enabled }),
+            }
         });
     }
 
     pub(super) fn mnemonic_of(&self, id: Id) -> Option<(char, Option<usize>)> {
         self.with(|state| {
             let folder = state.lettered?;
-            let at = state.now.iter().position(|row| row.id == id)?;
-            state.letters(folder).get(at).copied().flatten()
+            let at = state.now.iter().rposition(|row| row.id == id)?;
+            state.letters(folder, false).get(at).copied().flatten()
         })
+    }
+
+    /// The width of the shortcut of row `id` at the least proposal (`least`) or the ideal one, measured by `measure`
+    /// once in the pass `pass`: a row's measure and parts ask for it several times in a pass. Outside a menu it is
+    /// measured each time.
+    pub(super) fn shortcut_width(&self, pass: u64, id: Id, least: bool, measure: impl FnOnce() -> f32) -> f32 {
+        let Some(state) = &self.state else { return measure() };
+        let kept = {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.widths_pass != pass {
+                state.widths_pass = pass;
+                state.widths.clear();
+            }
+            state.widths.get(&id).and_then(|widths| widths[usize::from(least)])
+        };
+        if let Some(width) = kept {
+            return width;
+        }
+        let width = measure();
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.widths_pass == pass {
+            state.widths.entry(id).or_default()[usize::from(least)] = Some(width);
+        }
+        width
     }
 
     /// The enabled rows the user last saw with a mnemonic, and the letter of each.
@@ -224,6 +281,11 @@ impl MenuLevel {
 
     pub(crate) fn values(&self) -> bool {
         self.with(|state| state.values)
+    }
+
+    /// How the level marks its current value; the radio mark outside a value menu.
+    pub(crate) fn value_mark(&self) -> ValueMark {
+        self.with(|state| state.value_mark)
     }
 
     /// Whether the keyboard drives a menu: the mnemonics show.
@@ -391,8 +453,24 @@ impl MenuLevel {
 /// The level a menu container puts into its body's env: the rows of the body register with it.
 pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32) {
     let level = MenuLevel::of(&cx.recall::<LevelMemory>());
-    let pointer = cx.core.ctx.input(|input| input.pointer.latest_pos());
+    // The aim follows every move of the pointer while the menu shows: a tracked read.
+    let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
-    level.begin(submenu, valued, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    let marked = valued.then(|| cx.env.get::<ValueMark>());
+    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
     values.set(level);
+}
+
+/// How a value menu ([`Menu::values`](super::Menu::values)) marks its current value. An app sets it once at its root
+/// (`RootEnv::values`); the default is the radio mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ValueMark {
+    /// Every row is a radio item, and the current one carries the dot.
+    #[default]
+    Radio,
+    /// The rows carry no mark: the current one shows the selection fill (`state.selected`), as a listbox's chosen
+    /// option does.
+    Fill,
 }

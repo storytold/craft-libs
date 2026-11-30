@@ -26,6 +26,9 @@
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
 //! - While a menu is open, changes wait until it closes.
+//! - When AppKit refuses a rebuild, the menus as they were stay up and the same menus are tried
+//!   once more a second later ([`RebuildRetry`]), with no input needed; when that fails too, the
+//!   next change to the menus tries again.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,9 +36,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use craft_keymap::{Chord, CommandRef, Key, Mods};
 use craft_ui::menu::Alternate;
+use craft_ui::runtime::{frame, motion};
 use craft_window::native_menu as native;
 
-use crate::driver::{Backend, Dispatch, Event, NativeMenu, native_ok};
+use crate::LayoutOptions;
+use crate::driver::{Attempt, Backend, Dispatch, Event, NativeMenu, RebuildRetry, native_ok};
 use crate::model::{Builtin, Item, ItemKind, Menu, MenuBar, MenuRole, Node, Standard, label_or_system, native_id, structure_key, window_key};
 
 /// Install the native menu bar for `bar` (a [`crate::mac_layout`] result) and return the driver
@@ -83,14 +88,16 @@ pub fn install_with(ctx: &egui::Context, bar: &MenuBar, options: MacOptions) -> 
     });
     let installed = native::NativeBar::install(&spec, native::Options::default().window_list(options.window_list), wake)?;
     let (tx, rx) = channel();
-    let backend = Native { ctx: ctx.clone(), bar: installed, targets: Arc::new(Mutex::new(targets)), tx, rx, pending: None };
+    let backend =
+        Native { ctx: ctx.clone(), bar: installed, targets: Arc::new(Mutex::new(targets)), tx, rx, pending: None, retry: RebuildRetry::default() };
     // `NativeMenu::new` attaches the driver's dispatch, which points the handler at this menu.
     Some(NativeMenu::new(Box::new(backend)))
 }
 
 /// Replace winit's default macOS app menu with a minimal one whose Quit (⌘Q) asks the app first,
 /// for an app without a [`MenuBar`] of its own: About, Services, Hide, Hide Others, Show All and
-/// Quit, labelled in English with `app_name` ("Quit WordCraft").
+/// Quit, labeled in English with `app_name` ("Quit WordCraft"). [`install_app_menu_with`] takes
+/// the app's translations.
 ///
 /// winit's Quit ends the process without asking, so unsaved work is lost. This Quit has the id
 /// [`craft_quit::QUIT_MENU_ID`] and runs [`craft_quit::on_menu_event`]: it asks the root window to
@@ -101,13 +108,36 @@ pub fn install_with(ctx: &egui::Context, bar: &MenuBar, options: MacOptions) -> 
 /// platforms without an application menu bar. On error winit's menu stays: the app still runs, but
 /// ⌘Q quits without asking.
 pub fn install_app_menu(ctx: &egui::Context, app_name: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    install_app_menu_with(ctx, &LayoutOptions::new(app_name))
+}
+
+/// [`install_app_menu`] with the app's translations: the titles [`app_menu`] gives.
+pub fn install_app_menu_with(ctx: &egui::Context, options: &LayoutOptions) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ctx = ctx.clone();
     let handler = Arc::new(move |id: &str, _: native::Chosen| {
         craft_quit::on_menu_event(&ctx, id);
         // Choosing an item is not window input, so nothing else wakes egui.
         ctx.request_repaint();
     });
-    native::install_app_menu(app_name, craft_quit::QUIT_MENU_ID, handler)
+    native::install_app_menu_with(&app_menu(options), craft_quit::QUIT_MENU_ID, handler)
+}
+
+/// The titles of the minimal app menu ([`install_app_menu_with`]). [`LayoutOptions::label`] names
+/// the items through the keys [`crate::mac_layout`] uses for its app menu: `About {app}`,
+/// `Services`, `Hide {app}`, `Hide Others`, `Show All` and `Quit {app}`, with `{app}` replaced by
+/// [`LayoutOptions::app_name`], which also titles the menu. Services, Hide Others and Show All take
+/// the system's localized titles when the app supplies no translation, as in [`crate::mac_layout`].
+/// [`LayoutOptions::keys`] is not used.
+pub fn app_menu(options: &LayoutOptions) -> native::AppMenu {
+    let mut menu = native::AppMenu::english(options.app_name);
+    let system = |english: &'static str| label_or_system(&options.text(english), english, native::system_title);
+    menu.about = options.text("About {app}");
+    menu.services = system(Standard::Services.english());
+    menu.hide = options.text("Hide {app}");
+    menu.hide_others = system("Hide Others");
+    menu.show_all = system(Standard::ShowAll.english());
+    menu.quit = options.text("Quit {app}");
+    menu
 }
 
 /// What each native item runs, by native id, for the handler.
@@ -135,15 +165,32 @@ struct Native {
     targets: Targets,
     tx: Sender<Event>,
     rx: Receiver<Event>,
-    /// The latest menus, waiting for the open menu to close.
+    /// The latest menus, waiting for the open menu to close, or for the retry of a rebuild that
+    /// failed.
     pending: Option<MenuBar>,
+    /// Menus AppKit could not build, and when to try them again.
+    retry: RebuildRetry<native::Bar>,
 }
 
 impl Native {
+    /// Bring the native menus in step with `bar`. When the rebuild fails and a retry is to come,
+    /// `bar` waits in `pending` and egui is asked for a frame when the retry is due: the driver
+    /// does not sync the same menus again.
     fn update(&mut self, bar: &MenuBar) {
         let (spec, targets) = lower(bar);
-        if self.bar.apply(&spec) {
-            *lock(&self.targets) = targets;
+        let (native, live) = (&mut self.bar, &self.targets);
+        let attempt = self.retry.attempt(&spec, motion::now, || {
+            let rebuilt = native.apply(&spec);
+            if rebuilt {
+                *lock(live) = targets;
+            }
+            !native.failed()
+        });
+        // egui keeps no repaint delay from one pass to the next, so a frame before the retry is
+        // due asks again.
+        if let Attempt::Retry(wait) = attempt {
+            self.pending = Some(bar.clone());
+            frame::request_repaint_after(&self.ctx, wait.as_secs_f64());
         }
     }
 }
