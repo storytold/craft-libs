@@ -27,6 +27,7 @@ pub use claims::capture;
 pub use claims::claim;
 #[doc(hidden)]
 pub use claims::take_claimed;
+pub use claims::take_first_claimed_placed;
 #[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape, take_first_claimed};
@@ -217,6 +218,8 @@ struct Batch {
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
+    /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
+    claimed_places: Vec<usize>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -353,7 +356,8 @@ pub(crate) struct Stage {
     batch: Batch,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
-    claimed: Vec<(Id, Chord)>,
+    /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
+    claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,

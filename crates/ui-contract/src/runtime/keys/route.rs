@@ -226,8 +226,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     }
     // A text opener's list keys arrive as claimed chords, withheld from its text part: they go to the list. The chords
     // fired commands stood for go to the owners of their claims.
-    let mut claimed = fired_claims;
-    for chord in &batch.claimed {
+    let mut claimed: Vec<(Id, Chord, Option<usize>)> = fired_claims.into_iter().map(|(id, chord)| (id, chord, None)).collect();
+    for (at, chord) in batch.claimed.iter().enumerate() {
+        let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
             Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
             None => {
@@ -246,7 +247,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                         .or_else(|| held(record.canvas))
                         .or(focused)
                         .or_else(|| canvas.as_ref().map(|canvas| canvas.stop.id))
-                        .map(|id| (id, *chord)),
+                        .map(|id| (id, *chord, place)),
                 );
             }
         }

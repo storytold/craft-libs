@@ -547,6 +547,39 @@ fn enter_picks_before_an_arrow_that_arrives_later() {
 }
 
 #[trial]
+fn tab_steps_in_arrival_order_with_arrows_and_enter() {
+    let right = || key_press(Key::ArrowRight, Modifiers::NONE);
+    let tab = || key_press(Key::Tab, Modifiers::NONE);
+    let enter = || key_press(Key::Enter, Modifiers::NONE);
+    let cases = [
+        (vec![right(), tab(), enter()], "group", "Right reaches Cut, then Tab skips Lock to Group"),
+        (vec![tab(), right(), enter()], "cut", "Tab reaches Paste, then Right reaches Cut"),
+        (vec![tab(), enter(), right()], "paste", "Enter picks the item Tab reached before the later arrow"),
+    ];
+    for (events, expected, why) in cases {
+        let (mut fixture, state) = opened();
+        fixture.frame(events);
+        fixture.idle(2);
+        assert_eq!(picked(&state), vec![expected.to_owned()], "{why}");
+    }
+}
+
+#[trial]
+fn an_accessible_focus_before_tab_and_enter_in_one_pass_comes_first() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    let (mut fixture, state) = opened();
+    let cut = fixture.by_label("Cut").expect("the item Cut");
+    fixture.frame(vec![
+        access_request_on(AccessActionKind::Focus, &cut),
+        key_press(Key::Tab, Modifiers::NONE),
+        key_press(Key::Enter, Modifiers::NONE),
+    ]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["group".to_owned()], "focus reaches Cut, then Tab skips Lock to Group, then Enter picks it");
+}
+
+#[trial]
 fn the_ring_can_reopen_on_the_pass_after_a_pick_or_dismissal() {
     for dismissal in [Key::Enter, Key::Escape] {
         let (mut fixture, state) = opened();

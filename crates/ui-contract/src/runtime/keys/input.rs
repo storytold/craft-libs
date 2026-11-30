@@ -314,6 +314,7 @@ impl Strip<'_> {
         if !lone {
             let PressUse::Claimed { chord, .. } = self.use_of(key, &input) else { return false };
             batch.claimed.push(chord);
+            batch.claimed_places.push(batch.place);
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
@@ -419,6 +420,7 @@ impl Strip<'_> {
         match self.use_of(key, input) {
             PressUse::Claimed { chord, egui } => {
                 batch.claimed.push(chord);
+                batch.claimed_places.push(batch.place);
                 egui
             }
             PressUse::Edit(command) => {

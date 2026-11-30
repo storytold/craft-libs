@@ -197,13 +197,20 @@ impl Intents {
     /// Takes the next untaken intent that `wanted` accepts in arrival order, leaving unmatched intents untaken.
     /// Taking an arrow move also records it for the runtime's held-key tracking.
     pub fn take_where(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<Intent> {
+        self.take_where_placed(wanted).map(|(intent, _)| intent)
+    }
+
+    /// Like [`take_where`](Self::take_where), and also returns the intent's place among the frame's events, which a
+    /// claimed chord carries too (`keys::take_first_claimed_placed`); an intent of no one event has none.
+    pub fn take_where_placed(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<(Intent, Option<usize>)> {
         let at = self.items.iter().position(|(item, taken)| !taken && wanted(item))?;
         self.items[at].1 = true;
         let intent = self.items[at].0.clone();
         if let Intent::Move(mv @ (NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down), _) = &intent {
             self.took_arrows.push(*mv);
         }
-        Some(intent)
+        let place = self.sources.get(at).copied().flatten().map(|source| source.place);
+        Some((intent, place))
     }
 
     /// Takes the next edit command.
@@ -623,7 +630,7 @@ pub(crate) fn take_every_escape(ctx: &Context) -> bool {
             taken |= routed.items.len() != before;
         }
         let before = stage.claimed.len();
-        stage.claimed.retain(|(_, chord)| chord.key != Key::Escape);
+        stage.claimed.retain(|(_, chord, _)| chord.key != Key::Escape);
         taken || stage.claimed.len() != before
     })
 }

@@ -13,7 +13,7 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
     if crate::runtime::measure::active(ctx) {
         return false;
     }
-    current(ctx, |stage| match stage.claimed.iter().position(|(owner, claimed)| *owner == id && *claimed == chord) {
+    current(ctx, |stage| match stage.claimed.iter().position(|(owner, claimed, _)| *owner == id && *claimed == chord) {
         Some(at) => {
             stage.claimed.remove(at);
             true
@@ -25,12 +25,19 @@ pub fn take_claimed(ctx: &Context, id: Id, chord: Chord) -> bool {
 /// Reads the earliest claimed chord of `id` that is one of `chords`, consuming it: the claimed chords of a frame come
 /// back in the order they were pressed.
 pub(crate) fn take_first_claimed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<Chord> {
+    take_first_claimed_placed(ctx, id, chords).map(|(chord, _)| chord)
+}
+
+/// Like `take_first_claimed`, and also returns the chord's place among the frame's events, which intents carry too
+/// (`Intents::take_where_placed`); a fired command's claim has none.
+pub fn take_first_claimed_placed(ctx: &Context, id: Id, chords: &[Chord]) -> Option<(Chord, Option<usize>)> {
     if crate::runtime::measure::active(ctx) {
         return None;
     }
     current(ctx, |stage| {
-        let at = stage.claimed.iter().position(|(owner, claimed)| *owner == id && chords.contains(claimed))?;
-        Some(stage.claimed.remove(at).1)
+        let at = stage.claimed.iter().position(|(owner, claimed, _)| *owner == id && chords.contains(claimed))?;
+        let (_, chord, place) = stage.claimed.remove(at);
+        Some((chord, place))
     })
 }
 

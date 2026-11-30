@@ -651,30 +651,54 @@ enum Step {
     Activate,
     /// Assistive technology focused the item part.
     Focus(PartRef),
+    /// Tab (forward) or Shift+Tab stepped the highlight round the ring.
+    Tab(bool),
 }
 
 /// The returned steps contain navigation, activation, assistive focus on an item, and releases of the opening key and
-/// arrows in arrival order.
-fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<Step> {
+/// arrows in arrival order, each with its place among the frame's events.
+fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<(Step, Option<usize>)> {
     use craft_behavior::Intent;
 
     let mut steps = Vec::new();
-    while let Some(intent) = intents.take_where(|intent| match intent {
+    while let Some((intent, place)) = intents.take_where_placed(|intent| match intent {
         Intent::Move(_, mods) => !mods.fine && !mods.lead,
         Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
         Intent::Activate => true,
         Intent::Access(request) => request.action == craft_behavior::AccessAction::Focus && request.target.is_some_and(|part| part.key == ITEM),
         _ => false,
     }) {
-        match intent {
-            Intent::Move(mv, _) => steps.push(Step::Move(mv)),
-            Intent::Release { key, pointer, .. } => steps.push(Step::Up(key, pointer)),
-            Intent::Activate => steps.push(Step::Activate),
-            Intent::Access(request) => steps.extend(request.target.map(Step::Focus)),
-            _ => {}
-        }
+        let step = match intent {
+            Intent::Move(mv, _) => Some(Step::Move(mv)),
+            Intent::Release { key, pointer, .. } => Some(Step::Up(key, pointer)),
+            Intent::Activate => Some(Step::Activate),
+            Intent::Access(request) => request.target.map(Step::Focus),
+            _ => None,
+        };
+        steps.extend(step.map(|step| (step, place)));
     }
     steps
+}
+
+/// Orders `steps` and the claimed Tabs by their places among the frame's events. A Tab with no place (a fired command's
+/// claim) comes first, as the runtime lists it before the pressed chords; a step with no place stays right after the
+/// step before it.
+fn merge_tabs(steps: Vec<(Step, Option<usize>)>, tabs: Vec<(bool, Option<usize>)>) -> Vec<Step> {
+    let (placed_tabs, unplaced_tabs): (Vec<_>, Vec<_>) = tabs.into_iter().partition(|(_, place)| place.is_some());
+    let mut keyed = Vec::new();
+    for (forward, _) in unplaced_tabs {
+        keyed.push((0, Step::Tab(forward)));
+    }
+    let mut last = 0;
+    for (step, place) in steps {
+        last = place.unwrap_or(last);
+        keyed.push((last, step));
+    }
+    for (forward, place) in placed_tabs {
+        keyed.push((place.unwrap_or(0), Step::Tab(forward)));
+    }
+    keyed.sort_by_key(|(place, _)| *place);
+    keyed.into_iter().map(|(_, step)| step).collect()
 }
 
 /// How far the pointer must move from the open point before a release of the opening key aims at an item.
@@ -731,15 +755,15 @@ impl Ring<'_> {
         self.items.iter().position(|item| item.enabled)
     }
 
-    /// Steps the highlight for each Tab and Shift+Tab of this pass.
-    fn read_tabs(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory) {
+    /// Takes each Tab and Shift+Tab of this pass, whether it steps forward, with its place among the frame's events.
+    fn take_tabs(&self, cx: &mut Cx<'_, Self>) -> Vec<(bool, Option<usize>)> {
         cx.claim(TAB);
         cx.claim(BACK_TAB);
-        while let Some(chord) = cx.take_first_claimed(&[TAB, BACK_TAB]) {
-            memory.highlight = self.stepped(memory.highlight, chord == TAB);
-            memory.keyed = true;
-            memory.acted = memory.holding;
+        let mut tabs = Vec::new();
+        while let Some((chord, place)) = crate::runtime::keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &[TAB, BACK_TAB]) {
+            tabs.push((chord == TAB, place));
         }
+        tabs
     }
 
     /// Tracks the press on item `index` and returns whether a click picks it. `live` says the item is enabled and holds
@@ -906,11 +930,11 @@ impl Component for Ring<'_> {
         if cx.part_activated(CLOSE).is_some() {
             close = Some(CloseReason::Requested);
         }
-        // Claimed chords come in order among themselves, but not in order with the release intents. While the opening
-        // key is held, a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
-        let tabs_first = memory.holding;
-        if tabs_first {
-            self.read_tabs(cx, &mut memory);
+        // Tab steps among the arrows, Enter and focus requests in the order they arrived. While the opening key is held,
+        // a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
+        let tabs = self.take_tabs(cx);
+        if memory.holding && !tabs.is_empty() {
+            memory.acted = true;
         }
         let rtl = cx.flow.is_rtl();
         let activation = cx
@@ -924,15 +948,20 @@ impl Component for Ring<'_> {
         if self.fresh
             && let Some(key) = memory.opener
             && let Some(release) = &release
-            && !steps.iter().any(|step| matches!(step, Step::Up(up, _) if *up == key))
+            && !steps.iter().any(|(step, _)| matches!(step, Step::Up(up, _) if *up == key))
         {
-            steps.insert(0, Step::Up(key, release.pointer));
+            steps.insert(0, (Step::Up(key, release.pointer), None));
         }
-        for step in steps {
+        for step in merge_tabs(steps, tabs) {
             if pick.is_some() {
                 break;
             }
             match step {
+                Step::Tab(forward) => {
+                    memory.highlight = self.stepped(memory.highlight, forward);
+                    memory.keyed = true;
+                    memory.acted = memory.holding;
+                }
                 Step::Activate => {
                     if activation.is_some() && close.is_none() {
                         pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
@@ -988,9 +1017,6 @@ impl Component for Ring<'_> {
                     }
                 }
             }
-        }
-        if !tabs_first {
-            self.read_tabs(cx, &mut memory);
         }
         memory.ids = ids;
         if pick.is_some() || close.is_some() {
