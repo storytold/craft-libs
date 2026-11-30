@@ -150,6 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_keeps_its_client_anchor_on_an_offset_portrait_monitor() {
+        let laptop = Monitor::new(craft_behavior::MonitorKey::new("laptop", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let portrait = Monitor::new(craft_behavior::MonitorKey::new("portrait", [1080, 1920]), [1920, -240], [1080, 1920], 1.5)
+            .with_work_px([1920, -240], [1080, 1872]);
+        let monitors = [laptop, portrait];
+        for scale in [1.0, 1.5] {
+            let content = Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 1100.0) / scale);
+            let inner = content.translate(vec2(1920., -240.) / scale);
+            assert_eq!(visible_part_on_monitors(content, inner, scale, &monitors), Some(content));
+            assert!(visible_part(content, Some(vec2(1080., 1920.) / scale), Some(inner), Normal).left() > 0.);
+        }
+    }
+
+    #[test]
     fn maximized_unknown_or_nonsense_input_keeps_the_window() {
         let (content, inner) = window(0.0, 0.0, 1440.0, 900.0);
         assert_eq!(visible_part(content, Some(MONITOR), Some(inner), FullScreen), content, "full screen covers the taskbar on purpose");
