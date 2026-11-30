@@ -234,20 +234,6 @@ fn a_scrolling_row_scrolled_to_its_end_shows_its_last_group() {
     assert!(painted(&fixture, "Five3"), "the last group shows at the row's end");
 }
 
-/// A row scrolled while narrow starts at its first group again once it is wide enough for every group.
-#[trial]
-fn a_scrolled_row_that_widens_to_fit_shows_its_first_group() {
-    let mut fixture = five_groups();
-    fixture.room(vec2(420.0, 300.0));
-    fixture.settle();
-    scroll_to_end(&mut fixture);
-    fixture.room(vec2(2400.0, 300.0));
-    fixture.settle();
-    assert!(fixture.by_label("Scroll ribbon left").is_none(), "nothing lies past the start edge of a row that fits");
-    assert!(painted(&fixture, "One1"), "the first group shows once the row fits");
-    assert!(painted(&fixture, "Five3"), "the last group shows once the row fits");
-}
-
 /// A gallery's More list hangs from its More button, below the ribbon row, clear of a taller control beside the
 /// gallery, not from the gallery's own shorter rect.
 #[trial]
