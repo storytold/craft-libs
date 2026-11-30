@@ -37,6 +37,9 @@ pub const DEFAULT_LIMIT: u64 = 500;
 /// The place of a control a target names: its rect in screen points, or the error why it has none.
 pub type ControlMap<'a> = &'a dyn Fn(&Target) -> Result<Rect, String>;
 
+/// The place of a node of the access tree: its rect in screen points, or the error why it has none ([`node_rect`]).
+pub type NodeMap<'a> = &'a dyn Fn(&NodeTarget) -> Result<Rect, String>;
+
 /// A control named by `{name, role?, within?, index?}`.
 ///
 /// A name match ignores surrounding white space and one trailing `:`; `role` is an AccessKit role name, compared
@@ -139,21 +142,7 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
     let reported = tree.keys();
     let label_of = |key: NodeKey| tree.name_of(key).unwrap_or("unlabelled").to_owned();
     let key = match target {
-        NodeTarget::Id(raw) => {
-            let key = NodeKey::from_raw(*raw);
-            if !reported.contains(&key) {
-                return Err(format!("no widget with id {raw} on screen (run ui.inspect again)"));
-            }
-            key
-        }
-        NodeTarget::Key(wanted) => {
-            let keyed: Vec<NodeKey> = tree.find_key(wanted).into_iter().filter(|key| reported.contains(key)).collect();
-            match keyed.as_slice() {
-                [one] => *one,
-                [] => return Err(format!("no widget keyed {wanted:?} on screen (try ui.inspect)")),
-                many => return Err(format!("{} widgets are keyed {wanted:?}; name one by id", many.len())),
-            }
-        }
+        NodeTarget::Id(_) | NodeTarget::Key(_) => named(tree, target)?,
         NodeTarget::Label(label) => {
             let wanted = label.to_lowercase();
             let named: Vec<NodeKey> =
@@ -177,6 +166,50 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
         return Err(format!("widget {} ({}) is not {}", key.raw(), label_of(key), able(action)));
     }
     Ok(key)
+}
+
+/// The node of `reported` that `target` names by its id or by its automation key, which must be exactly one
+/// reported node's; a label names a node only together with an action ([`resolve`]) or a place ([`node_rect`]).
+fn named(tree: &AccessTree, target: &NodeTarget) -> Result<NodeKey, String> {
+    let reported = tree.keys();
+    match target {
+        NodeTarget::Id(raw) => {
+            let key = NodeKey::from_raw(*raw);
+            if reported.contains(&key) { Ok(key) } else { Err(format!("no widget with id {raw} on screen (run ui.inspect again)")) }
+        }
+        NodeTarget::Key(wanted) => {
+            let keyed: Vec<NodeKey> = tree.find_key(wanted).into_iter().filter(|key| reported.contains(key)).collect();
+            match keyed.as_slice() {
+                [one] => Ok(*one),
+                [] => Err(format!("no widget keyed {wanted:?} on screen (try ui.inspect)")),
+                many => Err(format!("{} widgets are keyed {wanted:?}; name one by id", many.len())),
+            }
+        }
+        NodeTarget::Label(label) => Err(format!("the label {label:?} names no node without an action or a place")),
+    }
+}
+
+/// The rect, in screen points, of the reported node `target` names in the tree the host kept for `viewport`: where a
+/// pointer request at a node goes. A place asks for no action, so any drawn node has one: an id must be a reported
+/// node, a key the automation key of exactly one, and a label the name, ignoring case, of exactly one. [`NO_TREE`]
+/// before the first kept tree, [`NO_PLACE`] for a node with no area.
+pub fn node_rect(host: &WindowHost, viewport: ViewportId, target: &NodeTarget) -> Result<Rect, String> {
+    let tree = host.access_tree_view(viewport).ok_or_else(|| NO_TREE.to_owned())?;
+    let reported = tree.keys();
+    let key = match target {
+        NodeTarget::Label(label) => {
+            let wanted = label.to_lowercase();
+            let labelled: Vec<NodeKey> =
+                reported.iter().copied().filter(|key| tree.name_of(*key).is_some_and(|name| name.to_lowercase() == wanted)).collect();
+            match labelled.as_slice() {
+                [one] => *one,
+                [] => return Err(format!("no widget labelled {label:?} on screen (try ui.inspect with query)")),
+                many => return Err(format!("{} widgets are labelled {label:?}; name one by id", many.len())),
+            }
+        }
+        _ => named(&tree, target)?,
+    };
+    tree.bounds_of(key).filter(|rect| rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0).ok_or_else(|| NO_PLACE.to_owned())
 }
 
 /// The accesskit role's name as agents' scripts read it (`Button`, `CheckBox`).

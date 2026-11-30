@@ -100,6 +100,28 @@ fn a_click_on_a_named_control_lands_on_it() {
     assert_eq!(rig.find(json!({"name": "Name"})).expect("found")["focused"], json!(true), "the click focused the field");
 }
 
+/// A move to a node (`label`, or a fraction `fx`, `fy` of it) rests the pointer inside that node and not on another,
+/// and a click of a node with modifiers presses it at that place, as a user does, instead of being refused.
+#[trial]
+fn a_move_or_a_modified_click_at_a_node_lands_inside_it() {
+    let mut rig = Rig::kept(["Save", "Cancel"]);
+    let rect_of = |rig: &Rig, name: &str| -> egui::Rect {
+        let found = rig.find(json!({"name": name})).expect("found");
+        let r: Vec<f32> = found["rect"].as_array().expect("a rect").iter().map(|v| v.as_f64().expect("a number") as f32).collect();
+        egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+    };
+    let (save, cancel) = (rect_of(&rig, "Save"), rect_of(&rig, "Cancel"));
+    rig.send("ui.move", json!({"label": "Cancel"})).expect("valid");
+    let at = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(at) && !save.contains(at), "{at:?} rests on Cancel {cancel:?}");
+    rig.send("ui.move", json!({"label": "Cancel", "fx": 0.1})).expect("valid");
+    let near_start = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(near_start) && near_start.x < at.x, "a fraction 0.1 lies left of the centre: {near_start:?}");
+    rig.send("ui.click", json!({"label": "Save", "shift": true})).expect("valid");
+    assert_eq!(rig.counts(), [1, 0], "the modified click pressed Save");
+    assert!(save.contains(rig.pointer.get().expect("the pointer arrived")));
+}
+
 /// A name two controls share needs an `index`; an unknown name matches none; neither queues anything. Before the
 /// first kept pass there is no tree to look in.
 #[trial]
