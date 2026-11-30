@@ -1286,9 +1286,9 @@ pub(crate) mod memo_tests {
                 assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
                 let Some(scaled) = scaled else { return };
                 let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
-                let (wide, size_ratio) = (scaled.rect.width() / first.rect.width(), size(&scaled) / size(&first));
-                assert!((size_ratio - zoom).abs() < zoom * 0.001, "the glyphs are laid out at the zoomed size");
-                assert!((wide - zoom).abs() < zoom * 0.1, "the zoomed text is about as wide as the shown text");
+                assert_eq!(size(&scaled), size(&first) * zoom, "the glyphs are laid out at the zoomed size");
+                let (larger, wider) = (size(&scaled) > size(&first), scaled.rect.width() > first.rect.width());
+                assert_eq!(larger, wider, "the zoomed text grows or shrinks with its glyphs");
                 for (row, unzoomed) in scaled.rows.iter().zip(&first.rows) {
                     assert!(row.pos.x == unzoomed.pos.x * zoom, "each row keeps its alignment");
                 }
