@@ -492,6 +492,49 @@ fn line_color_before(d: &[u8], from: usize, to: usize) -> Option<[u8; 3]> {
     found
 }
 
+/// The fill of the last style record in `from..to`. The record ends with two short
+/// length-prefixed names (the line's cap and join, "rounded" in every file seen) with a 0x01
+/// byte between them, then a byte:
+/// 0 for no fill, or 1 and the fill as four little-endian f32 R, G, B, A in 0..=1. Seen in
+/// `.studio3` files saved with no fill, a yellow (#F7EF29) and a blue (#1B7CB8) fill, whose
+/// floats match the `@fill:RRGGBB` text the file also holds.
+fn fill_color_before(d: &[u8], from: usize, to: usize) -> Option<[u8; 3]> {
+    let name = |at: usize| -> Option<usize> {
+        let n = usize::try_from(u32_at(d, at)?).ok()?;
+        let text = d.get(at + 4..at + 4 + n)?;
+        ((3..=16).contains(&n) && text.iter().all(u8::is_ascii_lowercase)).then_some(at + 4 + n)
+    };
+    let mut found = None;
+    let end = to.min(d.len());
+    let mut at = from;
+    while at + 4 < end {
+        if let Some(first_end) = name(at)
+            && d.get(first_end) == Some(&1)
+            && let Some(flag_at) = name(first_end + 1)
+            && flag_at < end
+        {
+            found = match d.get(flag_at) {
+                Some(1) => {
+                    let channel = |i: usize| {
+                        let v = f32_at(d, flag_at + 1 + 4 * i)?;
+                        (v.is_finite() && (0.0..=1.0).contains(&v)).then(|| (v * 255.0).round() as u8)
+                    };
+                    match (channel(0), channel(1), channel(2), channel(3)) {
+                        (Some(r), Some(g), Some(b), Some(_)) => Some(Some([r, g, b])),
+                        _ => found,
+                    }
+                }
+                Some(0) => Some(None),
+                _ => found,
+            };
+            at = flag_at;
+            continue;
+        }
+        at += 1;
+    }
+    found.flatten()
+}
+
 /// Page width and height (mm): the root's second record, 0x29 bytes into its payload.
 /// Seen in one page size only (12 × 12 in), so it is checked hard and optional.
 fn page_size(d: &[u8], root: &Block) -> Option<(f64, f64)> {
