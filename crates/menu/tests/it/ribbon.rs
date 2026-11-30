@@ -167,7 +167,7 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
         let look = RibbonLook::default().fit(RibbonFit::Scroll);
         let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
             for (key, labels) in &GROUPS {
-                group(row, *key, *key, labels);
+                group(row, key, key, labels);
             }
         });
     });
