@@ -372,9 +372,11 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
 }
 
 impl<C: Codec + Clone + 'static> TextField<'_, C> {
-    /// `text` as the field draws it: in its role, in the monospace face for a [`mono`](Self::mono) field.
+    /// `text` as the field draws it: in its role, in the monospace face for a [`mono`](Self::mono) field, which a mono
+    /// run sets at its role's size.
     fn run<'t>(&self, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
-        if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]) } else { TextRun::new(text).role(self.options.role) }
+        let run = if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]) } else { TextRun::new(text) };
+        run.role(self.options.role)
     }
 
     /// The height of one line of the editor's text.
