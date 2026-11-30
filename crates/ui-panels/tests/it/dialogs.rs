@@ -488,13 +488,13 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
-/// macOS, Ctrl+D or Alt with the button's letter ("No") on Linux. macOS has no Alt chord.
+/// macOS, Ctrl+D or Alt with the button's letter (D of "Don't Save") on Linux. macOS has no Alt chord.
 #[trial]
 fn the_platform_chords_answer_dont_save() {
     let cases = [
         (Os::Mac, egui::Key::D, Modifiers::COMMAND, true),
         (Os::Linux, egui::Key::D, Modifiers::COMMAND, true),
-        (Os::Linux, egui::Key::N, Modifiers::ALT, true),
+        (Os::Linux, egui::Key::D, Modifiers::ALT, true),
         (Os::Mac, egui::Key::D, Modifiers::ALT, false),
     ];
     for (os, key, mods, answers) in cases {
@@ -542,29 +542,38 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     assert!(message.rect.left() >= dialog.left() && message.rect.right() <= dialog.right(), "message {:?} exceeds dialog {dialog:?}", message.rect);
 }
 
-/// The unsaved-changes buttons run Yes, No, Cancel on Windows and Don't Save, Cancel, Save on macOS; on every OS Escape
-/// answers Cancel, and the Yes and No letters answer Save and Don't Save.
+/// The unsaved-changes buttons ask Save, Don't Save and Cancel on every platform, in Windows's order there (Save,
+/// Don't Save, Cancel) and Don't Save, Cancel, Save on macOS; an app that turns the document wording off asks Yes, No
+/// and Cancel on Windows. On every OS Escape answers Cancel, and the buttons' letters answer Save and Don't Save.
 #[trial]
 fn the_unsaved_question_orders_its_buttons_by_platform_and_answers_by_role() {
-    let order = |os: Os, names: [&str; 3]| {
+    let order = |os: Os, yes_no: bool, names: [&str; 3]| {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.os(os);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").document_wording(!yes_no));
         fixture.idle(6);
         let lefts = names.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{os:?}: {name} shows")).rect.left());
         assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{os:?}: {names:?} run left to right, at {lefts:?}");
     };
-    order(Os::Windows, ["Yes", "No", "Cancel"]);
-    order(Os::Mac, ["Don't Save", "Cancel", "Save"]);
+    order(Os::Windows, false, ["Save", "Don't Save", "Cancel"]);
+    order(Os::Windows, true, ["Yes", "No", "Cancel"]);
+    order(Os::Mac, false, ["Don't Save", "Cancel", "Save"]);
 
-    for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Y, CloseAnswer::Save), (egui::Key::N, CloseAnswer::DontSave)] {
+    let answers = [
+        (false, egui::Key::Escape, CloseAnswer::Cancel),
+        (false, egui::Key::S, CloseAnswer::Save),
+        (false, egui::Key::D, CloseAnswer::DontSave),
+        (true, egui::Key::Y, CloseAnswer::Save),
+        (true, egui::Key::N, CloseAnswer::DontSave),
+    ];
+    for (yes_no, key, expected) in answers {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.os(Os::Windows);
-        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        host.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").document_wording(!yes_no));
         fixture.idle(6);
         fixture.key(key, Modifiers::NONE).idle(4);
         let answered = host.borrow_mut().take::<UnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
@@ -1411,3 +1420,4 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     fixture.idle(2);
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
 }
+
