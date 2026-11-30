@@ -263,10 +263,11 @@ impl<'a> CompoundFile<'a> {
         let want = want.unwrap_or(usize::MAX);
         let mut ids = Vec::new();
         let mut s = start;
-        while s != ENDOFCHAIN && ids.len() < want {
-            if s > MAXREGSECT {
-                return Err(invalid(format!("bad sector {s:#x} in a chain")));
-            }
+        // Any value above `MAXREGSECT` (`ENDOFCHAIN`, `FREESECT`, `FATSECT`, `DIFSECT`, or a
+        // reserved index) ends the chain: many writers terminate a chain with `FREESECT` instead
+        // of `ENDOFCHAIN`, and the reference reader stops at any such value. A value that big
+        // is never a real sector, so it is never pushed into `ids`.
+        while s <= MAXREGSECT && ids.len() < want {
             if ids.len() >= max_steps {
                 return Err(invalid(format!("sector chain loops: more than {max_steps} sectors in a {}-byte file", self.data.len())));
             }
@@ -274,7 +275,6 @@ impl<'a> CompoundFile<'a> {
             if ids.len() == want {
                 break;
             }
-            // a free entry (`FREESECT`) is above `MAXREGSECT` and is rejected at the top of the loop
             s = *self.fat.get(s as usize).ok_or_else(|| invalid(format!("sector {s} has no FAT entry")))?;
         }
         // A loop shorter than the stream would otherwise read back as repeated data.
