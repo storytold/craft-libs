@@ -11,7 +11,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton,
+    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, MoveMods, NavMove, PartKey, PartRef, PointerButton,
     PressPhase, Proposal, ScrollSpan, Sense,
 };
 use craft_keymap::Mods;
@@ -27,7 +27,7 @@ use craft_ui::primitives::{ContentPainterCx, DocRun, DocText, HAlign, LineBreaks
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::{FocusRequest, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, FocusRequest, KeepKeys, KeyUse};
 use craft_ui::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, ScrollBarKind, ScrollBarLook, Span as RunSpan, StyleCx, SurfaceKind, TypeRole,
 };
@@ -820,7 +820,8 @@ fn measure_rows<C: Component>(cx: &MeasureCx<'_, C>, rows: &[ScriptRowInfo<'_>],
 /// primary press on a row selects it at the press, with Shift as the press found it; an Alt press anywhere in the body
 /// begins a lasso instead. A Cmd press is needed to drag a candle's end or a mark; Cmd at a thumbnail press moves its
 /// takes too. The body is the canvas's one focus stop: with it focused, Alt with Up or Down moves the selected take's
-/// top end, with Shift its bottom end.
+/// top end, with Shift its bottom end; every other arrow is left to the host's shortcuts (Shift with Left or Right
+/// stepping a thumbnail, say).
 ///
 /// The rows scroll through `rows_scroll`, which the caller may bind; unbound, the script keeps it under its id. The rows
 /// are measured again only when the caller's `revision`, the room, the text size, the thumbnail width or the margins
@@ -1264,19 +1265,14 @@ impl<'a> LinedScript<'a> {
     }
 
     /// Alt with Up or Down moves the selected take's top end a row, with Shift its bottom end, never past the other.
+    /// Only those moves are taken, and only with a take selected: every other move stays for the host's shortcuts.
     fn keys(&self, cx: &mut Cx<'_, Self>, rows: usize, events: &mut Vec<ScriptEvent>) {
-        while let Some((step, mods)) = cx.intents().take_move() {
-            let up = match step {
-                NavMove::Up => true,
-                NavMove::Down => false,
-                _ => continue,
-            };
-            if !mods.fine || mods.lead {
-                continue;
-            }
+        let Some(id) = self.selection.take else { return };
+        let Some((first, last)) = find_take(self.setups, id).and_then(|take| coverage(take, rows, None)) else { return };
+        let ours = |step: NavMove, mods: MoveMods| matches!(step, NavMove::Up | NavMove::Down) && mods.fine && !mods.lead;
+        while let Some((step, mods)) = cx.intents().take_move_where(ours) {
+            let up = step == NavMove::Up;
             let top = !mods.extend;
-            let Some(id) = self.selection.take else { continue };
-            let Some((first, last)) = find_take(self.setups, id).and_then(|take| coverage(take, rows, None)) else { continue };
             let at = if top { first } else { last };
             let next = if up { at.checked_sub(1) } else { at.checked_add(1) };
             if let Some(row) = next.filter(|next| *next < rows && if top { *next <= last } else { *next >= first }) {
@@ -1579,7 +1575,9 @@ impl<'a> LinedScript<'a> {
 
 impl Component for LinedScript<'_> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    // The body acts on two of its moves only, so it declares none (`KeyUse::moves`): an arrow it leaves reaches a
+    // shortcut scoped around it.
+    const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
     const SINGLE_VALUE: bool = true;
     const BINDS_VIEW: bool = true;
     const WHEEL_STEPS: bool = false;
