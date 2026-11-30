@@ -305,6 +305,7 @@ struct Settled {
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
     wheel: Option<Wheel>,
+    wheel_token: Option<crate::runtime::wheel::ClaimToken>,
     /// A middle-button autoscroll or a held middle pan runs.
     auto_scrolling: bool,
     /// The mark of a running middle-button autoscroll, in screen points.
@@ -626,7 +627,8 @@ impl<'a> Canvas<'a> {
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
-        Settled { target, shown, easing, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
+        let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
+        Settled { target, shown, easing, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -785,7 +787,7 @@ impl<'a> Canvas<'a> {
             .with_background(background)
             .with_precise(self.precise_cursors != caps_lock)
             .with_zoom_scheme(scheme)
-            .with_wheel(wheel)
+            .with_wheel(wheel, self.settled.and_then(|settled| settled.wheel_token))
             .with_canvas(id);
         Some(match self.picture {
             Some(slot) => space.with_picture(slot),
