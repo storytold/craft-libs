@@ -447,9 +447,20 @@ impl<M: Value> Pass<'_, M> {
         if alert.is_some() {
             self.out_of_range = alert;
         }
+        // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
+        let whole = |shown: Option<f64>| shown.map(|degrees| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()));
+        let events: EditEvents<Option<f64>> = events
+            .into_iter()
+            .map(|event| match event {
+                EditEvent::Update { id, value, .. } => EditEvent::update(id, whole(value)),
+                EditEvent::Commit { id, before, after, .. } => EditEvent::commit(id, before, whole(after)),
+                EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(before, whole(after), label, doc_key),
+                other => other,
+            })
+            .collect();
         self.emit(events, |v, shown: Option<f64>| {
             if let Some(degrees) = shown {
-                v.angle = degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
+                v.angle = degrees;
             }
         });
     }
