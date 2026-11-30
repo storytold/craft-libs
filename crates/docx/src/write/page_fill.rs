@@ -14,6 +14,7 @@
 use craft_wordmodel::fill::{Gradient, GradientKind};
 use craft_wordmodel::pattern::PagePattern;
 use craft_wordmodel::props::Rgb;
+use craft_wordmodel::wordart::GradStop;
 use craft_wordmodel::{Document, MAX_FILL_EXTRA_ATTRS, MAX_FILL_EXTRA_CHILDREN, MAX_FILL_EXTRA_VALUE, PageFillExtra, VmlElement};
 
 use super::{PartRels, W, Writer, rt};
@@ -22,10 +23,18 @@ use super::{PartRels, W, Writer, rt};
 pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &mut PartRels) {
     let picture = doc.settings.page_picture.as_ref().filter(|p| wr.media_files.contains_key(&p.media) && doc.media.contains_key(&p.media));
     let gradient = doc.settings.page_gradient.as_ref().and_then(Gradient::sanitized);
-    // A gradient of one stop is that colour, as the model takes it elsewhere.
+    // A gradient of one stop is that colour, as the model takes it elsewhere — but a transparent
+    // one has no solid page colour to stand for it, so it keeps two stops that can carry opacity.
     let (gradient, solid) = match gradient {
         Some(g) if g.stops.len() > 1 => (Some(g), None),
-        Some(g) => (None, g.stops.first().map(|s| s.color)),
+        Some(g) => match g.stops.first() {
+            Some(s) if s.transparency > 0.0 => {
+                let stops = vec![GradStop { pos: 0.0, ..*s }, GradStop { pos: 100.0, ..*s }];
+                (Some(Gradient { stops, ..g }), None)
+            }
+            Some(s) => (None, Some(s.color)),
+            None => (None, None),
+        },
         None => (None, None),
     };
     let mut pattern = doc.settings.page_pattern.as_ref().map(PagePattern::sanitized);
@@ -45,7 +54,13 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         .or(solid)
         .or_else(|| gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
         .or_else(|| pattern.as_ref().map(|p| p.back));
-    if picture.is_none() && gradient.is_none() && pattern.is_none() && solid.is_none() && doc.settings.page_color.is_none() {
+    if picture.is_none()
+        && gradient.is_none()
+        && pattern.is_none()
+        && solid.is_none()
+        && doc.settings.page_color.is_none()
+        && doc.settings.page_fill_extra.is_empty()
+    {
         return;
     }
     let hex = color.map(|c| c.hex());
@@ -96,9 +111,11 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
                 let [left, top, right, bottom] = focus;
                 // `focusposition` is the inner rectangle's centre and `focussize` its width and
                 // height, fractions of the page (VML §6.1.2.5): together they keep all four
-                // insets, not just the centre.
-                fa.push(("focusposition", format!("{},{}", number((100.0 + left - right) / 200.0), number((100.0 + top - bottom) / 200.0))));
-                fa.push(("focussize", format!("{},{}", number((100.0 - left - right) / 100.0), number((100.0 - top - bottom) / 100.0))));
+                // insets. An inset the model admits but a page fraction cannot express (a
+                // negative size, a rectangle larger than the page) is clamped.
+                let frac = |percent: f32| number((percent / 100.0).clamp(0.0, 1.0));
+                fa.push(("focusposition", format!("{},{}", frac((100.0 + left - right) / 2.0), frac((100.0 + top - bottom) / 2.0))));
+                fa.push(("focussize", format!("{},{}", frac(100.0 - left - right), frac(100.0 - top - bottom))));
                 fa.push(("type", "gradientRadial".to_string()));
             }
         }
@@ -134,6 +151,17 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
             fa.push(("opacity", opacity(p.transparency)));
         }
         write_fill(w, &fa, &doc.settings.page_fill_extra);
+        w.close("v:background");
+    } else if !doc.settings.page_fill_extra.is_empty() {
+        // A solid fill that carried Office extras (its other attributes and children): the colour
+        // is the page's, and the extras go back on the `v:fill` they came from.
+        let fillcolor = hex.as_ref().map(|c| format!("#{c}"));
+        let mut vbg: Vec<(&str, &str)> = vec![("id", "_x0000_s1025"), ("o:bwmode", "white")];
+        if let Some(c) = fillcolor.as_deref() {
+            vbg.push(("fillcolor", c));
+        }
+        w.open("v:background", &vbg);
+        write_fill(w, &[], &doc.settings.page_fill_extra);
         w.close("v:background");
     }
     w.close("w:background");

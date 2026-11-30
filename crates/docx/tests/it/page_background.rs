@@ -202,6 +202,73 @@ fn single_stop_gradient_writes_a_solid_page_background() {
     assert!(!document_xml(&craft_docx::write(&Document::new()).expect("write")).contains("<w:background"), "no fill, no background");
 }
 
+/// A one-stop gradient that is transparent has no solid page colour to stand for it: it is
+/// written as two identical stops, whose opacities keep the transparency.
+#[test]
+fn transparent_single_stop_gradient_keeps_its_opacity() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 50.0)], GradientKind::Linear { angle: 90.0, scaled: false }));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r##"color="#FF0000""##) && fill.contains(r#"opacity="0.5""#), "{fill}");
+    assert!(fill.contains(r#"o:opacity2="0.5""#), "{fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient kept");
+    assert_eq!(g.stops.len(), 2, "two identical stops carry the opacity: {:?}", g.stops);
+    assert!(g.stops.iter().all(|s| s.color == Rgb(0xFF, 0x00, 0x00) && (s.transparency - 50.0).abs() < 0.01), "{:?}", g.stops);
+}
+
+/// A focus the page fractions cannot express (a negative size, a rectangle larger than the page)
+/// is clamped, so the saved `focusposition` and `focussize` stay valid fractions.
+#[test]
+fn out_of_range_focus_is_clamped_to_page_fractions() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb::WHITE, 0.0), stop(100.0, Rgb::BLACK, 0.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [80.0, 30.0, 80.0, 50.0] },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"focusposition="0.5,0.4""#) && xml.contains(r#"focussize="0,0.2""#), "{xml}");
+    assert!(rt(&d).settings.page_gradient.is_some(), "the clamped rectangle still reads");
+}
+
+/// A solid fill's retained Office extras are written back on a `v:fill`, beside the page colour.
+#[test]
+fn solid_fill_extras_survive_a_round_trip() {
+    let markup = r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill aspect="atmost"><o:fill v:ext="view" type="solid"/></v:fill></v:background></w:background>"##;
+    let d = read_markup(markup);
+    assert_eq!(d.settings.page_color, Some(Rgb::WHITE));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:background w:color="FFFFFF">"#), "{xml}");
+    assert!(xml.contains(r#"<v:fill aspect="atmost"><o:fill v:ext="view" type="solid"/></v:fill>"#), "{xml}");
+    let again = craft_docx::read(&bytes).expect("read");
+    assert_eq!(again.settings.page_color, Some(Rgb::WHITE));
+    assert!(again.settings.page_fill_extra.attrs.contains(&("aspect".to_string(), "atmost".to_string())), "{:?}", again.settings.page_fill_extra);
+}
+
+/// A pattern's `v:fill/@color` overrides the parent `v:background/@fillcolor`, and the foreground
+/// it gives survives a save.
+#[test]
+fn pattern_fill_colour_overrides_the_parent_fillcolor() {
+    let markup = r##"<w:background w:color="FF0000"><v:background fillcolor="#FF0000"><v:fill type="pattern" o:title="Dark upward diagonal" color="0000FF" color2="FFFFFF"/></v:background></w:background>"##;
+    let d = read_markup(markup);
+    let p = d.settings.page_pattern.as_ref().expect("pattern kept");
+    assert_eq!(p.fore, Rgb(0x00, 0x00, 0xFF), "the fill's own colour wins: {p:?}");
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r##"fillcolor="#0000FF""##), "{xml}");
+    assert_eq!(rt(&d).settings.page_pattern.map(|p| p.fore), Some(Rgb(0x00, 0x00, 0xFF)));
+}
+
+/// A `focus` that bends a two-colour gradient pairs each colour with its own opacity; only an
+/// explicit `colors` list takes the ends' opacities.
+#[test]
+fn gradient_focus_keeps_each_colours_opacity() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity="1" o:opacity2="0.25" focus="50%"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let stops: Vec<(f32, f32)> = g.stops.iter().map(|s| (s.pos, s.transparency)).collect();
+    assert_eq!(stops, [(0.0, 0.0), (50.0, 75.0), (100.0, 0.0)], "the final red stop keeps red's opacity");
+}
+
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the
 /// `fillcolor`, the rest `color2`, the preset named by its `o:title` label.
 #[test]

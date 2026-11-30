@@ -545,7 +545,8 @@ fn read_page_background(r: &mut Reader<'_>, root: &El, rels: &Rels) {
         if known || !media.is_empty() {
             r.doc.settings.page_pattern = Some(PagePattern {
                 preset,
-                fore: fill_color.or(bg_color).unwrap_or(Rgb::BLACK),
+                // VML's `v:fill/@color` overrides the parent `v:background/@fillcolor`.
+                fore: fill.attr("color").and_then(shape_style::vml_color).or(fill_color).or(bg_color).unwrap_or(Rgb::BLACK),
                 back: fill.attr("color2").and_then(shape_style::vml_color).unwrap_or(Rgb::WHITE),
                 transparency: transparency_percent(fill.attr("opacity")),
                 media,
@@ -596,7 +597,10 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
                 .collect()
         })
         .unwrap_or_default();
-    if stops.len() < 2 {
+    // Only a `colors` list needs its ends' opacities fixed up (its entries have positions but no
+    // opacity of their own); a focus-derived fallback already paired each colour with its opacity.
+    let from_colors = stops.len() >= 2;
+    if !from_colors {
         stops = if middle <= -100.0 {
             vec![stop(0.0, ending[1]), stop(100.0, ending[0])]
         } else if middle >= 100.0 || middle == 0.0 {
@@ -606,13 +610,13 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         } else {
             vec![stop(0.0, ending[1]), stop(-middle, ending[0]), stop(100.0, ending[1])]
         };
-    }
-    // The two ends carry VML's own opacities; an interior stop has none of its own.
-    if let [.., last] = stops.as_mut_slice() {
-        last.transparency = t2;
-    }
-    if let Some(first) = stops.first_mut() {
-        first.transparency = t1;
+    } else {
+        if let [.., last] = stops.as_mut_slice() {
+            last.transparency = t2;
+        }
+        if let Some(first) = stops.first_mut() {
+            first.transparency = t1;
+        }
     }
     let kind = if radial {
         // `focusposition` is the inner rectangle's centre, as fractions of the page; the model's
