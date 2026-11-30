@@ -702,13 +702,25 @@ fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
         _ => language(lang.built_in())
             .map_or_else(Vec::new, |l| (l.grammar)(text, lang, capital_first).into_iter().map(|i| Issue { lang, ..i }).collect()),
     };
-    let extra = writing::check(text, lang);
-    for issue in extra {
-        if !issues.iter().any(|existing| existing.start < issue.end && issue.start < existing.end) {
-            issues.push(issue);
-        }
-    }
     issues.sort_by_key(|i| (i.start, i.end));
+    let extra = writing::check(text, lang);
+    if !extra.is_empty() {
+        let existing_count = issues.len();
+        let mut cursor = 0usize;
+        for issue in extra {
+            while cursor < existing_count && issues[cursor].end <= issue.start {
+                cursor += 1;
+            }
+            let overlaps = issues[cursor..existing_count]
+                .iter()
+                .take_while(|existing| existing.start < issue.end)
+                .any(|existing| existing.start < issue.end && issue.start < existing.end);
+            if !overlaps {
+                issues.push(issue);
+            }
+        }
+        issues.sort_by_key(|i| (i.start, i.end));
+    }
     issues
 }
 

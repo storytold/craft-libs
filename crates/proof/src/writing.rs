@@ -6,6 +6,8 @@
 //! guards so numbers, URLs, contractions, measurements, emoticons, list
 //! markers, and inline code stay quiet.
 
+use std::ops::Range;
+
 use crate::{Issue, IssueKind, ProofLang};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,12 +61,6 @@ const EN_PATTERNS: &[ContextualPattern] = &[
         replacement: "there",
         message: "Use \"there\" as the existential pronoun before \"were\".",
     },
-    ContextualPattern {
-        needle: "over their",
-        target_sub: "their",
-        replacement: "there",
-        message: "Use \"there\" to indicate place (\"over there\").",
-    },
     ContextualPattern { needle: "there own", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"own\"." },
     ContextualPattern { needle: "there house", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"house\"." },
     ContextualPattern { needle: "there team", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"team\"." },
@@ -73,12 +69,6 @@ const EN_PATTERNS: &[ContextualPattern] = &[
         target_sub: "there",
         replacement: "they're",
         message: "Use contraction \"they're\" (\"they are\") before \"going to\".",
-    },
-    ContextualPattern {
-        needle: "your welcome",
-        target_sub: "your",
-        replacement: "you're",
-        message: "Use contraction \"you're\" (\"you are\") in \"you're welcome\".",
     },
     ContextualPattern { needle: "you're name", target_sub: "you're", replacement: "your", message: "Use possessive \"your\" before \"name\"." },
     ContextualPattern { needle: "you're team", target_sub: "you're", replacement: "your", message: "Use possessive \"your\" before \"team\"." },
@@ -363,12 +353,6 @@ const ES_PATTERNS: &[ContextualPattern] = &[
         message: "Use \"halla\" (del verbo \"hallar\", encontrarse) en \"se halla en\".",
     },
     ContextualPattern {
-        needle: "se haya ubicado",
-        target_sub: "haya",
-        replacement: "halla",
-        message: "Use \"halla\" (del verbo \"hallar\") en \"se halla ubicado\".",
-    },
-    ContextualPattern {
         needle: "si no que",
         target_sub: "si no",
         replacement: "sino",
@@ -444,15 +428,17 @@ pub(crate) fn check(text: &str, lang: ProofLang) -> Vec<Issue> {
     if text.is_empty() {
         return Vec::new();
     }
+    let url_spans = collect_url_spans(text);
+    let code_spans = collect_code_spans(text);
     let mut out = Vec::new();
-    check_balanced_delimiters(text, group, lang, &mut out);
-    check_balanced_straight_double_quotes(text, group, lang, &mut out);
-    check_bracket_spacing(text, group, lang, &mut out);
-    check_missing_space_after_comma_semicolon(text, group, lang, &mut out);
+    check_balanced_delimiters(text, &url_spans, group, lang, &mut out);
+    check_balanced_straight_double_quotes(text, &url_spans, group, lang, &mut out);
+    check_bracket_spacing(text, &url_spans, group, lang, &mut out);
+    check_missing_space_after_comma_semicolon(text, &url_spans, group, lang, &mut out);
 
     let folded = FoldedText::new(text);
-    check_contextual(text, &folded, group, lang, &mut out);
-    check_redundancies(text, &folded, group, lang, &mut out);
+    check_contextual(text, &folded, &code_spans, group, lang, &mut out);
+    check_redundancies(text, &folded, &code_spans, group, lang, &mut out);
 
     out.sort_by_key(|i| (i.start, i.end));
     out
@@ -496,7 +482,7 @@ impl FoldedText {
     }
 }
 
-fn check_balanced_delimiters(text: &str, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut stack: Vec<(char, usize)> = Vec::new();
     let mut in_backticks = false;
 
@@ -505,7 +491,7 @@ fn check_balanced_delimiters(text: &str, group: LangGroup, lang: ProofLang, out:
             in_backticks = !in_backticks;
             continue;
         }
-        if in_backticks || inside_url(text, idx) {
+        if in_backticks || index_in_spans(url_spans, idx) {
             continue;
         }
         if matches!(ch, '(' | ')') && is_emoticon_paren(text, idx) {
@@ -583,7 +569,7 @@ fn unmatched_close_issue(ch: char, idx: usize, group: LangGroup, lang: ProofLang
     Issue { start: idx, end: idx.saturating_add(ch.len_utf8()), kind: IssueKind::Grammar, message, suggestions: Vec::new(), lang }
 }
 
-fn check_balanced_straight_double_quotes(text: &str, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_balanced_straight_double_quotes(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut in_backticks = false;
     let mut positions = Vec::new();
     for (idx, ch) in text.char_indices() {
@@ -591,12 +577,12 @@ fn check_balanced_straight_double_quotes(text: &str, group: LangGroup, lang: Pro
             in_backticks = !in_backticks;
             continue;
         }
-        if in_backticks || ch != '"' || inside_url(text, idx) {
+        if in_backticks || ch != '"' || index_in_spans(url_spans, idx) {
             continue;
         }
         let prev = text.get(..idx).and_then(|s| s.chars().next_back());
         let next = text.get(idx + 1..).and_then(|s| s.chars().next());
-        let is_inch_mark = prev.is_some_and(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_alphabetic);
+        let is_inch_mark = positions.len().is_multiple_of(2) && prev.is_some_and(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_alphabetic);
         if !is_inch_mark {
             positions.push(idx);
         }
@@ -614,7 +600,7 @@ fn check_balanced_straight_double_quotes(text: &str, group: LangGroup, lang: Pro
     }
 }
 
-fn check_bracket_spacing(text: &str, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_bracket_spacing(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut in_backticks = false;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for i in 0..chars.len() {
@@ -623,7 +609,7 @@ fn check_bracket_spacing(text: &str, group: LangGroup, lang: ProofLang, out: &mu
             in_backticks = !in_backticks;
             continue;
         }
-        if in_backticks || inside_url(text, idx) {
+        if in_backticks || index_in_spans(url_spans, idx) {
             continue;
         }
         if matches!(ch, '(' | '[')
@@ -655,21 +641,21 @@ fn check_bracket_spacing(text: &str, group: LangGroup, lang: ProofLang, out: &mu
     }
 }
 
-fn check_missing_space_after_comma_semicolon(text: &str, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_missing_space_after_comma_semicolon(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut in_backticks = false;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for i in 1..chars.len().saturating_sub(1) {
+    for i in 0..chars.len() {
         let (idx, ch) = chars[i];
         if ch == '`' {
             in_backticks = !in_backticks;
             continue;
         }
-        if in_backticks || !matches!(ch, ',' | ';') {
+        if in_backticks || !matches!(ch, ',' | ';') || i == 0 || i + 1 >= chars.len() {
             continue;
         }
         let prev = chars[i - 1].1;
         let next = chars[i + 1].1;
-        if (prev.is_alphabetic() || matches!(prev, ')' | ']' | '”' | '»')) && next.is_alphabetic() && !inside_url(text, idx) {
+        if (prev.is_alphabetic() || matches!(prev, ')' | ']' | '”' | '»')) && next.is_alphabetic() && !index_in_spans(url_spans, idx) {
             let message = match group {
                 LangGroup::Pt => format!("Insira um espaço após \"{ch}\"."),
                 LangGroup::Es => format!("Agregue un espacio después de \"{ch}\"."),
@@ -680,18 +666,72 @@ fn check_missing_space_after_comma_semicolon(text: &str, group: LangGroup, lang:
     }
 }
 
-fn inside_url(text: &str, idx: usize) -> bool {
-    let Some(before) = text.get(..idx) else {
-        return false;
-    };
-    let token_start = before.rfind(char::is_whitespace).map_or(0, |p| p + 1);
-    let after = text.get(idx..).unwrap_or("");
-    let token_end = after.find(char::is_whitespace).map_or(text.len(), |p| idx + p);
-    let token = text.get(token_start..token_end).unwrap_or("");
-    token.contains("://") || token.starts_with("www.")
+fn collect_url_spans(text: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut token_start = None;
+    for (idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = token_start.take()
+                && let Some(token) = text.get(start..idx)
+                && (token.contains("://") || token.starts_with("www."))
+            {
+                spans.push(start..idx);
+            }
+        } else if token_start.is_none() {
+            token_start = Some(idx);
+        }
+    }
+    if let Some(start) = token_start
+        && let Some(token) = text.get(start..text.len())
+        && (token.contains("://") || token.starts_with("www."))
+    {
+        spans.push(start..text.len());
+    }
+    spans
 }
 
-fn check_contextual(text: &str, folded: &FoldedText, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn collect_code_spans(text: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut open = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '`' {
+            match open.take() {
+                Some(start) => spans.push(start..idx + 1),
+                None => open = Some(idx),
+            }
+        }
+    }
+    spans
+}
+
+fn index_in_spans(spans: &[Range<usize>], idx: usize) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+    let pos = spans.partition_point(|r| r.end <= idx);
+    spans.get(pos).is_some_and(|r| r.start <= idx && idx < r.end)
+}
+
+fn range_overlaps_spans(spans: &[Range<usize>], start: usize, end: usize) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+    let pos = spans.partition_point(|r| r.end <= start);
+    spans.get(pos).is_some_and(|r| r.start < end && start < r.end)
+}
+
+fn preceded_by_word(text: &str, start: usize, word: &str) -> bool {
+    let before = text.get(..start).unwrap_or("").trim_end();
+    if let Some(prefix_end) = before.len().checked_sub(word.len())
+        && before.is_char_boundary(prefix_end)
+        && before.get(prefix_end..) == Some(word)
+    {
+        return left_boundary(before, prefix_end);
+    }
+    false
+}
+
+fn check_contextual(text: &str, folded: &FoldedText, code_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let patterns = match group {
         LangGroup::En => EN_PATTERNS,
         LangGroup::Pt => PT_PATTERNS,
@@ -702,12 +742,16 @@ fn check_contextual(text: &str, folded: &FoldedText, group: LangGroup, lang: Pro
         while let Some(rel) = folded.lower.get(cursor..).and_then(|s| s.find(pattern.needle)) {
             let start = cursor + rel;
             let end = start + pattern.needle.len();
-            if has_word_boundaries(&folded.lower, start, end)
+            let skip_pt_future =
+                group == LangGroup::Pt && pattern.target_sub == "a" && pattern.replacement == "há" && preceded_by_word(&folded.lower, start, "daqui");
+            if !skip_pt_future
+                && has_word_boundaries(&folded.lower, start, end)
                 && let Some(sub_rel) = pattern.needle.find(pattern.target_sub)
             {
                 let sub_start = start + sub_rel;
                 let sub_end = sub_start + pattern.target_sub.len();
                 if let Some((orig_start, orig_end)) = folded.map_range(sub_start, sub_end)
+                    && !range_overlaps_spans(code_spans, orig_start, orig_end)
                     && let Some(orig) = text.get(orig_start..orig_end)
                 {
                     let suggestion = match_case(orig, pattern.replacement);
@@ -725,11 +769,11 @@ fn check_contextual(text: &str, folded: &FoldedText, group: LangGroup, lang: Pro
         }
     }
     if group == LangGroup::Pt {
-        check_pt_end_of_question(text, folded, lang, out);
+        check_pt_end_of_question(text, folded, code_spans, lang, out);
     }
 }
 
-fn check_pt_end_of_question(text: &str, folded: &FoldedText, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_pt_end_of_question(text: &str, folded: &FoldedText, code_spans: &[Range<usize>], lang: ProofLang, out: &mut Vec<Issue>) {
     for (needle, target_sub) in [("porque?", "porque"), ("por que?", "por que")] {
         let mut cursor = 0usize;
         while let Some(rel) = folded.lower.get(cursor..).and_then(|s| s.find(needle)) {
@@ -737,6 +781,7 @@ fn check_pt_end_of_question(text: &str, folded: &FoldedText, lang: ProofLang, ou
             let target_end = start + target_sub.len();
             if left_boundary(&folded.lower, start)
                 && let Some((orig_start, orig_end)) = folded.map_range(start, target_end)
+                && !range_overlaps_spans(code_spans, orig_start, orig_end)
                 && let Some(orig) = text.get(orig_start..orig_end)
             {
                 let suggestion = match_case(orig, "por quê");
@@ -754,7 +799,7 @@ fn check_pt_end_of_question(text: &str, folded: &FoldedText, lang: ProofLang, ou
     }
 }
 
-fn check_redundancies(text: &str, folded: &FoldedText, group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_redundancies(text: &str, folded: &FoldedText, code_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let table = match group {
         LangGroup::En => EN_REDUNDANCIES,
         LangGroup::Pt => PT_REDUNDANCIES,
@@ -767,6 +812,7 @@ fn check_redundancies(text: &str, folded: &FoldedText, group: LangGroup, lang: P
             let end = start + phrase.len();
             if has_word_boundaries(&folded.lower, start, end)
                 && let Some((orig_start, orig_end)) = folded.map_range(start, end)
+                && !range_overlaps_spans(code_spans, orig_start, orig_end)
                 && let Some(orig) = text.get(orig_start..orig_end)
             {
                 let suggestion = match_case(orig, replacement);
@@ -850,12 +896,9 @@ mod tests {
 
     #[test]
     fn contextual_paronyms_across_en_pt_es() {
-        let en_text = "Their is a better then average team on it's own, and your welcome.";
+        let en_text = "Their is a better then average team on it's own.";
         let en = check_grammar_in(en_text, ProofLang::En);
-        assert_eq!(
-            spans(en_text, &en),
-            [("Their", vec!["There".into()]), ("then", vec!["than".into()]), ("it's", vec!["its".into()]), ("your", vec!["you're".into()]),]
-        );
+        assert_eq!(spans(en_text, &en), [("Their", vec!["There".into()]), ("then", vec!["than".into()]), ("it's", vec!["its".into()])]);
 
         let pt_text = "Ficou cada vez mas claro a anos onde estava, mas não sei o porque. Ele foi porque?";
         let pt = check_grammar_in(pt_text, ProofLang::Pt);
@@ -905,5 +948,21 @@ mod tests {
 
     fn gb_slice(s: &str, i: &Issue) -> String {
         s[i.start..i.end].to_string()
+    }
+
+    #[test]
+    fn false_positive_and_edge_cases_from_review() {
+        assert!(check("A roof over their heads.", ProofLang::En).is_empty());
+        assert!(check("Thank you for your welcome message.", ProofLang::En).is_empty());
+        assert!(check("Daqui a dias teremos uma resposta.", ProofLang::Pt).is_empty());
+        assert!(check("Espero que se haya ubicado bien.", ProofLang::Es).is_empty());
+        assert!(check("Use `their is` or `in order to` in code.", ProofLang::En).is_empty());
+        assert!(check("She wrote \"2\".", ProofLang::En).is_empty());
+        assert!(check("\u{00a0}https://example.com/(draft", ProofLang::En).is_empty());
+
+        let code_then_prose = "`a,b` then c,d";
+        let got = check(code_then_prose, ProofLang::En);
+        assert_eq!(spans(code_then_prose, &got), [(",", vec![", ".into()])]);
+        assert_eq!(got[0].start, 12);
     }
 }
