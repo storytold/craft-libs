@@ -657,6 +657,73 @@ fn damaged_link_clip_wrapped_picture_needs_its_own_frame_boundaries() {
 }
 
 #[test]
+fn a_one_byte_edit_unit_cannot_split_a_clip_into_millions_of_pictures() {
+    // One picture KLV one byte longer than the edit-unit limit, indexed by a 1-byte EditUnitByteCount.
+    let size = file::MAX_CLIP_EDIT_UNITS as usize + 1;
+    let build = |separate_picture: bool, package: [u8; 32]| {
+        let mut bytes = build_with_packages(1, |_| vec![0; size], &[], &[], Some(&umid(2)), separate_picture);
+        replace_fixture_set(&mut bytes, &[0x3f, 0x0b, 0, 8, 0, 0, 0, 25, 0, 0, 0, 1], &[0x3f, 0x05, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+        for seq in [21, 23] {
+            replace_fixture_set(&mut bytes, &sequence(seq, PICTURE_DEF, 1, seq + 10), &sequence(seq, PICTURE_DEF, -1, seq + 10));
+        }
+        let picture_package = if separate_picture { umid(3) } else { umid(2) };
+        replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, picture_package, 2), &source_clip(31, PICTURE_DEF, -1, package, 2));
+        bytes
+    };
+    // A resolved clip-wrapped picture keeps its track without samples.
+    let plain = build(false, umid(2));
+    let file = open(plain.as_slice()).unwrap();
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+    let picture = file.tracks.iter().find(|t| t.kind == TrackKind::Picture).unwrap();
+    assert!(picture.samples.is_empty() && picture.display_order.is_empty());
+    assert_eq!(picture.wrapping, Wrapping::Clip);
+    assert!(file.track_of_kind(TrackKind::Sound).is_some());
+    // Without the sound, nothing playable is left.
+    let mut picture_only = plain.clone();
+    for at in picture_only.windows(16).enumerate().filter_map(|(i, k)| (k == SND_KEY).then_some(i)).collect::<Vec<_>>() {
+        picture_only[at + 12] = 0x7f;
+    }
+    match open(picture_only.as_slice()) {
+        Err(Error::Unsupported(text)) => assert!(text.contains("edit units"), "{text}"),
+        other => panic!("{:?}", other.map(|f| f.warnings)),
+    }
+    // A recovered picture without usable boundaries is not claimed.
+    let mut recovered = build(true, [0; 32]);
+    replace_fixture_set(&mut recovered, &container_link(umid(2), 1, 2), &container_link(umid(3), 1, 2));
+    let file = open(recovered.as_slice()).unwrap();
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+    assert!(file.tracks.iter().all(|t| t.kind != TrackKind::Picture));
+    assert!(file.track_of_kind(TrackKind::Sound).is_some());
+}
+
+#[test]
+fn clip_wrapped_picture_tracks_share_an_edit_unit_budget() {
+    let size = file::MAX_CLIP_EDIT_UNITS as usize / 2 + 1;
+    let mut bytes = build(1, |_| vec![0; size], &[], &[]);
+    replace_fixture_set(&mut bytes, &[0x3f, 0x0b, 0, 8, 0, 0, 0, 25, 0, 0, 0, 1], &[0x3f, 0x05, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1]);
+    for seq in [21, 23] {
+        replace_fixture_set(&mut bytes, &sequence(seq, PICTURE_DEF, 1, seq + 10), &sequence(seq, PICTURE_DEF, -1, seq + 10));
+    }
+    replace_fixture_set(&mut bytes, &source_clip(31, PICTURE_DEF, 1, umid(2), 2), &source_clip(31, PICTURE_DEF, -1, umid(2), 2));
+    replace_fixture_set(&mut bytes, &sequence(22, SOUND_DEF, 1, 32), &sequence(22, PICTURE_DEF, -1, 32));
+    replace_fixture_set(&mut bytes, &source_clip(32, SOUND_DEF, 1, umid(2), 3), &source_clip(32, PICTURE_DEF, -1, umid(2), 3));
+    replace_fixture_set(&mut bytes, &sequence(24, SOUND_DEF, 1, 34), &sequence(24, PICTURE_DEF, -1, 34));
+    replace_fixture_set(&mut bytes, &track(14, 3, 0x1601_0300, 24), &track(14, 3, 0x1501_0500, 24));
+
+    let file = open(&bytes).unwrap();
+    assert_eq!(file.tracks.len(), 2);
+    let first = &file.tracks[0];
+    let second = &file.tracks[1];
+    assert_eq!(first.kind, TrackKind::Picture);
+    assert_eq!(second.kind, TrackKind::Picture);
+    assert_eq!(first.samples.len(), size);
+    assert_eq!(first.display_order.len(), size);
+    assert!(second.samples.is_empty() && second.display_order.is_empty());
+    assert_eq!(second.wrapping, Wrapping::Clip);
+    assert!(file.warnings.iter().any(|w| w.contains("edit units")), "{:?}", file.warnings);
+}
+
+#[test]
 fn partial_picture_a_lone_index_entry_cannot_split_a_two_frame_payload() {
     let mut base = build_with_packages(1, |_| vec![0; 80], &[], &[], Some(&umid(2)), true);
     replace_fixture_set(&mut base, &source_clip(31, PICTURE_DEF, 1, umid(3), 2), &source_clip(31, PICTURE_DEF, 1, [0; 32], 2));

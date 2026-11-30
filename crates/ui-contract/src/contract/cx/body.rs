@@ -33,6 +33,8 @@ pub struct BodyCx<'a> {
     footer_retry: bool,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
+    /// The base id `Remember` reads memory under, when it is not `id` (`read_memory_of`).
+    memory_base: Option<Id>,
 }
 
 impl<'a> BodyCx<'a> {
@@ -65,7 +67,21 @@ impl<'a> BodyCx<'a> {
             footer_retry: false,
             field_message,
             owner,
+            memory_base: None,
         }
+    }
+
+    /// Makes `Remember` read the memory of the body whose base id is `base`, or this body's own with `None`, and
+    /// returns the base it replaces. `id`, `key`, `derived` and the ids of labelled children stay this body's. A probe
+    /// that measures a body under an id of its own uses it to show the controls with the state of the body it measures
+    /// for. Only a peek stage, which writes nothing back, reads another body's memory: on any other stage the call
+    /// leaves the base as it is and returns `None`.
+    #[doc(hidden)]
+    pub fn read_memory_of(&mut self, base: Option<Id>) -> Option<Id> {
+        if !self.memory.is_peek() {
+            return None;
+        }
+        std::mem::replace(&mut self.memory_base, base)
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
@@ -285,6 +301,10 @@ impl StageAccess for BodyCx<'_> {
     }
 
     fn base(&self) -> Id {
+        self.memory_base.unwrap_or(self.id)
+    }
+
+    fn key_base(&self) -> Id {
         self.id
     }
 }

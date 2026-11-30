@@ -199,6 +199,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
     /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
@@ -246,6 +250,7 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
             detail: None,
@@ -394,10 +399,9 @@ impl Component for Tab<'_> {
         // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only && key.large {
-            // Large text tabs (a dialog's categories): the strong body type, about 13 points.
-            TypeRole::BodyStrong
-        } else if text_only || key.large {
+        } else if text_only {
+            key.text_role.unwrap_or(if key.large { TypeRole::BodyStrong } else { TypeRole::Body })
+        } else if key.large {
             TypeRole::Body
         } else if strong {
             TypeRole::TabTitle
