@@ -348,6 +348,9 @@ pub struct ParamDialog<'a> {
     /// Why OK is disabled: the tooltip of the disabled button.
     #[prop]
     ok_reason: Option<Label>,
+    /// The accepting button's key part under the dialog's key, as [`FormDialog::ok_key`]: `ok` unless named.
+    #[prop]
+    ok_key: &'static str,
     /// The accepting button's label when it is not OK.
     #[prop]
     ok_label: Option<Label>,
@@ -516,6 +519,7 @@ impl<'a> ParamDialog<'a> {
             presets: None,
             ok_enabled: true,
             ok_reason: None,
+            ok_key: "ok",
             ok_label: None,
             cancel_label: None,
             alert_title: None,
@@ -645,6 +649,7 @@ impl<'a> ParamDialog<'a> {
             presets,
             ok_enabled,
             ok_reason,
+            ok_key,
             ok_label,
             cancel_label,
             alert_title: _,
@@ -689,7 +694,7 @@ impl<'a> ParamDialog<'a> {
         let tabbed = !tabs.is_empty();
         let every = every_param(Cow::Borrowed(&*params), &tabs);
         let read_only_ok = read_only
-            .then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key("ok"));
+            .then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key(ok_key));
 
         let mut form = match bound {
             Some(bind) => FormDialog::new(title.clone(), bind),
@@ -698,6 +703,7 @@ impl<'a> ParamDialog<'a> {
         form = form.automation_key(key.clone());
         form = form
             .ok_enabled(ok_enabled)
+            .ok_key(ok_key)
             .alt_resets(alt_resets)
             .outer_gesture(outer_gesture)
             .history(history)
