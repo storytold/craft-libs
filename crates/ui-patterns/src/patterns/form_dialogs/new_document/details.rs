@@ -230,8 +230,9 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     };
     dimension(ui, memory, Side::Width);
     // Height, Orientation and Artboards share a row, each under its caption; the compact height field lines up with
-    // the width's number.
-    Row::new().show(ui, |ui, _| {
+    // the width's number. Orientation's two icons take the largest share, so they stay side by side.
+    const HEIGHT_ROW: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.4), ColumnWidth::fill(1.0)];
+    Grid::new(&HEIGHT_ROW).fill().show(ui, |ui, _| {
         dimension(ui, memory, Side::Height);
         Field::new(words.orientation.clone()).layout(FieldLayout::Above).id_salt("orientation").show(ui, |ui, _| {
             let current = Orientation::of(memory.size.pixels());
