@@ -101,6 +101,12 @@ pub enum ActiveLook {
     /// The `surface.control` fill with no edge, and the glyph in the normal text colour: the open panel's icon of a
     /// dock in VectorCraft 0.24's block look (`PanelTabLook::Block`).
     Control,
+    /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
+    /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
+    Ink,
+    /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
+    /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
+    Bare,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);

@@ -19,7 +19,7 @@ pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords
 pub use hex::{HexCodec, HexField};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberField, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue, RangeAlert,
+    NamedOr, NumberField, NumberFit, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue, RangeAlert,
     StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
@@ -79,7 +79,7 @@ impl FieldStyle {
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
     }
 
-    /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus and brings them back
+    /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus (and while disabled) and brings them back
     /// while the field has focus; `Framed` returns `self`. It sets no sizing.
     #[must_use]
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
@@ -87,13 +87,16 @@ impl FieldStyle {
             let clear = cx.color(Rgba::TRANSPARENT);
             let fill = &mut self.surface.fill;
             fill.when.push((Flags::FOCUSED.into(), fill.off.rest));
+            // A disabled field cannot be edited, so it has no surface either.
             fill.off.rest = clear;
             fill.off.hover = clear;
             fill.off.pressed = clear;
+            fill.off.disabled = clear;
             if let Some(border) = &mut self.surface.border {
                 border.off.rest = clear;
                 border.off.hover = clear;
                 border.off.pressed = clear;
+                border.off.disabled = clear;
             }
         }
         self

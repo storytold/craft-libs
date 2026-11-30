@@ -95,6 +95,14 @@ fn select_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Blend mode", data.bind("filled", 0u8), &entries).look(SelectLook::Filled).show(ui).into()
 }
 
+/// A fitted select (`SelectLook::Fitted`, an effect property's blend mode): the field's box, as wide as the entry it
+/// shows; the drive picks a longer entry, so the box widens with it.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Pick { row: 1 })]
+fn select_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    Select::new("Blend mode", data.bind("fitted", 0u8), &entries).look(SelectLook::Fitted).sizing(Sizing::Content).show(ui).into()
+}
+
 #[story(Select<'static, u8>, covers = [Mixed], drive = Drive::Never)]
 fn select_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = modes();

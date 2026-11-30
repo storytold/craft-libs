@@ -420,6 +420,29 @@ fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// Icon-only toggles in the glyph-only on looks, off and on: [`ActiveLook::Ink`] (the glyph in the accent while on, a
+/// keyframe stopwatch) and [`ActiveLook::Bare`] (no change but the on icon, an effect's on/off switch).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Glyph-only on looks")]
+fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (look, name) in [(super::ActiveLook::Ink, "ink"), (super::ActiveLook::Bare, "bare")] {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys: [(&'static str, bool); 2] = if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
+                    for (key, on) in keys {
+                        ToggleButton::new(key, data.bind(key, on)).icon(IconId::new("eye")).icon_only().id_salt(key).show(ui);
+                    }
+                },
+            );
+        }
+    });
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);
