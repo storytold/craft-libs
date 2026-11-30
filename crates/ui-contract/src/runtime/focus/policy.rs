@@ -321,9 +321,12 @@ pub struct KeyUse {
     /// The arrows are nudges for the component's content (a canvas tool or control), not moves: they arrive as
     /// `Intents::take_nudge`.
     pub nudge: bool,
-    /// The modifiers a document canvas (`chrome_key`) acts on with the arrows: while nothing in the window has the
-    /// focus, an arrow pressed with one of them is the canvas's nudge alone, and an arrow with any other is no nudge and
-    /// stays the app's shortcut (Alt+Left of a view history). A canvas lists what its tool and body act on.
+    /// The modifiers the component acts on with the arrows. For a document canvas (`chrome_key`): while nothing in the
+    /// window has the focus, an arrow pressed with one of them is the canvas's nudge alone, and an arrow with any other
+    /// is no nudge and stays the app's shortcut (Alt+Left of a view history); a canvas lists what its tool and body act
+    /// on. For a focused component that keeps the arrows as moves (not nudges): it keeps only the arrows pressed with one
+    /// of them, and an arrow with any other goes to the shortcuts (`keeps_arrow_mods`). Every combination by default, so
+    /// a text field keeps Cmd and Alt with the arrows for its caret.
     pub nudge_mods: NudgeMods,
     /// The component acts on Delete and Backspace (`Intent::Delete`: text edits, deleting a selection or a canvas
     /// control's object). A component that does not leaves them to the commands around the focus; a canvas tool claims
@@ -390,10 +393,12 @@ impl KeyUse {
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
-    pub const SPLITTER: KeyUse = KeyUse { chrome_key: false, nudge: false, ..KeyUse::CANVAS.with_moves() };
+    /// It keeps the plain and Shift arrows only (`NudgeMods::STEPS`), so a Cmd, Ctrl or Alt arrow stays a shortcut.
+    pub const SPLITTER: KeyUse = KeyUse { chrome_key: false, nudge: false, nudge_mods: NudgeMods::STEPS, ..KeyUse::CANVAS.with_moves() };
     /// A shortcut recorder: it takes the arrows of a canvas, but it is no document, so it marks no window and a Tab in
     /// it never toggles panels.
-    pub const RECORDER: KeyUse = KeyUse { owner: OwnerClass::Recorder, chrome_key: false, nudge: false, ..KeyUse::CANVAS };
+    pub const RECORDER: KeyUse =
+        KeyUse { owner: OwnerClass::Recorder, chrome_key: false, nudge: false, nudge_mods: NudgeMods::ALL, ..KeyUse::CANVAS };
 
     /// The default key use of a component that takes `input`. The only place egui key filters start from.
     pub const fn of(input: Input) -> KeyUse {
@@ -422,7 +427,7 @@ impl KeyUse {
             moves: false,
             chrome_key: false,
             nudge: false,
-            nudge_mods: NudgeMods::NONE,
+            nudge_mods: NudgeMods::ALL,
             deletes: owner_text,
             submits: false,
             end: EndKey::LastItem,
@@ -537,6 +542,13 @@ impl KeyUse {
         self.chrome_key && matches!(self.owner, OwnerClass::Text)
     }
 
+    /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
+    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
+    /// nothing focused.
+    pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
+        self.nudge || self.nudge_mods.contains(mods)
+    }
+
     /// Whether the component claims `chord`.
     pub fn claims_chord(&self, chord: &Chord) -> bool {
         self.claims.contains(chord)
@@ -553,6 +565,8 @@ impl NudgeMods {
     pub const NONE: NudgeMods = NudgeMods(0);
     /// The plain arrows and the arrows with Shift: the step and the large step every nudge reads.
     pub const STEPS: NudgeMods = NudgeMods::NONE.with(Mods::NONE).with(Mods::SHIFT);
+    /// Every combination of Cmd, Ctrl, Alt and Shift.
+    pub const ALL: NudgeMods = NudgeMods(u16::MAX);
 
     /// The same set with `mods` in it.
     #[must_use]

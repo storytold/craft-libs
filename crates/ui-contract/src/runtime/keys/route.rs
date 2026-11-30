@@ -489,9 +489,9 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
     let kept = match keys.keep {
         focus::KeepKeys::Tab => press.key == Key::Tab,
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
-        focus::KeepKeys::BlockArrows => matches!(press.key, Key::Left | Key::Right | Key::Up | Key::Down),
+        focus::KeepKeys::BlockArrows => is_arrow(press.key),
         _ => false,
-    };
+    } && (!is_arrow(press.key) || keys.keeps_arrow_mods(press.mods));
     (widget && (taken || typed || kept)) || (open && text && typed)
 }
 
@@ -952,9 +952,13 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             let caret = caret_move(mv, stop.keys.owner);
             let leaves_row = !caret && is_vertical(mv) && focus::is_row_child(ctx, stop);
             let kept = caret || (stop.part.is_none() && stop.keys.keep.keeps_arrow(mv));
+            // A stop that keeps the arrows keeps only those pressed with the modifiers it declares (`nudge_mods`): any
+            // other arrow is the shortcuts', ahead of the stop, its roving group and the scroll owner (Cmd+Right past
+            // a timeline's time area to the app's nudge).
+            let undeclared = is_arrow(press.key) && stop.keys.keep.keeps_arrow(mv) && !stop.keys.keeps_arrow_mods(press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
-            if (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
+            if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {
                 PressRoute::Free
             } else {
                 PressRoute::Move(mv, mods)
@@ -994,6 +998,10 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         None if stop.role.nudge => nudge_of(press).map_or(PressRoute::Free, PressRoute::Nudge),
         None => PressRoute::Free,
     }
+}
+
+fn is_arrow(key: Key) -> bool {
+    matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
 }
 
 fn is_vertical(mv: NavMove) -> bool {
