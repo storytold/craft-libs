@@ -18,6 +18,7 @@ fn png_u16_rgba_is_clean() {
     assert!(warns(&test_image(ChannelLayout::Rgba, SampleType::U16), Format::Png).is_empty());
 }
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_is_clean_for_all_integer_and_f32_layouts() {
     for l in ChannelLayout::ALL {
         for s in [SampleType::U8, SampleType::U16, SampleType::F32, SampleType::F16] {
