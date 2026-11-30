@@ -159,7 +159,14 @@ mod hdr {
 fn hdr_values_survive_float_formats() {
     let vals: Vec<f32> = (0..16 * 8 * 3).map(|i| (i as f32 - 40.0) * 0.37).collect();
     let img = Image::from_f32(16, 8, ChannelLayout::Rgb, &vals).unwrap();
-    for f in [Format::Tiff, Format::OpenExr, Format::Pnm] {
+    let formats = [
+        Format::Tiff,
+        #[cfg(feature = "exr")]
+        Format::OpenExr,
+        #[cfg(feature = "pnm")]
+        Format::Pnm,
+    ];
+    for f in formats {
         let back = decode(&encode(&img, f, &EncodeOptions::default()).unwrap()).unwrap();
         assert_eq!(back.to_f32_samples().unwrap(), vals, "{f:?}");
     }
@@ -180,6 +187,7 @@ fn hdr_format_keeps_bright_values_approximately() {
     }
 }
 
+#[cfg(feature = "exr")]
 #[test]
 fn f16_exr_is_bit_exact() {
     let vals: Vec<f16> = (0..20 * 10 * 4).map(|i| f16::from_f32(i as f32 * 0.013 - 1.0)).collect();
@@ -302,6 +310,7 @@ fn jpeg_format_options_round_trip() {
     }
 }
 
+#[cfg(feature = "webp")]
 #[test]
 fn webp_lossy_request_is_a_lossy_file() {
     let img = test_image(ChannelLayout::Rgb, SampleType::U8);
@@ -316,7 +325,7 @@ fn webp_lossy_request_is_a_lossy_file() {
 }
 
 #[test]
-fn one_pixel_images_roundtrip() {
+fn feature_config_one_pixel_images_roundtrip() {
     for f in rw_formats() {
         // The JPEG XL encoder refuses images narrower than two pixels (jxl_export.rs pins the error).
         if f == Format::Jxl {
@@ -337,7 +346,7 @@ fn ico_rejects_oversize() {
 }
 
 #[test]
-fn empty_image_rejected() {
+fn feature_config_empty_image_rejected() {
     let img = Image::new(0, 5, ChannelLayout::Rgb, SampleType::U8).unwrap();
     for f in writable_formats() {
         assert!(encode(&img, f, &EncodeOptions::default()).is_err(), "{f:?}");
@@ -347,7 +356,12 @@ fn empty_image_rejected() {
 #[test]
 fn larger_image_png_tiff_exact() {
     let img = synth(513, 257, ChannelLayout::Rgba, SampleType::U16, 99, 1.0);
-    for f in [Format::Png, Format::Tiff, Format::Pnm] {
+    for f in [
+        Format::Png,
+        Format::Tiff,
+        #[cfg(feature = "pnm")]
+        Format::Pnm,
+    ] {
         let back = decode(&encode(&img, f, &EncodeOptions::default()).unwrap()).unwrap();
         assert_eq!(back.data(), img.data(), "{f:?}");
     }
