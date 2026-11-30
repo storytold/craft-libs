@@ -51,7 +51,7 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
 }
 
-/// A leaf over a `u8` binding the wheel steps: a bound value control that declares the focused wheel in its sense.
+/// A leaf over a `u8` binding the wheel steps: a bound value control that declares the wheel in its sense.
 #[derive(craft_ui::contract::Component)]
 struct Stepped<'a> {
     #[common]
@@ -68,8 +68,9 @@ impl Component for Stepped<'_> {
         PlainStyle::min(CONTROL_SIZE)
     }
 
+    /// A leaf's own press and focus, with the vertical wheel: bound, it takes the wheel only while focused or armed.
     fn sense(&self) -> Sense {
-        Sense::WHEEL_Y_FOCUSED
+        Sense::CLICK | Sense::FOCUS | Sense::WHEEL_Y
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, u8>> {
@@ -133,7 +134,7 @@ fn wheel_after_press(mut show: impl FnMut(&mut Ui, &mut u8) -> Response) -> (Opt
     read.get()
 }
 
-/// A bound component that senses the focused wheel takes it once a press arms it, to step its value; one that senses
+/// A bound component that senses the wheel takes it once a press arms it, to step its value; one that senses
 /// no wheel leaves it, pressed and bound as it is, to the scroll region around it.
 #[trial]
 fn a_bound_component_the_wheel_never_steps_leaves_the_wheel_to_the_region_around_it() {
