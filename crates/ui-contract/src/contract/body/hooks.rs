@@ -26,7 +26,7 @@ use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness, Role};
 use crate::runtime::commands;
 use crate::runtime::egui::{alloc, areas, child, repaint, response, style};
-use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Message, RowLine, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{Driver, Presence, spec};
@@ -305,8 +305,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 self.measured_controls = took(sub(id, "controls"));
                 let extent = self.extent(comp, at.ui, at.place, at.at, id, at.scx);
                 let frame = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
+                // The fit keys on the labels the container was given and on those its footer last showed
+                // (`BodyCx::shown_footer_labels`), since its host may change them in the footer step.
                 fit = comp.footer_reflow_labels().filter(|_| reflow).map(|labels| FooterFit {
-                    labels,
+                    labels: {
+                        let shown = MemoryStage::peek::<Vec<Label>>(&ctx, sub(id, "footer labels"));
+                        if shown == labels { labels } else { labels.into_iter().chain(shown).collect() }
+                    },
                     key: self.measure_key(at.env, at.width),
                     room: self.room,
                     screen: ctx.content_rect().size(),
@@ -1961,6 +1966,10 @@ impl BodyHooks<'_> {
         if let (Some(_), Some(view)) = (slot, self.view) {
             footer_ui.set_clip_rect(view.intersect(footer_ui.clip_rect()));
         }
+        let frame = self.frame_size(props, &env.tokens, top_band(props, &plan.ctx, plan.id, &env.tokens));
+        let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
+        let height = self.regions_size(props, Vec2::ZERO, header, self.measured_footer, end).y;
+        let retry = footer_in_end(props) && (self.squeezed || self.measured_footer.y > 0.0 && height + frame.y > self.room.y);
         let share = plan.share(false);
         let mut bcx = BodyCx::new(
             plan.body_id,
@@ -1972,7 +1981,7 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
         )
-        .with_footer_across(self.squeezed);
+        .with_footer_fit(self.squeezed, retry);
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
         comp.footer(&mut footer_ui, &mut bcx);
         Env::restore(&plan.ctx, installed);
