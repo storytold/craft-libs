@@ -357,16 +357,18 @@ pub fn parse_strict_counted(bytes: &[u8], max: usize) -> Result<(El, usize), Doc
 /// Whether `bytes` reads as one XML document by craft-xml's strict read
 /// (`craft_xml::Options::strict`): a root element, end tags that match their start tags, no
 /// entity reference but XML's five, no character reference to a character XML doesn't allow, and
-/// nothing outside the root but white space, comments, processing instructions and a document
-/// type declaration, which the read skips (XML 1.0 (Fifth Edition) §2.1). The text has to be
-/// UTF-8, or UTF-16 with no unpaired surrogate and no trailing odd byte (§4.3.3). Read as a
-/// stream, without a tree, within the depth and attribute limits of [`parse`]. For bytes kept
-/// from a file to be written back as they are: the reader's lenient read reads past some damage.
+/// nothing outside the root but white space, comments, processing instructions, an XML
+/// declaration and a document type declaration (XML 1.0 (Fifth Edition) §2.1). The read skips
+/// the two declarations without reading what they hold; outside them, the text has to be UTF-8,
+/// or UTF-16 with no unpaired surrogate and no trailing odd byte (§4.3.3). Read as a stream,
+/// without a tree, within the depth and attribute limits of [`parse`]. For bytes kept from a file
+/// to be written back as they are: the reader's lenient read reads past some damage.
 ///
 /// The strict read doesn't refuse everything XML does. Among what it lets through are a `&` that
-/// starts no reference, in text or in an attribute value, a `<` in an attribute value and a
-/// control character such as U+0001 (§2.2, §2.3, §2.4), so a kept part with them is still written
-/// back as it is.
+/// starts no reference, in text or in an attribute value, a `<` in an attribute value, a control
+/// character such as U+0001 (§2.2, §2.3, §2.4), a malformed XML declaration and either
+/// declaration where XML doesn't allow it (§2.8), so a kept part with them is still written back
+/// as it is.
 pub(crate) fn well_formed(bytes: &[u8]) -> bool {
     // `to_utf8` repairs UTF-16 as it transcodes it, so the strict read would check a repaired
     // copy while the bytes went back as they are.
