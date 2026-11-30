@@ -387,7 +387,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// Footer buttons after OK and Cancel. Each keeps the dialog open and reports its pick, except an `Alternative`
     /// without `stays_open(true)`, which closes and accepts the value, and a `Cancel`, which closes and cancels the
-    /// form. The caller reads the button's semantic index from [`FormOutput::picked`].
+    /// form. An `Accept` extra is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an
+    /// action that stays available. The caller reads the button's semantic index from [`FormOutput::picked`].
     pub fn extra_buttons(mut self, buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         self.extra_buttons = buttons.into_iter().map(extra_button).collect();
         self

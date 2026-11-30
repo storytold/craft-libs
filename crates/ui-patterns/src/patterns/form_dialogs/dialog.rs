@@ -425,7 +425,9 @@ pub struct ParamDialog<'a> {
     canvas: Option<egui::Id>,
     /// Extra footer buttons after OK and Cancel, each an id and a button. A button keeps the dialog open and reports
     /// an action. An `Alternative` button without `stays_open(true)` closes, accepts the values and names itself in
-    /// `ParamResult::button`. A `Cancel` button closes and cancels the dialog and reports no action.
+    /// `ParamResult::button`. A `Cancel` button closes and cancels the dialog and reports no action. An `Accept`
+    /// button is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an action that stays
+    /// available.
     #[prop]
     extra_buttons: Vec<(String, FooterButton)>,
     /// The patterns the dialog's [`ParamKind::Pattern`] rows offer. A hosted dialog's build gives a source over
@@ -1208,6 +1210,8 @@ impl ResetFooter {
                 for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
                     if accepts_button(original) {
                         button.set_enabled(original.is_enabled() && footing.ok.unwrap_or(true));
+                    } else if original.role() == DialogRole::Accept && button.role() == DialogRole::Accept {
+                        button.set_enabled(button.is_enabled() && footing.ok.unwrap_or(true));
                     }
                 }
                 let toggles = &cx.memory::<FooterToggles>().buttons;

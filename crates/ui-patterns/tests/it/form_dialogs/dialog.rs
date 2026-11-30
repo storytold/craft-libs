@@ -147,6 +147,31 @@ fn an_extra_button_without_stays_open_keeps_the_dialog_open_and_reports_an_actio
     assert!(!closed.get(), "the form's extra keeps it open");
 }
 
+/// An `Accept` extra button is disabled with OK, so Enter does not pick it while OK is disabled.
+#[trial]
+fn an_accept_extra_button_is_disabled_with_ok_and_enter_does_not_pick_it() {
+    let (picked, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (picks, ended) = (Rc::clone(&picked), Rc::clone(&closed));
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Find Fonts").extra_buttons([FooterButton::new("Copy", DialogRole::Accept)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            false
+        });
+        picks.borrow_mut().extend(shown.picked);
+        if shown.closed.is_some() {
+            ended.set(true);
+        }
+    });
+    fixture.idle(10);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(picked.borrow().is_empty(), "Enter does not pick an Accept extra while OK is disabled: {:?}", picked.borrow());
+    let copy = fixture.by_label("Copy").expect("the extra button");
+    fixture.click(&copy).idle(4);
+    assert!(picked.borrow().is_empty(), "an Accept extra does not act while OK is disabled: {:?}", picked.borrow());
+    assert!(!closed.get(), "the form stays open");
+}
+
 fn cancel_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
     extra_form(fields, DialogRole::Cancel)
 }
@@ -1455,6 +1480,24 @@ fn a_replacement_footer_button_keeps_its_own_enablement() {
     let replacement = fixture.by_label("Unavailable").expect("the caller's replacement button");
     assert!(fixture.tree().is_disabled_key(replacement.node));
     assert!(fixture.by_label("Show Grid").is_none());
+
+    let mut fixture = Fixture::new(|ui| {
+        ParamDialog::new("custom-footer", "Custom Footer", footer_params())
+            .ok_enabled(false)
+            .shaped(|dialog| {
+                dialog.buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Replacement", DialogRole::Accept),
+                ])
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    let ok = fixture.by_label("OK").expect("the OK button");
+    assert!(fixture.tree().is_disabled_key(ok.node));
+    let replacement = fixture.by_label("Replacement").expect("the caller's replacement button");
+    assert!(!fixture.tree().is_disabled_key(replacement.node));
 }
 
 // The presets row lists the presets; a pick writes the preset's values as one edit, and a value edited after it
