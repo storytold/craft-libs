@@ -477,6 +477,7 @@ pub struct FooterButton {
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
+    last: bool,
     armed_after: Option<f64>,
 }
 
@@ -512,6 +513,7 @@ impl FooterButton {
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
+            last: false,
             armed_after: None,
         }
     }
@@ -565,6 +567,14 @@ impl FooterButton {
     #[must_use]
     pub fn disabled_reason(mut self, reason: impl Into<Label>) -> Self {
         self.disabled_reason = Some(reason.into());
+        self
+    }
+
+    /// Stands the button after the others in a column ([`FooterBar::column`], `ButtonPlace::Side`), whatever its role:
+    /// Cancel last, as in Word's list dialogs. A row ignores it. Tab follows the same order.
+    #[must_use]
+    pub const fn last(mut self) -> Self {
+        self.last = true;
         self
     }
 
@@ -766,7 +776,10 @@ impl FooterBar {
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let place = |ui: &mut Ui, shown: &mut Shown| {
-                    for at in display_order(&roles, os == Os::Windows, column) {
+                    let mut order = display_order(&roles, os == Os::Windows, column);
+                    // Stable: the buttons that stand last keep their order after the rest.
+                    order.sort_by_key(|&at| column && buttons[at].last);
+                    for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept => Variant::PRIMARY,
