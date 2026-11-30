@@ -620,8 +620,9 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         state.select_on_click = true;
         return;
     }
-    // A multi-line field opens on its first line with nothing selected, so the text reads from its start.
-    if opened && !select_all && decl.options.multiline() {
+    // A multi-line field that asks for it (`open_at_start`) opens on its first line with nothing selected, so the text
+    // reads from its start.
+    if opened && !select_all && decl.options.open_at_start && decl.options.multiline() {
         adapter::select(ctx, widget, 0, 0);
         return;
     }

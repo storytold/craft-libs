@@ -115,6 +115,9 @@ pub struct TextOptions {
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
+    /// A layer that opens on this multi-line field puts the caret at its start with nothing selected, so the text
+    /// reads from its first line (a form dialog's multi-line row).
+    pub open_at_start: bool,
     /// Selects the current text before this pass's typing, unless an IME composition is active.
     pub select_all: bool,
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
@@ -198,6 +201,7 @@ impl Default for TextOptions {
             steps_value: false,
             select_on_focus: false,
             keep_caret_on_open: false,
+            open_at_start: false,
             select_all: false,
             submits: false,
             mixed: false,
