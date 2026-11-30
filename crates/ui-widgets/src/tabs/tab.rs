@@ -144,7 +144,7 @@ pub struct TabStyle {
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
-    /// role's semibold face.
+    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
     strong: bool,
     /// The marker dot's diameter.
     marker: f32,
@@ -199,7 +199,11 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
-    /// Large Tabs: the strip's taller form with the body type.
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
+    /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
     large: bool,
@@ -246,6 +250,7 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
             detail: None,
@@ -389,11 +394,17 @@ impl Component for Tab<'_> {
         let ribbon = key.kind == TabKind::Ribbon;
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
-        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours.
+        let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
+        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
+        // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only || key.large {
+        } else if text_only {
+            key.text_role.unwrap_or(if key.large { TypeRole::BodyStrong } else { TypeRole::Body })
+        } else if key.large {
             TypeRole::Body
+        } else if strong {
+            TypeRole::TabTitle
         } else {
             TypeRole::Label
         };
@@ -459,7 +470,8 @@ impl Component for Tab<'_> {
             gap: space.gap.inline,
             icon: size.icon.sm,
             close_box: size.icon.md,
-            tail: if text_only && !ribbon { space.gap.section } else { 0.0 },
+            // Large text tabs stand further apart.
+            tail: if text_only && !ribbon { space.gap.section + if key.large { space.gap.item } else { 0.0 } } else { 0.0 },
             label_line: line(role),
             detail_line: line(TypeRole::Caption),
             underline_gap: space.gap.tight,
@@ -483,7 +495,7 @@ impl Component for Tab<'_> {
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
             shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
-            strong: key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold,
+            strong,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
@@ -642,7 +654,7 @@ impl Component for Tab<'_> {
         }
         if let (Some(at), Some((side, rest, hover))) = (placed.close, style.close_glyph) {
             let mut glyph = IconSpec::from(IconId::new("close"));
-            glyph.color = Some(if cx.hover_pos(CLOSE).is_some() { hover } else { rest });
+            glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
         } else if placed.close.is_some() {
             let words = cx.words::<TabWords>();

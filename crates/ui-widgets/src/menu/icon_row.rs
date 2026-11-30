@@ -1,7 +1,7 @@
 //! `MenuIconRow`: one stop in a menu that holds a row of icons.
 
 use super::item::{RowInput, close_on_pick};
-use super::level::{MenuLevel, Row};
+use super::level::MenuLevel;
 use crate::contract::{
     Access, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition, Styled as _,
 };
@@ -90,7 +90,7 @@ impl<'a> MenuIconRow<'a> {
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: None, enabled: self.runs(enabled) });
+        level.register(ctx.cumulative_pass_nr(), id, label, None, self.runs(enabled));
     }
 }
 
