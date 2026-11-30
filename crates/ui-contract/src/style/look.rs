@@ -87,6 +87,8 @@ pub enum SurfaceKind {
     Dialog,
     /// Floating windows and panels.
     Floating,
+    /// A square-edged tool palette with a short shadow.
+    ToolPalette,
     /// The scrim behind a modal layer.
     Scrim,
     /// An outlined box without fill.
@@ -97,7 +99,7 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 15] = [
+    pub const ALL: [SurfaceKind; 16] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -110,6 +112,7 @@ impl SurfaceKind {
         SurfaceKind::Popup,
         SurfaceKind::Dialog,
         SurfaceKind::Floating,
+        SurfaceKind::ToolPalette,
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
         SurfaceKind::Brand,
