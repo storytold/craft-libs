@@ -90,3 +90,29 @@ fn bounds_of_a_part_behind_a_modal_is_none() {
     assert!(frames.ctx.read_response(id).is_some(), "the button was shown this pass");
     assert_eq!(bounds(&frames.ctx, id), None, "a button behind the open modal has no rect");
 }
+
+/// A modal that egui alone shows, with no framework modal layer, hides the button behind it as the access tree does,
+/// while a button inside it keeps its rect.
+#[trial]
+fn bounds_behind_an_egui_modal_is_none() {
+    let mut frames = Frames::new();
+    let behind: Cell<Option<(egui::Id, Rect)>> = Cell::new(None);
+    let inside: Cell<Option<(egui::Id, Rect)>> = Cell::new(None);
+
+    // egui takes the modal's layer at the next pass's start, so a few frames settle it before the check.
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            let response = Apply { common: Common::new() }.label("Apply").id_salt("behind").show(ui);
+            behind.set(Some((response.id, response.rect)));
+            egui::Modal::new(egui::Id::unique("egui-modal")).show(ui.ctx(), |ui| {
+                let response = Apply { common: Common::new() }.label("OK").id_salt("inside").show(ui);
+                inside.set(Some((response.id, response.rect)));
+            });
+        });
+    }
+    let Some((behind, _)) = behind.get() else { panic!("the button behind was shown") };
+    let Some((inside, rect)) = inside.get() else { panic!("the button inside was shown") };
+    assert!(frames.ctx.memory(|memory| memory.top_modal_layer()).is_some(), "egui's modal is open");
+    assert_eq!(bounds(&frames.ctx, behind), None, "a button behind egui's modal has no rect");
+    assert_eq!(bounds(&frames.ctx, inside), Some(rect), "a button inside egui's modal keeps its rect");
+}

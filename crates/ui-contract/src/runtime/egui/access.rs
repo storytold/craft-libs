@@ -40,7 +40,13 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 /// not above it, by egui's modal and area order of the last finished pass, which hold every layer the tree showed in
 /// that pass, so automation never gets a rect the tree hides.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    crate::runtime::commands::modal_root(ctx, viewport).is_some() && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+}
+
+/// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
+/// access tree ([`hide_behind_modal`]) and [`bounds`] both ask this.
+fn modal_open(ctx: &Context, viewport: ViewportId) -> bool {
+    crate::runtime::commands::modal_root(ctx, viewport).is_some() || ctx.memory(|memory| memory.top_modal_layer()).is_some()
 }
 
 /// The AccessKit id of a node, as a host test holds it.
@@ -342,7 +348,7 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
     let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
-    if crate::runtime::commands::modal_root(ctx, viewport).is_none() && ctx.memory(|memory| memory.top_modal_layer()).is_none() {
+    if !modal_open(ctx, viewport) {
         return;
     }
     for id in written {
