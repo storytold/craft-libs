@@ -91,6 +91,7 @@ fn png_with_exif(png: &[u8], exif: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "tiff")]
 fn tiff_with_orientation(data: &[u8], w: u32, h: u32, o: u16) -> Vec<u8> {
     use tiff::encoder::{TiffEncoder, colortype::Gray8};
     let mut cursor = std::io::Cursor::new(Vec::new());
@@ -202,6 +203,7 @@ fn png_opens_upright_for_every_orientation() {
         let file = png_with_exif(&png, &exif(u32::from(o), o % 2 == 0, false));
         let img = decode(&file).unwrap();
         assert_eq!(img.dimensions(), (w as u32, h as u32), "o={o}");
+        assert_eq!(probe_size(&file).unwrap(), img.dimensions(), "the header probe turns upright too, o={o}");
         assert_eq!(img.data(), &up[..], "o={o}");
         assert_eq!(exif_orientation(img.meta.exif.as_deref().unwrap()), 1, "o={o}: metadata says upright");
         // Decoded in steps and finished by `finish_png_decode`, it is the same image.
@@ -304,17 +306,21 @@ fn extra_samples_turn_with_the_image() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_opens_upright_for_every_orientation() {
     let (w, h) = (4, 7);
     let up = exact_scene(w, h);
     for o in 1..=8u16 {
         let (s, sw, sh) = stored(&up, w, h, o);
-        let img = decode(&tiff_with_orientation(&s, sw as u32, sh as u32, o)).unwrap();
+        let file = tiff_with_orientation(&s, sw as u32, sh as u32, o);
+        let img = decode(&file).unwrap();
         assert_eq!(img.dimensions(), (w as u32, h as u32), "o={o}");
+        assert_eq!(probe_size(&file).unwrap(), img.dimensions(), "the header probe turns upright too, o={o}");
         assert_eq!(img.data(), &up[..], "o={o}");
     }
 }
 
+#[cfg(feature = "webp")]
 #[test]
 fn webp_opens_upright() {
     let (w, h) = (6, 2);
@@ -358,6 +364,7 @@ fn jpeg_opens_upright_for_every_orientation() {
         let file = jpeg_with_exif(&jpeg, &exif(u32::from(o), o > 4, o == 7));
         let img = decode(&file).unwrap();
         assert_blocks(&img, &up, w, h, &format!("o={o}"));
+        assert_eq!(probe_size(&file).unwrap(), img.dimensions(), "the header probe turns upright too, o={o}");
         assert_eq!(exif_orientation(img.meta.exif.as_deref().unwrap()), 1);
     }
 }
@@ -386,7 +393,14 @@ fn export_writes_orientation_1_and_keeps_pixels() {
     let mut stale = opened.clone();
     stale.meta.exif = Some(exif(6, true, false));
     stale.meta.xmp = Some(r#"<x tiff:Orientation="6"/>"#.into());
-    for format in [Format::Png, Format::Jpeg, Format::WebP, Format::Tiff] {
+    for format in [
+        Format::Png,
+        Format::Jpeg,
+        #[cfg(feature = "webp")]
+        Format::WebP,
+        #[cfg(feature = "tiff")]
+        Format::Tiff,
+    ] {
         let bytes = encode(&stale, format, &EncodeOptions { jpeg_quality: 100, ..Default::default() }).unwrap();
         let raw = decode_with(&bytes, &DecodeOptions { keep_orientation: true, ..Default::default() }).unwrap();
         if let Some(e) = &raw.meta.exif {
@@ -622,9 +636,12 @@ fn limits_apply_to_the_upright_size() {
     let flipped = decode_with(&jpeg_with_exif(&jpeg, &exif(3, false, false)), &opts).unwrap();
     assert_eq!(flipped.dimensions(), (32, 16));
     // The same holds for a TIFF, whose orientation lives in its own IFD0.
-    let tiff = tiff_with_orientation(&[7; 32 * 16], 32, 16, 8);
-    assert!(matches!(decode_with(&tiff, &opts), Err(CodecError::LimitExceeded(_))));
-    assert_eq!(decode_with(&tiff, &DecodeOptions::default()).unwrap().dimensions(), (16, 32));
+    #[cfg(feature = "tiff")]
+    {
+        let tiff = tiff_with_orientation(&[7; 32 * 16], 32, 16, 8);
+        assert!(matches!(decode_with(&tiff, &opts), Err(CodecError::LimitExceeded(_))));
+        assert_eq!(decode_with(&tiff, &DecodeOptions::default()).unwrap().dimensions(), (16, 32));
+    }
 }
 
 #[test]
@@ -657,9 +674,25 @@ fn long_orientation_reads_and_rewrites_in_both_byte_orders() {
 /// `probe_size` reads the size `decode` returns from the header alone, for every format it
 /// covers, and a file cut short inside its header is refused rather than given a size.
 #[test]
-fn probe_size_matches_decode() {
+fn feature_config_probe_size_matches_decode() {
     let img = synth(7, 5, ChannelLayout::Rgb, SampleType::U8, 3, 0.0);
-    let probed = [Format::WebP, Format::Gif, Format::Bmp, Format::Tga, Format::Qoi, Format::Hdr, Format::Ico, Format::OpenExr];
+    let probed = [
+        Format::Png,
+        Format::Jpeg,
+        #[cfg(feature = "tiff")]
+        Format::Tiff,
+        #[cfg(feature = "webp")]
+        Format::WebP,
+        Format::Gif,
+        Format::Bmp,
+        #[cfg(feature = "tga")]
+        Format::Tga,
+        Format::Qoi,
+        Format::Hdr,
+        Format::Ico,
+        #[cfg(feature = "exr")]
+        Format::OpenExr,
+    ];
     assert!(probed.iter().all(|f| rw_formats().contains(f)));
     for format in rw_formats() {
         let bytes = encode(&img, format, &EncodeOptions::default()).unwrap();

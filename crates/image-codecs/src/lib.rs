@@ -9,48 +9,67 @@
 //!   tells the UI exactly what an export will lose.
 //! * APIs use bytes or caller-provided readers, with no ambient filesystem access,
 //!   and build for `wasm32-unknown-unknown`. Byte decoders enforce [`Limits`];
-//!   [`exr_stream`] instead bounds metadata and one decoded compression block.
+//!   `exr_stream` instead bounds metadata and one decoded compression block.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod allocation;
+pub mod apng;
+pub mod bmp_probe;
 pub mod cicp;
 mod codecs;
+#[cfg(feature = "cms")]
+mod display;
 mod error;
 pub mod exif_color;
+#[cfg(feature = "exr")]
 pub mod exr_stream;
 mod fidelity;
 mod format;
 mod image;
 mod inspection;
+pub mod jp2_probe;
+pub mod jpeg_inks;
+pub mod jpeg_probe;
+pub mod jpeg_sef;
 mod lab;
 mod options;
 pub mod orientation;
+pub mod png_probe;
+pub mod raw_metadata;
 pub mod resolution;
+pub mod resolution_probe;
 pub mod source_settings;
+pub mod tiff_probe;
 pub mod web;
-pub use crate::allocation::probe_allocation_size;
+pub mod webp_probe;
+pub use crate::allocation::{probe_allocation_size, probe_stored_size};
 pub use crate::cicp::Cicp;
 pub use crate::cicp::ContentLightLevel;
+pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif_hdr, encode_avif_with_speed};
+#[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
+pub use crate::codecs::jpeg::validate_jpeg_rgba8;
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
-    encode_pq as encode_png_pq, palette as png_palette, stereo as png_stereo,
+    encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette, stereo as png_stereo,
 };
 pub use crate::codecs::tiff::{
-    PhotoshopTags as TiffPhotoshopTags, TiffBands, photoshop_tags as tiff_photoshop_tags, writes_little_endian as tiff_writes_little_endian,
+    PhotoshopTags as TiffPhotoshopTags, TiffBands, encode_plain_rgba16 as encode_tiff_plain_rgba16, photoshop_tags as tiff_photoshop_tags,
+    writes_little_endian as tiff_writes_little_endian,
 };
-pub use crate::codecs::tiff_ifd::{TiffInfo, TiffPage, TiffPageKind};
+pub use crate::codecs::tiff_ifd::{ExtraSampleKind, InkSet, TiffInfo, TiffPage, TiffPageKind};
 pub use crate::error::CodecError;
 pub use crate::exif_color::{EXIF_COLOR_SPACE_SRGB, exif_color_space};
 pub use crate::fidelity::{FidelityWarning, fidelity_warnings, fidelity_warnings_with};
-pub use crate::format::{ASYMMETRIC_EXCEPTIONS, Format, FormatCaps, caps, detect, from_extension};
-pub use crate::image::{
-    ChannelLayout, CryptomatteBuffer, CryptomatteLayer, DecodeWarning, DeepChannel, DeepImage, ExrChannelInfo, ExrPartInfo, ExtraSample, Image,
-    MAX_EXTRA_SAMPLES, Metadata, SampleType, convert_samples,
+pub use crate::format::{
+    ASYMMETRIC_EXCEPTIONS, Detection, Format, FormatCaps, PrefixDetector, caps, detect, detect_prefix, from_extension, ftyp_brands,
 };
+pub use crate::image::{ChannelLayout, DecodeWarning, ExtraSample, Image, MAX_EXTRA_SAMPLES, Metadata, SampleType, convert_samples};
+#[cfg(feature = "exr")]
+pub use crate::image::{CryptomatteBuffer, CryptomatteLayer, DeepChannel, DeepImage, ExrChannelInfo, ExrPartInfo};
 pub use crate::inspection::{RasterColorType, RasterInspection, ToneClass, classify_tone, embedded_icc, inspect_raster};
 pub use crate::options::{
     DdsCompression, DdsOptions, DecodeOptions, DpxBits, EncodeOptions, ExrCompression, JpegFormat, Limits, PngCompression, PngStereo,
@@ -58,10 +77,59 @@ pub use crate::options::{
 };
 pub use crate::orientation::{OrientSteps, exif_orientation, upright_exif, upright_xmp};
 pub use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
-pub use crate::source_settings::{WebpEncoding, jpeg_quality, webp_encoding};
+pub use crate::resolution_probe::file_resolution;
+pub use crate::source_settings::jpeg_quality;
+#[cfg(feature = "webp")]
+pub use crate::source_settings::{WebpEncoding, webp_encoding};
 pub use half::f16;
 
-use crate::codecs::{dds, dicom, dpx, exr, fits, heif, iff, jpeg, jxl, pcx, png, pnm, tiff, via_image, webp, xpm};
+#[cfg(feature = "dds")]
+use crate::codecs::dds;
+#[cfg(feature = "dicom")]
+use crate::codecs::dicom;
+#[cfg(feature = "dpx")]
+use crate::codecs::dpx;
+#[cfg(feature = "exr")]
+use crate::codecs::exr;
+#[cfg(feature = "fits")]
+use crate::codecs::fits;
+#[cfg(feature = "iff")]
+use crate::codecs::iff;
+#[cfg(feature = "jp2")]
+use crate::codecs::jp2;
+#[cfg(feature = "jpegls")]
+use crate::codecs::jpegls;
+#[cfg(feature = "pnm")]
+use crate::codecs::pnm;
+#[cfg(feature = "sgi")]
+use crate::codecs::sgi;
+#[cfg(feature = "sunraster")]
+use crate::codecs::sunraster;
+#[cfg(feature = "webp")]
+use crate::codecs::webp;
+#[cfg(feature = "xpm")]
+use crate::codecs::xpm;
+use crate::codecs::{bmp, heif, jpeg, jxl, pcx, png, tiff, via_image};
+
+/// `$codec` in a build with the Cargo feature `$feature`, else the error naming that feature.
+macro_rules! gated {
+    ($feature:literal, $format:expr, $codec:expr) => {{
+        #[cfg(feature = $feature)]
+        let result = $codec;
+        #[cfg(not(feature = $feature))]
+        let result = Err(CodecError::feature_missing($format, $feature));
+        result
+    }};
+}
+
+/// The error for a format `caps` says this build can't handle: the missing feature when one is
+/// the reason, else `reason`.
+fn unavailable(format: Format, reason: &str) -> CodecError {
+    match format::missing_feature(format) {
+        Some(feature) => CodecError::feature_missing(format, feature),
+        None => CodecError::unsupported(format, reason),
+    }
+}
 
 /// Detect the format and decode with default [`Limits`].
 pub fn decode(bytes: &[u8]) -> Result<Image, CodecError> {
@@ -74,6 +142,22 @@ pub fn decode_with(bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecErr
     decode_as_with(format, bytes, opts)
 }
 
+/// Read `reader` to its end, at most `max_bytes`, for [`decode_with`]. [`Limits`] bound the
+/// decoded image; this bounds the encoded input, for example an opened file.
+///
+/// The read stops one byte past `max_bytes`, so a file that grows after its size was checked, or
+/// a stream with no end, is not read further. Longer input fails with
+/// [`std::io::ErrorKind::FileTooLarge`].
+pub fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("the image input is longer than {max_bytes} bytes")));
+    }
+    Ok(bytes)
+}
+
 /// Decode as a specific format with default [`Limits`].
 pub fn decode_as(format: Format, bytes: &[u8]) -> Result<Image, CodecError> {
     decode_as_with(format, bytes, &DecodeOptions::default())
@@ -83,29 +167,58 @@ pub fn decode_as(format: Format, bytes: &[u8]) -> Result<Image, CodecError> {
 pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecError> {
     // HEIF without the `heif` feature: its decoder stub says what is missing from this build.
     if !caps(format).read && !matches!(format, Format::Heif | Format::Jxl) {
-        return Err(CodecError::unsupported(format, "decoding is not available for this format"));
+        return Err(unavailable(format, "decoding is not available for this format"));
     }
     let l = &opts.limits;
     let img = match format {
         Format::Png => png::decode(bytes, l),
         Format::Jpeg => jpeg::decode(bytes, l),
         Format::Tiff => tiff::decode(bytes, l),
-        Format::WebP => webp::decode(bytes, l),
-        Format::Pnm => pnm::decode(bytes, l),
+        Format::WebP => gated!("webp", format, webp::decode(bytes, l)),
+        Format::Pnm => gated!("pnm", format, pnm::decode(bytes, l)),
         Format::Pcx => pcx::decode(bytes, l),
-        Format::Xpm => xpm::decode(bytes, l),
-        Format::Dds => dds::decode(bytes, l),
-        Format::Fits => fits::decode(bytes, l),
-        Format::Dpx => dpx::decode(bytes, l),
-        Format::Cineon => dpx::decode_cineon(bytes, l),
-        Format::Dicom => dicom::decode(bytes, l),
-        Format::Iff => iff::decode(bytes, l),
-        Format::OpenExr => exr::decode(bytes, l),
+        Format::Xpm => gated!("xpm", format, xpm::decode(bytes, l)),
+        Format::Dds => gated!("dds", format, dds::decode(bytes, l)),
+        Format::Fits => gated!("fits", format, fits::decode(bytes, l)),
+        Format::Dpx => gated!("dpx", format, dpx::decode(bytes, l)),
+        Format::Cineon => gated!("dpx", format, dpx::decode_cineon(bytes, l)),
+        Format::Dicom => gated!("dicom", format, dicom::decode(bytes, l)),
+        Format::Iff => gated!("iff", format, iff::decode(bytes, l)),
+        Format::SunRaster => gated!("sunraster", format, sunraster::decode(bytes, l)),
+        Format::Sgi => gated!("sgi", format, sgi::decode(bytes, l)),
+        Format::JpegLs => gated!("jpegls", format, jpegls::decode(bytes, l)),
+        Format::OpenExr => gated!("exr", format, exr::decode(bytes, l)),
         Format::Heif => heif::decode(bytes, l, opts.keep_orientation),
-        Format::Jxl => Err(CodecError::unsupported(format, "JPEG XL reading is not yet available; export is supported")),
-        Format::Gif | Format::Bmp | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::decode(format, bytes, l),
+        Format::Jp2 => {
+            #[cfg(feature = "jp2")]
+            {
+                jp2::decode(bytes, l)
+            }
+            #[cfg(not(feature = "jp2"))]
+            {
+                Err(CodecError::unsupported(format, "JPEG 2000 support requires the jp2 feature"))
+            }
+        }
+        Format::Jxl => jxl::decode(bytes, l),
+        #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
+        Format::Avif => codecs::avif_decode::decode(bytes, l, opts.keep_orientation),
+        #[cfg(not(all(feature = "avif-decode", not(target_arch = "wasm32"))))]
+        Format::Avif => via_image::decode(format, bytes, l),
+        Format::Bmp => via_image::decode(format, bytes, l).map(|mut img| {
+            img.meta.dpi = bmp::resolution(bytes);
+            img
+        }),
+        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
     }?;
     finish_format(format, bytes, img, opts)
+}
+
+/// Decode AVIF pixels and report their original AV1 bit depth (8, 10 or 12).
+/// The returned image may use a wider sample type, particularly for linear HDR.
+#[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
+pub fn decode_avif_with_depth(bytes: &[u8], opts: &DecodeOptions) -> Result<(Image, u8), CodecError> {
+    let (image, depth) = codecs::avif_decode::decode_with_depth(bytes, &opts.limits, opts.keep_orientation)?;
+    Ok((finish_format(Format::Avif, bytes, image, opts)?, depth))
 }
 
 /// What [`decode_as_with`] does with a PNG decoded in steps by [`PngDecodeRows`] (`img` is its
@@ -160,11 +273,14 @@ fn finish_format(format: Format, bytes: &[u8], mut img: Image, opts: &DecodeOpti
     }
     // Turn the pixels upright, like Photoshop: a TIFF records it in the decoded page's own
     // directory, the others in their EXIF block. The metadata is rewritten to Orientation = 1
-    // on the way. HEIF keeps it in its container, and its decoder has already applied it.
+    // on the way. HEIF and AVIF keep it in their container, and their decoders have already
+    // applied it.
     let o = match format {
         Format::Tiff => tiff::orientation(bytes, None),
-        Format::Heif => 1,
+        Format::Heif | Format::Avif => 1,
+        #[cfg(feature = "dpx")]
         Format::Dpx => dpx::orientation(bytes),
+        #[cfg(feature = "dpx")]
         Format::Cineon => dpx::cineon_orientation(bytes),
         _ => img.meta.exif.as_deref().map_or(1, exif_orientation),
     };
@@ -192,24 +308,42 @@ pub fn decode_png_rows<E: From<CodecError>>(
 }
 
 /// The upright pixel size [`decode`] would return, read from the file's header without decoding
-/// pixels, for WebP, OpenEXR (flat) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same
-/// header reads and size checks as the decoder (default [`Limits`]) and swaps the size for an
-/// EXIF orientation of 5–8, so wherever [`decode`] succeeds the two agree. Other formats (and
-/// deep EXR or AVIF) return [`CodecError::Unsupported`]: decode those to learn their size.
+/// pixels, for PNG, JPEG, TIFF (the page [`decode`] opens), WebP, OpenEXR (flat), AVIF (with
+/// `avif-decode`) and the GIF/BMP/TGA/ICO/QOI/HDR family. It runs the same header reads and size
+/// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
+/// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
+/// succeeds the two agree. Other formats (and deep EXR) return [`CodecError::Unsupported`]:
+/// decode those to learn their size.
 pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let format = detect(bytes).ok_or(CodecError::UnknownFormat)?;
     if !caps(format).read {
-        return Err(CodecError::unsupported(format, "decoding is not available for this format"));
+        return Err(unavailable(format, "decoding is not available for this format"));
     }
     let l = &Limits::default();
     let (w, h, exif) = match format {
-        Format::WebP => webp::probe(bytes, l)?,
-        Format::OpenExr => exr::probe(bytes, l).map(|(w, h)| (w, h, None))?,
-        Format::Gif | Format::Bmp | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::probe(format, bytes, l)?,
+        Format::Png => png::probe(bytes, l)?,
+        Format::Jpeg => jpeg::probe(bytes, l)?,
+        Format::Tiff => {
+            let (w, h, o) = tiff::probe(bytes, l)?;
+            return Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
+        }
+        Format::WebP => gated!("webp", format, webp::probe(bytes, l))?,
+        Format::OpenExr => gated!("exr", format, exr::probe(bytes, l).map(|(w, h)| (w, h, None)))?,
+        #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
+        Format::Avif => codecs::avif_decode::probe(bytes, l).map(|(w, h)| (w, h, None))?,
+        #[cfg(not(all(feature = "avif-decode", not(target_arch = "wasm32"))))]
+        Format::Avif => via_image::probe(format, bytes, l)?,
+        Format::Gif | Format::Bmp | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::probe(format, bytes, l)?,
         _ => return Err(CodecError::unsupported(format, "no header-only size probe")),
     };
     let o = exif.as_deref().map_or(1, exif_orientation);
     Ok(if (5..=8).contains(&o) { (h, w) } else { (w, h) })
+}
+
+/// Classify classic TIFF camera RAWs using LightCraft's historical bounded heuristic.
+/// This compatibility policy differs from the decoder's own RAW rejection policy.
+pub fn legacy_tiff_raw_hint(bytes: &[u8]) -> bool {
+    tiff::legacy_camera_raw(bytes)
 }
 
 /// A JPEG's frame as its header declares it, read without decoding pixels: the stored size, the
@@ -235,6 +369,27 @@ pub fn jpeg_info(bytes: &[u8]) -> Option<JpegInfo> {
     jpeg::info(bytes)
 }
 
+/// Bytes of DCT coefficients to budget for a JPEG before decoding it: never less than
+/// [`JpegInfo::held_coefficients`] nor than the whole-picture estimate of every progressive
+/// frame header (SOF2, SOF6, SOF10, SOF14 at any precision, sampling clamped to 1..=4), and the
+/// costliest frame at the first size read when the header can't be followed. 0 without a
+/// readable frame. See the function body's rules for the precise charges.
+pub fn jpeg_worst_case_coefficients(bytes: &[u8]) -> u64 {
+    jpeg::worst_case_coefficients(bytes)
+}
+
+/// PCX's dimensions are available from its fixed-size header without decoding the RLE rows.
+pub fn pcx_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    codecs::pcx::dimensions(bytes)
+}
+
+/// The X11 color-name lookup used by XPM files, expressed as normalized sRGB.
+#[cfg(feature = "xpm")]
+pub fn xpm_named_color_rgb(name: &str) -> Option<[f32; 3]> {
+    let rgb = codecs::xpm::exact_x11_name(name)?;
+    Some(rgb.map(|channel| f32::from(channel) / 255.0))
+}
+
 pub use crate::codecs::jpeg::JpegBands;
 
 /// The colour table of a GIF's first frame (its Local Color Table, else the Global one) and the
@@ -250,8 +405,24 @@ pub fn bmp_palette(bytes: &[u8]) -> Result<Option<Vec<[u8; 3]>>, CodecError> {
 
 /// Encodes `indices` (row-major, one byte per pixel) as an 8-bit palette BMP with the colour
 /// table `palette` (1 to 256 entries). Used for Indexed Color documents; BMP has no transparency.
+/// The header's resolution is left unset; [`encode_bmp_indexed_with_dpi`] writes one.
 pub fn encode_bmp_indexed(width: u32, height: u32, indices: &[u8], palette: &[[u8; 3]]) -> Result<Vec<u8>, CodecError> {
     via_image::encode_bmp_indexed(width, height, indices, palette)
+}
+
+/// [`encode_bmp_indexed`] with the resolution `dpi` (pixels per inch, horizontal then vertical)
+/// in the header's pixels per metre, as [`encode`] writes [`Metadata::dpi`] for a BMP. `None`, or
+/// a resolution with no positive whole number of pixels per metre, leaves the fields unset.
+pub fn encode_bmp_indexed_with_dpi(
+    width: u32,
+    height: u32,
+    indices: &[u8],
+    palette: &[[u8; 3]],
+    dpi: Option<(f32, f32)>,
+) -> Result<Vec<u8>, CodecError> {
+    let mut bytes = via_image::encode_bmp_indexed(width, height, indices, palette)?;
+    bmp::set_resolution(&mut bytes, dpi);
+    Ok(bytes)
 }
 
 /// Lists the pages (image directories) of a TIFF or BigTIFF file without decoding pixels: the
@@ -279,6 +450,7 @@ pub fn decode_gif_frames(bytes: &[u8], opts: &DecodeOptions) -> Result<Vec<Anima
 /// reads it), each a full picture of the canvas with its duration and the file's ICC profile.
 /// [`decode`] keeps the first frame only. See [`MAX_GIF_FRAMES`] and `opts.limits` for what is
 /// refused.
+#[cfg(feature = "webp")]
 pub fn decode_webp_frames(bytes: &[u8], opts: &DecodeOptions) -> Result<Vec<AnimationFrame>, CodecError> {
     match crate::codecs::webp::decode_frames(bytes, &opts.limits)? {
         Some(frames) => Ok(frames),
@@ -288,6 +460,7 @@ pub fn decode_webp_frames(bytes: &[u8], opts: &DecodeOptions) -> Result<Vec<Anim
 
 /// Whether `bytes` is an animated WebP of more than one frame (which [`decode`] opens as its
 /// first frame, with a warning, and [`decode_webp_frames`] reads whole).
+#[cfg(feature = "webp")]
 pub fn webp_is_animated(bytes: &[u8]) -> bool {
     crate::codecs::webp::is_animated(bytes)
 }
@@ -297,11 +470,29 @@ pub fn webp_is_animated(bytes: &[u8]) -> bool {
 /// DPX elements and FITS HDU payloads.
 /// Pixels are not decoded; derived TIFF thumbnails do not require preservation here.
 /// Other formats return false; this does not establish preservation of other format-specific data.
+/// A format whose codec this build leaves out is refused with [`CodecError::Unsupported`].
 pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
-    match detect(bytes) {
+    let detected = detect(bytes);
+    if let Some(format) = detected {
+        // Encoder-only builds cannot establish whether decoding would discard source data.
+        // Keep this separate from missing_feature, which also controls write capabilities.
+        let missing = match format {
+            Format::Jxl if !cfg!(feature = "jxl") => Some("jxl"),
+            Format::Heif if !cfg!(feature = "heif") => Some("heif"),
+            Format::Avif if !cfg!(feature = "avif-decode") => Some("avif-decode"),
+            Format::Avif if cfg!(target_arch = "wasm32") => {
+                return Err(CodecError::unsupported(format, "AVIF decoding requires the avif-decode feature on a native target"));
+            }
+            _ => format::missing_feature(format),
+        };
+        if let Some(feature) = missing {
+            return Err(CodecError::feature_missing(format, feature));
+        }
+    }
+    match detected {
         Some(Format::Gif) => via_image::gif_has_more_frames(bytes).ok_or_else(|| CodecError::malformed(Format::Gif, "cannot inspect every frame")),
         Some(Format::Png) => png::has_additional_images(bytes),
-        Some(Format::WebP) => Ok(webp_is_animated(bytes)),
+        Some(Format::WebP) => gated!("webp", Format::WebP, Ok(webp_is_animated(bytes))),
         Some(Format::Tiff) => {
             let info = tiff_info(bytes)?;
             if !info.complete {
@@ -320,9 +511,9 @@ pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
                 .ok_or_else(|| CodecError::malformed(Format::Ico, "truncated image count"))?;
             Ok(u16::from_le_bytes(count) > 1)
         }
-        Some(Format::Dds) => dds::has_additional_images(bytes),
-        Some(Format::Dpx) => dpx::has_additional_images(bytes),
-        Some(Format::Fits) => fits::has_additional_images(bytes),
+        Some(Format::Dds) => gated!("dds", Format::Dds, dds::has_additional_images(bytes)),
+        Some(Format::Dpx) => gated!("dpx", Format::Dpx, dpx::has_additional_images(bytes)),
+        Some(Format::Fits) => gated!("fits", Format::Fits, fits::has_additional_images(bytes)),
         _ => Ok(false),
     }
 }
@@ -371,12 +562,14 @@ fn finish_decode(img: Image, o: u16, opts: &DecodeOptions) -> Result<Image, Code
 /// (name, view, size, channels, deep/tiled), what a multi-part chooser — a Maya/Arnold
 /// render writes one part per AOV — offers. The indices are what [`decode_exr_part`]
 /// takes; [`decode_as_with`] opens the part with the highest [`ExrPartInfo::color_rank`].
+#[cfg(feature = "exr")]
 pub fn exr_info(bytes: &[u8], limits: &Limits) -> Result<Vec<ExrPartInfo>, CodecError> {
     exr::info(bytes, limits)
 }
 
 /// Decodes part `part` (an index into [`exr_info`]'s list) of an OpenEXR file.
 /// Deep parts stay with [`decode_deep_exr`]; a file that has any is refused here.
+#[cfg(feature = "exr")]
 pub fn decode_exr_part(bytes: &[u8], part: usize, opts: &DecodeOptions) -> Result<Image, CodecError> {
     let img = exr::decode_part(bytes, part, &opts.limits)?;
     finish_decode(img, 1, opts)
@@ -386,6 +579,7 @@ pub fn decode_exr_part(bytes: &[u8], part: usize, opts: &DecodeOptions) -> Resul
 /// with coverage, as written by Arnold, V-Ray, Redshift, Mantra/Karma and Cycles) from the
 /// headers alone: name, metadata key, channels and the parsed embedded manifest. The
 /// samples come from [`decode_cryptomatte`]; names hash to IDs with [`cryptomatte_id`].
+#[cfg(feature = "exr")]
 pub fn cryptomatte_layers(bytes: &[u8], limits: &Limits) -> Result<Vec<CryptomatteLayer>, CodecError> {
     codecs::exr_cryptomatte::layers(bytes, limits)
 }
@@ -393,6 +587,7 @@ pub fn cryptomatte_layers(bytes: &[u8], limits: &Limits) -> Result<Vec<Cryptomat
 /// Decodes the samples of the Cryptomatte layer called `layer_name` (a
 /// [`CryptomatteLayer::name`]): per pixel its (ID, coverage) pairs, coverage above zero,
 /// sorted by descending coverage.
+#[cfg(feature = "exr")]
 pub fn decode_cryptomatte(bytes: &[u8], layer_name: &str, limits: &Limits) -> Result<CryptomatteBuffer, CodecError> {
     codecs::exr_cryptomatte::decode(bytes, layer_name, limits)
 }
@@ -400,6 +595,7 @@ pub fn decode_cryptomatte(bytes: &[u8], layer_name: &str, limits: &Limits) -> Re
 /// Decodes the named channels of one part (exact names as the file stores them, e.g.
 /// `diffuse.R`) into an image: R/G/B (plus A when named) give Rgba, a lone Y gives Gray.
 /// This renders a channel group without the part's other channels in the way.
+#[cfg(feature = "exr")]
 pub fn decode_exr_channels(bytes: &[u8], part: usize, names: &[&str], opts: &DecodeOptions) -> Result<Image, CodecError> {
     let img = exr::decode_channels(bytes, part, names, &opts.limits)?;
     finish_decode(img, 1, opts)
@@ -409,6 +605,7 @@ pub fn decode_exr_channels(bytes: &[u8], part: usize, names: &[&str], opts: &Dec
 /// (colour, alpha and Z per sample), for callers that composite deep data themselves —
 /// [`decode_as_with`] instead flattens a deep file into a normal [`Image`] with a
 /// [`DecodeWarning::DeepFlattened`]. `Err(Unsupported)` when the file has no deep part.
+#[cfg(feature = "exr")]
 pub fn decode_deep_exr(bytes: &[u8], limits: &Limits) -> Result<DeepImage, CodecError> {
     codecs::exr::check_previews(bytes)?;
     let mut cur = std::io::Cursor::new(bytes);
@@ -421,7 +618,10 @@ pub fn decode_deep_exr(bytes: &[u8], limits: &Limits) -> Result<DeepImage, Codec
 /// format, oversize image) return an error.
 pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     if !caps(format).write {
-        return Err(CodecError::unsupported(format, "encoding is not available in this build"));
+        return Err(match format {
+            Format::Jxl if !cfg!(feature = "jxl-encode") => CodecError::feature_missing(format, "jxl-encode"),
+            _ => unavailable(format, "encoding is not available in this build"),
+        });
     }
     if image.width() == 0 || image.height() == 0 {
         return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
@@ -436,21 +636,29 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
         Format::Png => png::encode(image, plan, opts),
         Format::Jpeg => jpeg::encode(image, plan, opts),
         Format::Tiff => tiff::encode(image, plan, opts),
-        Format::WebP => webp::encode(image, plan, opts),
-        Format::Pnm => pnm::encode(image, plan, opts),
+        Format::WebP => gated!("webp", format, webp::encode(image, plan, opts)),
+        Format::Pnm => gated!("pnm", format, pnm::encode(image, plan, opts)),
         Format::Pcx => Err(CodecError::unsupported(format, "PCX is import-only; save as PNG instead")),
         Format::Xpm => Err(CodecError::unsupported(format, "XPM is import-only; save as PNG instead")),
-        Format::Dds => dds::encode(image, plan, opts),
-        Format::Fits => fits::encode(image, plan, opts),
-        Format::Dpx => dpx::encode(image, plan, opts),
-        Format::Cineon => dpx::encode_cineon(image, plan),
+        Format::Dds => gated!("dds", format, dds::encode(image, plan, opts)),
+        Format::Fits => gated!("fits", format, fits::encode(image, plan, opts)),
+        Format::Dpx => gated!("dpx", format, dpx::encode(image, plan, opts)),
+        Format::Cineon => gated!("dpx", format, dpx::encode_cineon(image, plan)),
         Format::Dicom => Err(CodecError::unsupported(format, "DICOM is import-only; save as TIFF or PNG instead")),
-        Format::Iff => iff::encode(image, plan),
-        Format::OpenExr => exr::encode(image, plan, opts),
+        Format::Iff => gated!("iff", format, iff::encode(image, plan)),
+        Format::SunRaster => gated!("sunraster", format, sunraster::encode(image, plan)),
+        Format::Sgi => gated!("sgi", format, sgi::encode(image, plan)),
+        Format::JpegLs => gated!("jpegls", format, jpegls::encode(image, plan)),
+        Format::OpenExr => gated!("exr", format, exr::encode(image, plan, opts)),
         Format::Heif => Err(CodecError::unsupported(format, "encoding is not available in this build")),
-        Format::Jxl => jxl::encode(image, plan),
-        Format::Gif | Format::Bmp | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => {
-            via_image::encode(format, image, plan, opts)
-        }
+        Format::Jp2 => Err(CodecError::unsupported(format, "JPEG 2000 is import-only; save as PNG or TIFF instead")),
+        Format::Jxl => gated!("jxl-encode", format, jxl::encode(image, plan)),
+        // The `image` crate leaves a BMP's resolution fields 0; Photoshop fills them in. They are
+        // part of the header, not metadata, so they are written whatever `embed_metadata` says.
+        Format::Bmp => via_image::encode(format, image, plan, opts).map(|mut bytes| {
+            bmp::set_resolution(&mut bytes, image.meta.dpi);
+            bytes
+        }),
+        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
     }
 }
