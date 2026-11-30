@@ -701,7 +701,8 @@ mod tests {
     }
 
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
-    /// and the UV mapping is not mirrored (tangent handedness +1).
+    /// tangent frames are unit length and perpendicular to their normals, and the UV mapping is
+    /// not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
         m.validate().unwrap();
         let mut bad = 0;
@@ -720,8 +721,55 @@ mod tests {
         for uv in &m.uvs {
             assert!((0.0..=max_u).contains(&uv.x) && (0.0..=1.0).contains(&uv.y), "{uv:?}");
         }
+        for (index, tangent) in m.tangents.iter().enumerate() {
+            let normal = m.normals[index];
+            assert!(tangent.truncate().is_finite(), "{tangent:?}");
+            assert!((tangent.truncate().length() - 1.0).abs() < 1e-3, "{tangent:?}");
+            assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
+            assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
+        }
         let mirrored = m.tangents.iter().filter(|t| t.w < 0.0).count();
         assert!(mirrored * 50 < m.tangents.len().max(1), "{mirrored} mirrored tangents");
+        // glTF UVs run v down the image, and the bitangent `cross(N, T) * w` points up it.
+        let (mut opposed, mut tested) = (0, 0);
+        for &[a, b, c] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let (d1, d2) = (m.uvs[b].as_dvec2() - m.uvs[a].as_dvec2(), m.uvs[c].as_dvec2() - m.uvs[a].as_dvec2());
+            let determinant = d1.perp_dot(d2);
+            if determinant == 0.0 {
+                continue;
+            }
+            let (e1, e2) = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3(), m.positions[c].as_dvec3() - m.positions[a].as_dvec3());
+            let Some(increasing_v) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
+            for vertex in [a, b, c] {
+                let tangent = m.tangents[vertex];
+                let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
+                tested += 1;
+                let alignment = reconstructed.dot(-increasing_v);
+                assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
+                opposed += usize::from(alignment < 0.0);
+            }
+        }
+        assert!(tested > 0);
+        assert!(opposed * 50 < tested, "{opposed} bitangents point down the image");
+    }
+
+    #[test]
+    fn check_rejects_invalid_tangent_frames() {
+        let mesh = cube(2.0).unwrap();
+        for tangent in [
+            Vec3::ZERO.extend(1.0),
+            (mesh.tangents[0].truncate() * 0.5).extend(mesh.tangents[0].w),
+            mesh.normals[0].extend(mesh.tangents[0].w),
+            Vec3::splat(f32::NAN).extend(1.0),
+            Vec3::splat(f32::INFINITY).extend(1.0),
+            mesh.tangents[0].truncate().extend(0.0),
+            mesh.tangents[0].truncate().extend(f32::NAN),
+        ] {
+            let mut invalid = mesh.clone();
+            invalid.tangents[0] = tangent;
+            assert!(std::panic::catch_unwind(|| check(&invalid, 1.0)).is_err(), "{tangent:?}");
+        }
     }
 
     #[test]
