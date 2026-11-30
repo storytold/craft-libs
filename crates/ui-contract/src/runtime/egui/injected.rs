@@ -298,9 +298,11 @@ struct Injected {
     lanes: HashMap<ViewportId, Lane>,
     /// What the steps handed to the input hold, per viewport; it outlives the lanes.
     held: HashMap<ViewportId, Held>,
-    /// The frame of each viewport's latest input hook. It outlives the lanes: a request queued while a frame's first
-    /// pass runs (an app's control step runs inside its pass) makes a lane that frame's first hook never saw.
-    hooked: HashMap<ViewportId, u64>,
+    /// The frame of each viewport's first input hook of its latest frame, with the viewport's pass count then. It
+    /// outlives the lanes: a request queued while a frame's first pass runs (an app's control step runs inside its
+    /// pass) makes a lane that frame's first hook never saw. A hook whose pass the integration skipped ran no pass, so
+    /// the next hook of that frame is still its first.
+    hooked: HashMap<ViewportId, (u64, u64)>,
     /// How many requests were queued: the serial of the latest.
     requests: u64,
     withdrawn: bool,
@@ -375,7 +377,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
     let mut wake = None;
     let follow = Service::<Injected>::run(ctx, |injected| {
-        let rerun = injected.hooked.insert(viewport, frame) == Some(frame);
+        let rerun = injected.hooked.get(&viewport).is_some_and(|&(hooked, passes)| hooked == frame && passes < pass_nr);
+        if !rerun {
+            injected.hooked.insert(viewport, (frame, pass_nr));
+        }
         if blurred {
             let unrun = injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).is_some_and(|flight| flight.pass >= pass_nr);
             if unrun {
