@@ -4,17 +4,19 @@
 
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
-use craft_ui::contract::overlay::{Anchor, FloatPlace, Place, PlacementChange, PlacementKind};
+use craft_theme::{Contrast, Mode};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
 use craft_ui::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, Overlay, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
+    Show as _, ShowContainer as _, Sizing,
 };
+use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::allocate;
-use craft_ui::testing::{Frames, pointer, trial};
+use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -144,6 +146,106 @@ fn a_placed_layer_reports_its_move_and_keeps_no_placement_of_its_own() {
     assert!((caller.rect.get().min - commit.rect.min).abs().max_elem() > SLACK, "no placement was stored: {:?}", caller.rect.get());
 }
 
+/// A movable float dragged by its header far toward the window's bottom right corner: under the default
+/// `DragBounds::Inside` it stops with the whole of it inside the window. Under `DragBounds::TitleVisible` it goes past
+/// the right and bottom edges at its own size with its header still inside, and a second drag of the header moves it
+/// back by the pointer's travel.
+#[trial]
+fn a_layer_that_keeps_its_title_strip_inside_moves_past_the_window_edges() {
+    for bounds in [DragBounds::Inside, DragBounds::TitleVisible] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::floating().movable(true).drag_bounds(bounds);
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).header(HeaderRegion::new().band(DragBand::Move));
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("aside").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let window = frames.ctx.content_rect();
+        let start = shown.get();
+        assert!(start.is_positive() && window.contains_rect(start), "{bounds:?}: the layer opens inside {window:?}: {start:?}");
+        // The pointer ends just inside the window's corner; the layer's own corner would end far past it.
+        let grab = header_of(start);
+        pointer::drag(&mut frames, grab, window.right_bottom() - Vec2::splat(4.0) - grab, &mut show);
+        frames.idle(3, &mut show);
+        let moved = shown.get();
+        assert!((moved.size() - start.size()).abs().max_elem() < SLACK, "{bounds:?}: the layer keeps its size: {start:?} -> {moved:?}");
+        if bounds == DragBounds::Inside {
+            assert!(window.expand(SLACK).contains_rect(moved), "{bounds:?}: the layer stays inside {window:?}: {moved:?}");
+            continue;
+        }
+        assert!(moved.right() > window.right() + SLACK, "the layer goes past the right edge of {window:?}: {moved:?}");
+        assert!(moved.bottom() > window.bottom() + SLACK, "the layer goes past the bottom edge of {window:?}: {moved:?}");
+        // The part of the header left inside the window takes the next drag.
+        let title = Pos2::new((moved.left() + window.right()) / 2.0, moved.top() + 8.0);
+        assert!(window.contains(title) && moved.contains(title), "the header stays inside {window:?}: {moved:?}");
+        let back = Vec2::new(-200.0, -200.0);
+        pointer::drag(&mut frames, title, back, &mut show);
+        frames.idle(3, &mut show);
+        let returned = shown.get();
+        assert!((returned.min - (moved.min + back)).abs().max_elem() < SLACK, "a drag of the header moves it back: {moved:?} -> {returned:?}");
+        assert!(window.contains_rect(returned), "the layer is back inside {window:?}: {returned:?}");
+    }
+}
+
+/// A resizable dialog under `DragBounds::TitleVisible`, its placement kept in shown memory: the user resizes it by its
+/// bottom right grip, which leaves a size in that placement, then drags it by its header far past the window's right
+/// and bottom edges. It goes past them at its resized size, and the strip of its title the rule keeps stays inside: its
+/// top left, where its title row starts, and the band there. A drag that pushes further leaves it where it is, so the
+/// user takes it back by the band rather than losing it off the window.
+#[trial]
+fn a_resized_layer_keeps_its_title_strip_inside_a_drag_past_the_window_edges() {
+    let tokens = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard);
+    let strip = Vec2::new(tokens.size.dialog.button, tokens.size.bar.title);
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::dialog().modeless().resizable(true).drag_bounds(DragBounds::TitleVisible);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).header(HeaderRegion::new().band(DragBand::Move));
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("kept dialog").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let window = frames.ctx.content_rect();
+    let opened = shown.get();
+    assert!(opened.is_positive() && window.contains_rect(opened), "the dialog opens inside {window:?}: {opened:?}");
+
+    // The bottom right grip sizes it, so the placement keeps a size the user gave it.
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(3.0), Vec2::new(140.0, 80.0), &mut show);
+    frames.idle(3, &mut show);
+    let resized = shown.get();
+    assert!(
+        resized.width() > opened.width() + SLACK && resized.height() > opened.height() + SLACK,
+        "the grip gives the dialog a size of its own: {opened:?} -> {resized:?}"
+    );
+
+    // The pointer ends well past the window's corner: without the keep, the title row's start ends outside the window.
+    let grab = header_of(resized);
+    pointer::drag(&mut frames, grab, window.right_bottom() + Vec2::splat(300.0) - grab, &mut show);
+    frames.idle(3, &mut show);
+    let moved = shown.get();
+    assert!((moved.size() - resized.size()).abs().max_elem() < SLACK, "the move keeps the resized size: {resized:?} -> {moved:?}");
+    assert!(window.contains(moved.min), "the title row's start stays inside {window:?}: {moved:?}");
+    assert!(moved.left() + strip.x <= window.right() + SLACK, "the title strip ends inside {window:?}: {moved:?}");
+    assert!(moved.top() + strip.y <= window.bottom() + SLACK, "the title strip reaches no lower than {window:?}: {moved:?}");
+    assert!(
+        moved.right() > window.right() + SLACK && moved.bottom() > window.bottom() + SLACK,
+        "the dialog goes past the window's edges at its size: {moved:?} in {window:?}"
+    );
+
+    // The band is what the rule keeps: a drag from the part of the header still inside pushes no further.
+    let again = Pos2::new(window.right() - 8.0, moved.top() + 8.0);
+    pointer::drag(&mut frames, again, Vec2::new(300.0, 200.0), &mut show);
+    frames.idle(3, &mut show);
+    let further = shown.get();
+    assert!((further.min - moved.min).abs().max_elem() < SLACK, "the dialog stays where the rule keeps it: {moved:?} -> {further:?}");
+}
+
 /// Where the layers of the Size trial hang from: with room above it and before it.
 const ANCHOR: Rect = Rect { min: Pos2::new(400.0, 300.0), max: Pos2::new(430.0, 320.0) };
 
@@ -232,6 +334,60 @@ fn a_layer_with_bounds_shows_inside_them_hung_or_placed() {
     }
 }
 
+/// A float placed by its top share within bounds keeps its top at that share of the bounds' height, centered across
+/// them, whether its scrolling body is short or taller than the bounds: the tall one is held to the room below the top
+/// and scrolls. Guards against a room measured on the whole screen, where a tall body outgrew the bounds and the keep
+/// rule pushed the layer's top up.
+#[trial]
+fn a_float_placed_by_its_top_share_keeps_its_top_within_bounds_as_its_body_grows() {
+    let top = BOUNDS.top() + BOUNDS.height() * 0.2;
+    for height in [40.0, BOUNDS.height() * 2.0] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::floating().place(Place::Float(FloatPlace::top_centered(0.2))).bounds(BOUNDS);
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).scroll(Scroll::vertical());
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("top-share").show(ui, |ui, _| {
+                Probe::new(&seen).size(Vec2::new(BODY.x, height)).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let rect = shown.get();
+        assert!(rect.is_positive(), "body {height}: the layer shows: {rect:?}");
+        assert!((rect.top() - top).abs() < SLACK, "body {height}: the top is 20% of the bounds' height down, at {top}: {rect:?}");
+        assert!((rect.center().x - BOUNDS.center().x).abs() < SLACK, "body {height}: the layer is centered across {BOUNDS:?}: {rect:?}");
+        assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "body {height}: the layer stays inside {BOUNDS:?}: {rect:?}");
+    }
+}
+
+/// A resizable float placed by its top share within bounds, with a default size taller than the bounds, takes at most
+/// the room below its top: its top stays at the share and it ends inside the bounds. Guards against a default size
+/// held only to the screen, which the keep rule then pushed up past the share.
+#[trial]
+fn a_resizable_float_placed_by_its_top_share_holds_its_default_size_to_the_room_below_its_top() {
+    let top = BOUNDS.top() + BOUNDS.height() * 0.2;
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::floating()
+            .place(Place::Float(FloatPlace::top_centered(0.2)))
+            .bounds(BOUNDS)
+            .fit(OverlayFit::Resizable)
+            .size(Vec2::new(BODY.x, BOUNDS.height() * 2.0));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).scroll(Scroll::vertical());
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("top-share-sized").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let rect = shown.get();
+    assert!(rect.is_positive(), "the layer shows: {rect:?}");
+    assert!((rect.top() - top).abs() < SLACK, "the top is 20% of the bounds' height down, at {top}: {rect:?}");
+    assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "the layer stays inside {BOUNDS:?}: {rect:?}");
+}
+
 /// A layer anchored `Parent` hangs from the placed panel of the layer whose body opened it, not from its own cursor.
 #[trial]
 fn a_layer_anchored_parent_hangs_on_the_parent_panel() {
@@ -256,6 +412,82 @@ fn a_layer_anchored_parent_hangs_on_the_parent_panel() {
     assert!(parent.is_positive() && child.is_positive(), "both layers show: {parent:?} {child:?}");
     assert!((child.left() - parent.left()).abs() < SLACK, "the child lines up with the parent panel's start: {parent:?} {child:?}");
     assert!((child.top() - parent.bottom()).abs() < SLACK, "the child hangs below the parent panel: {parent:?} {child:?}");
+}
+
+/// Under a right-to-left interface, a row inside a container whose axis keeps its left-to-right order (`ltr_axis`)
+/// flows from the left, and a popover that container opens flows from the right: its first member is right of its
+/// second.
+#[trial]
+fn a_layer_opened_inside_an_ltr_axis_flows_in_the_interface_direction() {
+    let anchor = Rect::from_min_size(Pos2::new(200.0, 120.0), Vec2::new(40.0, 20.0));
+    let log = RefCell::new(Vec::new());
+    let seen = [(); 4].map(|()| RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        with_env(
+            ui,
+            |o| o.direction = Some(Direction::Rtl),
+            |ui| {
+                let axis = ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::Content);
+                Pane { common: Common::new(), props: axis, log: &log }.ltr_axis().id_salt("axis").show(ui, |ui, _| {
+                    Probe::new(&seen[0]).id_salt("axis first").show(ui);
+                    Probe::new(&seen[1]).id_salt("axis second").show(ui);
+                    let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay)).layout(BodyLayout::row()).sizing(Sizing::Content);
+                    Pane { common: Common::new(), props, log: &log }.id_salt("popover").show(ui, |ui, _| {
+                        Probe::new(&seen[2]).id_salt("layer first").show(ui);
+                        Probe::new(&seen[3]).id_salt("layer second").show(ui);
+                    });
+                });
+            },
+        );
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let [axis_first, axis_second, first, second] = seen.each_ref().map(|seen| seen.borrow().rect);
+    assert!(axis_first.is_positive() && first.is_positive(), "the axis and the popover show: {axis_first:?} {first:?}");
+    assert!(axis_first.center().x < axis_second.center().x, "the axis keeps its order: {axis_first:?} {axis_second:?}");
+    assert!(first.center().x > second.center().x, "the popover flows from the right: {first:?} {second:?}");
+}
+
+/// Under a right-to-left interface, a start-aligned popover lines its right edge up with its anchor's right edge, and
+/// one opened from inside a container whose axis keeps its left-to-right order (`ltr_axis`) is placed the same way.
+#[trial]
+fn a_layer_opened_inside_an_ltr_axis_aligns_to_its_anchor_in_the_interface_direction() {
+    let anchor = Rect::from_min_size(Pos2::new(200.0, 120.0), Vec2::new(40.0, 20.0));
+    let placed = |inside: bool| {
+        let log = RefCell::new(Vec::new());
+        let rect = Cell::new(Rect::NOTHING);
+        let seen = RefCell::new(Seen::default());
+        let popover = |ui: &mut Ui| {
+            let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start));
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).layout(BodyLayout::row()).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("popover").show(ui, |ui, _| {
+                Probe::new(&seen).size(Vec2::new(120.0, 30.0)).show(ui);
+            });
+            rect.set(out.output.rect);
+        };
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |o| o.direction = Some(Direction::Rtl),
+                |ui| {
+                    if inside {
+                        let axis = ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::Content);
+                        Pane { common: Common::new(), props: axis, log: &log }.ltr_axis().id_salt("axis").show(ui, |ui, _| popover(ui));
+                    } else {
+                        popover(ui);
+                    }
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        rect.get()
+    };
+    let (outside, inside) = (placed(false), placed(true));
+    assert!(outside.is_positive() && inside.is_positive(), "both popovers show: {outside:?} {inside:?}");
+    assert!((outside.right() - anchor.right()).abs() < SLACK, "the popover's right edge is the anchor's: {outside:?} {anchor:?}");
+    assert!(near(inside, outside), "the popover opened inside the axis is placed as the one outside it: {inside:?} {outside:?}");
 }
 
 /// A float placed by its right-top corner has that corner at the position, its width reaching back from it; near the
@@ -320,4 +552,36 @@ fn an_open_layer_takes_the_side_its_host_asks_for_now() {
     asked.set(Side::Above);
     frames.idle(4, &mut show);
     assert!(shown.get().bottom() <= anchor.top() + SLACK, "asked for Above again, the layer sits above: {:?}", shown.get());
+}
+
+/// A memoized view holding a layer whose body is `width` points wide.
+#[derive(MemoProps)]
+struct HeldLayer {
+    width: f32,
+}
+
+fn held_layer(held: &mut HeldLayer, ui: &mut Ui) {
+    let log = RefCell::new(Vec::new());
+    let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().modeless().placed_at(START.min))).sizing(Sizing::Content);
+    let width = held.width;
+    Pane { common: Common::new(), props, log: &log }.id_salt("held").show(ui, |ui, _| allocate(ui, Vec2::new(width, BODY.y)));
+}
+
+/// A layer that grows inside a memoized view senses its background over the rect it shows from the run that grows it,
+/// so that run's record is what the view replays: the replay audit finds the replay the same as a run. egui's `Area`
+/// started each pass at the size it kept from the last one, so the run that grew the layer kept its background at the
+/// old size (a canvas task bar showing new members).
+#[trial]
+fn a_memoized_layer_that_grows_replays_as_it_runs() {
+    let width = Cell::new(BODY.x);
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    let mut show = |ui: &mut Ui| {
+        MemoView::new("held layer", HeldLayer { width: width.get() }, held_layer).show(ui);
+    };
+    frames.idle(4, &mut show);
+    width.set(2.0 * BODY.x);
+    frames.idle(4, &mut show);
+    let runs = last_frame_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|(name, _, run)| name.contains("HeldLayer") && *run == MemoRun::Replayed), "the grown layer's view replays: {runs:?}");
 }
