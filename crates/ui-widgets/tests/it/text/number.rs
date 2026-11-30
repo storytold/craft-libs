@@ -210,6 +210,24 @@ fn a_localised_decimal_types_in() {
     assert_eq!(typed(Some(host), None, "12,5"), Some(12.5));
 }
 
+/// A field that truncates typed values cuts them toward zero to its committed decimals, and keeps a value already at
+/// that precision.
+#[trial]
+fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precision() {
+    for (text, decimals, want) in [
+        ("2.5", 0, 2.0),
+        ("-2.5", 0, -2.0),
+        ("1.159", 2, 1.15),
+        ("1.15", 2, 1.15),
+        ("-1.15", 2, -1.15),
+        ("0.29", 2, 0.29),
+        ("1.2345678919", 9, 1.234567891),
+    ] {
+        let committed = typed_with(Some(region_host("en")), text, |field| field.truncate_typed().commit_decimals(decimals));
+        assert_eq!(committed, Some(want), "{text} at {decimals} decimals");
+    }
+}
+
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
