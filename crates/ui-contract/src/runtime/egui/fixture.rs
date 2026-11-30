@@ -1,5 +1,7 @@
 //! The egui calls `craft_ui::testing` needs: frames, raw input and options that apps reach only through the runtime.
 
+use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
 use egui::{Context, Event, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, ViewportCommand};
 use std::sync::Arc;
 
@@ -282,32 +284,63 @@ pub(crate) fn run_frame(
     }
     let mut flat = Vec::new();
     for clipped in &output.shapes {
-        let mut shapes = Vec::new();
-        flatten_ref(&clipped.shape, &mut shapes);
-        flat.extend(shapes.into_iter().map(|shape| (shape, clipped.clip_rect)));
+        flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, &mut flat);
     }
+    let (pixels_per_point, options) = (output.pixels_per_point, ctx.tessellation_options(|options| *options));
     // A shape shows only inside its clip rect.
     let (bounds, overshoot): (Vec<Rect>, Vec<f32>) = flat
         .iter()
-        .filter(|(shape, _)| !is_shadow(shape) && shape.visual_bounding_rect().is_finite())
-        .map(|(shape, clip)| (shape.visual_bounding_rect().intersect(*clip), stroke_width(shape) / 2.0))
+        .filter_map(|(shape, transform, clip, in_chunk)| {
+            if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) || is_shadow(shape) {
+                return None;
+            }
+            let rect = match shape {
+                Shape::Text(text) if *transform != TSTransform::IDENTITY && options.round_text_to_pixels => {
+                    let mut text = text.clone();
+                    text.pos = egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point);
+                    text.visual_bounding_rect()
+                }
+                _ => shape.visual_bounding_rect(),
+            };
+            if !rect.is_finite() {
+                return None;
+            }
+            let moved = *transform * rect;
+            // egui mirrors the vertices of a shape it draws under a negative scale, so its drawn rect is the moved one's
+            // corners in order. A callback keeps the moved rect as egui passes it on.
+            let flipped = transform.scaling < 0.0 && !matches!(shape, Shape::Callback(_));
+            let moved = if flipped { Rect::from_two_pos(moved.min, moved.max) } else { moved };
+            Some((moved.intersect(*clip), stroke_width(shape) * transform.scaling.abs() / 2.0))
+        })
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
     let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
-        .filter_map(|(shape, clip)| match shape {
+        .filter_map(|(shape, transform, clip, in_chunk)| match shape {
             Shape::Text(text) => {
                 let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
                 let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
                 *nth += 1;
+                if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
+                    return None;
+                }
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
                 });
+                // egui snaps a text origin before a paint transform; an untransformed text is reported at its own origin.
+                let pos = if options.round_text_to_pixels && *transform != TSTransform::IDENTITY {
+                    egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point)
+                } else {
+                    text.pos
+                };
                 Some(PaintedText {
-                    rect: text.galley.rect.translate(text.pos.to_vec2()),
-                    baseline: text.pos.y + baseline,
+                    rect: {
+                        let moved = *transform * text.galley.rect.translate(pos.to_vec2());
+                        Rect::from_two_pos(moved.min, moved.max)
+                    },
+                    baseline: transform.scaling * (pos.y + baseline) + transform.translation.y,
                     elided: full.is_some(),
                     text: full.unwrap_or_else(|| text.galley.job.text.clone()),
                     clip: *clip,
@@ -454,6 +487,7 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
 }
 
 /// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
+/// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
 pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
@@ -466,10 +500,106 @@ pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl 
     let mut output = drive(|| run_ui(ctx, input, &children, ui));
     output.textures_delta.clear();
     let mut flat = Vec::new();
+    let options = ctx.tessellation_options(|options| *options);
     for clipped in output.shapes {
-        flatten(clipped.shape, &mut flat);
+        flatten(clipped, output.pixels_per_point, options, &mut flat);
     }
-    flat
+    flat.into_iter().map(|(shape, _)| shape).collect()
+}
+
+/// Whether egui's tessellator draws `shape` moved by `transform` inside `clip`. Under a negative scale, egui tessellates
+/// the shape against the clip mapped back through the inverse transform, which comes out inverted, so its coarse culling
+/// keeps only shapes whose bounds enclose that clip. This asks the tessellator itself.
+fn egui_draws(shape: &Shape, transform: TSTransform, clip: Rect, pixels_per_point: f32, options: egui::epaint::TessellationOptions) -> bool {
+    if matches!(shape, Shape::Callback(_)) {
+        return true;
+    }
+    let clipped = ClippedShape { clip_rect: clip, shape: shape.clone(), transform_after_tessellation: transform };
+    let options = egui::epaint::TessellationOptions { debug_paint_clip_rects: false, ..options };
+    let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+    let mut primitives = Vec::new();
+    tessellator.tessellate_clipped_shape(clipped, &mut primitives);
+    primitives.into_iter().any(|primitive| {
+        primitive.clip_rect.is_positive()
+            && match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => !mesh.is_empty() && mesh.calc_bounds().intersects(primitive.clip_rect),
+                egui::epaint::Primitive::Callback(_) => true,
+            }
+    })
+}
+
+fn fixture_draws(
+    shape: &Shape,
+    transform: TSTransform,
+    clip: Rect,
+    in_chunk: bool,
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+) -> bool {
+    // A top-level shape that egui paints untransformed is reported as before, whatever its clip rect.
+    if !in_chunk && transform == TSTransform::IDENTITY {
+        return true;
+    }
+    // An untransformed chunk member is reported like a top-level shape, invisible paint included, unless its clip hides it.
+    if transform == TSTransform::IDENTITY {
+        let bounds = shape.visual_bounding_rect();
+        return clip.is_positive() && (!bounds.is_finite() || bounds.intersects(clip));
+    }
+    transform.is_valid() && clip.is_positive() && egui_draws(shape, transform, clip, pixels_per_point, options)
+}
+
+fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
+    let corner_radius = if let Shape::Rect(rect) = shape { Some(rect.corner_radius) } else { None };
+    shape.transform(transform);
+    if transform.scaling >= 0.0 {
+        return;
+    }
+    match shape {
+        Shape::Circle(circle) => {
+            circle.radius = -circle.radius;
+            circle.stroke.width = -circle.stroke.width;
+        }
+        Shape::Ellipse(ellipse) => {
+            ellipse.radius = -ellipse.radius;
+            ellipse.stroke.width = -ellipse.stroke.width;
+        }
+        Shape::LineSegment { stroke, .. } => stroke.width = -stroke.width,
+        Shape::Path(path) => path.stroke.width = -path.stroke.width,
+        Shape::QuadraticBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
+        Shape::CubicBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
+        Shape::Band(band) => {
+            band.points.reverse();
+            for point in &mut band.points {
+                std::mem::swap(&mut point.y.min, &mut point.y.max);
+            }
+            band.stroke.width = -band.stroke.width;
+        }
+        Shape::Rect(rect) => {
+            rect.rect = Rect::from_two_pos(rect.rect.min, rect.rect.max);
+            if let Some(brush) = &mut rect.brush {
+                let uv = &mut Arc::make_mut(brush).uv;
+                std::mem::swap(&mut uv.min, &mut uv.max);
+            }
+            if let Some(corner_radius) = corner_radius {
+                rect.corner_radius = egui::CornerRadius { nw: corner_radius.se, ne: corner_radius.sw, sw: corner_radius.ne, se: corner_radius.nw }
+                    * transform.scaling.abs();
+            }
+            rect.stroke.width = -rect.stroke.width;
+            rect.blur_width = -rect.blur_width;
+        }
+        Shape::Text(text) => {
+            text.underline.width = -text.underline.width;
+            let galley = Arc::make_mut(&mut text.galley);
+            galley.rect = Rect::from_two_pos(galley.rect.min, galley.rect.max);
+            galley.mesh_bounds = Rect::from_two_pos(galley.mesh_bounds.min, galley.mesh_bounds.max);
+            for placed in &mut galley.rows {
+                let row = Arc::make_mut(&mut placed.row);
+                let bounds = &mut row.visuals.mesh_bounds;
+                *bounds = Rect::from_two_pos(bounds.min, bounds.max);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A blurred rect: the shadow of a surface.
@@ -488,19 +618,137 @@ fn stroke_width(shape: &Shape) -> f32 {
     }
 }
 
-fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
+/// Pushes each shape in `shape`, nested shapes flattened, with the transform and clip rect egui paints it under: a paint
+/// chunk's member moves by its own transform after the chunk's and shows only inside its own clip rect within the chunk's.
+fn flatten_ref<'a>(shape: &'a Shape, transform: TSTransform, clip: Rect, in_chunk: bool, out: &mut Vec<(&'a Shape, TSTransform, Rect, bool)>) {
     match shape {
-        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, out)),
-        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten_ref(&clipped.shape, out)),
-        other => out.push(other),
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, transform, clip, in_chunk, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
+            let clip = clip.intersect(transform * clipped.clip_rect);
+            flatten_ref(&clipped.shape, transform * clipped.transform_after_tessellation, clip, true, out);
+        }),
+        other => out.push((other, transform, clip, in_chunk)),
     }
 }
 
-pub(crate) fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+/// Pushes each shape in `clipped`, nested shapes flattened as [`flatten_ref`] lists them, moved by its transform, with
+/// the clip rect it shows inside.
+/// Mirrored text with a visible underline uses `Stroke::NONE`. Its transformed underlines follow it as separate line segments under the same clip.
+pub(crate) fn flatten(clipped: ClippedShape, pixels_per_point: f32, options: egui::epaint::TessellationOptions, out: &mut Vec<(Shape, Rect)>) {
+    flatten_owned(clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, pixels_per_point, options, out);
+}
+
+fn flatten_owned(
+    shape: Shape,
+    transform: TSTransform,
+    clip: Rect,
+    in_chunk: bool,
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+    out: &mut Vec<(Shape, Rect)>,
+) {
     match shape {
-        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(shape, out)),
-        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(clipped.shape.clone(), out)),
-        other => out.push(other),
+        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, in_chunk, pixels_per_point, options, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
+            let clip = clip.intersect(transform * clipped.clip_rect);
+            let transform = transform * clipped.transform_after_tessellation;
+            flatten_owned(clipped.shape.clone(), transform, clip, true, pixels_per_point, options, out);
+        }),
+        mut other => {
+            if !fixture_draws(&other, transform, clip, in_chunk, pixels_per_point, options) {
+                return;
+            }
+            let mut underlines = Vec::new();
+            if transform.scaling < 0.0
+                && let Shape::Text(text) = &mut other
+                && !text.underline.is_empty()
+                && !text.galley.is_empty()
+                && text.opacity_factor > 0.0
+            {
+                let pos = if options.round_text_to_pixels { egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point) } else { text.pos };
+                let rotation = egui::emath::Rot2::from_angle(text.angle);
+                let source_clip = transform.inverse() * clip;
+                for row in &text.galley.rows {
+                    if row.visuals.mesh.is_empty() {
+                        continue;
+                    }
+                    let mut rect = row.visuals.mesh_bounds;
+                    if text.angle != 0.0 {
+                        rect = rect.rotate_bb(rotation);
+                    }
+                    rect = rect.translate((pos + rotation * row.pos.to_vec2()).to_vec2());
+                    if options.coarse_tessellation_culling && !source_clip.intersects(rect) {
+                        continue;
+                    }
+                    let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+                    tessellator.set_clip_rect(source_clip);
+                    let mut mesh = egui::epaint::Mesh::default();
+                    tessellator.tessellate_line_segment([rect.left_bottom(), rect.right_bottom()], text.underline, &mut mesh);
+                    if mesh.is_empty() {
+                        continue;
+                    }
+                    for vertex in &mut mesh.vertices {
+                        vertex.pos = transform * vertex.pos;
+                    }
+                    underlines.push(Shape::Mesh(Arc::new(mesh)));
+                }
+                text.underline = egui::Stroke::NONE;
+            }
+            if transform != TSTransform::IDENTITY {
+                if options.round_text_to_pixels
+                    && let Shape::Text(text) = &mut other
+                {
+                    text.pos = egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point);
+                }
+                transform_fixture_shape(&mut other, transform);
+                if transform.scaling != 1.0
+                    && let Shape::Text(text) = &mut other
+                {
+                    for placed in &mut Arc::make_mut(&mut text.galley).rows {
+                        let row = Arc::make_mut(&mut placed.row);
+                        for glyph in &mut row.glyphs {
+                            glyph.pos *= transform.scaling;
+                            glyph.advance_width *= transform.scaling;
+                            glyph.line_height *= transform.scaling;
+                            glyph.font_ascent *= transform.scaling;
+                            glyph.font_height *= transform.scaling;
+                            glyph.font_face_ascent *= transform.scaling;
+                            glyph.font_face_height *= transform.scaling;
+                            glyph.uv_rect.offset *= transform.scaling;
+                            glyph.uv_rect.size *= transform.scaling;
+                            if transform.scaling < 0.0 {
+                                let rect = glyph.logical_rect();
+                                let uv_from = glyph.pos + glyph.uv_rect.offset;
+                                let uv = Rect::from_two_pos(uv_from, uv_from + glyph.uv_rect.size);
+                                glyph.advance_width = glyph.advance_width.abs();
+                                glyph.line_height = glyph.line_height.abs();
+                                glyph.font_ascent = glyph.font_ascent.abs();
+                                glyph.font_height = glyph.font_height.abs();
+                                glyph.font_face_ascent = glyph.font_face_ascent.abs();
+                                glyph.font_face_height = glyph.font_face_height.abs();
+                                glyph.pos = Rect::from_two_pos(rect.min, rect.max).min + egui::vec2(0.0, glyph.font_ascent);
+                                glyph.uv_rect.offset = uv.min - glyph.pos;
+                                glyph.uv_rect.size = uv.size();
+                            }
+                        }
+                        if transform.scaling < 0.0 {
+                            let offset = row.size;
+                            placed.pos += offset;
+                            row.size = -offset;
+                            for glyph in &mut row.glyphs {
+                                glyph.pos -= offset;
+                            }
+                            for vertex in &mut row.visuals.mesh.vertices {
+                                vertex.pos -= offset;
+                            }
+                            row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(-offset);
+                        }
+                    }
+                }
+            }
+            out.push((other, clip));
+            out.extend(underlines.into_iter().map(|shape| (shape, clip)));
+        }
     }
 }
 
