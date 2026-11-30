@@ -38,7 +38,8 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 
 /// Whether a widget on `layer` sits behind the open modal of `viewport`: a modal layer is open there and `layer` is
 /// not above it, by egui's modal and area order of the last finished pass, which hold every layer the tree showed in
-/// that pass, so automation never gets a rect the tree hides.
+/// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
+/// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
     modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
