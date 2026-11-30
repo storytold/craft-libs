@@ -537,30 +537,76 @@ impl Document {
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        let mut first = true;
+        // `active` tracks namespace bindings currently in scope; `declared`
+        // tracks the bindings already declared on an ancestor so a declaration
+        // is only emitted where a (prefix, uri) binding is introduced or
+        // re-bound. This keeps duplicate or re-bound prefixes well-formed.
+        let mut active: Vec<(String, String, usize)> = Vec::new();
+        let mut declared_stack: Vec<Vec<(String, String)>> = Vec::new();
+        let mut open_depth = 0usize;
         for n in &self.nodes {
             if out.len() > max_bytes {
                 out.push_str("<!-- truncated -->\n");
                 break;
             }
             match n {
+                Node::Namespace { prefix, uri } => {
+                    active.push((prefix.clone(), uri.clone(), open_depth));
+                }
                 Node::Start { depth, name, attributes, .. } => {
+                    let parent_declared = declared_stack.last().cloned().unwrap_or_default();
+                    // Keep the last binding for each prefix in the current scope,
+                    // so a re-bound prefix resolves to its innermost URI.
+                    let mut prefix_order: Vec<String> = Vec::new();
+                    let mut prefix_binding: Vec<(String, String)> = Vec::new();
+                    for (p, u, _) in &active {
+                        if let Some(i) = prefix_order.iter().position(|x| x == p) {
+                            prefix_binding[i] = (p.clone(), u.clone());
+                        } else {
+                            prefix_order.push(p.clone());
+                            prefix_binding.push((p.clone(), u.clone()));
+                        }
+                    }
+                    // Emit a declaration only for bindings new to this scope
+                    // (or whose URI differs from an ancestor's declaration).
+                    let mut to_declare: Vec<(String, String)> = Vec::new();
+                    for pair in &prefix_binding {
+                        if !parent_declared.iter().any(|(pp, uu)| pp == &pair.0 && uu == &pair.1) {
+                            if !to_declare.iter().any(|(pp, _)| pp == &pair.0) {
+                                to_declare.push(pair.clone());
+                            } else {
+                                // Last wins within the same element.
+                                let pos = to_declare.iter().position(|(pp, _)| pp == &pair.0).unwrap();
+                                to_declare[pos] = pair.clone();
+                            }
+                        }
+                    }
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push('<');
                     out.push_str(name);
-                    if first {
-                        for (p, u) in &self.namespaces {
-                            out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
-                        }
-                        first = false;
+                    for (p, u) in &to_declare {
+                        out.push_str(&format!(" xmlns:{p}=\"{}\"", esc(u)));
                     }
                     for a in attributes {
                         let p = a.namespace.as_deref().and_then(|u| self.prefix_for(u)).map(|p| format!("{p}:")).unwrap_or_default();
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
+                    let mut current_declared = parent_declared;
+                    for pair in &to_declare {
+                        if !current_declared.iter().any(|(pp, uu)| pp == &pair.0 && uu == &pair.1) {
+                            current_declared.push(pair.clone());
+                        }
+                    }
+                    declared_stack.push(current_declared);
+                    open_depth += 1;
                 }
                 Node::End { depth, name } => {
+                    declared_stack.pop();
+                    while let Some(i) = active.iter().rposition(|(_, _, level)| *level >= *depth) {
+                        active.remove(i);
+                    }
+                    open_depth = *depth;
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push_str(&format!("</{name}>\n"));
                 }
@@ -569,7 +615,6 @@ impl Document {
                     out.push_str(&esc(text));
                     out.push('\n');
                 }
-                Node::Namespace { .. } => {}
             }
         }
         out
@@ -913,6 +958,46 @@ mod tests {
         let partial = parse_with_limits(&bytes, 5, 1, MAX_RETAINED_VALUE_BYTES).unwrap();
         assert!(partial.truncated);
         assert_eq!(partial.nodes, complete.nodes[..2]);
+    }
+
+    #[test]
+    fn to_xml_emits_duplicate_namespace_declarations_once() {
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("android".into(), ANDROID_NS.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+    }
+
+    #[test]
+    fn to_xml_declares_rebound_prefixes_on_their_own_scope() {
+        let u1 = "http://example.com/one";
+        let u2 = "http://example.com/two";
+        let doc = Document {
+            nodes: vec![
+                Node::Namespace { prefix: "foo".into(), uri: u1.into() },
+                Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::Namespace { prefix: "foo".into(), uri: u2.into() },
+                Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] },
+                Node::End { depth: 1, name: "child".into() },
+                Node::End { depth: 0, name: "root".into() },
+            ],
+            namespaces: vec![("foo".into(), u1.into()), ("foo".into(), u2.into())],
+            ..Default::default()
+        };
+        let xml = doc.to_xml(1_000_000);
+        // The outer declaration carries the first URI, the inner one carries the
+        // second, so attributes resolve to the right namespace in each scope.
+        assert!(xml.contains("<root xmlns:foo=\"http://example.com/one\">"));
+        assert!(xml.contains("<child xmlns:foo=\"http://example.com/two\">"));
+        assert_eq!(xml.matches("xmlns:foo=").count(), 2);
     }
 
     #[test]
