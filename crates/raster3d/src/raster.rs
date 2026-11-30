@@ -596,13 +596,20 @@ fn frag(s: &Scene, t: &STri, l: [f32; 3]) -> Frag {
 
 const BAND: i32 = 16;
 
-/// The clip coordinates of every vertex a triangle uses (zero for a vertex no triangle uses), or
-/// the first used vertex whose clip position is not finite.
+/// The clip coordinates of every vertex a drawn triangle uses (zero for any other vertex), or the
+/// first such vertex whose clip position is not finite. A triangle is drawn when its first
+/// vertex's material is visible, as in [`setup`].
 fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
     let mut used = crate::filled(s.vertices.len(), false)?;
-    for &i in &s.indices {
-        if let Some(u) = used.get_mut(i as usize) {
-            *u = true;
+    for t in s.indices.as_chunks::<3>().0 {
+        let visible = s.vertices.get(t[0] as usize).and_then(|v| s.materials.get(v.material as usize)).is_some_and(|m| m.visible);
+        if !visible {
+            continue;
+        }
+        for &i in t {
+            if let Some(u) = used.get_mut(i as usize) {
+                *u = true;
+            }
         }
     }
     let mut out = vec![];

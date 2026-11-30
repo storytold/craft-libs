@@ -102,7 +102,7 @@ pub enum RenderError {
     /// A vertex has a value that is not finite or names a material that does not exist.
     #[error("vertex {0} is not finite or names a material that does not exist")]
     BadVertex(usize),
-    /// A vertex's clip-space position is not finite.
+    /// The clip-space position of a vertex that a drawn triangle uses is not finite.
     #[error("vertex {0} is outside the range the clip transform can hold")]
     BadClipPosition(usize),
     /// The clip or view transform, the eye or the camera direction is not finite, or (for the
