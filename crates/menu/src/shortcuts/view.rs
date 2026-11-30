@@ -1,7 +1,7 @@
 //! The dialog body: the app's tabs, the set row, the header, the table and the detail pane side by side, the
 //! keyboard pane, the import review in place of them, and the bars under them.
 //!
-//! Focus order is the order the parts are shown: set row, Show, Filter, Search, the keyboard toggle, the table,
+//! Focus order is the order the parts are shown: set row, the app's controls under it, Show, Filter, Search, the keyboard toggle, the table,
 //! the detail pane, the conflict bar, the footer.
 
 mod bars;
@@ -69,6 +69,9 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         // The review takes the header's room too: a short window keeps the review's buttons in view.
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
     } else {
+        if let Some(draw) = env.under_sets.as_deref_mut() {
+            draw(ui);
+        }
         Stack::new().show(ui, |ui, cx| header::show(ui, cx, now, env, state));
         let idle = state.prompt.is_none();
         Stack::new().fill().enabled(idle).show(ui, |ui, cx| middle(ui, cx, now, env, state));
