@@ -10,11 +10,12 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, NoValue, Outcome, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, FooterSlot, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
-    DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields,
+    set_serde_field,
 };
 
 use crate::contract::Show as _;
@@ -25,6 +26,7 @@ use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, Prese
 
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::overlay::CloseReason;
+use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
 
 use craft_theme::Srgba;
@@ -336,8 +338,17 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
     }
 }
 
-/// Leave most of the dialog to the presets and keep the details column at a consistent share of the width.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
+/// The presets take the width the details column leaves; the details keep their width as the dialog resizes.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
+
+/// The width of the details column, in points.
+const DETAILS_WIDTH: f32 = 310.0;
+
+/// The size the dialog opens at until the user resizes it, in points: 3:2.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+
+/// The least size the user can resize the dialog to, in points.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -388,13 +399,21 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     let mut right = Right::default();
     cards::tabs(ui, &session, &read, &mut left);
     Divider::horizontal().show(ui);
-    Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
-        Stack::new().fill().show(ui, |ui, _| {
+    Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+        // The cards scroll in a sunken pane, so the part that scrolls reads apart from the details beside it.
+        Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
             cards::show(ui, &session, values, &read, &mut left);
         });
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            details::show(ui, &mut session, values, &read, &mut answers, &mut right);
-        });
+        // Create and Close stand at the foot of the details column, under the fields that scroll.
+        Stack::new()
+            .fill()
+            .scroll(Scroll::vertical())
+            .footer(|ui, _| {
+                let _ = FooterSlot::new().show(ui);
+            })
+            .show(ui, |ui, _| {
+                details::show(ui, &mut session, values, &read, &mut answers, &mut right);
+            });
     });
 
     if let Some(tab) = left.tab.filter(|tab| *tab != session.tab) {
@@ -693,9 +712,13 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         if let Some(opening) = opening {
             dialog = dialog.opening(opening);
         }
-        if let Some(key) = remember {
-            dialog = dialog.shaped(move |dialog| dialog.remember(key));
-        }
+        dialog = dialog.button_place(ButtonPlace::BodyRow).shaped(move |dialog| {
+            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            match remember {
+                Some(key) => dialog.remember(key),
+                None => dialog,
+            }
+        });
         let shown = dialog.show(ui, |ui, form, values| body(ui, form, values, &shared));
         let events = events.into_inner();
         if !events.is_empty()
