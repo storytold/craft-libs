@@ -732,3 +732,25 @@ fn a_crossed_grid_draws_the_diagonals_between_its_corners() {
     assert_eq!(diagonals(true), [true, true], "a crossed grid draws both diagonals");
     assert_eq!(diagonals(false), [false, false], "a plain grid draws neither");
 }
+
+/// On a sheared mesh a line counts as on an existing one by its closest distance from it, not by its distance along the
+/// pointer's row: 0.3 px right of a line slanting 1 across for 1 down is 0.21 px from it (on it), 0.5 px right 0.35 px
+/// (a new line).
+#[trial]
+fn a_split_beside_a_slanted_line_is_measured_across_it() {
+    let sheared = || {
+        let mut mesh = WarpMesh::identity(RECT, 2, 1);
+        for p in &mut mesh.points {
+            p.x += p.y - RECT.y0;
+        }
+        mesh
+    };
+    let (line, row) = (RECT.x0 + 0.5 * RECT.width(), RECT.y0 + 10.0);
+    for (beside, inserted) in [(0.3, false), (0.5, true)] {
+        let mut h = harness_with(sheared(), 0.0, false, Some(WarpSplit::Vertical));
+        // The split cuts half a pixel up and left of the pointer.
+        let at = h.screen(Point::new(line + (row - RECT.y0) + beside + 0.5, row + 0.5));
+        h.click(at, Modifiers::NONE);
+        assert_eq!(h.size().0, if inserted { 3 } else { 2 }, "{beside} beside: {:?}", h.mesh().us);
+    }
+}

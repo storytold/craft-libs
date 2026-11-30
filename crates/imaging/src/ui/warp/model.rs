@@ -435,11 +435,13 @@ impl WarpMesh {
         let (column, row, u, v, _) = mesh.nearest(p);
         let kind = tool.filter(|_| !quick).unwrap_or_else(|| mesh.quick_split(bounds, column, row, u, v));
         // A line counts as on an existing one by its distance from it in the document, so a wide patch takes a new
-        // line as close beside its edge as a narrow one does.
+        // line as close beside its edge as a narrow one does: the closest distance to each of the patch's two edges
+        // across it, which on a sheared patch lies off the pointer's own row or column.
         let here = mesh.patch_point(column, row, u, v);
+        let patch: &WarpMesh = &mesh;
         let free = |along_u: bool| {
-            let edge = |c: f64| if along_u { mesh.patch_point(column, row, c, v) } else { mesh.patch_point(column, row, u, c) };
-            here.distance(edge(0.0)).min(here.distance(edge(1.0))) >= SPLIT_EDGE
+            let edge = |c: f64| move |t: f64| if along_u { patch.patch_point(column, row, c, t) } else { patch.patch_point(column, row, t, c) };
+            distance_to_curve(here, edge(0.0)).min(distance_to_curve(here, edge(1.0))) >= SPLIT_EDGE
         };
         let split = match (kind != WarpSplit::Horizontal && free(true), kind != WarpSplit::Vertical && free(false)) {
             (true, true) => WarpSplit::Cross,
@@ -461,6 +463,28 @@ impl WarpMesh {
         };
         Some(SplitAt { split, column, row, u, v, thirds, motion })
     }
+}
+
+/// The closest distance from `p` to the curve `at(t)` for `t` in 0..=1: the nearest of 64 samples, refined by golden
+/// section search between its neighbours (a patch's edge is a cubic, so one sample interval holds one nearest point).
+fn distance_to_curve(p: Point, at: impl Fn(f64) -> Point) -> f64 {
+    const SAMPLES: usize = 64;
+    let dist = |t: f64| p.distance(at(t));
+    let step = 1.0 / SAMPLES as f64;
+    let (best, mut least) = (0..=SAMPLES).map(|k| (k, dist(k as f64 * step))).fold((0, f64::INFINITY), |b, (k, d)| if d < b.1 { (k, d) } else { b });
+    let (mut lo, mut hi) = ((best as f64 - 1.0) * step, (best as f64 + 1.0) * step);
+    (lo, hi) = (lo.max(0.0), hi.min(1.0));
+    let ratio = (5f64.sqrt() - 1.0) / 2.0;
+    for _ in 0..40 {
+        let (a, b) = (hi - ratio * (hi - lo), lo + ratio * (hi - lo));
+        if dist(a) < dist(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    least = least.min(dist((lo + hi) / 2.0));
+    least
 }
 
 /// How close to a patch's edge, in document units, a split line may lie before it counts as on the
