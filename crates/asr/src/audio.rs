@@ -175,7 +175,11 @@ pub fn downmix(samples: &[f32], channels: u16) -> Vec<f32> {
     let samples = &samples[..take];
     match channels {
         1 => samples.iter().map(|sample| clean(*sample)).collect(),
-        _ => samples.chunks(channels).map(|frame| clean(frame.iter().copied().sum::<f32>() / frame.len().max(1) as f32)).collect(),
+        // Each channel is cleaned before it is summed: one non-finite channel must not turn the
+        // whole frame into silence when its neighbours are valid.
+        _ => {
+            samples.chunks(channels).map(|frame| clean(frame.iter().map(|sample| clean(*sample)).sum::<f32>() / frame.len().max(1) as f32)).collect()
+        }
     }
 }
 
@@ -197,8 +201,8 @@ pub fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
         let pos = i as f64 * step;
         let i0 = pos.floor().max(0.0) as usize;
         let frac = (pos - i0 as f64) as f32;
-        let a = samples.get(i0).copied().unwrap_or(0.0);
-        let b = samples.get(i0 + 1).copied().unwrap_or(a);
+        let a = samples.get(i0).copied().map_or(0.0, clean);
+        let b = samples.get(i0 + 1).copied().map_or(a, clean);
         out.push(clean(a + (b - a) * frac));
     }
     out
@@ -240,21 +244,34 @@ impl StreamResampler {
 
     /// Resample one block, appending its 16 kHz samples to `out`. Output that still needs the
     /// block's next sample waits for the following block, so a position is written once.
-    pub fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) {
-        if self.from == 0 || TARGET_RATE == 0 {
-            return;
+    ///
+    /// The block's expansion is counted before anything is appended and refused when `out` would
+    /// pass [`MAX_SAMPLES`], so a hostile rate cannot grow the output without limit. A refused
+    /// block leaves the resampler where it was.
+    pub fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) -> Result<(), AudioError> {
+        if self.from == 0 || TARGET_RATE == 0 || samples.is_empty() {
+            return Ok(());
+        }
+        let base = self.taken as f64;
+        let step = f64::from(self.from) / f64::from(TARGET_RATE);
+        if self.from == TARGET_RATE {
+            let needed = out.len().saturating_add(samples.len());
+            if needed > MAX_SAMPLES {
+                return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
+            }
+            out.extend(samples.iter().copied().map(clean));
+            self.taken = self.taken.saturating_add(samples.len() as u64);
+            self.previous = samples.last().copied().map(clean);
+            return Ok(());
+        }
+        // The positions this block writes: `next` up to the last sample it can interpolate from.
+        let distance = base + samples.len() as f64 - 1.0 - self.next;
+        let count = if distance > 0.0 { ((distance / step).floor() as usize).saturating_add(1) } else { 0 };
+        let needed = out.len().saturating_add(count);
+        if needed > MAX_SAMPLES {
+            return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
         }
         self.taken = self.taken.saturating_add(samples.len() as u64);
-        if samples.is_empty() {
-            return;
-        }
-        if self.from == TARGET_RATE {
-            out.extend(samples.iter().copied().map(clean));
-            self.previous = samples.last().copied().map(clean);
-            return;
-        }
-        let step = f64::from(self.from) / f64::from(TARGET_RATE);
-        let base = (self.taken - samples.len() as u64) as f64;
         while self.next < base + samples.len() as f64 - 1.0 {
             let local = self.next - base;
             // A negative `local` is the first output of a block that needs the sample carried
@@ -271,33 +288,43 @@ impl StreamResampler {
             self.next += step;
         }
         self.previous = samples.last().copied().map(clean);
+        Ok(())
     }
 
     /// Append the last samples a stream of `push`ed blocks still owes: the positions from the
-    /// final carried sample to the stream's end.
-    pub fn flush(&mut self, out: &mut Vec<f32>) {
-        self.drain(|sample| out.push(sample));
+    /// final carried sample to the stream's end. Bounded by [`MAX_SAMPLES`] like [`Self::push`].
+    pub fn flush(&mut self, out: &mut Vec<f32>) -> Result<(), AudioError> {
+        let count = self.remaining();
+        let needed = out.len().saturating_add(count as usize);
+        if !count.is_finite() || needed > MAX_SAMPLES {
+            return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
+        }
+        if count <= 0.0 {
+            return Ok(());
+        }
+        let last = self.previous.unwrap_or(0.0);
+        out.extend(std::iter::repeat_n(last, count as usize));
+        self.next += f64::from(self.from) / f64::from(TARGET_RATE) * count;
+        Ok(())
     }
 
     /// How many samples [`StreamResampler::flush`] would append right now, so a caller can hold
-    /// room for them before it accepts another block. Exact: it runs the same loop on a copy.
+    /// room for them before it accepts another block. It is the count `flush` uses, so the room
+    /// reserved is the room needed; a count past [`MAX_SAMPLES`] is reported as the cap.
     pub fn pending(&self) -> usize {
-        let mut probe = self.clone();
-        let mut count = 0usize;
-        probe.drain(|_| count = count.saturating_add(1));
-        count
+        let count = self.remaining();
+        if count.is_finite() { (count as usize).min(MAX_SAMPLES) } else { MAX_SAMPLES }
     }
 
-    fn drain(&mut self, mut emit: impl FnMut(f32)) {
+    /// The samples a finished stream still owes, as a float, so a hostile ratio is refused rather
+    /// than truncated into a length to allocate.
+    fn remaining(&self) -> f64 {
         if self.from == 0 || self.from == TARGET_RATE || self.taken == 0 {
-            return;
+            return 0.0;
         }
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
-        let last = self.previous.unwrap_or(0.0);
-        while self.next < self.taken as f64 {
-            emit(last);
-            self.next += step;
-        }
+        let distance = self.taken as f64 - self.next;
+        if distance <= 0.0 { 0.0 } else { (distance / step).ceil() }
     }
 }
 
@@ -363,24 +390,24 @@ mod tests {
         let source: Vec<f32> = (0..4_800).map(|i| (i as f32 / 4_800.0) * 2.0 - 1.0).collect();
         let mut whole = Vec::new();
         let mut resampler = StreamResampler::new(48_000);
-        resampler.push(&source, &mut whole);
-        resampler.flush(&mut whole);
+        assert!(resampler.push(&source, &mut whole).is_ok());
+        assert!(resampler.flush(&mut whole).is_ok());
         assert_eq!(whole.len(), 1_600);
 
         let mut split = Vec::new();
         let mut resampler = StreamResampler::new(48_000);
         for block in source.chunks(1) {
-            resampler.push(block, &mut split);
+            assert!(resampler.push(block, &mut split).is_ok());
         }
-        resampler.flush(&mut split);
+        assert!(resampler.flush(&mut split).is_ok());
         assert_eq!(split, whole, "one sample per block resamples to the same stream as one block");
 
         let mut uneven = Vec::new();
         let mut resampler = StreamResampler::new(48_000);
         for block in source.chunks(700) {
-            resampler.push(block, &mut uneven);
+            assert!(resampler.push(block, &mut uneven).is_ok());
         }
-        resampler.flush(&mut uneven);
+        assert!(resampler.flush(&mut uneven).is_ok());
         assert_eq!(uneven, whole, "an uneven split resamples to the same stream");
     }
 
@@ -389,9 +416,9 @@ mod tests {
         let mut split = Vec::new();
         let mut resampler = StreamResampler::new(48_000);
         for _ in 0..3 {
-            resampler.push(&[0.5], &mut split);
+            assert!(resampler.push(&[0.5], &mut split).is_ok());
         }
-        resampler.flush(&mut split);
+        assert!(resampler.flush(&mut split).is_ok());
         assert_eq!(split, vec![0.5], "three one-frame feeds are one sample, as in a single block");
     }
 
@@ -399,16 +426,46 @@ mod tests {
     fn a_sixteen_kilohertz_stream_is_passed_through_unchanged() {
         let mut out = Vec::new();
         let mut resampler = StreamResampler::new(TARGET_RATE);
-        resampler.push(&[0.25, f32::NAN, 4.0], &mut out);
-        resampler.flush(&mut out);
+        assert!(resampler.push(&[0.25, f32::NAN, 4.0], &mut out).is_ok());
+        assert!(resampler.flush(&mut out).is_ok());
         assert_eq!(out, vec![0.25, 0.0, 1.0], "same-rate samples are only cleaned");
         assert_eq!(resampler.pending(), 0, "a same-rate stream owes no samples");
         let mut slow = StreamResampler::new(8_000);
         let mut eight = Vec::new();
-        slow.push(&[0.25], &mut eight);
+        assert!(slow.push(&[0.25], &mut eight).is_ok());
         assert_eq!((eight.len(), slow.pending()), (0, 2), "one 8 kHz sample owes two 16 kHz samples");
-        slow.flush(&mut eight);
+        assert!(slow.flush(&mut eight).is_ok());
         assert_eq!((eight, slow.pending()), (vec![0.25, 0.25], 0), "flush releases exactly what pending counted");
+    }
+
+    #[test]
+    fn a_non_finite_channel_does_not_silence_its_neighbours() {
+        assert_eq!(downmix(&[f32::NAN, 1.0], 2), vec![0.5], "the valid channel is still heard");
+        assert_eq!(downmix(&[f32::NAN, f32::INFINITY], 2), vec![0.0], "both non-finite channels are silence");
+        assert_eq!(downmix(&[-4.0, 0.0], 2), vec![-0.5], "each channel is clamped before averaging");
+    }
+
+    #[test]
+    fn a_non_finite_neighbour_does_not_erase_a_valid_sample() {
+        assert_eq!(
+            resample_linear(&[1.0, f32::NAN], 8_000, TARGET_RATE),
+            vec![1.0, 0.5, 0.0, 0.0],
+            "the valid sample survives its NaN neighbour instead of the pair becoming silence"
+        );
+    }
+
+    #[test]
+    fn a_hostile_expansion_is_refused_instead_of_allocated() {
+        let mut out = Vec::new();
+        let mut resampler = StreamResampler::new(1);
+        let block = vec![0.0; 16_000];
+        assert!(matches!(resampler.push(&block, &mut out), Err(AudioError::TooManySamples { .. })), "256 million samples are refused");
+        assert!(out.is_empty(), "nothing is appended before the refusal");
+        assert_eq!(resampler.pending(), 0, "a refused block leaves no pending output behind");
+        let mut hostile = StreamResampler { from: 1, next: 0.0, previous: Some(0.0), taken: 4_000 };
+        let mut flushed = Vec::new();
+        assert!(matches!(hostile.flush(&mut flushed), Err(AudioError::TooManySamples { .. })), "flush is bounded too");
+        assert!(flushed.is_empty(), "a refused flush appends nothing");
     }
 
     #[test]

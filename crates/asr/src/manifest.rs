@@ -121,13 +121,15 @@ pub struct ModelFile {
 
 impl ModelFile {
     /// The name when it is a single, safe path component; `None` for `..`, separators, an
-    /// absolute path, a hidden file or an over-long name.
+    /// absolute path, a hidden file, an over-long name, or a name Windows would normalize (a
+    /// trailing period or space, which `manifest.json.` would turn into the sidecar's name).
     pub fn safe_name(&self) -> Option<&str> {
         let name = self.name.as_str();
         let ok = !name.is_empty()
             && name.chars().count() <= 128
             && !name.starts_with('.')
             && !name.contains(['/', '\\', ':'])
+            && !name.ends_with(['.', ' '])
             && !name.chars().any(|c| c.is_control());
         ok.then_some(name)
     }
@@ -651,7 +653,7 @@ mod tests {
 
     #[test]
     fn unsafe_names_and_damaged_manifests_are_rejected() {
-        for name in ["../escape", "a/b", "C:evil", "", ".hidden", "a\\b"] {
+        for name in ["../escape", "a/b", "C:evil", "", ".hidden", "a\\b", "manifest.json.", "model.bin "] {
             let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
             manifest.files[0].name = name.into();
             assert!(manifest.validate().is_err(), "{name}");
@@ -707,6 +709,16 @@ mod tests {
         let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
         manifest.source_url = "https://example.com/licence".into();
         assert!(matches!(manifest.validate(), Err(ManifestError::BadUrl { .. })), "a source page off the hub is refused");
+    }
+
+    #[test]
+    fn an_ordinary_file_name_stays_valid() {
+        let mut manifest = tiny_manifest(&[("model.safetensors", b"x")]);
+        assert_eq!(manifest.files[0].safe_name(), Some("model.safetensors"));
+        assert_eq!(manifest.validate(), Ok(()));
+        manifest.files[0].name = "manifest.json.".into();
+        assert!(manifest.files[0].safe_name().is_none(), "a trailing period is normalized away by Windows");
+        assert!(matches!(manifest.validate(), Err(ManifestError::UnsafeName(_))));
     }
 
     #[test]

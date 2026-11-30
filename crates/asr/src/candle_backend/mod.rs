@@ -214,6 +214,17 @@ impl WhisperRecognizer {
         }
     }
 
+    /// Release the resampler's last samples, then decode them. A flush the audio cap refuses is
+    /// reported like any other failure, so `finish` still releases the session.
+    fn finish_session(&mut self) -> Result<(), AsrError> {
+        if let Err(error) = self.resampler.flush(&mut self.buffer) {
+            let error = AsrError::Audio(error);
+            self.status = Status::failed(error.to_string());
+            return Err(error);
+        }
+        self.decode_last_window()
+    }
+
     /// Refuse a cumulative length past the session's audio cap.
     fn check_samples(&self, samples: usize) -> Result<(), AsrError> {
         if samples > self.limits.max_samples {
@@ -298,10 +309,10 @@ impl Recognizer for WhisperRecognizer {
         let mut mono = Vec::new();
         if resampler.from_rate() != audio.sample_rate {
             // A new rate ends the old stream: release what it owes before starting over.
-            resampler.flush(&mut mono);
+            resampler.flush(&mut mono)?;
             resampler = StreamResampler::new(audio.sample_rate);
         }
-        resampler.push(&audio.mono(), &mut mono);
+        resampler.push(&audio.mono(), &mut mono)?;
         // The cap covers what a later flush will append, so an accepted block cannot overflow it.
         let total = self.buffer.len().saturating_add(mono.len()).saturating_add(resampler.pending());
         self.check_samples(total)?;
@@ -311,8 +322,7 @@ impl Recognizer for WhisperRecognizer {
     }
 
     fn finish(&mut self) -> Result<(), AsrError> {
-        self.resampler.flush(&mut self.buffer);
-        let result = self.decode_last_window();
+        let result = self.finish_session();
         // Release the model and the audio whichever way the session ended: a failed stream keeps
         // its failure, so a second finish neither decodes again nor reports it as stopped.
         self.buffer.clear();
