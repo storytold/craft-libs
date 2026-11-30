@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::env::{Env, SystemEnv};
 use crate::error::ProfileError;
-use crate::protocol::non_empty_abs_env;
 
 #[cfg(not(target_os = "windows"))]
 use crate::protocol::nightly_flatpak_id;
@@ -59,14 +58,14 @@ pub(crate) fn validate_and_prepare_root_with(
     check_portable_markers(spec, exe_path)?;
     check_no_symlink_components(root)?;
 
-    let forbidden_roots = collect_forbidden_roots(spec, env, exe_path);
+    let forbidden_roots = collect_forbidden_roots(spec, env, exe_path)?;
     check_forbidden_overlaps(root, &forbidden_roots)?;
 
     let canonical = create_and_harden_root(root)?;
     check_no_symlink_components(root)?;
     check_forbidden_overlaps(&canonical, &forbidden_roots)?;
     check_folder_only_entries(&canonical, spec.folder_only_entries)?;
-    validate_tree_contents(&canonical)?;
+    validate_tree_contents(&canonical, spec.folder_only_entries)?;
     probe_writability(&canonical)?;
 
     Ok(canonical)
@@ -152,9 +151,9 @@ fn check_no_symlink_components(root: &Path) -> Result<(), ProfileError> {
     Ok(())
 }
 
-fn collect_forbidden_roots(spec: &AppProfileSpec, env: &dyn Env, exe_path: Option<&Path>) -> Vec<PathBuf> {
+fn collect_forbidden_roots(spec: &AppProfileSpec, env: &dyn Env, exe_path: Option<&Path>) -> Result<Vec<PathBuf>, ProfileError> {
     let mut forbidden = Vec::new();
-    let bases = stable_os_base_dirs(env);
+    let bases = stable_os_base_dirs(env)?;
     for base in &bases {
         for &name in spec.stable_dir_names {
             if !name.is_empty() {
@@ -178,30 +177,46 @@ fn collect_forbidden_roots(spec: &AppProfileSpec, env: &dyn Env, exe_path: Optio
     }
 
     forbidden.extend(spec.extra_forbidden_roots.iter().cloned());
-    forbidden
+    Ok(forbidden)
 }
 
-fn stable_os_base_dirs(env: &dyn Env) -> Vec<PathBuf> {
+/// Missing optional settings use the platform defaults, but an explicit nonempty setting
+/// must resolve to an absolute directory boundary rather than being silently dropped.
+#[cfg(any(unix, windows))]
+fn configured_boundary(env: &dyn Env, key: &'static str) -> Result<Option<PathBuf>, ProfileError> {
+    let Some(value) = env.var_os(key).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || path.components().any(|part| matches!(part, Component::ParentDir)) {
+        return Err(ProfileError::InvalidStableBoundary(key));
+    }
+    Ok(Some(path))
+}
+
+#[cfg(any(unix, windows))]
+fn required_boundary(env: &dyn Env, key: &'static str) -> Result<PathBuf, ProfileError> {
+    configured_boundary(env, key)?.ok_or(ProfileError::MissingStableBoundary(key))
+}
+
+fn stable_os_base_dirs(env: &dyn Env) -> Result<Vec<PathBuf>, ProfileError> {
     let mut bases = Vec::new();
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
-            if let Some(dir) = non_empty_abs_env(env, key) {
+            if let Some(dir) = configured_boundary(env, key)? {
                 bases.push(dir);
             }
         }
-        if let Some(home) = non_empty_abs_env(env, "HOME") {
-            bases.push(home.join(".config"));
-            bases.push(home.join(".local").join("share"));
-            bases.push(home.join(".cache"));
-            bases.push(home.join(".local").join("state"));
-        }
+        let home = required_boundary(env, "HOME")?;
+        bases.push(home.join(".config"));
+        bases.push(home.join(".local").join("share"));
+        bases.push(home.join(".cache"));
+        bases.push(home.join(".local").join("state"));
     }
 
     #[cfg(target_os = "macos")]
-    if let Some(home) = non_empty_abs_env(env, "HOME") {
-        let library = home.join("Library");
+    {
+        let library = required_boundary(env, "HOME")?.join("Library");
         bases.push(library.join("Application Support"));
         bases.push(library.join("Caches"));
         bases.push(library.join("Preferences"));
@@ -210,11 +225,13 @@ fn stable_os_base_dirs(env: &dyn Env) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         for key in ["APPDATA", "LOCALAPPDATA"] {
-            if let Some(dir) = non_empty_abs_env(env, key) {
-                bases.push(dir);
-            }
+            bases.push(required_boundary(env, key)?);
         }
-        if let Some(profile) = non_empty_abs_env(env, "USERPROFILE") {
+        // App specifications also use these configured roots for installed applications.
+        for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            let _ = configured_boundary(env, key)?;
+        }
+        if let Some(profile) = configured_boundary(env, "USERPROFILE")? {
             let app_data = profile.join("AppData");
             bases.push(app_data.join("Roaming"));
             bases.push(app_data.join("Local"));
@@ -224,7 +241,7 @@ fn stable_os_base_dirs(env: &dyn Env) -> Vec<PathBuf> {
     #[cfg(not(any(unix, target_os = "windows")))]
     let _ = env;
 
-    bases
+    Ok(bases)
 }
 
 fn check_forbidden_overlaps(candidate: &Path, forbidden_roots: &[PathBuf]) -> Result<(), ProfileError> {
@@ -334,20 +351,31 @@ fn check_folder_only_entries(canonical: &Path, folder_only_entries: &[&str]) -> 
     Ok(())
 }
 
-fn validate_tree_contents(canonical: &Path) -> Result<(), ProfileError> {
+const SINGLE_INSTANCE_DIR: &str = "single-instance";
+
+fn validate_tree_contents(canonical: &Path, folder_only_entries: &[&str]) -> Result<(), ProfileError> {
     let mut stack = vec![(canonical.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         let entries = fs::read_dir(&dir).map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
         for entry_res in entries {
             let entry = entry_res.map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
-            validate_tree_entry(canonical, entry.path(), depth, &mut stack)?;
+            validate_tree_entry(canonical, entry.path(), depth, folder_only_entries, &mut stack)?;
         }
     }
     Ok(())
 }
 
-fn validate_tree_entry(canonical: &Path, path: PathBuf, depth: usize, stack: &mut Vec<(PathBuf, usize)>) -> Result<(), ProfileError> {
+fn validate_tree_entry(
+    canonical: &Path,
+    path: PathBuf,
+    depth: usize,
+    folder_only_entries: &[&str],
+    stack: &mut Vec<(PathBuf, usize)>,
+) -> Result<(), ProfileError> {
     let meta = fs::symlink_metadata(&path).map_err(|source| ProfileError::Io { path: path.clone(), source })?;
+    if is_allowed_single_instance_socket(canonical, &path, &meta, folder_only_entries)? {
+        return Ok(());
+    }
     let file_type = meta.file_type();
     if is_alias(&meta) {
         return Err(ProfileError::SymlinkEntry(path));
@@ -371,6 +399,90 @@ fn validate_tree_entry(canonical: &Path, path: PathBuf, depth: usize, stack: &mu
     Ok(())
 }
 
+fn is_single_instance_socket_path(canonical: &Path, path: &Path, folder_only_entries: &[&str]) -> bool {
+    if !folder_only_entries.contains(&SINGLE_INSTANCE_DIR) {
+        return false;
+    }
+    if path.parent() != Some(canonical.join(SINGLE_INSTANCE_DIR).as_path()) {
+        return false;
+    }
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".sock") && name.len() > ".sock".len())
+}
+
+#[cfg(unix)]
+fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::Metadata, folder_only_entries: &[&str]) -> Result<bool, ProfileError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if !is_single_instance_socket_path(canonical, path, folder_only_entries) {
+        return Ok(false);
+    }
+    if !meta.file_type().is_socket() || meta.file_type().is_symlink() {
+        return Ok(false);
+    }
+    let nlink = meta.nlink();
+    if nlink != 1 {
+        return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
+    }
+    let entry_canonical = fs::canonicalize(path).map_err(|source| ProfileError::Io { path: path.to_path_buf(), source })?;
+    if !entry_canonical.starts_with(canonical) {
+        return Err(ProfileError::PathEscape { path: path.to_path_buf(), root: canonical.to_path_buf() });
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::Metadata, folder_only_entries: &[&str]) -> Result<bool, ProfileError> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const ERROR_CANT_ACCESS_FILE: i32 = 1920;
+
+    if !is_single_instance_socket_path(canonical, path, folder_only_entries) {
+        return Ok(false);
+    }
+    let attrs = meta.file_attributes();
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        || attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+        || meta.file_type().is_symlink()
+        || meta.file_size() != 0
+        || fs::read_link(path).is_ok()
+    {
+        return Ok(false);
+    }
+    // AF_UNIX sockets on NTFS are non-filesystem reparse points: opening them without
+    // FILE_FLAG_OPEN_REPARSE_POINT fails with ERROR_CANT_ACCESS_FILE (1920), and
+    // Winsock's afunix.sys verifies IO_REPARSE_TAG_AF_UNIX (returning Ok for a live
+    // listener or ConnectionRefused for a stale socket, and rejecting other reparse
+    // tags such as IO_REPARSE_TAG_APPEXECLINK).
+    match OpenOptions::new().read(true).open(path) {
+        Err(err) if err.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) => {}
+        _ => return Ok(false),
+    }
+    match uds_windows::UnixStream::connect(path) {
+        Ok(stream) => drop(stream),
+        Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {}
+        Err(_) => return Ok(false),
+    }
+    let info = windows_reparse_file_info(path)?;
+    if !info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::REPARSE_POINT) || info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::DIRECTORY) {
+        return Ok(false);
+    }
+    let nlink = u64::from(info.nNumberOfLinks);
+    if nlink != 1 {
+        return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
+    }
+    Ok(true)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_allowed_single_instance_socket(
+    _canonical: &Path,
+    _path: &Path,
+    _meta: &fs::Metadata,
+    _folder_only_entries: &[&str],
+) -> Result<bool, ProfileError> {
+    Ok(false)
+}
+
 #[cfg(unix)]
 fn check_regular_file_nlink(path: &Path, meta: &fs::Metadata) -> Result<(), ProfileError> {
     use std::os::unix::fs::MetadataExt;
@@ -382,7 +494,7 @@ fn check_regular_file_nlink(path: &Path, meta: &fs::Metadata) -> Result<(), Prof
 }
 
 #[cfg(windows)]
-fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+fn windows_reparse_file_info(path: &Path) -> Result<winsafe::BY_HANDLE_FILE_INFORMATION, ProfileError> {
     use winsafe::{HFILE, co};
     let text = path.to_str().ok_or_else(|| ProfileError::Io {
         path: path.to_path_buf(),
@@ -402,8 +514,13 @@ fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), Pro
         None,
     )
     .map_err(to_io)?;
-    let info = handle.GetFileInformationByHandle().map_err(to_io)?;
-    if info.dwFileAttributes.has(co::FILE_ATTRIBUTE::REPARSE_POINT) {
+    handle.GetFileInformationByHandle().map_err(to_io)
+}
+
+#[cfg(windows)]
+fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+    let info = windows_reparse_file_info(path)?;
+    if info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::REPARSE_POINT) {
         return Err(ProfileError::SymlinkEntry(path.to_path_buf()));
     }
     let nlink = u64::from(info.nNumberOfLinks);
@@ -456,6 +573,8 @@ mod tests {
     use crate::env::TestEnv;
     use crate::error::ProfileError;
     use crate::validate::{AppProfileSpec, validate_and_prepare_root_with};
+    #[cfg(any(unix, windows))]
+    use crate::validate::{configured_boundary, required_boundary, stable_os_base_dirs};
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -469,6 +588,16 @@ mod tests {
             let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("craft-nightly-test-{label}-{}-{id}", std::process::id()));
             fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        #[cfg(unix)]
+        fn new_short(label: &str) -> Self {
+            // macOS limits Unix socket sun_path to 104 bytes; /tmp stays well under that limit.
+            let base = fs::canonicalize(Path::new("/tmp")).unwrap_or_else(|_| PathBuf::from("/tmp"));
+            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("cn-{label}-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("create short temp test dir");
             Self { path }
         }
 
@@ -512,6 +641,32 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn stable_boundary_environment_lookup_distinguishes_required_and_optional() {
+        let tmp = TempDir::new("stable-boundaries");
+        let configured = tmp.path().join("base");
+        let env = TestEnv::new().with_var("BASE", &configured);
+        assert_eq!(required_boundary(&env, "BASE").expect("configured base"), configured);
+        assert_eq!(configured_boundary(&env, "OPTIONAL").expect("unset optional base"), None);
+        assert!(matches!(required_boundary(&env, "REQUIRED"), Err(ProfileError::MissingStableBoundary("REQUIRED"))));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn platform_storage_boundary_defaults_are_available() {
+        let tmp = TempDir::new("platform-defaults");
+        let home = tmp.path().join("home");
+        let env = test_env_with_home(&home);
+        let dirs = stable_os_base_dirs(&env).expect("platform bases");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert!(dirs.contains(&home.join(".local/share")));
+        #[cfg(target_os = "macos")]
+        assert!(dirs.contains(&home.join("Library/Application Support")));
+        #[cfg(windows)]
+        assert!(dirs.contains(&home.join("AppData/Local")));
+    }
+
     #[test]
     fn valid_profile_root_is_created_and_hardened() {
         let tmp = TempDir::new("valid");
@@ -543,8 +698,13 @@ mod tests {
             validate_and_prepare_root_with(Path::new("relative/profile"), &spec, &env, None),
             Err(ProfileError::RelativeProfileRoot(_))
         ));
+        // On Windows `tmp.path()` is a verbatim `\\?\` path, and `PathBuf::push` of `..` onto one pops
+        // the last component, so the traversal is appended to the path text instead.
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let mut traversal = tmp.path().as_os_str().to_owned();
+        traversal.push(format!("{sep}a{sep}..{sep}b"));
         assert!(matches!(
-            validate_and_prepare_root_with(&tmp.path().join("a").join("..").join("b"), &spec, &env, None),
+            validate_and_prepare_root_with(Path::new(&traversal), &spec, &env, None),
             Err(ProfileError::ParentTraversalInProfileRoot(_))
         ));
         #[cfg(unix)]
@@ -657,5 +817,83 @@ mod tests {
         let spec = test_spec(Vec::new());
         let env = test_env_with_home(&home);
         assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::ExpectedDirectoryEntry(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allows_unix_single_instance_socket_live_and_stale_and_rejects_elsewhere() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        let tmp = TempDir::new_short("s");
+        let home = tmp.path().join("h");
+        let profile = tmp.path().join("p");
+        let single_instance = profile.join("single-instance");
+        fs::create_dir_all(&single_instance).expect("create single-instance dir");
+
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = &["config", "single-instance"];
+        let env = test_env_with_home(&home);
+
+        let sock_path = single_instance.join("instance.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
+
+        // Live socket inside single-instance/ is accepted (second-document handoff).
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
+
+        // Leftover/stale socket after listener exits is also accepted.
+        drop(listener);
+        assert!(sock_path.exists());
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
+
+        // Without "single-instance" declared in folder_only_entries, the socket is rejected.
+        let spec_without = test_spec(Vec::new());
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec_without, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+
+        // Symlink named *.sock inside single-instance/ is still rejected.
+        let outside = tmp.path().join("out.txt");
+        fs::write(&outside, b"x").expect("write outside");
+        let link_sock = single_instance.join("link.sock");
+        symlink(&outside, &link_sock).expect("create symlink");
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::SymlinkEntry(_))));
+        fs::remove_file(&link_sock).expect("remove symlink");
+
+        // Socket outside single-instance/ is still rejected.
+        let root_sock = profile.join("outside.sock");
+        let _root_listener = UnixListener::bind(&root_sock).expect("bind root socket");
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn allows_windows_single_instance_socket_live_and_stale_and_rejects_elsewhere() {
+        let tmp = TempDir::new("wsock");
+        let home = tmp.path().join("h");
+        let profile = tmp.path().join("p");
+        let single_instance = profile.join("single-instance");
+        fs::create_dir_all(&single_instance).expect("create single-instance dir");
+
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = &["config", "single-instance"];
+        let env = test_env_with_home(&home);
+
+        let sock_path = single_instance.join("instance-s1.sock");
+        let listener = uds_windows::UnixListener::bind(&sock_path).expect("bind windows af_unix socket");
+
+        // Live AF_UNIX socket inside single-instance\ is accepted (second-document handoff).
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
+
+        // Leftover/stale socket after listener exits is also accepted.
+        drop(listener);
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
+
+        // Without "single-instance" declared in folder_only_entries, the socket is rejected.
+        let spec_without = test_spec(Vec::new());
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec_without, &env, None), Err(ProfileError::SymlinkEntry(_))));
+
+        // Socket outside single-instance\ is still rejected.
+        let root_sock = profile.join("outside.sock");
+        let _root_listener = uds_windows::UnixListener::bind(&root_sock).expect("bind root af_unix socket");
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::SymlinkEntry(_))));
     }
 }

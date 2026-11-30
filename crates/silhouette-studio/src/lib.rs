@@ -1,9 +1,10 @@
 //! Reader for Silhouette Studio documents: `.studio` (header `silhouette04;`) and
-//! `.studio3` (header `silhouette05;`).
+//! `.studio3` (header `silhouette05;`), and writers for `.studio3` ([`write()`]) and `.studio` ([`write_v2`]) for pages and
+//! shapes of straight and Bézier contours with line colour, width and fill.
 //!
 //! It reads every object's outline (open and closed paths, lines and Bézier curves, compound
-//! paths, text as outlines), each outline's line colour and the page size. Coordinates are
-//! millimetres from the page's top-left corner, y down, as the file stores them. Fills, layers
+//! paths, text as outlines), each outline's line and fill colours, the groups objects belong to and the page size. Coordinates are
+//! millimetres from the page's top-left corner, y down, as the file stores them. Layers
 //! and cut settings are not read.
 //!
 //! The layout comes from differential analysis of documents drawn and saved in Silhouette
@@ -16,7 +17,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod write;
 use kurbo::{BezPath, Point, Vec2};
+pub use write::{MAX_WRITE_POINTS, MAX_WRITE_SHAPES, WriteContour, WriteDocument, WriteNode, WriteShape, write, write_v2};
 
 /// Largest file read (store designs and saved samples are far smaller).
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -67,6 +70,10 @@ pub struct Shape {
     pub path: BezPath,
     /// The object's line colour (R, G, B), when its style record was found.
     pub line_color: Option<[u8; 3]>,
+    /// The object's fill colour (R, G, B), if the style record contains it.
+    pub fill_color: Option<[u8; 3]>,
+    /// The innermost group holding the object: an index into [`Imported::group_parents`].
+    pub group: Option<usize>,
 }
 
 /// A document's shapes in file order, plus notes about what was skipped.
@@ -76,6 +83,8 @@ pub struct Imported {
     /// Page width and height in millimetres; `None` when the page record is not as expected.
     pub page_mm: Option<(f64, f64)>,
     pub shapes: Vec<Shape>,
+    /// One entry per group, outermost first: the group holding it, if any.
+    pub group_parents: Vec<Option<usize>>,
     pub warnings: Vec<String>,
 }
 
@@ -117,6 +126,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
     let mut warnings = Vec::new();
     let root = block(body, MAGIC_LEN).ok_or_else(|| bad("root record is truncated"))?;
     let mut shapes = Vec::new();
+    let mut starts = Vec::new();
     let mut points_total = 0usize;
     let mut cursor = root.start;
     // An object's style record comes before its outline: search from the last outline.
@@ -139,13 +149,116 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
             warnings.push(format!("skipped a path at byte {at}: coordinates out of range"));
             continue;
         }
-        shapes.push(Shape { path: bez, line_color: line_color_before(body, style_from, at) });
+        shapes.push(Shape {
+            path: bez,
+            line_color: line_color_before(body, style_from, at),
+            fill_color: fill_color_before(body, style_from, at),
+            group: None,
+        });
+        starts.push((at, path.end));
         style_from = path.end;
     }
     if budget.get() == 0 {
         return Err(bad("too much data that only looks like outlines"));
     }
-    Ok(Imported { version, page_mm: page_size(body, &root), shapes, warnings })
+    let spans = group_spans(body, &root);
+    let group_parents = match spans.and_then(|spans| group_memberships(&spans, &starts)) {
+        Some(GroupMemberships { parents, members }) => {
+            for (shape, group) in shapes.iter_mut().zip(members) {
+                shape.group = group;
+            }
+            parents
+        }
+        None => {
+            warnings.push("group records could not be read consistently; outlines retained".to_string());
+            Vec::new()
+        }
+    };
+    Ok(Imported { version, page_mm: page_size(body, &root), shapes, group_parents, warnings })
+}
+
+/// The most groups read from one document.
+const MAX_GROUPS: usize = 100_000;
+/// How many bytes the group search may look back over in all.
+const GROUP_SEARCH_BUDGET: usize = 64 * 1024 * 1024;
+
+/// Group objects as byte spans, outermost first. A group's record (marker `0x01`, a u32 length
+/// counting itself) holds its members' records and ends shortly after its type name,
+/// length-prefixed "Group". Found by saving the same two rectangles ungrouped and grouped in
+/// Silhouette Studio 5.0.556 and comparing the bytes.
+fn group_spans(d: &[u8], root: &Block) -> Option<Vec<(usize, usize)>> {
+    const NAME: &[u8] = b"\x05\x00\x00\x00Group";
+    let window = d.get(root.start..root.end).unwrap_or_default();
+    let mut spans = Vec::new();
+    let mut budget = GROUP_SEARCH_BUDGET;
+    let mut offset = 0;
+    while let Some(rel) = window.get(offset..).and_then(|w| w.windows(NAME.len()).position(|w| w == NAME)) {
+        let name = root.start + offset + rel;
+        offset += rel + 1;
+        if spans.len() >= MAX_GROUPS || budget == 0 {
+            return None;
+        }
+        // The nearest record start before the name whose record ends just after it.
+        let mut start = name;
+        while start > root.start && budget > 0 {
+            start -= 1;
+            budget -= 1;
+            if let Some(b) = block(d, start)
+                && b.end >= name + NAME.len()
+                && b.end <= name.saturating_add(512)
+                && b.end <= root.end
+            {
+                spans.push((start, b.end));
+                break;
+            }
+        }
+    }
+    if budget == 0 {
+        return None;
+    }
+    spans.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    spans.dedup();
+    Some(spans)
+}
+
+struct GroupMemberships {
+    parents: Vec<Option<usize>>,
+    members: Vec<Option<usize>>,
+}
+
+/// Resolve laminar group records and sorted outline intervals by a forward sweep.
+/// Crossing group intervals are not a tree; don't infer metadata from them.
+fn group_memberships(spans: &[(usize, usize)], outlines: &[(usize, usize)]) -> Option<GroupMemberships> {
+    let mut parents = Vec::with_capacity(spans.len());
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        while stack.last().is_some_and(|&j| spans[j].1 <= start) {
+            stack.pop();
+        }
+        if stack.last().is_some_and(|&j| spans[j].1 < end) {
+            return None;
+        }
+        parents.push(stack.last().copied());
+        stack.push(i);
+    }
+
+    stack.clear();
+    let mut next = 0usize;
+    let mut members = Vec::with_capacity(outlines.len());
+    for &(start, end) in outlines {
+        while let Some(&(group_start, _)) = spans.get(next).filter(|s| s.0 <= start) {
+            while stack.last().is_some_and(|&j| spans[j].1 <= group_start) {
+                stack.pop();
+            }
+            stack.push(next);
+            next += 1;
+        }
+        while stack.last().is_some_and(|&j| spans[j].1 < end) {
+            stack.pop();
+        }
+        members.push(stack.last().copied());
+    }
+    Some(GroupMemberships { parents, members })
 }
 
 /// `.studio3`: the header is a table of little-endian u64 section lengths; the
@@ -357,11 +470,55 @@ fn line_color_before(d: &[u8], from: usize, to: usize) -> Option<[u8; 3]> {
             let v = f32_at(d, record - 24 + 4 * i)?;
             (v.is_finite() && (0.0..=1.0).contains(&v)).then(|| (v * 255.0).round() as u8)
         };
-        if let (Some(b), Some(g), Some(r)) = (channel(0), channel(1), channel(2)) {
+        // R, G, B, A: a red line saved in Silhouette Studio 5.0.556 stores 1, 0, 0, 1 here.
+        if let (Some(r), Some(g), Some(b)) = (channel(0), channel(1), channel(2)) {
             found = Some([r, g, b]);
         }
     }
     found
+}
+
+/// The fill of the last style record in `from..to`. The record ends with two short
+/// length-prefixed names (the line's cap and join, "rounded" in every file seen) with a 0x01
+/// byte between them, then a byte:
+/// 0 for no fill, or 1 and the fill as four little-endian f32 R, G, B, A in 0..=1. Seen in
+/// `.studio3` files saved with no fill, a yellow (#F7EF29) and a blue (#1B7CB8) fill, whose
+/// floats match the `@fill:RRGGBB` text the file also holds.
+fn fill_color_before(d: &[u8], from: usize, to: usize) -> Option<[u8; 3]> {
+    let name = |at: usize| -> Option<usize> {
+        let n = usize::try_from(u32_at(d, at)?).ok()?;
+        let text = d.get(at + 4..at + 4 + n)?;
+        ((3..=16).contains(&n) && text.iter().all(u8::is_ascii_lowercase)).then_some(at + 4 + n)
+    };
+    let mut found = None;
+    let end = to.min(d.len());
+    let mut at = from;
+    while at + 4 < end {
+        if let Some(first_end) = name(at)
+            && d.get(first_end) == Some(&1)
+            && let Some(flag_at) = name(first_end + 1)
+            && flag_at < end
+        {
+            found = match d.get(flag_at) {
+                Some(1) => {
+                    let channel = |i: usize| {
+                        let v = f32_at(d, flag_at + 1 + 4 * i)?;
+                        (v.is_finite() && (0.0..=1.0).contains(&v)).then(|| (v * 255.0).round() as u8)
+                    };
+                    match (channel(0), channel(1), channel(2), channel(3)) {
+                        (Some(r), Some(g), Some(b), Some(_)) => Some(Some([r, g, b])),
+                        _ => found,
+                    }
+                }
+                Some(0) => Some(None),
+                _ => found,
+            };
+            at = flag_at;
+            continue;
+        }
+        at += 1;
+    }
+    found.flatten()
 }
 
 /// Page width and height (mm): the root's second record, 0x29 bytes into its payload.
@@ -396,6 +553,75 @@ fn f32_at(d: &[u8], at: usize) -> Option<f32> {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_are_the_records_named_group_that_hold_outlines() {
+        // Root payload: a group record (a member outline, then its "Group" name) and an
+        // outline outside it.
+        let square: &[(f32, f32)] = &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)];
+        let mut inner = path_record(&[(true, square)]);
+        inner.extend_from_slice(&5u32.to_le_bytes());
+        inner.extend_from_slice(b"Group");
+        let group = block(&inner);
+        let mut root_payload = group.clone();
+        root_payload.extend(path_record(&[(true, square)]));
+        let mut d = b"silhouette04;".to_vec();
+        d.extend(block(&root_payload));
+        let root = super::block(&d, MAGIC_LEN).unwrap();
+        let spans = group_spans(&d, &root).unwrap();
+        assert_eq!(spans.len(), 1);
+        let (s, e) = spans[0];
+        assert_eq!(e - s, group.len());
+        let GroupMemberships { parents, members } = group_memberships(&spans, &[(s + 6, s + 7), (e + 1, e + 2)]).unwrap();
+        assert_eq!(parents, vec![None], "a group is not its own parent");
+        assert_eq!(members, vec![Some(0), None]);
+    }
+
+    #[test]
+    fn nested_groups_keep_innermost_members_and_outer_parent() {
+        let spans = [(10, 100), (15, 35), (50, 90), (60, 80), (120, 140)];
+        let outlines = [(12, 14), (20, 30), (40, 45), (65, 70), (110, 115), (125, 130)];
+        let GroupMemberships { parents, members } = group_memberships(&spans, &outlines).unwrap();
+        assert_eq!(parents, vec![None, Some(0), Some(0), Some(2), None]);
+        assert_eq!(members, vec![Some(0), Some(1), Some(0), Some(3), None, Some(4)]);
+    }
+
+    /// The tail of a style record as `.studio3` files store it: the cap and join names, then
+    /// the fill flag and, with a fill, R, G, B, A as f32.
+    fn style_tail(fill: Option<[f32; 4]>) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        out.push(1);
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        match fill {
+            Some(rgba) => {
+                out.push(1);
+                for v in rgba {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            None => out.extend_from_slice(&[0; 17]),
+        }
+        out
+    }
+
+    #[test]
+    fn fill_colours_come_from_the_style_records_tail() {
+        // The floats a blue fill (#1B7CB8) was saved with.
+        let blue = style_tail(Some([0.105_882_354, 0.486_274_5, 0.721_568_64, 1.0]));
+        assert_eq!(fill_color_before(&blue, 0, blue.len()), Some([0x1B, 0x7C, 0xB8]));
+        let none = style_tail(None);
+        assert_eq!(fill_color_before(&none, 0, none.len()), None);
+        // The last record before the outline wins; a bad float is no fill.
+        let mut both = style_tail(Some([1.0, 0.0, 0.0, 1.0]));
+        both.extend(style_tail(None));
+        assert_eq!(fill_color_before(&both, 0, both.len()), None);
+        let wild = style_tail(Some([f32::NAN, 0.0, 0.0, 1.0]));
+        assert_eq!(fill_color_before(&wild, 0, wild.len()), None);
+        assert_eq!(fill_color_before(&blue, 0, 10), None, "the window ends before the flag");
+    }
 
     fn block(payload: &[u8]) -> Vec<u8> {
         let mut out = vec![1];
@@ -460,7 +686,7 @@ mod tests {
     /// then the cut-action record (`01 L`, name "cut").
     fn style(rgb: [u8; 3]) -> Vec<u8> {
         let mut out = vec![1];
-        for c in [rgb[2], rgb[1], rgb[0], 255] {
+        for c in [rgb[0], rgb[1], rgb[2], 255] {
             out.extend_from_slice(&(f32::from(c) / 255.0).to_le_bytes());
         }
         out.extend_from_slice(&[0; 8]);
