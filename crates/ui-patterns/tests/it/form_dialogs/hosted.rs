@@ -3,7 +3,7 @@
 
 use craft_behavior::PixelSize;
 use craft_ui::contract::Bind;
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog};
+use craft_ui::dialog::{Alert, DialogHost, DialogResult, HeldOk, HostedAlert, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideLayoutDialog,
     GuideLayoutValues, GuideRect, GuideUnits, HostedAbout, HostedCanvasSize, HostedExportAs, HostedFormatOptions, HostedGuideLayoutDialog,
@@ -683,4 +683,77 @@ fn canvas_size_draws_one_rule_under_its_title() {
     let across = |top: f32, bottom: f32| lines.iter().filter(|(y, from, to)| *y > top && *y < bottom && to - from > current.width()).count();
     assert_eq!(across(title.max.y, current.min.y), 1, "one rule between the title and Current Size: {lines:?}");
     assert_eq!(across(current.max.y, new.min.y), 1, "a rule between Current Size and New Size: {lines:?}");
+}
+
+/// A form titled `title` with one check box, holding its OK.
+fn held_form(ctx: &egui::Context, key: &'static str, title: &'static str) -> HostedParamDialog {
+    HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+        ParamDialog::new(key, title, vec![Param::new("wide", "Wide", ParamKind::bool(false))]).values(Bind::bound(fields))
+    })
+    .held_ok()
+}
+
+/// Opens the dialog titled Rectangle: an alert, or a second held form.
+fn open_rectangle(host: &Rc<RefCell<DialogHost>>, fixture: &Fixture, alert: bool) {
+    if alert {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Rectangle", "The size is out of range.")));
+    } else {
+        host.borrow_mut().open(held_form(fixture.ctx(), "rectangle", "Rectangle"));
+    }
+}
+
+/// Whether the Move form is open.
+fn move_open(host: &Rc<RefCell<DialogHost>>) -> bool {
+    host.borrow().open_dialogs().iter().any(|open| open.key.as_deref() == Some("move"))
+}
+
+/// Opens the held Move form on a settled host and has the app accept its OK, as a command that ran does: the form
+/// finishes in the next pass.
+fn accepted_move(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
+    let id = host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+    fixture.settle();
+    assert!(fixture.by_label("Move").is_some(), "the Move form shows");
+    let ctx = fixture.ctx().clone();
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "OK files the answer and the form stays");
+    let mut host = host.borrow_mut();
+    let form = host.get_mut_by_id::<HostedParamDialog>(id).expect("the form is open");
+    assert!(form.take_ok().is_some(), "OK filed an answer");
+    form.answer_ok(Ok(()));
+}
+
+/// A dialog opened after the dialog at its place on the stack finished shows in the next frame's one pass: it takes
+/// none of the finished dialog's ids, so nothing of that dialog's closing reaches it.
+#[trial]
+fn a_dialog_opened_where_a_finished_one_stood_shows_in_the_next_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog shows in the frame after its open (alert: {alert})");
+        assert_eq!(fixture.passes(), 1, "that frame ran one pass (alert: {alert})");
+    }
+}
+
+/// A dialog opened while the dialog under it waits to finish follows it: the frame the dialog under it finishes in shows
+/// one of the two, and the next frame shows the new dialog in one pass.
+#[trial]
+fn a_dialog_opened_as_the_one_under_it_finishes_follows_it_without_an_empty_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        assert!(fixture.by_label("Move").is_some() || fixture.by_label("Rectangle").is_some(), "a dialog shows (alert: {alert})");
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog shows in the next frame (alert: {alert})");
+        assert_eq!(fixture.passes(), 1, "that frame ran one pass (alert: {alert})");
+    }
 }
