@@ -280,7 +280,7 @@ fn number_field_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .show(ui);
         first
     });
-    out.inner.into()
+    out.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
 /// Focuses the first field with Tab: its whole run selected.
