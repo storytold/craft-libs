@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed};
+use craft_behavior::{
+    ColumnWidth, CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -14,8 +16,8 @@ use craft_ui::contract::{
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
-use craft_ui::layout::RowAlign;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{CellAlign, RowAlign};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
@@ -76,6 +78,8 @@ const MESSAGE: PartKey = PartKey::new("message");
 /// How far a crop or registration mark stands from the image box, and how long it is, in screen points.
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
+
+const DOCUMENT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 
 /// Which marks the preview draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1235,7 +1239,7 @@ impl<'a> PrintDialog<'a> {
                             });
                         }
                         PrintLayout::Document => {
-                            Row::new().show(ui, |ui, _| {
+                            Grid::new(&DOCUMENT_COLUMNS).cells(CellAlign::Top).show(ui, |ui, _| {
                                 Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| printer_setup(ui, values, form.requests()));
                                 Stack::new().show(ui, |ui, _| preview_step = sheet_column(ui, &mut moved));
                             });
