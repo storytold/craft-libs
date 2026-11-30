@@ -64,12 +64,6 @@ const EN_PATTERNS: &[ContextualPattern] = &[
     ContextualPattern { needle: "there own", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"own\"." },
     ContextualPattern { needle: "there house", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"house\"." },
     ContextualPattern { needle: "there team", target_sub: "there", replacement: "their", message: "Use possessive \"their\" before \"team\"." },
-    ContextualPattern {
-        needle: "there going to",
-        target_sub: "there",
-        replacement: "they're",
-        message: "Use contraction \"they're\" (\"they are\") before \"going to\".",
-    },
     ContextualPattern { needle: "you're name", target_sub: "you're", replacement: "your", message: "Use possessive \"your\" before \"name\"." },
     ContextualPattern { needle: "you're team", target_sub: "you're", replacement: "your", message: "Use possessive \"your\" before \"team\"." },
     ContextualPattern {
@@ -437,7 +431,7 @@ pub(crate) fn check(text: &str, lang: ProofLang) -> Vec<Issue> {
     check_missing_space_after_comma_semicolon(text, &url_spans, group, lang, &mut out);
 
     let folded = FoldedText::new(text);
-    check_contextual(text, &folded, &code_spans, group, lang, &mut out);
+    check_contextual(text, &folded, &code_spans, &url_spans, group, lang, &mut out);
     check_redundancies(text, &folded, &code_spans, group, lang, &mut out);
 
     out.sort_by_key(|i| (i.start, i.end));
@@ -485,8 +479,13 @@ impl FoldedText {
 fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut stack: Vec<(char, usize)> = Vec::new();
     let mut in_backticks = false;
+    let mut line_start = 0usize;
 
     for (idx, ch) in text.char_indices() {
+        if ch == '\n' {
+            line_start = idx + 1;
+            continue;
+        }
         if ch == '`' {
             in_backticks = !in_backticks;
             continue;
@@ -511,7 +510,7 @@ fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: Lang
         let Some(open) = expected_open else {
             continue;
         };
-        if ch == ')' && is_list_marker_close(text, idx) {
+        if ch == ')' && is_list_marker_close(text, line_start, idx) {
             continue;
         }
         if let Some(pos) = stack.iter().rposition(|(c, _)| *c == open) {
@@ -541,12 +540,11 @@ fn is_emoticon_paren(text: &str, idx: usize) -> bool {
     false
 }
 
-fn is_list_marker_close(text: &str, close_idx: usize) -> bool {
-    let Some(before) = text.get(..close_idx) else {
+fn is_list_marker_close(text: &str, line_start: usize, close_idx: usize) -> bool {
+    let Some(prefix) = text.get(line_start..close_idx) else {
         return false;
     };
-    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
-    let prefix = before.get(line_start..).unwrap_or("").trim_start();
+    let prefix = prefix.trim_start();
     let len = prefix.len();
     (1..=3).contains(&len) && (prefix.chars().all(|c| c.is_ascii_digit()) || len == 1 && prefix.chars().all(|c| c.is_ascii_alphabetic()))
 }
@@ -666,26 +664,44 @@ fn check_missing_space_after_comma_semicolon(text: &str, url_spans: &[Range<usiz
     }
 }
 
+fn push_url_span(text: &str, start: usize, mut end: usize, spans: &mut Vec<Range<usize>>) {
+    let Some(mut token) = text.get(start..end) else {
+        return;
+    };
+    if !(token.contains("://") || token.starts_with("www.")) {
+        return;
+    }
+    while let Some(last) = token.chars().next_back() {
+        let trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '”' | '’' | '»' | ']' => true,
+            ')' => token.chars().filter(|&c| c == ')').count() > token.chars().filter(|&c| c == '(').count(),
+            _ => false,
+        };
+        if !trim {
+            break;
+        }
+        end -= last.len_utf8();
+        token = &text[start..end];
+    }
+    if start < end {
+        spans.push(start..end);
+    }
+}
+
 fn collect_url_spans(text: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut token_start = None;
     for (idx, ch) in text.char_indices() {
         if ch.is_whitespace() {
-            if let Some(start) = token_start.take()
-                && let Some(token) = text.get(start..idx)
-                && (token.contains("://") || token.starts_with("www."))
-            {
-                spans.push(start..idx);
+            if let Some(start) = token_start.take() {
+                push_url_span(text, start, idx, &mut spans);
             }
         } else if token_start.is_none() {
             token_start = Some(idx);
         }
     }
-    if let Some(start) = token_start
-        && let Some(token) = text.get(start..text.len())
-        && (token.contains("://") || token.starts_with("www."))
-    {
-        spans.push(start..text.len());
+    if let Some(start) = token_start {
+        push_url_span(text, start, text.len(), &mut spans);
     }
     spans
 }
@@ -731,7 +747,15 @@ fn preceded_by_word(text: &str, start: usize, word: &str) -> bool {
     false
 }
 
-fn check_contextual(text: &str, folded: &FoldedText, code_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_contextual(
+    text: &str,
+    folded: &FoldedText,
+    code_spans: &[Range<usize>],
+    url_spans: &[Range<usize>],
+    group: LangGroup,
+    lang: ProofLang,
+    out: &mut Vec<Issue>,
+) {
     let patterns = match group {
         LangGroup::En => EN_PATTERNS,
         LangGroup::Pt => PT_PATTERNS,
@@ -769,19 +793,29 @@ fn check_contextual(text: &str, folded: &FoldedText, code_spans: &[Range<usize>]
         }
     }
     if group == LangGroup::Pt {
-        check_pt_end_of_question(text, folded, code_spans, lang, out);
+        check_pt_end_of_question(text, folded, code_spans, url_spans, lang, out);
     }
 }
 
-fn check_pt_end_of_question(text: &str, folded: &FoldedText, code_spans: &[Range<usize>], lang: ProofLang, out: &mut Vec<Issue>) {
+fn check_pt_end_of_question(
+    text: &str,
+    folded: &FoldedText,
+    code_spans: &[Range<usize>],
+    url_spans: &[Range<usize>],
+    lang: ProofLang,
+    out: &mut Vec<Issue>,
+) {
     for (needle, target_sub) in [("porque?", "porque"), ("por que?", "por que")] {
         let mut cursor = 0usize;
         while let Some(rel) = folded.lower.get(cursor..).and_then(|s| s.find(needle)) {
             let start = cursor + rel;
             let target_end = start + target_sub.len();
-            if left_boundary(&folded.lower, start)
+            let is_noun = ["o", "os", "um", "uns"].iter().any(|det| preceded_by_word(&folded.lower, start, det));
+            if !is_noun
+                && left_boundary(&folded.lower, start)
                 && let Some((orig_start, orig_end)) = folded.map_range(start, target_end)
                 && !range_overlaps_spans(code_spans, orig_start, orig_end)
+                && !range_overlaps_spans(url_spans, orig_start, orig_end)
                 && let Some(orig) = text.get(orig_start..orig_end)
             {
                 let suggestion = match_case(orig, "por quê");
@@ -959,6 +993,15 @@ mod tests {
         assert!(check("Use `their is` or `in order to` in code.", ProofLang::En).is_empty());
         assert!(check("She wrote \"2\".", ProofLang::En).is_empty());
         assert!(check("\u{00a0}https://example.com/(draft", ProofLang::En).is_empty());
+        assert!(check("Is there going to be a meeting?", ProofLang::En).is_empty());
+        assert!(check("(see https://example.com/a_(b))", ProofLang::En).is_empty());
+        assert!(check("https://example.com/porque?", ProofLang::Pt).is_empty());
+
+        let noun_q = "Você sabe o porque?";
+        assert_eq!(spans(noun_q, &check(noun_q, ProofLang::Pt)), [("porque", vec!["porquê".into()])]);
+
+        let verb_q = "Ele foi porque?";
+        assert_eq!(spans(verb_q, &check(verb_q, ProofLang::Pt)), [("porque", vec!["por quê".into()])]);
 
         let code_then_prose = "`a,b` then c,d";
         let got = check(code_then_prose, ProofLang::En);
