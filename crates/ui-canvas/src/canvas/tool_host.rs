@@ -860,7 +860,7 @@ impl<'m> ToolHost<'m> {
     /// open draft ends it as its documentation says (the Pen commits a path with enough anchors). Call it before the
     /// app selects the next tool. Returns whether a tool was told: false only before the canvas's first pass.
     pub fn switch_from(self, ctx: &Context, canvas: Id, leaving: &mut dyn CanvasTool) -> bool {
-        if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged) {
+        if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged).cancelled {
             return true;
         }
         let Some((rect, space)) = with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.space.map(|space| (slot.rect, space))) else {

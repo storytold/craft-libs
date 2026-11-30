@@ -1846,6 +1846,13 @@ fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
     assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
 }
 
+/// The addresses the fixture's frames asked to open, in order; a request that is not an address reads as itself, so it
+/// never matches one.
+fn opened_urls(fixture: &Fixture) -> Vec<String> {
+    use craft_ui::runtime::open::OpenRequest;
+    fixture.opened().iter().map(|request| if let OpenRequest::Url { url, .. } = request { url.clone() } else { format!("{request:?}") }).collect()
+}
+
 #[trial]
 fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let log = Log::default();
@@ -1857,7 +1864,7 @@ fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
     let at = rig.centre();
     rerun.set(true);
     rig.fixture.frame(vec![pointer::press(at)]);
-    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    let opened = opened_urls(&rig.fixture);
     assert_eq!(opened, urls, "the input pass delivers ordered requests once");
     rig.fixture.frame(vec![pointer::release(at)]).settle();
     assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
@@ -1882,10 +1889,10 @@ fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun(
         } else {
             rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
         }
-        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let opened = opened_urls(&rig.fixture);
         assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
         rig.fixture.frame(vec![pointer::release(at)]).settle();
-        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        let after = opened_urls(&rig.fixture);
         assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
         assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
     }
