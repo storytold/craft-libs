@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 use craft_host::Wake;
 
@@ -433,12 +435,14 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// Opens `url` in the browser at `browser` (an absolute path: a `.app` bundle on macOS, an executable elsewhere),
 /// never through a shell: on macOS `open -a browser url`, waiting at most 2 s for Launch Services to refuse;
 /// elsewhere `browser` runs with `url` as its only argument, without waiting. Inside a Flatpak sandbox the browser
-/// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths.
+/// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths; the helper gets
+/// the same brief wait, so a failure to reach the host is reported and a helper left running is reaped once it ends.
 ///
 /// A relative `browser`, a URL a browser would read as an option, and (outside a sandbox) a path that is not an
 /// application ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
-/// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]; inside a
-/// sandbox the host starts the browser itself, so only a failure to reach the host is reported.
+/// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]. Inside a
+/// sandbox the host starts the browser itself, so the browser's path is not checked; a `flatpak-spawn` that exits in
+/// error within the wait is `ErrorKind::Other` with what it wrote to standard error.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
@@ -450,8 +454,8 @@ pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
     }
     if in_flatpak_sandbox() {
         let mut command = host_command(browser, url);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        return command.spawn().map(|_| ());
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        return run_launcher(command, LAUNCH_WAIT);
     }
     std::fs::metadata(browser)?;
     if !is_application(browser) {
@@ -502,30 +506,41 @@ pub fn open_with(app: &Path, target: &Path) -> std::io::Result<()> {
     launch(app, target)
 }
 
-/// `open` returns once Launch Services has the request, so a short wait reports an app it can't open (a folder named
-/// `.app` that isn't a bundle). The wait is capped so a stalled `open` never holds the window: past it, the launch is
-/// left to run.
-#[cfg(target_os = "macos")]
-fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
-    use std::time::{Duration, Instant};
-    const WAIT: Duration = Duration::from_secs(2);
-    let mut child = Command::new("open").arg("-a").arg(app).arg(target).stderr(Stdio::piped()).spawn()?;
+/// How long a launcher (`open` on macOS, or `flatpak-spawn` in a sandbox) may take to report that it couldn't start
+/// the application. Past it the application is taken to be running ([`run_launcher`]).
+#[cfg(not(target_arch = "wasm32"))]
+const LAUNCH_WAIT: Duration = Duration::from_secs(2);
+
+/// Starts `command`, a launcher that hands the application to something this process can't wait for (macOS `open`, or
+/// `flatpak-spawn` in a sandbox; the caller sets its standard input and output), and waits at most `wait` for it to
+/// refuse: a nonzero exit is an error carrying what it wrote to standard error. A launcher still running after `wait`
+/// has started the application, so the launch is a success and the launcher is reaped off the caller's thread once it
+/// ends, leaving no zombie. Its standard error is read on a thread of its own, so a browser that keeps logging can't
+/// fill the pipe and stall the launcher.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Result<()> {
+    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    let errors = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut text);
+            text
+        })
+    });
     let started = Instant::now();
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
-                let mut why = String::new();
-                if let Some(mut err) = child.stderr.take() {
-                    // Best effort: without its message the exit status says why.
-                    let _ = std::io::Read::read_to_string(&mut err, &mut why);
-                }
+                // It exited, which closed its standard error; the reader has its message by now.
+                let why = errors.and_then(|errors| errors.join().ok()).unwrap_or_default();
+                let why = String::from_utf8_lossy(&why);
                 let why = why.trim();
                 return Err(std::io::Error::other(if why.is_empty() { status.to_string() } else { why.to_owned() }));
             }
-            None if started.elapsed() < WAIT => std::thread::sleep(Duration::from_millis(20)),
+            None if started.elapsed() < wait => std::thread::sleep(Duration::from_millis(20)),
             None => {
-                // Reaped off the UI thread once it ends.
+                // Reaped, with its standard error drained, off the caller's thread once it ends.
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -535,7 +550,17 @@ fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The editor itself runs, so waiting would last until it closes.
+/// `open` returns once Launch Services has the request, so the brief wait in [`run_launcher`] reports an app it can't
+/// open (a folder named `.app` that isn't a bundle); past it, the launch is left to run.
+#[cfg(target_os = "macos")]
+fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
+    let mut command = Command::new("open");
+    command.arg("-a").arg(app).arg(target);
+    run_launcher(command, LAUNCH_WAIT)
+}
+
+/// The application itself runs, so a wait would last until it closes: unlike [`run_launcher`]'s launchers, there is
+/// no brief refusal to catch.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
 fn launch(app: &Path, target: &Path) -> std::io::Result<()> {
     Command::new(app).arg(target).spawn().map(|_| ())

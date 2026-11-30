@@ -162,6 +162,36 @@ fn the_sandbox_command_changes_to_the_browser_folder_on_the_host() {
     assert_eq!(args, ["--host", "--directory=/usr/bin", "/usr/bin/browser", "https://x.test/?a=1&b=2"]);
 }
 
+/// A launcher that exits in error is reported with what it said, so a `flatpak-spawn` that can't reach the host
+/// must not pass for a success.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launcher_that_refuses_is_reported_with_its_message() {
+    use crate::open::run_launcher;
+    use craft_testkit::deadline::with_deadline;
+    use std::process::Command;
+    use std::time::Duration;
+
+    // The launcher exits at once, and the wait is far longer than the deadline: only the launcher's
+    // exit decides the result, and the deadline is a hang guard, not an assertion about it.
+    with_deadline(Duration::from_secs(10), "a refusing launcher", || {
+        #[cfg(windows)]
+        let refuses = {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "echo nope 1>&2 & exit 3"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let refuses = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo nope >&2; exit 3"]);
+            command
+        };
+        let error = run_launcher(refuses, Duration::from_secs(60)).unwrap_err();
+        assert!(error.to_string().contains("nope"), "{error}");
+    });
+}
+
 /// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
 /// reports the input rather than `NotFound`.
 #[cfg(not(target_arch = "wasm32"))]
