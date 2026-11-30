@@ -138,6 +138,8 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
+    /// The held middle button's press began on a scroll bar: the bar owns its drag, so it pans nothing over the content.
+    pub(crate) middle_on_bar: bool,
 }
 
 /// A wheel zoom paid out over the passes after its notch (`NavigationOptions::eased_wheel_zoom`), as egui eases the
