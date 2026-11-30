@@ -413,7 +413,13 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
     for mob in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
         compositions += 1;
         mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL.to_vec()));
+        let nested = mob.string(pid::MOB_NAME).as_deref() == Some("S");
         let slots = objs_mut(mob, pid::SLOTS);
+        if nested {
+            // Put the auxiliary clock first so choosing by slot order would return its time.
+            let aux = auxiliary_clock(slots);
+            slots.insert(0, aux);
+        }
         let picture: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.strong(pid::SEGMENT).is_some_and(is_picture)).map(|(i, _)| i).collect();
         let layers: Vec<Obj> = picture.iter().map(|&i| slots[i].strong(pid::SEGMENT).unwrap().clone()).collect();
         let length = layers.iter().filter_map(|l| l.i64(pid::LENGTH)).max().unwrap_or(0);
@@ -664,6 +670,16 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
     }
 }
 
+fn auxiliary_clock(slots: &mut [Obj]) -> Obj {
+    let clock = slots.iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|g| g.class == cls::TIMECODE)).unwrap();
+    clock.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(1u32.to_le_bytes().to_vec()));
+    let mut aux = clock.clone();
+    aux.set(pid::SLOT_ID, Value::Data(99u32.to_le_bytes().to_vec()));
+    aux.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(2u32.to_le_bytes().to_vec()));
+    strong_mut(&mut aux, pid::SEGMENT).set(pid::TC_START, Value::Data(123i64.to_le_bytes().to_vec()));
+    aux
+}
+
 #[test]
 fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
     let doc = document();
@@ -671,12 +687,7 @@ fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
     let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
     let mob = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
     let slots = objs_mut(mob, pid::SLOTS);
-    let clock = slots.iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|g| g.class == cls::TIMECODE)).unwrap();
-    clock.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(1u32.to_le_bytes().to_vec()));
-    let mut aux = clock.clone();
-    aux.set(pid::SLOT_ID, Value::Data(99u32.to_le_bytes().to_vec()));
-    aux.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(2u32.to_le_bytes().to_vec()));
-    strong_mut(&mut aux, pid::SEGMENT).set(pid::TC_START, Value::Data(123i64.to_le_bytes().to_vec()));
+    let aux = auxiliary_clock(slots);
     slots.push(aux);
     let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
     let p = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
