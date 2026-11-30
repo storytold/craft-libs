@@ -1,0 +1,17 @@
+[package]
+name = "craft-nightly"
+description = "Self-contained nightly profile isolation, launch protocol, and security fence for Craft desktop apps and ArtCraft Launcher."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2.1"
+winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
+
+[lints]
+workspace = true

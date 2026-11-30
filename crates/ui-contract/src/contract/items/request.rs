@@ -6,7 +6,7 @@ use crate::runtime::inputs::{self, Input};
 use egui::{Context, Id};
 
 /// The rename requests not yet taken: the collection and the key to rename.
-struct RenameRequests<K>(Vec<(Id, K)>);
+struct RenameRequests<K>(Vec<(Id, Option<K>)>);
 
 impl<K> Default for RenameRequests<K> {
     fn default() -> Self {
@@ -24,10 +24,32 @@ pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collectio
     }
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
         requests.0.retain(|(id, _)| *id != collection);
-        requests.0.push((collection, key.clone()));
+        requests.0.push((collection, Some(key.clone())));
     });
     inputs::bump(ctx, Input::Requests);
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+}
+
+/// Cancels the collection's rename and withdraws any start it has not taken yet. A later start replaces this request.
+pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
+    if !crate::runtime::measure::effect(ctx, "cancel_rename") {
+        return;
+    }
+    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
+        requests.0.retain(|(id, _)| *id != collection);
+        requests.0.push((collection, None));
+    });
+    inputs::bump(ctx, Input::Requests);
+    crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+}
+
+pub(super) fn take_cancel_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> bool {
+    crate::runtime::replay::note_input(ctx, Input::Requests);
+    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
+        let Some(at) = requests.0.iter().position(|(id, key)| *id == collection && key.is_none()) else { return false };
+        requests.0.remove(at);
+        true
+    })
 }
 
 /// The rename request addressed to `collection`, once.
@@ -35,14 +57,14 @@ pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: I
     crate::runtime::replay::note_input(ctx, Input::Requests);
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
         let at = requests.0.iter().position(|(id, _)| *id == collection)?;
-        Some(requests.0.remove(at).1)
+        requests.0.remove(at).1
     })
 }
 
 /// The rename request addressed to `collection`, left in place for the pass's own step to take. L-154's kept row
 /// covers a requested rename too, so a row the filter excludes is still listed while its rename starts.
 pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
-    store::Service::<RenameRequests<K>>::run(ctx, |requests| requests.0.iter().find(|(id, _)| *id == collection).map(|(_, key)| key.clone()))
+    store::Service::<RenameRequests<K>>::run(ctx, |requests| requests.0.iter().find(|(id, _)| *id == collection).and_then(|(_, key)| key.clone()))
 }
 
 /// The lead's position as the item step left it at the end of its last pass.

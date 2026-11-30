@@ -92,10 +92,14 @@ impl<'a> Body<'a> {
             Mixed::Same(current) => Mixed::Same(current.color),
             Mixed::Mixed => Mixed::Mixed,
         };
-        let shown = CompareSwatch::new(words.new_color.as_str().to_owned(), pass.shows(pass.shown.color), current).warnings(&self.warnings).show(ui);
+        let shown = CompareSwatch::new(words.new_color.as_str().to_owned(), pass.shows(pass.shown.color), current)
+            .warnings(&self.warnings)
+            .no_current(self.no_current)
+            .show(ui);
         if shown.restore
             && let Mixed::Same(current) = pass.compare
         {
+            got.restored = true;
             got.clicks.push(current);
         }
         if let Some(warning) = shown.warning.and_then(|at| self.warnings.get(at)) {
