@@ -761,13 +761,18 @@ impl<'a> Canvas<'a> {
                 cx.focus_own();
             }
             let Some(pointer) = input.pos.filter(|_| run.mark().is_some()) else { break 'pass false };
-            let step = run.step(pointer, frame::clock(&ctx), self.navigation.middle_autoscroll);
+            let sideways = self.middle_scrolls_sideways(view, size);
+            let step = run.step(pointer, frame::clock(&ctx), self.navigation.middle_autoscroll, sideways);
             let step = if self.navigation.invert_middle { -step } else { step };
-            crate::runtime::cursor::request(&ctx, run.cursor(Some(pointer)).into(), CursorPriority::Drag);
+            crate::runtime::cursor::request(&ctx, run.cursor(pointer, sideways).into(), CursorPriority::Drag);
             frame::request_repaint(&ctx);
             Autoscroll::scroll(view, step, size).is_some()
         };
         (moved, swallowing || run.swallowing())
+    }
+
+    fn middle_scrolls_sideways(&self, view: &CanvasView, size: Size) -> bool {
+        self.navigation.middle_autoscroll_horizontal && Autoscroll::can_scroll_horizontally(view, size)
     }
 
     /// Shows `rulers` along the top and left edges of the canvas, which the view lies inside (View > Rulers); none shows
@@ -1074,8 +1079,10 @@ impl Component for Canvas<'_> {
 
     /// The mark of a running middle-button autoscroll, over the body's picture and controls, clipped to the canvas.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (Some(at), Some((fill, ink))) = (self.settled.and_then(|settled| settled.mark), cx.style.mark) else { return };
-        ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
+        let (Some(settled), Some((fill, ink))) = (self.settled, cx.style.mark) else { return };
+        let Some(at) = settled.mark else { return };
+        let sideways = self.middle_scrolls_sideways(&settled.shown, self.document_size().unwrap_or(Size::ZERO));
+        ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink, sideways));
     }
 
     /// The view of this pass, kept for the body and `finish`.

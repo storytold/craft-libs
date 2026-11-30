@@ -287,6 +287,11 @@ impl Autoscroll {
         Vec2::new(axis(past.x), axis(past.y))
     }
 
+    /// Whether the displayed document has a horizontal scroll range under this gesture's clamp.
+    pub(super) fn can_scroll_horizontally(view: &CanvasView, size: Size) -> bool {
+        view.zoom.is_finite() && view.zoom > 0.0 && document_bounds(view, size).is_some_and(|bounds| bounds.width() > view.rect.width())
+    }
+
     /// Moves `view` by `step` screen points, never past the image's on-screen bounds in the direction of travel (a
     /// view already past a limit is not pulled back). Returns the move in document units, or `None` when the view did
     /// not move.

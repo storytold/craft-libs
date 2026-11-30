@@ -529,30 +529,13 @@ fn a_latched_middle_scroll_ends_on_escape_a_second_press_or_the_wheel_and_a_held
 /// The seconds of one fixture frame.
 const FRAME: f64 = 1.0 / 60.0;
 
-/// A canvas over a large document whose middle button autoscrolls with `feel`: the fixture and the view it shows.
-fn feel_rig(feel: MiddleAutoscrollFeel) -> (Fixture, Rc<Cell<CanvasView>>) {
-    let mut options = NavigationOptions::default();
-    options.middle_button = MiddleButton::AutoScroll;
-    options.middle_autoscroll = feel;
-    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
-    let shown = Rc::clone(&view);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut given = shown.get();
-        given.rect = ui.available_rect_before_wrap();
-        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
-        shown.set(canvas.output.view.unwrap_or(given));
-    });
-    fixture.settle();
-    (fixture, view)
-}
-
 /// Under `MiddleAutoscrollFeel::Reader` (a document reader's autoscroll) a held press dragged past the drag threshold
 /// but let go inside the dead zone keeps the run, where the default feel ends it; and the speed grows with the
 /// pointer's whole distance from the mark, |d|^2.2 x 0.04 points per second.
 #[trial]
 fn a_reader_autoscroll_keeps_a_short_hold_and_speeds_up_with_the_whole_distance() {
     for feel in [MiddleAutoscrollFeel::Edge, MiddleAutoscrollFeel::Reader] {
-        let (mut fixture, view) = feel_rig(feel);
+        let (mut fixture, view) = middle_scroll_rig(feel, false, Size::new(4000.0, 4000.0));
         let anchor = view.get().rect.center();
         let near = anchor + Vec2::new(0.0, 12.0);
         middle(&mut fixture, anchor, true);
@@ -565,7 +548,7 @@ fn a_reader_autoscroll_keeps_a_short_hold_and_speeds_up_with_the_whole_distance(
         fixture.key(Key::Escape, Modifiers::NONE);
     }
 
-    let (mut fixture, view) = feel_rig(MiddleAutoscrollFeel::Reader);
+    let (mut fixture, view) = middle_scroll_rig(MiddleAutoscrollFeel::Reader, false, Size::new(4000.0, 4000.0));
     let anchor = view.get().rect.center();
     middle(&mut fixture, anchor, true);
     middle(&mut fixture, anchor, false);
@@ -576,6 +559,96 @@ fn a_reader_autoscroll_keeps_a_short_hold_and_speeds_up_with_the_whole_distance(
     let travelled = view.get().center.y - before;
     let expected = 50f64.powf(2.2) * 0.04 * 60.0 * FRAME;
     assert!((travelled - expected).abs() < 1.0, "a second 50 points below the mark scrolls {expected}, not {travelled}");
+}
+
+/// A centred canvas with a fixed viewport, so document width controls whether it can scroll sideways.
+fn middle_scroll_rig(feel: MiddleAutoscrollFeel, horizontal: bool, document: Size) -> (Fixture, Rc<Cell<CanvasView>>) {
+    let mut options = NavigationOptions::default();
+    options.middle_button = MiddleButton::AutoScroll;
+    options.middle_autoscroll = feel;
+    if horizontal {
+        options.middle_autoscroll_horizontal = true;
+    }
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.settle();
+    (fixture, view)
+}
+
+#[trial]
+fn a_latched_middle_scroll_moves_on_each_axis_and_stops_at_the_document_edge() {
+    let document = Size::new(600.0, 900.0);
+    for feel in [MiddleAutoscrollFeel::Edge, MiddleAutoscrollFeel::Reader] {
+        let (mut fixture, view) = middle_scroll_rig(feel, true, document);
+        let start = view.get();
+        let anchor = start.rect.center();
+        let right = anchor + Vec2::new(100.0, 5.0);
+        middle_click(&mut fixture, anchor);
+        fixture.frame(vec![pointer::moved(right)]).idle(3);
+        let moved = view.get();
+        assert!(moved.center.x > start.center.x, "{feel:?}: a pointer to the right scrolls right");
+        assert_eq!(moved.center.y, start.center.y, "vertical jitter stays in its own dead zone");
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::AllScroll);
+
+        fixture.frame(vec![pointer::moved(anchor - Vec2::new(100.0, 0.0))]).idle(3);
+        assert!(view.get().center.x < moved.center.x, "{feel:?}: moving to the left reverses the scroll");
+
+        fixture.frame(vec![pointer::moved(anchor + Vec2::new(5.0, 100.0))]).idle(3);
+        let down = view.get();
+        assert!(down.center.y > start.center.y, "{feel:?}: the vertical axis still scrolls");
+        fixture.idle(3);
+        assert_eq!(view.get().center.x, down.center.x, "horizontal jitter stays in its own dead zone");
+
+        fixture.frame(vec![pointer::moved(right)]).idle(120);
+        let edge = view.get();
+        let rightmost = edge.center.x + f64::from(edge.rect.width()) / 2.0 / edge.zoom;
+        assert!((rightmost - document.width).abs() < 0.5, "scrolling stops at the document edge: {rightmost}");
+        fixture.idle(3);
+        assert_eq!(view.get().center, edge.center, "holding at the edge does not overshoot");
+    }
+}
+
+#[trial]
+fn a_held_reader_scroll_ends_after_moving_only_sideways() {
+    let (mut fixture, view) = middle_scroll_rig(MiddleAutoscrollFeel::Reader, true, Size::new(2000.0, 900.0));
+    let start = view.get();
+    let anchor = start.rect.center();
+    let right = anchor + Vec2::new(100.0, 0.0);
+    middle(&mut fixture, anchor, true);
+    fixture.frame(vec![pointer::moved(right)]).idle(3);
+    let moved = view.get();
+    middle(&mut fixture, right, false);
+    fixture.idle(3);
+    assert_eq!(view.get().center, moved.center, "releasing the held button ends the sideways scroll");
+    assert!(moved.center.x > start.center.x && moved.center.y == start.center.y, "the held gesture moved only sideways");
+}
+
+#[trial]
+fn the_middle_scroll_shows_sideways_arrows_only_for_opted_in_scrollable_content() {
+    for (horizontal, width, rotation, sideways) in
+        [(true, 200.0, 0.0, false), (false, 600.0, 0.0, false), (true, 600.0, 0.0, true), (true, 200.0, 90.0, true)]
+    {
+        let (mut fixture, view) = middle_scroll_rig(MiddleAutoscrollFeel::Reader, horizontal, Size::new(width, 900.0));
+        view.set(view.get().rotation(rotation));
+        fixture.idle(1);
+        let start = view.get();
+        let anchor = start.rect.center();
+        middle_click(&mut fixture, anchor);
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(anchor + Vec2::new(90.0, 0.0))]);
+        let arrows = shapes.iter().filter(|shape| matches!(shape, egui::Shape::Mesh(_))).count();
+        assert_eq!(arrows, if sideways { 4 } else { 2 }, "the empty canvas paints only the mark's arrow polygons as meshes");
+        if !sideways {
+            assert_eq!(view.get().center.x, start.center.x, "sideways motion does not move a fitted or default canvas");
+            assert_eq!(fixture.cursor_icon(), egui::CursorIcon::ResizeVertical);
+        }
+    }
 }
 
 type EasedRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<bool>>);
