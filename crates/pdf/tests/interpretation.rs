@@ -59,6 +59,14 @@ mod device {
         device
     }
 
+    #[test]
+    fn a_form_hidden_by_disjoint_clips_does_not_walk_its_artwork() {
+        let visible = clips_of("/Square Do");
+        assert_eq!(visible.paths, 1);
+        let after_hidden = clips_of("q 0 0 10 10 re W n 20 0 10 10 re W n /Square Do Q /Square Do");
+        assert_eq!(after_hidden.paths, visible.paths);
+    }
+
     /// A glyph shown in a clipping render mode adds its outline to the clipping path, and that
     /// clip applies to everything painted after `ET`. When the glyphs shown have no outline -- a
     /// space, say -- the clip is empty and nothing paints through it. The interpreter applied a
@@ -118,14 +126,6 @@ mod rendered {
         let pixels = page.bytes().as_chunks::<4>().0;
         let red = pixels.iter().filter(|p| p[0] > 200 && p[1] < 80 && p[2] < 80).count();
         red as f64 / pixels.len() as f64
-    }
-
-    #[test]
-    fn a_form_hidden_by_disjoint_clips_does_not_walk_its_artwork() {
-        let visible = clips_of("/Square Do");
-        assert_eq!(visible.paths, 1);
-        let after_hidden = clips_of("q 0 0 10 10 re W n 20 0 10 10 re W n /Square Do Q /Square Do");
-        assert_eq!(after_hidden.paths, visible.paths);
     }
 
     #[test]
