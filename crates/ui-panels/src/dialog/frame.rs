@@ -162,11 +162,19 @@ pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: 
 /// Enter the focused part left untaken picks the default button, so it takes the way of a click on it, guard included.
 #[doc(hidden)]
 pub fn footer(ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, buttons: &[FooterButton], enter: bool, host: FooterHost<'_, '_>) {
-    footer_in(ui, cx, content, buttons, enter, host, false);
+    let _shown = footer_in(ui, cx, content, buttons, enter, host, FooterLayout::default());
+}
+
+/// How [`footer_in`] lays out the buttons: in a `column` beside the body, and whether it returns the labels it showed
+/// (`record_labels`, for side buttons whose fit keys on them).
+#[derive(Default)]
+pub(crate) struct FooterLayout {
+    pub column: bool,
+    pub record_labels: bool,
 }
 
 /// [`footer`], with the buttons in a `column` beside the body when asked: the buttons on top, each as wide as the
-/// widest, and the content closure under them.
+/// widest, and the content closure under them. Returns the labels after `settle` when `record_labels` is set.
 pub(crate) fn footer_in(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
@@ -174,8 +182,9 @@ pub(crate) fn footer_in(
     buttons: &[FooterButton],
     enter: bool,
     host: FooterHost<'_, '_>,
-    column: bool,
-) {
+    layout: FooterLayout,
+) -> Vec<Label> {
+    let FooterLayout { column, record_labels } = layout;
     let FooterHost { picked, guard, on_pick, settle } = host;
     let mut settled;
     let buttons = match settle.as_mut() {
@@ -186,6 +195,7 @@ pub(crate) fn footer_in(
         }
         None => buttons,
     };
+    let shown = if record_labels { buttons.iter().map(|button| button.label().clone()).collect() } else { Vec::new() };
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
@@ -239,6 +249,7 @@ pub(crate) fn footer_in(
     if let Some(why) = close {
         cx.request_close_as(why);
     }
+    shown
 }
 
 /// Whether dialogs show the close x in their title row (true until an app turns it off).

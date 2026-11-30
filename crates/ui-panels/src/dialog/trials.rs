@@ -1050,6 +1050,52 @@ fn side_buttons_retry_a_rejected_row_when_the_column_hides_shorter_labels() {
     assert!(!same_column(first, second), "the shorter labels allow the row: column widths {column:?}");
 }
 
+/// Labels that `settle_buttons` shortens retry a rejected row, as labels the dialog is given do.
+#[trial]
+fn side_buttons_retry_a_rejected_row_when_settled_labels_shorten() {
+    const LONG: [&str; 4] = ["Duplicates", "Translated", "Calibrated", "Rearranges"];
+    const SHORT: [&str; 4] = ["A", "B", "C", "D"];
+    let Some(row) = (200..1200).step_by(4).map(|width| width as f32).find(|width| side_row_at(*width, LONG).0) else {
+        panic!("the long labels stand in a row in a wide window");
+    };
+    let shorter = Rc::new(Cell::new(false));
+    let changed = Rc::clone(&shorter);
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        move |dialog| {
+            let changed = Rc::clone(&changed);
+            dialog
+                .button_place(ButtonPlace::Side)
+                .buttons([
+                    FooterButton::new(LONG[0], DialogRole::Accept),
+                    FooterButton::new(LONG[1], DialogRole::Cancel),
+                    FooterButton::new(LONG[2], DialogRole::Other),
+                    FooterButton::new(LONG[3], DialogRole::Other),
+                ])
+                .settle_buttons(move |_, buttons| {
+                    if changed.get() {
+                        for (button, label) in buttons.iter_mut().zip(SHORT) {
+                            *button = FooterButton::new(label, button.role());
+                        }
+                    }
+                })
+        },
+        |ui| {
+            Text::new("Body").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(row - 4.0, SHORT_HEIGHT)).settle();
+    let first = fixture.by_label(LONG[0]).expect("the first button is shown").rect;
+    let second = fixture.by_label(LONG[1]).expect("the second button is shown").rect;
+    assert!(same_column(first, second), "the long labels keep their column");
+    shorter.set(true);
+    fixture.settle();
+    let first = fixture.by_label(SHORT[0]).expect("the first button is shown").rect;
+    let second = fixture.by_label(SHORT[1]).expect("the second button is shown").rect;
+    assert!(!same_column(first, second), "the settled shorter labels allow the row");
+}
+
 /// The painted frames of the buttons labeled `label`, each with the part of the window it can be seen in: for each
 /// painted label, the smallest rect shape around its text, and the clip that shape paints under within the window.
 fn button_frames(fixture: &mut Fixture, label: &str) -> Vec<(Rect, Rect)> {

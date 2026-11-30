@@ -577,15 +577,19 @@ impl Container for Dialog<'_> {
             ButtonPlace::Side => !cx.footer_across(),
             ButtonPlace::Body => true,
         };
-        frame::footer_in(
+        let shown = frame::footer_in(
             ui,
             cx,
             &mut self.footer,
             buttons,
             self.enter,
             frame::FooterHost { picked: &mut self.picked, guard: &mut self.guard, on_pick: &mut self.on_pick, settle: &mut self.settle },
-            column,
+            frame::FooterLayout { column, record_labels: self.place == ButtonPlace::Side },
         );
+        // Side buttons move between a column and a row, so their fit keys on the labels they showed.
+        if self.place == ButtonPlace::Side {
+            cx.shown_footer_labels(shown);
+        }
         if let (Some(at), Some(0)) = (close, self.picked) {
             self.picked = Some(at);
         }
