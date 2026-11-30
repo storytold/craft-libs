@@ -146,6 +146,31 @@ fn claimed_gesture_keeps_the_view(eased: bool) {
     );
 }
 
+#[trial]
+fn a_canvas_space_with_a_supplied_wheel_share_has_no_claim_token() {
+    let read = Rc::new(Cell::new(0_u32));
+    let reads = Rc::clone(&read);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                let supplied = space.with_wheel(Some(wheel));
+                assert_eq!(supplied.wheel(), Some(wheel));
+                assert!(!supplied.claim_wheel(ui.ctx(), Vec2::ZERO), "a supplied share has no claim token");
+                assert!(supplied.with_wheel(None).wheel().is_none());
+                assert!(space.claim_wheel(ui.ctx(), Vec2::ZERO), "the canvas's original share keeps its token");
+                reads.set(reads.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(200.0, 200.0))]);
+    fixture.frame(vec![pointer::wheel(-30.0)]);
+    assert_eq!(read.get(), 1);
+}
+
 /// A canvas reports a rejected claim when a nested scroller owns the diagonal gesture.
 #[trial]
 fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
@@ -185,6 +210,53 @@ fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
     fixture.frame(vec![diagonal()]);
     assert_eq!(read.get(), 2, "the canvas receives both horizontal shares");
     assert!(view.get().center.x > first.center.x, "a rejected claim leaves later horizontal panning enabled");
+}
+
+#[trial]
+fn a_canvas_can_mark_the_horizontal_share_of_a_nested_scrollers_gesture_modal() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let read = Rc::new(Cell::new(0_u32));
+    let (shown, reads) = (Rc::clone(&view), Rc::clone(&read));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+            let scroller = egui::Id::unique("modal_nested_wheel_scroller");
+            let rect = egui::Rect::from_center_size(given.rect.center(), Vec2::splat(200.0));
+            craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the nested scroller receives vertical motion");
+                assert!(wheel.scroll.x != 0.0 && wheel.scroll.y == 0.0);
+                assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
+                assert_eq!(wheel.modal, reads.get() == 1, "only the rest of the marked gesture is modal");
+                assert_eq!(vertical.modal, wheel.modal, "both shares carry the gesture's modal mark");
+                assert!(!space.claim_wheel(ui.ctx(), Vec2::ZERO), "marking does not let the canvas claim the gesture");
+                assert!(craft_ui::runtime::wheel::claim_token(ui.ctx(), scroller).is_some(), "the nested scroller owns the gesture");
+                if reads.get() == 0 {
+                    space.mark_wheel_modal(ui.ctx());
+                }
+                reads.set(reads.get() + 1);
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let diagonal = || egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-20.0, -30.0),
+        phase: TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![diagonal()]);
+    fixture.frame(vec![diagonal()]);
+    assert_eq!(read.get(), 2, "the canvas receives both horizontal shares");
+    fixture.advance(craft_behavior::GESTURE_GAP);
+    fixture.frame(vec![diagonal()]);
+    assert_eq!(read.get(), 3, "a new gesture starts without the modal mark");
 }
 
 /// A body that first claims the device End stops the canvas glide after the gesture closes.

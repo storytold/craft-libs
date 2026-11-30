@@ -30,6 +30,7 @@ pub(crate) struct State {
     /// The last-pressed gated control while the pointer has stayed inside it since.
     armed: Option<Id>,
     shares: Vec<(Id, Wheel)>,
+    recipients: Vec<Id>,
     /// The wheel gesture the split tracks across passes.
     gesture: WheelGesture<Id>,
     /// The running gesture's gathered scroll in its owner's points, reset when the gesture closes.
@@ -67,6 +68,7 @@ impl Default for State {
             last_layers: IdMap::default(),
             armed: None,
             shares: Vec::new(),
+            recipients: Vec::new(),
             gesture: WheelGesture::default(),
             gathered: Vec2::ZERO,
             zoom_gathered: Vec2::ZERO,
@@ -188,14 +190,17 @@ pub fn claimed(ctx: &Context, id: Id) -> bool {
     })
 }
 
-/// Marks the wheel gesture `id` owns as begun or gone on under a modal: an app's own modal window that the wheel
-/// service does not see as a modal layer. The gesture's later shares carry `Wheel::modal` until it ends.
+/// Marks the wheel gesture `id` owns or received a share of in this pass as begun or gone on under an app's own
+/// modal window that the wheel service does not see as a modal layer. The gesture's later shares carry
+/// `Wheel::modal` until it ends.
 pub fn mark_modal(ctx: &Context, id: Id) {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
-        if state.gesture.owner == Some(id) {
+        let received = state.recipients.contains(&id);
+        if state.gesture.owner == Some(id) || received {
             state.modal = true;
         }
-        if let Some(ended) = state.device_ended.as_mut().filter(|ended| ended.owner == id) {
+        let now = crate::runtime::frame::clock(ctx);
+        if let Some(ended) = state.device_ended.as_mut().filter(|ended| ended.owner == id || (received && ended.at == now)) {
             ended.modal = true;
         }
     });
@@ -564,6 +569,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             state.shares.remove(0);
             state.shares[at].1.phase = WheelPhase::Start;
         }
+        state.recipients.clear();
+        state.recipients.extend(state.shares.iter().map(|(owner, _)| *owner));
         // A value control that owns the running gesture hears its end without a timer of its own: a pass at the gap.
         // An owed ease pays in the passes that follow.
         state.wake(now)

@@ -76,10 +76,18 @@ impl CanvasSpace {
         self.wheel.map(|(wheel, _)| wheel)
     }
 
-    /// This space with the wheel share the canvas read and its claim token.
+    /// This space with the wheel share the canvas read.
     #[must_use]
-    pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
-        self.wheel = wheel.map(|wheel| (wheel, token));
+    pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>) -> Self {
+        self.wheel = wheel.map(|wheel| (wheel, None));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_wheel_token(mut self, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
+        if let Some((_, claim)) = self.wheel.as_mut() {
+            *claim = token;
+        }
         self
     }
 

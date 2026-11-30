@@ -787,7 +787,8 @@ impl<'a> Canvas<'a> {
             .with_background(background)
             .with_precise(self.precise_cursors != caps_lock)
             .with_zoom_scheme(scheme)
-            .with_wheel(wheel, self.settled.and_then(|settled| settled.wheel_token))
+            .with_wheel(wheel)
+            .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))
             .with_canvas(id);
         Some(match self.picture {
             Some(slot) => space.with_picture(slot),
