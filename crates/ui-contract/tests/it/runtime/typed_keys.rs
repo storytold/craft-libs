@@ -4,6 +4,7 @@
 //! reads whether it ran.
 
 use craft_behavior::{EditCommand, Input};
+use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
@@ -147,4 +148,41 @@ fn an_apps_alternate_edit_key_is_no_field_edit() {
     assert!(field.borrow().edits.is_empty(), "F2 cut nothing in the field: {:?}", field.borrow().edits);
     ran(&mut frames, &mut show, &field, vec![key_press(Key::X, Modifiers::COMMAND), key_release(Key::X, Modifiers::COMMAND)]);
     assert_eq!(field.borrow().edits, [EditCommand::Cut], "the platform's Cmd+X is the field's Cut");
+}
+
+/// On Windows/Linux where Ctrl folds into `cmd`, a Ctrl+Alt / AltGr key press keeps its `last_press` link to its
+/// following `Event::Text` (preserving `claimed` when a bound shortcut claims the Alt chord so its text does not leak,
+/// while unbound AltGr types normally); by contrast, a non-Alt Cmd chord followed in the same batch by `Event::Text`
+/// without a key release does not pair with that text and still fires.
+#[trial]
+fn windows_alt_gr_preserves_last_press_while_cmd_chord_before_text_fires() {
+    let field = RefCell::new(Field::default());
+    let mut frames = frames_for(Chord::new(Mods { alt: true, ..Mods::CMD }, ChordKey::E));
+    craft_ui::testing::windows::set_os(&frames.ctx, Os::Windows);
+    let mut show = window(&field);
+    settle(&mut frames, &mut show, true);
+    let alt_gr_bound = vec![
+        Event::ModifiersChanged(Modifiers::CTRL | Modifiers::ALT),
+        key_press(Key::E, Modifiers::CTRL | Modifiers::ALT),
+        text("€"),
+        key_release(Key::E, Modifiers::CTRL | Modifiers::ALT),
+    ];
+    assert!(ran(&mut frames, &mut show, &field, alt_gr_bound), "bound Windows Ctrl+Alt chord still runs");
+    assert!(field.borrow().typed.is_empty(), "last_press claims the Alt chord's text instead of leaking into the field");
+
+    let alt_gr_unbound = vec![
+        Event::ModifiersChanged(Modifiers::CTRL | Modifiers::ALT),
+        key_press(Key::Q, Modifiers::CTRL | Modifiers::ALT),
+        text("@"),
+        key_release(Key::Q, Modifiers::CTRL | Modifiers::ALT),
+    ];
+    assert!(!ran(&mut frames, &mut show, &field, alt_gr_unbound), "unbound AltGr key runs no chord");
+    assert_eq!(field.borrow().typed, ["@"], "focused field receives unbound AltGr character");
+
+    let mut frames = frames_for(Chord::new(Mods::CMD, ChordKey::W));
+    craft_ui::testing::windows::set_os(&frames.ctx, Os::Windows);
+    let mut show = window(&field);
+    settle(&mut frames, &mut show, true);
+    let cmd_then_text = vec![Event::ModifiersChanged(Modifiers::COMMAND), key_press(Key::W, Modifiers::COMMAND), text("x")];
+    assert!(ran(&mut frames, &mut show, &field, cmd_then_text), "Cmd+W before same-batch text still fires");
 }
