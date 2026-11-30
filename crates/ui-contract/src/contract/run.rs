@@ -507,6 +507,7 @@ pub(crate) trait Erased {
     /// The variant asked for (or the type's default in `env`, or the style's first) and the variant the type accepts
     /// for it.
     fn variants(&self, asked: Option<Variant>, env: &Env) -> (Variant, Variant);
+    fn command_enabled(&self, command: &ResolvedCommand) -> bool;
     /// Step 2.
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView>;
     /// Step 4: keeps the shown value, and outside a sizing pass the cancels it read. Returns whether the binding is mixed.
@@ -914,6 +915,7 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
+        sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
         state_steps(p, ui, env, &h);
@@ -1255,7 +1257,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     e.register_reset();
     // 12 state
     p.trace.mark(Step::State);
-    let open = facts.overlays && overlay::popup_shown(&h.ctx, h.id);
+    // A control shows open while one of its own popups shows, or while a container hung from it is open.
+    let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
@@ -1327,10 +1330,12 @@ fn content_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     }
 }
 
-/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3).
+/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3). An edge pane's
+/// `over` parts wait for the container that shows it (`sensing::close_host`).
 fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     ui.set_clip_rect(h.outer_clip);
-    sensing::place_over_widgets(ui, h.id, h.member, h.parts.decls.parts());
+    let decls = h.parts.decls.parts();
+    sensing::close_host(ui, h.id, h.member, decls, super::body::holds_pane_grip(decls));
     ui.set_clip_rect(h.inside);
     let e = &mut *p.p;
     let fade = steps::fade(ui, env, e.core());
@@ -1392,8 +1397,11 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.
-    let natural = e.activated() && resolved.enabled;
-    let injected = e.core().injected.take().filter(|_| resolved.enabled);
+    // A component that stays enabled for an action of its own (`Component::command_enabled`) never fires a disabled
+    // bound command.
+    let fires = resolved.enabled && resolved.command_enabled();
+    let natural = e.activated() && fires;
+    let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
     }
@@ -1586,7 +1594,7 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     // scope, and everything it shows inherits it.
     let env = scoped_env(&ctx, place.clone(), t.theme_scope());
     let common: Common = t.take_common();
-    let step1 = steps::env(&ctx, &env, &common, t.variants(common.variant, &env));
+    let step1 = steps::env(&ctx, &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
     // 2 style
     let style = t.style(&ctx, &steps::style_cx(&ctx, &env, &step1));
     // 3 id
@@ -1966,7 +1974,7 @@ pub(super) fn measure_shape(
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
     let common = t.common().clone();
-    let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env));
+    let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
     let mixed = t.peek_value(ui.ctx(), id, step1.command.as_deref());
     let scx = steps::style_cx(ui.ctx(), &env, &step1);
     let style = t.style(ui.ctx(), &scx);

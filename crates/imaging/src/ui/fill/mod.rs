@@ -841,7 +841,8 @@ impl ContentAwareFillWorkspace {
     /// passes) only the canvas's own state is dropped.
     fn cancel_gesture(&mut self, ctx: Option<&Context>, reason: CancelReason) {
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
-            match self.tool {
+            // These tools request no URLs, so the cancel response has nothing to open.
+            let _ = match self.tool {
                 FillTool::Hand => ToolHost::new().cancel(ctx, id, &mut self.hand, reason),
                 FillTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom, reason),
                 FillTool::SamplingBrush | FillTool::Lasso => {
