@@ -61,7 +61,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .reorderable(props.reorder.map(|rule| rule.keys))
             .reorder_axis(props.overflow)
             .pages(props.pages)
-            .rename(props.rename)
+            .rename(props.rename || self.lead.key.as_ref().is_some_and(|key| comp.can_rename_section(key)))
             .type_ahead(props.type_ahead)
             .digits(props.digit_keys)
             .space(props.space != crate::contract::collection::SpaceAction::None)
@@ -119,6 +119,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             self.source = Source::Filtered(view);
         }
+        if let Some(key) = self.renaming.key.as_ref()
+            && self.source.index_of(key).is_some_and(|at| self.source.is_section(at))
+        {
+            comp.renaming_section(key);
+        }
         self.previous = stage.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0.take();
         let bound = comp.column_layout().map(|bind| match bind.get() {
             Some(Mixed::Same(layout)) => layout,
@@ -145,6 +150,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A selection can hold items this source does not show; a lead that was never a shown row is not a lead that left.
         if self.lead.key.is_none() {
             self.lead.key = self.selection.lead().filter(|key| self.index_of(key).is_some()).cloned();
+        }
+        if comp.items().keyboard_lead.is_some() {
+            self.follow_lead_source(comp);
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
         let scrolled = match comp.scroll() {
@@ -331,6 +339,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.drag_select(comp, cx, &layout, seen);
             }
             self.drag_step(comp, cx, &layout, (rect, offset, rtl), &props);
+            if let Some(point) = comp.drag_scroll_pointer(cx) {
+                self.edge_scroll(cx, &layout, rect.height(), Self::logical(&layout, rect, rtl, point).y);
+            }
             self.marquee_step(comp, cx, &layout, (rect, offset, rtl), &props);
         }
         if props.hover_lead != HoverLead::Off {
@@ -359,7 +370,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
         self.reorder_and_rename(comp, cx, &props, lead_at);
-        self.requested_rename(comp, cx, &props, &layout);
+        self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
         self.rest_lead(cx, &layout);
@@ -512,6 +523,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let mut members = Vec::new();
             for (place, at) in order.into_iter().enumerate() {
                 if self.source.section_stop(at) {
+                    let key = self.source.key(at);
+                    if self.renaming.key.as_ref() == Some(&key) {
+                        comp.renaming_section(&key);
+                        let label =
+                            cx.part_if_declared(section_part(&key)).map_or_else(|| self.screen(&layout, rect, at, offset, rtl), |part| part.rect);
+                        self.rename_row(comp, ui, (&ctx, id, rtl), (at, &key), label);
+                    }
                     continue;
                 }
                 let key = self.source.key(at);
@@ -1090,7 +1108,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     ) {
         let len = self.source.len();
         let mut draft = std::mem::take(&mut self.renaming.draft);
-        let name = self.source.text(at).map(|text| text.into_owned()).unwrap_or_default();
+        let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
@@ -1153,7 +1171,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // Tab continues the rename on the next renamable row; past the last one focus returns to the collection.
-                let renamable = |row: &usize| !self.source.section_stop(*row) && comp.can_rename(&self.source.key(*row));
+                let renamable = |row: &usize| self.can_rename_at(comp, *row);
                 let next = if forward { (at + 1..len).find(renamable) } else { (0..at).rev().find(renamable) };
                 self.refocus = next.is_none();
                 if let Some(next) = next {
@@ -1247,13 +1265,43 @@ fn rename_input(
 }
 
 /// The height of the first `rows` rows of `layout` over `len` items: the rows it lays out, and the row height `row` for
-/// each one it does not have.
+/// each one it does not have. A grid's row is a visual row of items side by side, as tall as its tallest item (a
+/// tile and its measured caption), from the layout's top, so the rows above it are whole; a run of hidden items is
+/// no row.
 pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: f32) -> f32 {
+    use craft_behavior::NavShape;
     let rows = usize::from(rows);
-    let laid = rows.min(len);
-    let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
-    let built = if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top };
-    built + (rows - laid) as f32 * row
+    let (laid, built) = match layout.nav() {
+        NavShape::WrappedGrid { columns, .. } | NavShape::BoundedGrid { columns, .. } => {
+            let columns = columns.max(1);
+            let count = rows.saturating_mul(columns).min(len);
+            let laid = count.div_ceil(columns);
+            let last = laid.saturating_sub(1) * columns..count;
+            (laid, last.map(|at| layout.rect(at, ScrollPos::default()).max.y).fold(0.0_f32, f32::max))
+        }
+        NavShape::RaggedGrid => {
+            let (mut at, mut laid, mut built) = (0, 0, 0.0_f32);
+            let mut index = 0;
+            while at < len && laid < rows {
+                let Some(count) = layout.row_len(index).filter(|count| *count > 0) else { break };
+                let end = at.saturating_add(count).min(len);
+                if let Some(tallest) = (at..end).filter(|&at| layout.shown(at)).map(|at| layout.rect(at, ScrollPos::default()).max.y).reduce(f32::max)
+                {
+                    built = built.max(tallest);
+                    laid += 1;
+                }
+                at = end;
+                index += 1;
+            }
+            (laid, built)
+        }
+        _ => {
+            let laid = rows.min(len);
+            let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
+            (laid, if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top })
+        }
+    };
+    built + rows.saturating_sub(laid) as f32 * row
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
@@ -1286,9 +1334,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
         let width = match (bounded, self.content_sized(comp)) {
             (true, false) => asked.unwrap_or(room.x),
-            // No rows: the empty state has no ideal width, so it takes the room, or none where the room is unbounded.
+            // No rows: a collection that takes its width from its content, or is measured for a body sized from its
+            // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;
+            // otherwise the empty state takes the room, or none where the room is unbounded.
             (_, _) if self.source.is_empty() => {
-                if bounded {
+                if self.from_content.0 || self.content_sized(comp) {
+                    self.width_from_content(comp, (ui, env), id, room, item, scx)
+                } else if bounded {
                     room.x
                 } else {
                     0.0
@@ -1305,7 +1357,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         };
         let previous = self.layout.take().or_else(|| self.previous.take()).map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
-        let mut layout = comp.item_layout_from(previous, &*self.source, width, item, scx);
+        let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
         let run = (layout.auto_widths() && (asked.is_some() || !bounded) && !self.source.is_empty())
@@ -1313,7 +1365,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             .filter(|run| *run > width);
         let (width, asked) = match run {
             Some(run) => {
-                layout = comp.item_layout_from(Some(layout), &*self.source, run, item, scx);
+                layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(run, room.y), item, scx);
                 (run, asked.map(|asked| asked.max(run)))
             }
             None => (width, asked),

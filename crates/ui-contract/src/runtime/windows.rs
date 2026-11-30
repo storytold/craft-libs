@@ -467,17 +467,28 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
-/// Whether container `id`'s viewport mount shows in an OS window of its own this pass: OS viewports are available,
-/// and the window it opens from is neither full screen nor, on Wayland, maximized. A window opened over such a
-/// window covers it; the compositor then sends the covered window no frames, and the immediate viewport, drawn inside
-/// them, freezes. Otherwise the mount shows its fallback layer in the opener.
+/// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
+/// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
+/// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
+/// viewport, drawn inside them, freezes. Otherwise the mount shows its fallback layer in the opener. A spec that opens
+/// over a full-screen window ([`WindowSpec::over_full_screen`]) needs only the viewports: it stands beside its opener,
+/// usually on another display.
 ///
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
-pub(crate) fn mount_window(ctx: &Context, id: Id) -> bool {
+pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_some_and(|spec| spec.over_full_screen) {
+        return WindowHost::of(ctx).viewports_available();
+    }
     let current = pass::current_viewport(ctx);
     let opener = if current == viewports::viewport_id(id) { viewports::parent(ctx) } else { current };
     opens_over(ctx, opener)
+}
+
+/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
+/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
 }
 
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of

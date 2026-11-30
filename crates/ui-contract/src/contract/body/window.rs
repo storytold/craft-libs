@@ -58,7 +58,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +91,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }

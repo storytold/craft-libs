@@ -4,7 +4,7 @@ use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{clipboard, pass, scale, style};
-use crate::runtime::env::{AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
+use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
@@ -508,12 +508,13 @@ fn frame_hit(ctx: &Context) -> HitSizes {
 pub(crate) struct RootInput {
     pub(crate) wheel: WheelSpeed,
     pub(crate) alt_codes: AltCodePages,
+    pub(crate) alt_code_keys: AltCodeKeys,
     pub(crate) ctrl_wheel_pinch: bool,
 }
 
 impl RootInput {
     fn of(root: &RootEnv) -> Self {
-        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
+        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, alt_code_keys: root.alt_code_keys, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
     }
 }
 

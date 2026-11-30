@@ -861,10 +861,15 @@ impl SelectMaskWorkspace {
         let real_time = self.settings.real_time;
         if let (Some(ctx), Some(id)) = (ctx, self.canvas_id) {
             match tool {
-                SelectMaskTool::Hand => false,
-                SelectMaskTool::Zoom => ToolHost::new().cancel(ctx, id, &mut self.zoom_tool, reason),
-                _ => ToolHost::new().cancel(ctx, id, &mut self.canvas.tool(tool, &mut self.options, real_time), reason),
-            };
+                // These tools request no URLs, so the cancel response has nothing to open.
+                SelectMaskTool::Hand => {}
+                SelectMaskTool::Zoom => {
+                    let _ = ToolHost::new().cancel(ctx, id, &mut self.zoom_tool, reason);
+                }
+                _ => {
+                    let _ = ToolHost::new().cancel(ctx, id, &mut self.canvas.tool(tool, &mut self.options, real_time), reason);
+                }
+            }
         }
         if self.canvas.busy() && tool.edits() {
             self.canvas.tool(tool, &mut self.options, real_time).abandon(reason);
