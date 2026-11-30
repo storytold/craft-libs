@@ -27,23 +27,26 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::CancelReason`: re-export of `craft_behavior::value::CancelReason`.
 - `craft_behavior::CancelRule`: re-export of `craft_behavior::focus::CancelRule`.
 - `craft_behavior::CanvasTransform`: re-export of `craft_behavior::canvas::CanvasTransform`.
-- `craft_behavior::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64 }`. How a canvas shows its document: where, how large, turned and mirrored how.
+- `craft_behavior::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64, pub stretch: [f64; 2] }`. How a canvas shows its document: where, how large, turned and mirrored how.
   - `pub fn new(rect: ScreenRect, center: Point, zoom: f64) -> Self`. An upright, unmirrored, square-pixel view of `rect` showing `center` at `zoom`.
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
+  - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.
   - `pub fn to_screen(&self, p: Point) -> Pos2`. Where the view draws document point `p`.
   - `pub fn to_doc(&self, p: Pos2) -> Point`. The document point under screen position `p`.
   - `pub fn map_vec(&self, v: Vec2) -> ScreenVec`. A document vector as the view draws it: stretched, turned, zoomed and mirrored.
   - `pub fn unmap_vec(&self, v: ScreenVec) -> Vec2`. The document vector a screen vector shows: the inverse of [`map_vec`].
-  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`.
+  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`, stretched.
+  - `pub fn zoom_y(&self) -> f64`. Screen points per document unit along the document's y axis: `zoom`, stretched.
   - `pub fn extent(&self, r: Rect) -> ScreenVec`. The screen size of the box that holds document rect `r` at the view's zoom, rotation, aspect and flip: the bounding box of [`CanvasView::quad`].
   - `pub fn quad(&self, r: Rect) -> [Pos2; 4]`. The screen corners of document rect `r`, in order round it: (x0, y0), (x1, y0), (x1, y1), (x0, y1).
   - `pub fn visible(&self) -> Rect`. The document bounds of the screen rect: every document point the view can show.
   - `pub fn doc_len(&self, points: f32) -> f64`. A screen distance in document units along the document's y axis (divide by [`zoom_x`] for its x axis).
-  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored and square. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
+  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored, square and unstretched. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
   - `pub fn axis_aligned(&self) -> bool`. Whether the rotation is a multiple of 90°, so document axes are screen axes.
   - `pub fn level(&self, zero: Point) -> CanvasView`. The view without its rotation, moved so it draws `zero` where this view does: the same zoom, flip and aspect, so ticks measured with it never stretch.
 - `craft_behavior::Caret`: re-export of `craft_behavior::codec::Caret`.
@@ -306,23 +309,26 @@ The transform a canvas body is shown through, and the canvas view with its zoom 
 - `craft_behavior::canvas::CanvasTransform`: `pub struct CanvasTransform { pub scale: f32, pub offset: Vec2 }`. A canvas body's mapping from canvas coordinates to its layer: `screen = canvas * scale + offset`.
   - `pub const fn new(scale: f32, offset: Vec2) -> Self`. The transform with `scale` layer points per canvas unit and the canvas origin at `offset`.
   - `pub fn to_layer(&self, canvas: Pos2) -> Pos2`. The position in the layer of a canvas point.
-- `craft_behavior::canvas::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64 }`. How a canvas shows its document: where, how large, turned and mirrored how.
+- `craft_behavior::canvas::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64, pub stretch: [f64; 2] }`. How a canvas shows its document: where, how large, turned and mirrored how.
   - `pub fn new(rect: ScreenRect, center: Point, zoom: f64) -> Self`. An upright, unmirrored, square-pixel view of `rect` showing `center` at `zoom`.
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
+  - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.
   - `pub fn to_screen(&self, p: Point) -> Pos2`. Where the view draws document point `p`.
   - `pub fn to_doc(&self, p: Pos2) -> Point`. The document point under screen position `p`.
   - `pub fn map_vec(&self, v: Vec2) -> ScreenVec`. A document vector as the view draws it: stretched, turned, zoomed and mirrored.
   - `pub fn unmap_vec(&self, v: ScreenVec) -> Vec2`. The document vector a screen vector shows: the inverse of [`map_vec`].
-  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`.
+  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`, stretched.
+  - `pub fn zoom_y(&self) -> f64`. Screen points per document unit along the document's y axis: `zoom`, stretched.
   - `pub fn extent(&self, r: Rect) -> ScreenVec`. The screen size of the box that holds document rect `r` at the view's zoom, rotation, aspect and flip: the bounding box of [`CanvasView::quad`].
   - `pub fn quad(&self, r: Rect) -> [Pos2; 4]`. The screen corners of document rect `r`, in order round it: (x0, y0), (x1, y0), (x1, y1), (x0, y1).
   - `pub fn visible(&self) -> Rect`. The document bounds of the screen rect: every document point the view can show.
   - `pub fn doc_len(&self, points: f32) -> f64`. A screen distance in document units along the document's y axis (divide by [`zoom_x`] for its x axis).
-  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored and square. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
+  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored, square and unstretched. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
   - `pub fn axis_aligned(&self) -> bool`. Whether the rotation is a multiple of 90°, so document axes are screen axes.
   - `pub fn level(&self, zero: Point) -> CanvasView`. The view without its rotation, moved so it draws `zero` where this view does: the same zoom, flip and aspect, so ticks measured with it never stretch.
 - `craft_behavior::canvas::RulerUnits`: `pub struct RulerUnits { pub per_doc: f64, pub ticks: Ticks, pub labels: TickLabels }`. The ruler unit of one document axis: its size, its ticks and how it labels them.
@@ -1001,7 +1007,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
 - `craft_behavior::geometry::quad::BoxPart`: `pub enum BoxPart { Corner(u8), Edge(u8), Pivot, Inside, Outside }`. A part of a box under the pointer or picked from the keyboard.
   - `pub const fn index(self) -> u64`. The number a part is keyed by in a canvas control's part keys: 0 inside or outside, 1 to 4 the corners, 5 to 8 the edges, 9 the pivot.
   - `pub const fn from_index(index: u64) -> Option<BoxPart>`. The part keyed by `index`: the inverse of [`index`], with 0 the inside.
-- `craft_behavior::geometry::quad::BoxRules`: `pub struct BoxRules { pub mode: TransformMode, pub scale: ScaleRule, pub aspect_linked: bool, pub allow: BoxAllow, pub rotate_step: f64, pub min_side: f64, pub handles: BoxHandles, pub edge_band: f32 }`. How drags change a box.
+- `craft_behavior::geometry::quad::BoxRules`: `pub struct BoxRules { pub mode: TransformMode, pub scale: ScaleRule, pub aspect_linked: bool, pub allow: BoxAllow, pub rotate_step: f64, pub min_side: f64, pub handles: BoxHandles, pub edge_band: f32, pub turn_offset: Vec2 }`. How drags change a box.
   - `pub fn in_mode(mode: TransformMode) -> BoxRules`. The rules of `mode` with the default scale rule, a linked aspect, everything allowed and a 15 degree rotation step.
   - `pub fn with_scale(mut self, scale: ScaleRule) -> BoxRules`. The rules with `scale` as the plain corner and edge drag rule.
   - `pub fn with_aspect_linked(mut self, linked: bool) -> BoxRules`. The rules with the options bar's aspect link on or off.
@@ -1010,9 +1016,11 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn with_handles(mut self, handles: BoxHandles) -> BoxRules`. The rules with `handles` as the handles the box shows.
   - `pub fn with_edge_band(mut self, points: f32) -> BoxRules`. The rules with each side grabbed within `points` of its line ([`edge_band`]).
   - `pub fn shows(&self, part: BoxPart) -> bool`. Whether the box shows `part`: `Corners` shows the four corners and no side, `Sides` the right and left sides and no corner.
+  - `pub fn with_turn_offset(mut self, offset: Vec2) -> BoxRules`. The rules with `offset` as where a turn reads the pointer ([`turn_offset`]).
   - `pub fn effective_mode(&self) -> TransformMode`. The mode drags follow: a mode the content refuses scales as Free Transform does.
-  - `pub fn allows(&self, part: BoxPart) -> bool`. Whether a drag of `part` changes the box: in Distort only the corners, the inside and the reference point; in Skew everything but the outside; the outside only where rotating is allowed; and never a handle the box does not [show].
+  - `pub fn allows(&self, part: BoxPart) -> bool`. Whether a drag of `part` changes the box: in Distort only the corners, the inside and the reference point; in Skew, Scale and Perspective everything but the outside; the outside only where rotating is allowed; and never a handle the box does not [show].
   - `pub fn drag_kind(&self, part: BoxPart, mods: Mods) -> Option<BoxDrag>`. What a drag of `part` with `mods` held (as the host has them, before `drag_modifiers`) does to the box, or `None` where the rules refuse the part ([`allows`]). [`drag`] acts on this kind.
+  - `pub fn keeps_proportions(&self, part: BoxPart, mods: Mods) -> bool`. Whether a drag of `part` with `mods` held (as the host has them) scales a corner or an edge keeping the box's proportions.
 - `craft_behavior::geometry::quad::BoxState`: `pub struct BoxState { pub quad: [Point; 4], pub pivot: Point }`. A transform box: its four corners clockwise from the top left (as the box was before any transform) and its reference point, in document space.
   - `pub fn origin_of_pivot(&self, rect: Rect) -> Point`. The reference point's place within the box, carried to `rect`: the pivot through the inverse homography onto the unit square, then onto `rect` (the relative X and Y fields' origin).
   - `pub const fn new(quad: [Point; 4], pivot: Point) -> Self`. A box with the corners `quad`, clockwise from the top left, and the reference point `pivot`.
@@ -1040,7 +1048,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub const fn new(w: f64, h: f64, angle: f64, skew_h: f64, skew_v: f64) -> Self`. The readings: scale factors `w` and `h`, the `angle` in degrees and the two skews in degrees.
 - `craft_behavior::geometry::quad::SKEW_LIMIT`: `pub const SKEW_LIMIT: f64`. The skew fields' reach in degrees: a skew of ±90° would flatten the box (PhotoCraft's).
 - `craft_behavior::geometry::quad::ScaleRule`: `pub enum ScaleRule { Proportional, Free, LargerAxis, Shape, Corners }`. What a plain corner or edge drag does.
-- `craft_behavior::geometry::quad::TransformMode`: `pub enum TransformMode { Free, Rotate, Skew, Distort, Perspective }`. Edit › Transform's modes.
+- `craft_behavior::geometry::quad::TransformMode`: `pub enum TransformMode { Free, Scale, Rotate, Skew, Distort, Perspective }`. Edit › Transform's modes.
 - `craft_behavior::geometry::quad::bisector`: `pub fn bisector(screen: &BoxState, i: usize) -> emath::Vec2`. Corner `i` of `screen`'s unit bisector, pointing into the box; zero for a collapsed corner.
 - `craft_behavior::geometry::quad::drag`: `pub fn drag(start: &BoxState, last: &BoxState, part: BoxPart, from: Point, to: Point, mods: Mods, rules: &BoxRules) -> BoxState`. The box after dragging `part` from `from` to `to` (document points) with `mods` held, from the box at the press, `start`. `last` is the box this drag gave last (`start` on its first move):
 - `craft_behavior::geometry::quad::outset`: `pub fn outset(corners: &[emath::Pos2; 4], by: f32) -> [emath::Pos2; 4]`. The closed polygon `corners` moved `by` points outward, each corner along its mitre (kept within four times `by` at a sharp corner).
@@ -1092,6 +1100,7 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>)`. [`snap_point`] to the targets of a kind in `kinds` only (a Distort corner snaps to guides only).
   - `pub fn snap_rect(&self, rect: Rect, tolerance: f64) -> (Vec2, Vec<SnapLine>)`. The offset that moves `rect` so its nearest edge or centre meets a target on each axis, with the lines to draw.
   - `pub fn snap_rect_of(&self, rect: Rect, tolerance: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>)`. [`snap_rect`] to the targets of a kind in `kinds` only (moving a selection skips the selection's own edges).
+  - `pub fn snap_anchors_of(&self, anchors: &[Point], reach: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>)`. The offset that moves `anchors`, the points of one rigid shape, so that on each axis the nearest of them meets a target of a kind in `kinds`, with the lines to draw: how a transform box moved from inside snaps, by its four corners and its centre and not by the bounds around them (a slanted box's corner inside its bounds lands on a line; the middle of a slanted side does not).
 - `craft_behavior::geometry::snap::across_axis`: `pub const fn across_axis(along: Axis) -> Axis`. The axis across `along`: a line running along `Axis::Y` (vertical) is placed on `Axis::X`.
 - `craft_behavior::geometry::snap::coordinate_across`: `pub const fn coordinate_across(along: Axis, p: Point) -> f64`. The coordinate of `p` a line running `along` an axis is placed by: x for a line along `Axis::Y`.
 - `craft_behavior::geometry::snap::motion_across`: `pub fn motion_across(along: Axis) -> Vec2`. The document direction a line running `along` an axis moves in: x for a line along `Axis::Y`.
@@ -2832,8 +2841,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 
 The ghost layer's content (8.4, 8.5): the running drag's preview beside the pointer, the mark of the drop target that would take the payload (with the payload's name inside a region mark, for a drag that names it), and the painted pointer the cursor service settled on, which goes to the window as its cursor image instead where the window takes one.
 
+- `craft_ui::contract::ghost::ReadoutSide`: `pub enum ReadoutSide { Below, Above }`. Which side of the pointer a readout sits on: below it (the default), or above it (a transform's values, as the reference application places them, top-right of the pointer and clear of the picture under it).
 - `craft_ui::contract::ghost::paint`: `pub fn paint(ctx: &Context)`. The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`.
 - `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
+- `craft_ui::contract::ghost::readout_on`: `pub fn readout_on(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], side: ReadoutSide)`. [`readout`] on the chosen side of the pointer.
 
 ## `craft_ui::contract::overlay`
 
