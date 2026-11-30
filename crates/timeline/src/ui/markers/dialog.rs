@@ -389,8 +389,10 @@ impl StackDialog for MarkerDialog {
                     keyed(TextField::new(words.name.clone(), Bind::bound(&mut draft.name)), fields.name.clone()).show(ui);
                 });
                 if review {
+                    // No cap on the author: the host's save refuses one too long, and the dialog stays on the
+                    // marker with the refusal (q744).
                     Field::new(words.author.clone()).show(ui, |ui, _| {
-                        keyed(TextField::new(words.author.clone(), Bind::bound(&mut draft.author)), fields.author.clone()).show(ui);
+                        keyed(TextField::new(words.author.clone(), Bind::bound(&mut draft.author)).limit(None), fields.author.clone()).show(ui);
                     });
                 }
                 Field::new(words.time.clone()).show(ui, |ui, _| {
