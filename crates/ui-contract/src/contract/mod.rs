@@ -626,6 +626,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         false
     }
 
+    /// Whether each row stops at the floating scroll bar while the bar shows, so the row's fill, mark and label stay
+    /// clear of it. An options list does: the bar is drawn over the row's end and has no column of its own. Other
+    /// collections keep the bar over the edge.
+    fn clears_bar(&self) -> bool {
+        false
+    }
+
     /// The selection binding; `None` keeps it in session memory.
     fn selection(&mut self) -> Option<BindMut<'_, Self::Selection>> {
         None

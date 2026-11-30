@@ -1,7 +1,7 @@
 //! The item step's `ShapeHooks`: the pipeline's calls into a collection's rows.
 
 use super::drag::Drags;
-use super::geometry::bar_track;
+use super::geometry::{bar_track, fit_to_band};
 use super::header::HeaderMemory;
 use super::members::Member;
 use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, Rows, SCROLL, Scrolled, Source, key_hash, section_part};
@@ -204,14 +204,28 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         Vec2::new(width, height)
     }
 
-    fn geometry(&mut self, _: &C, mcx: &crate::contract::MeasureCx<'_, C>, (_, content): (Rect, Rect), rtl: bool) -> Option<Rc<dyn std::any::Any>> {
+    fn geometry(
+        &mut self,
+        comp: &C,
+        mcx: &crate::contract::MeasureCx<'_, C>,
+        (_, content): (Rect, Rect),
+        rtl: bool,
+    ) -> Option<Rc<dyn std::any::Any>> {
         let view = self.below_header(content);
         let clear = self.clear_of_bar(view, scroll_bar_look(mcx.tokens).thickness, rtl);
+        // An options list stops its rows at the bar. The hit rect matches the row that is painted.
+        let inset = comp.clears_bar() && clear.width() < view.width();
         let offset = ScrollPos { x: self.offset_x, y: self.offset.clamp(0.0, self.max_offset(view.height())) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
         let (_, order) = self.built(&layout, view, offset);
-        let rects: Vec<(C::Key, Rect)> = order.iter().map(|&at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
+        let rects: Vec<(C::Key, Rect)> = order
+            .iter()
+            .map(|&at| {
+                let placed = self.screen(&layout, view, at, offset, rtl);
+                (self.source.key(at), fit_to_band(placed, clear, inset))
+            })
+            .collect();
         self.row_parts.clear();
         for (&at, (key, rect)) in order.iter().zip(&rects) {
             let shown = rect.intersect(view);
@@ -385,6 +399,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             SurfaceSlot::reserve(ui, false).paint(&env.tokens, kind, cx.core.rect, env.direction);
         }
         let rtl = env.direction.is_rtl();
+        // An options list keeps each row clear of the floating bar. The bar stays where it is; the row gives up
+        // that column, so its fill, check and label are not painted under it. The measure still uses the full row.
+        let band = self.row_band(rect, scroll_bar_look(&env.tokens).thickness, rtl, comp.clears_bar());
+        let inset = band.width() < rect.width();
         let node = matches!(C::ROLE, Role::Node(_));
         // The rows sit on the surface the collection paints, else on the one the collection sits on.
         let own = surface.or_else(|| cx.style.surface().and_then(|look| look.kind_in(&cx.core.state)));
@@ -454,7 +472,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // lint reports).
         for &at in order.iter().filter(|&&at| self.source.section_stop(at) && layout.shown(at)) {
             let key = self.source.key(at);
-            let row = self.screen(&layout, rect, at, offset, rtl);
+            let row = fit_to_band(self.screen(&layout, rect, at, offset, rtl), band, inset);
             if row_focus && lead.as_ref() == Some(&key) {
                 lead_bounds = Some((row, row, None));
             }
@@ -565,7 +583,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 item = Props::id(item, item_id);
                 // A scrolled row slides under the frozen rows: it never paints into their band.
                 let below_frozen = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + layout.frozen_band(at)), rect.max);
-                let clip = below_frozen.intersect(ui.clip_rect());
+                let clip = fit_to_band(below_frozen.intersect(ui.clip_rect()), band, inset);
                 let row_ui = match &members_ui {
                     Some(_) => None,
                     None => {
@@ -641,7 +659,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         fit_widest = fit_widest.max(cell_width(&ctx, &mut item, measure_ui, column).unwrap_or_default());
                     }
                 }
-                let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
+                let placed = fit_to_band(row, band, inset);
+                let leaf = leaf_height.map_or(placed, |height| Rect::from_min_size(placed.min, Vec2::new(placed.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
                 let row_node = if C::MEMBERS { super::members::item_node(id, &key) } else { item_id };
                 shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, shown_cells.clone()).with_hover(state.hovered));
