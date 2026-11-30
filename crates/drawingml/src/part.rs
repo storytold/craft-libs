@@ -284,6 +284,21 @@ mod tests {
     }
 
     #[test]
+    fn window_text_saved_as_white_draws_dark_and_is_written_back_as_saved() {
+        // Saved under a dark or high-contrast Windows theme: windowText recorded white, window dark.
+        let file = THEME_FILE
+            .replace(r#"<a:sysClr val="windowText" lastClr="000000"/>"#, r#"<a:sysClr val="windowText" lastClr="FFFFFF"/>"#)
+            .replace(r#"<a:sysClr val="window" lastClr="FFFFFF"/>"#, r#"<a:sysClr val="window" lastClr="2D3236"/>"#);
+        let t = crate::theme::read_theme(&mut Part::new(), &parse(file.as_bytes()).unwrap());
+        assert_eq!(t.colors.get(SchemeSlot::Dk1), crate::color::Rgba::BLACK);
+        assert_eq!(t.colors.get(SchemeSlot::Lt1), crate::color::Rgba::WHITE);
+        let (xml, back) = theme_round_trip(&t);
+        assert!(xml.contains(r#"<a:dk1><a:sysClr val="windowText" lastClr="FFFFFF"/></a:dk1>"#), "{xml}");
+        assert!(xml.contains(r#"<a:lt1><a:sysClr val="window" lastClr="2D3236"/></a:lt1>"#), "{xml}");
+        assert_eq!((&back.sys_colors, &back.colors.colors), (&t.sys_colors, &t.colors.colors), "read, write, read changes nothing");
+    }
+
+    #[test]
     fn a_system_colour_slot_that_was_changed_is_written_as_srgb_and_absent_parts_stay_absent() {
         let mut t = crate::theme::read_theme(&mut Part::new(), &parse(THEME_FILE.as_bytes()).unwrap());
         t.colors.set(SchemeSlot::Dk1, crate::color::Rgba::rgb(0x11, 0x22, 0x33));
