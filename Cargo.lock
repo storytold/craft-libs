@@ -1843,6 +1843,7 @@ dependencies = [
  "craft-mcp",
  "craft-mcp-server",
  "craft-media",
+ "craft-media-catalog",
  "craft-media-source",
  "craft-menu",
  "craft-mesh",

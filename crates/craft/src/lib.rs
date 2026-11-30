@@ -245,6 +245,8 @@ pub use craft_mcp as mcp;
 pub use craft_mcp_server as mcp_server;
 #[cfg(feature = "media")]
 pub use craft_media as media;
+#[cfg(feature = "media-catalog")]
+pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
 #[cfg(feature = "menu")]
