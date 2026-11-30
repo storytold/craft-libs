@@ -47,6 +47,8 @@ use std::sync::Arc;
 /// The layout inputs and measured regions of a settled end-region footer.
 #[derive(Clone, PartialEq)]
 struct FooterFit {
+    /// The labels of the column buttons that may reflow.
+    labels: Vec<crate::runtime::env::Label>,
     /// The props, environment and room used to measure the body.
     key: super::size::MeasureKey,
     /// The room the mount offers before view constraints.
@@ -267,7 +269,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.takes_room = false;
         self.flow_unbounded = false;
         let fit_id = sub(id, "footer fit");
-        let mut cached = if footer_in_end(&props) { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
+        let labels = comp.footer_reflow_labels();
+        let reflow = footer_in_end(&props) && labels.is_some();
+        let mut cached = if reflow { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
         self.squeezed = cached.as_ref().is_some_and(|fit| fit.squeezed);
         let mut column = Vec2::ZERO;
         let mut settled = false;
@@ -302,7 +306,8 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 self.measured_controls = took(sub(id, "controls"));
                 let extent = self.extent(comp, at.ui, at.place, at.at, id, at.scx);
                 let frame = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
-                fit = footer_in_end(&props).then(|| FooterFit {
+                fit = labels.as_ref().filter(|_| reflow).map(|labels| FooterFit {
+                    labels: labels.clone(),
                     key: self.measure_key(at.env, at.width),
                     room: self.room,
                     screen: ctx.content_rect().size(),
@@ -331,7 +336,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                         return (extent, false);
                     }
                 }
-                if settled || layer && !self.open && !fading {
+                if !reflow || settled || layer && !self.open && !fading {
                     return (extent, true);
                 }
                 if !squeezed {
@@ -344,9 +349,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 settled = squeezed;
                 (extent, false)
             };
-            let ((extent, done), _) = if footer_in_end(&props) { crate::contract::draft(&ctx, run, |(_, done)| *done) } else { (run(), true) };
+            let ((extent, done), _) = if reflow { crate::contract::draft(&ctx, run, |(_, done)| *done) } else { (run(), true) };
             if done {
-                if footer_in_end(&props) {
+                if reflow {
                     let mut stage = MemoryStage::open_after(&ctx, fit_id, id);
                     *stage.shown::<Option<FooterFit>>(fit_id) = fit;
                     stage.write_back();
