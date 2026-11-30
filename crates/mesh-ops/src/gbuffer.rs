@@ -2,7 +2,10 @@
 //! to. Painting, compositing, baking and padding all work from this one buffer, so they agree
 //! on which texel is which surface point.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+};
 
 use glam::{DVec2, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -98,6 +101,10 @@ struct Wedges {
     first: Wedge,
     second: Option<Wedge>,
     rest: RestWedges,
+    /// The bits of the start and sweep of slivers that `rest` holds only through a narrower
+    /// sliver on the same ray, so that a copy of one still counts as an overlap. Empty until the
+    /// first such sliver, then one set.
+    absorbed: Vec<HashSet<(u64, u64)>>,
 }
 
 /// A wedge's key: first the bits of its start angle in `0..TAU`, which is non-negative, so the
@@ -116,7 +123,7 @@ enum RestWedges {
     Many(BTreeMap<WedgeKey, Wedge>),
 }
 
-/// The most held wedges one [`Wedges::insert`] compares with the new wedge.
+/// The most held wedges one [`Wedges::try_insert`] compares with the new wedge.
 const MAX_WEDGE_SCAN: u32 = 64;
 
 /// The most wedges [`RestWedges::Few`] holds.
@@ -124,7 +131,7 @@ const FEW_WEDGES: usize = 16;
 
 #[cfg(test)]
 thread_local! {
-    /// Stored wedges the scans in [`Wedges::insert`] have compared, for tests that bound the work.
+    /// Stored wedges the scans in [`Wedges::try_insert`] have compared, for tests that bound the work.
     static WEDGE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -138,20 +145,23 @@ impl Wedges {
     /// one inside it or share its whole sweep, so the two would already overlap. A narrower
     /// wedge that ends before `wedge` limits the scan to starts within a tolerance of its own,
     /// since an earlier wedge reaching past it would hold it inside. The scan also stops after a
-    /// half turn, the widest sweep a wedge has. A wedge equal to one already held that
-    /// does not overlap itself (a sweep within the tolerance) is not stored again. Inserting a
+    /// half turn, the widest sweep a wedge has. A wedge equal to one already held
+    /// overlaps it. Inserting a
     /// fan of N wedges costs O(N log N).
-    fn insert(&mut self, wedge: Wedge) -> bool {
+    ///
+    /// Returns an error when the memory for a sliver that a narrower one stands for cannot be
+    /// reserved.
+    fn try_insert(&mut self, wedge: Wedge) -> Result<bool> {
         if wedges_overlap(self.first, wedge) || self.second.is_some_and(|w| wedges_overlap(w, wedge)) {
-            return false;
+            return Ok(false);
         }
         let Some(_) = self.second else {
             self.second = Some(wedge);
-            return true;
+            return Ok(true);
         };
         if wedge.1 <= 0.0 {
             // A wedge without a sweep overlaps no other wedge, and none overlaps it.
-            return true;
+            return Ok(true);
         }
         let start = wedge.0.rem_euclid(std::f64::consts::TAU);
         let key = (start.to_bits(), wedge.0.to_bits(), wedge.1 > WEDGE_TOLERANCE);
@@ -174,14 +184,31 @@ impl Wedges {
         };
         if held == Some(wedge) {
             // An equal wedge overlaps exactly the wedges this one would.
-            return !wedges_overlap(wedge, wedge);
+            return Ok(!wedges_overlap(wedge, wedge));
         }
         if !clear {
-            return false;
+            return Ok(false);
         }
-        if held.is_some_and(|w| w.1 <= wedge.1) {
-            // A narrower sliver on the same ray stands for this one.
-            return true;
+        if let Some(other) = held {
+            let reserve_error = |e: std::collections::TryReserveError| GeomError::Invalid(format!("G-buffer wedges: {e}"));
+            if self.absorbed.is_empty() {
+                self.absorbed.try_reserve_exact(1).map_err(reserve_error)?;
+                self.absorbed.push(HashSet::new());
+            }
+            let Some(absorbed) = self.absorbed.first_mut() else { return Ok(false) };
+            let absorb = other.1 <= wedge.1;
+            let sliver = if absorb { wedge } else { other };
+            let entry = (sliver.0.to_bits(), sliver.1.to_bits());
+            if absorb && absorbed.contains(&entry) {
+                // A narrower sliver on the same ray stands for this one in the scans; a copy of
+                // this one overlaps it.
+                return Ok(false);
+            }
+            absorbed.try_reserve(1).map_err(reserve_error)?;
+            absorbed.insert(entry);
+            if absorb {
+                return Ok(true);
+            }
         }
         match &mut self.rest {
             RestWedges::Few(v) => match v.binary_search_by(|(k, _)| k.cmp(&key)) {
@@ -197,13 +224,19 @@ impl Wedges {
                 m.insert(key, wedge);
             }
         }
-        true
+        Ok(true)
+    }
+
+    /// [`Wedges::try_insert`] for tests, which reserve little memory.
+    #[cfg(test)]
+    fn insert(&mut self, wedge: Wedge) -> bool {
+        self.try_insert(wedge).unwrap()
     }
 }
 
 /// Returns whether `wedge`, starting at `start` in `0..TAU`, overlaps none of the held wedges.
 /// `forward` lists them from the first that starts at or after `start`, `backward` from the
-/// last that starts before it, each around the whole turn. See [`Wedges::insert`] for where the
+/// last that starts before it, each around the whole turn. See [`Wedges::try_insert`] for where the
 /// scans stop.
 /// After [`MAX_WEDGE_SCAN`] comparisons the scan stops and returns false, so the texel counts as
 /// an overlap: only slivers crowded within a tolerance of one another reach that many.
@@ -305,16 +338,19 @@ fn edge_wedge(e0: DVec2, e1: DVec2, c: DVec2) -> Wedge {
 
 /// The wedge of the triangle's corner at `v` between its edges toward `q` and `r`.
 fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
+    // Both sweeps come from one difference and its negation, so swapping `q` and `r` gives the
+    // same wedge.
     let (a, b) = (angle(q - v), angle(r - v));
-    let sweep = (b - a).rem_euclid(std::f64::consts::TAU);
-    if sweep <= std::f64::consts::PI { (a, sweep) } else { (b, std::f64::consts::TAU - sweep) }
+    let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
+    if from_a <= from_b { (a, from_a) } else { (b, from_b) }
 }
 
-/// Returns whether wedges share more than the tolerance or one lies strictly inside the other.
-/// The test runs in both argument orders, so rounding in the angle difference cannot make the
-/// answer depend on the order.
+/// Returns whether wedges are equal with a sweep, share more than the tolerance, or one lies
+/// strictly inside the other. Equal wedges of any positive sweep come from coincident corners
+/// or edges. The test runs in both argument orders, so rounding in the angle difference cannot
+/// make the answer depend on the order.
 fn wedges_overlap(a: Wedge, b: Wedge) -> bool {
-    wedges_overlap_from(a, b) || wedges_overlap_from(b, a)
+    (a == b && a.1 > 0.0) || wedges_overlap_from(a, b) || wedges_overlap_from(b, a)
 }
 
 /// [`wedges_overlap`] with the angle difference taken from the first wedge's start.
@@ -442,7 +478,7 @@ impl UvGBuffer {
                 let mut overlaps = 0u32;
                 // Where the triangles that wrote each texel hold its center, within the inside
                 // test's tolerance.
-                let mut contact: Vec<Contact> = vec![Contact::Interior; tri.len()];
+                let mut contact: Vec<Contact> = filled(tri.len(), Contact::Interior)?;
                 let mut wedges: std::collections::HashMap<usize, Wedges> = std::collections::HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
@@ -462,6 +498,10 @@ impl UvGBuffer {
                     // integer size up to MAX_SIDE needs at most 38 bits and is exact in f64.
                     let (pa_f64, pb_f64, pc_f64) = (ua.as_dvec2() * size_f64, ub.as_dvec2() * size_f64, uc.as_dvec2() * size_f64);
                     let sign = orientation(pa_f64, pb_f64, pc_f64);
+                    if sign == 0.0 {
+                        // Collinear in f64 although the f32 area passed the check above.
+                        continue;
+                    }
                     let eps = -1e-6 * area.abs();
                     let x0 = pa.x.min(pb.x).min(pc.x).floor().max(0.0) as u32;
                     let x1 = (pa.x.max(pb.x).max(pc.x).ceil().min(w as f32) as u32).min(w);
@@ -513,7 +553,10 @@ impl UvGBuffer {
                                 if *slot == NO_TRI || *seen == Contact::Outside {
                                     *seen = match hit {
                                         Some(wedge) => {
-                                            wedges.insert(i, Wedges { first: wedge, second: None, rest: RestWedges::Few(Vec::new()) });
+                                            wedges.insert(
+                                                i,
+                                                Wedges { first: wedge, second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() },
+                                            );
                                             Contact::Boundary
                                         }
                                         None => Contact::Interior,
@@ -521,7 +564,7 @@ impl UvGBuffer {
                                 } else if *seen != Contact::Counted {
                                     let earlier = if *seen == Contact::Boundary { wedges.get_mut(&i) } else { None };
                                     let meets = match (earlier, hit) {
-                                        (Some(earlier), Some(wedge)) => earlier.insert(wedge),
+                                        (Some(earlier), Some(wedge)) => earlier.try_insert(wedge)?,
                                         _ => false,
                                     };
                                     if !meets {
@@ -537,9 +580,9 @@ impl UvGBuffer {
                         }
                     }
                 }
-                overlaps
+                Ok(overlaps)
             })
-            .sum();
+            .try_reduce(|| 0, |a, b| Ok(a + b))?;
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
@@ -657,6 +700,24 @@ mod tests {
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
         let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
         assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        // Stacked copies of a corner narrower than the wedge tolerance overlap there too.
+        let d = 2.0f32.powi(-23);
+        let uv = vec![Vec2::new(0.5, 0.5), Vec2::new(2.5, 0.5), Vec2::new(2.5, 0.5 + d)];
+        for indices in [vec![0, 1, 2, 0, 1, 2], vec![0, 1, 2, 0, 2, 1]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        }
+    }
+
+    #[test]
+    fn a_triangle_collinear_in_f64_is_skipped() {
+        // The three UVs lie on u = v, so the scaled corners are collinear in f64, but rounding
+        // the f32 products gives a nonzero area and puts the center (1.5, 0.5) inside.
+        let uv = [0x3d98_90c0u32, 0x3f6a_b152, 0x3f42_2d00].map(|bits| Vec2::splat(f32::from_bits(bits))).to_vec();
+        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 3, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (0, 0));
     }
 
     #[test]
@@ -724,7 +785,7 @@ mod tests {
             let wide = (start, 0.5);
             let narrow = (start + 0.1, 6e-8);
             for (stored, incoming) in [(wide, narrow), (narrow, wide)] {
-                let mut wedges = Wedges { first: (0.5, 0.1), second: Some((1.0, 0.1)), rest: RestWedges::Few(Vec::new()) };
+                let mut wedges = Wedges { first: (0.5, 0.1), second: Some((1.0, 0.1)), rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
                 assert!(wedges.insert(stored));
                 assert!(!wedges.insert(incoming));
             }
@@ -736,7 +797,7 @@ mod tests {
     #[test]
     fn slivers_with_near_equal_starts_do_not_hide_a_wider_wedge() {
         for start in [std::f64::consts::PI, std::f64::consts::TAU - 0.1] {
-            let mut w = Wedges { first: (0.5, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
+            let mut w = Wedges { first: (0.5, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
             assert!(w.insert((1.0, 0.1)));
             assert!(w.insert((start, 6e-8)));
             assert!(w.insert((start, 0.5)));
@@ -748,7 +809,7 @@ mod tests {
     #[test]
     fn a_sliver_wedge_does_not_hide_the_next_one() {
         let pi = std::f64::consts::PI;
-        let mut w = Wedges { first: (0.5, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
+        let mut w = Wedges { first: (0.5, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
         for wedge in [(1.0, 0.1), (pi, 6e-8), (pi + 0.2, 0.1), (5.0, 0.1)] {
             assert!(w.insert(wedge));
         }
@@ -764,7 +825,7 @@ mod tests {
     fn a_large_fan_of_wedges_is_inserted_in_bounded_work() {
         let count = 100_000u64;
         let sweep = std::f64::consts::TAU / count as f64;
-        let mut w = Wedges { first: (0.0, sweep), second: None, rest: RestWedges::Few(Vec::new()) };
+        let mut w = Wedges { first: (0.0, sweep), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
         WEDGE_VISITS.with(|c| c.set(0));
         for k in (1..count).map(|k| (k * 7_919) % (count - 1) + 1) {
             assert!(w.insert((k as f64 * sweep, sweep)));
@@ -778,18 +839,22 @@ mod tests {
     #[test]
     fn repeated_sliver_wedges_are_inserted_in_bounded_work() {
         let count = 100_000u64;
+        // Coincident slivers overlap.
         let sliver = (1.0, 5e-8);
-        let mut w = Wedges { first: (3.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
-        WEDGE_VISITS.with(|c| c.set(0));
-        for _ in 0..count {
-            assert!(w.insert(sliver));
+        let mut w = Wedges { first: (3.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
+        assert!(w.insert(sliver));
+        assert!(!w.insert(sliver));
+        // A copy of a sliver that a narrower one on the same ray stands for overlaps it, in
+        // either insertion order.
+        for order in [[(1.0, 3e-8), (1.0, 6e-8)], [(1.0, 6e-8), (1.0, 3e-8)]] {
+            let mut ray = Wedges { first: (3.0, 0.1), second: Some((4.0, 0.1)), rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
+            assert!(order.iter().all(|&s| ray.insert(s)));
+            assert!(!ray.insert((1.0, 6e-8)));
         }
-        let visits = WEDGE_VISITS.with(|c| c.get());
-        assert!(visits <= 4 * count, "{visits} wedge comparisons for {count} slivers");
-        // A wedge that holds the slivers inside it still overlaps them.
+        // A wedge that holds the sliver inside it overlaps it.
         assert!(!w.insert((0.9, 0.2)));
         // A fan of distinct slivers, each just after the last.
-        let mut fan = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
+        let mut fan = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
         WEDGE_VISITS.with(|c| c.set(0));
         for k in 0..count {
             assert!(fan.insert((1.0 + k as f64 * 1e-7, 5e-8)));
@@ -798,7 +863,7 @@ mod tests {
         assert!(visits <= 4 * count, "{visits} wedge comparisons for {count} distinct slivers");
         assert!(!fan.insert((1.0 + 0.5e-2, 0.2)));
         // Slivers on one ray with different sweeps.
-        let mut ray = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
+        let mut ray = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
         WEDGE_VISITS.with(|c| c.set(0));
         for k in 0..count {
             assert!(ray.insert((1.0, 9e-8 - k as f64 * 8e-13)));
@@ -807,7 +872,7 @@ mod tests {
         assert!(visits <= 4 * count, "{visits} wedge comparisons for {count} slivers on one ray");
         assert!(!ray.insert((0.9, 0.2)));
         // Slivers crowded within a tolerance stop at the scan limit and count as an overlap.
-        let mut crowd = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()) };
+        let mut crowd = Wedges { first: (5.0, 0.1), second: None, rest: RestWedges::Few(Vec::new()), absorbed: Vec::new() };
         WEDGE_VISITS.with(|c| c.set(0));
         let held = (0..count).take_while(|&k| crowd.insert((1.0 + k as f64 * 1e-13, 5e-8))).count() as u64;
         assert!(held < count);
