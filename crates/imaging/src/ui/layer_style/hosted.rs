@@ -72,6 +72,9 @@ impl LayerStyleOutput {
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
 
+/// Checks whether the host can copy a pattern key into its library.
+type CanCopyPattern = dyn Fn(&str) -> bool + Send + Sync;
+
 /// The style of the preview swatch: a square as tall as a colour swatch.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -159,7 +162,7 @@ pub struct HostedLayerStyle {
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
     patterns: Option<PresetSource<'static, String>>,
-    pattern_preset_creation: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    pattern_preset_creation: Option<Arc<CanCopyPattern>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
