@@ -10,6 +10,7 @@ use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
 use crate::pickers::UnitSelect;
 use crate::runtime::env::{Env, Label, UnitKind, Units};
+use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
 use crate::text::{LinkMode, LinkedWords, link_toggle};
 use craft_behavior::PixelSize;
@@ -238,6 +239,8 @@ impl<R> Outcome for SizingOutput<R> {
 pub(super) trait SizeForm: Clone + PartialEq + Send + Sync + 'static {
     /// The pixel size the dialog would answer with.
     fn pixels(&self) -> PixelSize;
+
+    const INITIAL_FOCUS: Initial = Initial::FirstField;
 }
 
 /// Whether both sides are 1 to `MAX_DOCUMENT_SIDE` pixels.
@@ -294,7 +297,7 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     mut rows: impl FnMut(&mut Ui, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
-    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true);
+    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(S::INITIAL_FOCUS);
     if let Some(held) = held {
         dialog = dialog.held(held);
     }
