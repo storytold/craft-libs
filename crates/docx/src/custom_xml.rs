@@ -1528,9 +1528,9 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                         (*full_date != orig_full).then(|| format_full(full_date))
                     } else if !range_has_non_text_objects(doc, r) {
                         let desired = doc.control_text(r);
-                        let (iso, _) = parse_stored_date(store_as, &desired)?;
-                        let formatted = format_full(&iso);
-                        (formatted != format_full(&orig_full)).then_some(formatted)
+                        let _ = parse_stored_date(store_as, &desired)?;
+                        let lexical = desired.trim().to_string();
+                        (lexical != projected.trim()).then_some(lexical)
                     } else {
                         None
                     }
@@ -1540,7 +1540,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                     Some(format_full(full_date))
                 } else if !range_has_non_text_objects(doc, r) {
                     let desired = doc.control_text(r);
-                    parse_stored_date(store_as, &desired).map(|(iso, _)| format_full(&iso))
+                    parse_stored_date(store_as, &desired).map(|_| desired.trim().to_string())
                 } else {
                     None
                 }

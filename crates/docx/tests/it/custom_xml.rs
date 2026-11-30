@@ -656,3 +656,37 @@ fn text_clear_redirect_prevention_and_same_node_conflict_isolation() {
     let saved5 = craft_docx::write(&doc5).unwrap();
     assert_eq!(text(&unzip(&saved5), "customXml/item1.xml"), empty_date_xml);
 }
+
+#[test]
+fn date_control_preserves_timezone_on_writeback() {
+    let date_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:showingPlcHdr/><w:dataBinding w:xpath="/r/when" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>Pick a date</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+
+    // 1. Empty xsd:date store receives a timezone-qualified date when full_date is empty.
+    let empty_xml = r#"<r><when/></r>"#;
+    let mut doc1 = craft_docx::read(&zip(&bound_pkg(date_body, empty_xml))).unwrap();
+    let r1 = doc1.control_ranges(StoryRef::Body)[0].clone();
+    doc1.control_mut(&r1.start).unwrap().showing_placeholder = false;
+    replace_control_text(&mut doc1, 0, " 2026-11-29+02:00 ");
+    let saved1 = craft_docx::write(&doc1).unwrap();
+    assert_eq!(text(&unzip(&saved1), "customXml/item1.xml"), "<r><when>2026-11-29+02:00</when></r>");
+
+    // 2. Existing timezone-free xsd:date store receives a timezone-only edit when full_date is empty.
+    let no_tz_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/when" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>2026-11-29</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let no_tz_xml = r#"<r><when>2026-11-29</when></r>"#;
+    let mut doc2 = craft_docx::read(&zip(&bound_pkg(no_tz_body, no_tz_xml))).unwrap();
+    let r2 = doc2.control_ranges(StoryRef::Body)[0].clone();
+    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut doc2.control_mut(&r2.start).unwrap().kind {
+        full_date.clear();
+    }
+    replace_control_text(&mut doc2, 0, "2026-11-29+02:00");
+    let saved2 = craft_docx::write(&doc2).unwrap();
+    assert_eq!(text(&unzip(&saved2), "customXml/item1.xml"), "<r><when>2026-11-29+02:00</when></r>");
+
+    // 3. Timezone-free dates remain supported.
+    let mut doc3 = craft_docx::read(&zip(&bound_pkg(date_body, empty_xml))).unwrap();
+    let r3 = doc3.control_ranges(StoryRef::Body)[0].clone();
+    doc3.control_mut(&r3.start).unwrap().showing_placeholder = false;
+    replace_control_text(&mut doc3, 0, "2026-11-29");
+    let saved3 = craft_docx::write(&doc3).unwrap();
+    assert_eq!(text(&unzip(&saved3), "customXml/item1.xml"), "<r><when>2026-11-29</when></r>");
+}
