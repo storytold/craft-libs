@@ -190,11 +190,16 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
             continue;
         }
         let off = seg_distance(tail, *p.get(ti)?, *q);
-        // A point well off the shaft (3% of the reach) is the head. A point only slightly off
-        // (under 3%) is shaft jitter unless it also comes back toward the tail by 2% of the
-        // reach: jitter runs along the line, a barb does not. Both bounds are relative so a
-        // minimum-size arrow's short barbs are still found.
-        if off > 0.03 * best || ((best - d) > 0.02 * best && off > 0.005 * best) {
+        // A point well off the shaft (3% of the reach) is the head. A point only slightly off is
+        // shaft jitter unless it also comes back toward the tail by 2% of the reach: jitter runs
+        // along the line, a barb does not. Both bounds are relative so a minimum-size arrow's
+        // short barbs are still found.
+        if off <= 0.03 * best && !((best - d) > 0.02 * best && off > 0.005 * best) {
+            continue;
+        }
+        // Shaft jitter is followed by a farther point within a sample or two; a barb comes back
+        // only to the tip, so the walk stops and keeps its tip.
+        if !p.iter().skip(i + 1).take(3).any(|r| dist(tail, *r) > best) {
             break;
         }
     }
@@ -579,6 +584,15 @@ mod tests {
         // The barbs sit within the line's chord allowance, so the arrow test has to run first.
         let short = [[0.0, 0.0], [10.0, 0.0], [9.85, -0.5], [10.0, 0.0], [9.85, 0.5]];
         assert!(matches!(recognise(&short), Some(InkShape::Arrow { .. })), "{:?}", recognise(&short));
+    }
+
+    #[test]
+    fn a_short_arrow_recovers_from_shaft_jitter() {
+        // The jitter sits 3.7 % of the reach off the shaft but returns to a farther point, so it
+        // is not the head; the barbs are 45 degrees on a 6 pt shaft.
+        let jitter = [[0.0, 0.0], [5.4, 0.0], [5.3, 0.2], [6.0, 0.0], [4.8, -1.2], [6.0, 0.0], [4.8, 1.2]];
+        let Some(InkShape::Arrow { b, .. }) = recognise(&jitter) else { panic!("{:?}", recognise(&jitter)) };
+        assert_eq!(b, [6.0, 0.0]);
     }
 
     #[test]
