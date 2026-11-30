@@ -140,6 +140,11 @@ pub(crate) fn create_node(ctx: &Context, id: Id) -> bool {
     ctx.accesskit_node_builder(id, |_| ()).is_some()
 }
 
+/// Whether this pass builds AccessKit nodes: AccessKit was on when the pass began. Reads only, unlike `create_node`.
+pub(crate) fn builds_nodes(ctx: &Context) -> bool {
+    ctx.with_accesskit_parents(|_| ()).is_some()
+}
+
 /// Whether AccessKit is running and the widget `id` is visible: nodes are built only then. Creates the node of `id`.
 pub(crate) fn enabled(ctx: &Context, id: Id) -> bool {
     create_node(ctx, id)
@@ -210,6 +215,8 @@ struct Emitted {
     focus: Option<Id>,
     /// Components that offer a context menu this pass (a `Trigger::Context` opener on them).
     context: IdSet,
+    /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
+    context_parts: IdMap<Vec<Id>>,
 }
 
 impl Emitted {
@@ -345,19 +352,48 @@ fn hide_behind_modal(ctx: &Context, viewport: ViewportId, written: &IdSet) {
 /// menu action. An opener that runs after the component reported (a context menu hung on its response after `show`)
 /// adds the action to the node written already: only the node's own write clears its actions, and that ran.
 pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
-    let written = with_emitted(ctx, |emitted| {
+    let (written, parts) = with_emitted(ctx, |emitted| {
         emitted.context.insert(id);
-        emitted.written.contains(&id)
+        (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())
     });
     if written {
         ctx.accesskit_node_builder(id, |node| node.add_action(accesskit::Action::ShowContextMenu));
     }
+    for part in parts {
+        ctx.accesskit_node_builder(part, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
+}
+
+/// Records that the sub-node `node` of the component `owner` belongs to a part that takes context requests: a
+/// request on the part is one on `owner`, so the sub-node offers `owner`'s context menu, whether the opener runs
+/// before or after the component reports. A sub-node the runtime did not write offers nothing.
+pub(crate) fn offer_part_context_menu(ctx: &Context, owner: Id, node: Id) {
+    let offered = with_emitted(ctx, |emitted| {
+        if !emitted.written.contains(&node) {
+            return false;
+        }
+        emitted.context_parts.entry(owner).or_default().push(node);
+        emitted.context.contains(&owner)
+    });
+    if offered {
+        ctx.accesskit_node_builder(node, |node| node.add_action(accesskit::Action::ShowContextMenu));
+    }
+    crate::runtime::replay::journal(ctx, || (owner, node), |ctx, &(owner, node)| offer_part_context_menu(ctx, owner, node));
 }
 
 /// Whether `id` has a `Trigger::Context` opener recorded in this pass.
 pub(crate) fn offers_context_menu(ctx: &Context, id: Id) -> bool {
     with_emitted(ctx, |emitted| emitted.context.contains(&id))
+}
+
+/// The move an AccessKit increment (forward) or decrement (back) asks of a numeric part; `None` for any other action.
+pub(crate) fn step_move(action: accesskit::Action) -> Option<craft_behavior::NavMove> {
+    match action {
+        accesskit::Action::Increment => Some(craft_behavior::NavMove::Forward),
+        accesskit::Action::Decrement => Some(craft_behavior::NavMove::Back),
+        _ => None,
+    }
 }
 
 /// Turns AccessKit output on, so every viewport's pass settles an update ([`settle_output`]) that automation reads

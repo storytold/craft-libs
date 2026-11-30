@@ -128,7 +128,7 @@ impl crate::runtime::env::EnvValue for GlyphColon {
 #[env(style)]
 #[non_exhaustive]
 pub enum LinkLabelInk {
-    /// The link look (`StyleCx::link_look`): `accent.solid`, `accent.text` at high contrast.
+    /// The link look (`StyleCx::link_look`): `accent.text`.
     #[default]
     Accent,
     /// `text.normal`, the ink of a `Link` in `Tone::Neutral`: VectorCraft's "Opacity:" and "Stroke" labels, as
@@ -188,6 +188,25 @@ impl CaptionColumn {
 impl crate::runtime::env::EnvValue for CaptionColumn {
     fn root() -> Self {
         CaptionColumn::OWN
+    }
+}
+
+/// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
+/// container sets it for what it holds (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LabelGap {
+    /// `space.gap.inline`: the label reads with its control, as in a panel or a dialog.
+    #[default]
+    Inline,
+    /// `space.gap.section`: a page's property list, whose values stand in their own column apart from the names
+    /// (DeckCraft's Info page).
+    Section,
+}
+
+impl crate::runtime::env::EnvValue for LabelGap {
+    fn root() -> Self {
+        LabelGap::Inline
     }
 }
 

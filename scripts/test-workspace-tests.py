@@ -93,7 +93,7 @@ def step(name, os_name="Linux", fail="", tests="all", test_filter="all()", **env
         result = subprocess.run(
             ["bash", str(SCRIPT), name],
             env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RUNNER_OS": os_name, "FAIL": fail,
-                 "CRAFT_TESTS": tests, "CRAFT_TEST_FILTER": test_filter,
+                 "CRAFT_TESTS": tests, "CRAFT_TEST_FILTER": test_filter, "CRAFT_IMAGE_CODECS": "true",
                  "NEXTEST_ARCHIVE_DIR": str(archives), "NEXTEST_ARCHIVE_NAME": "a.tar.zst", **env},
             text=True, capture_output=True, check=False, cwd=ROOT,
         )
@@ -108,7 +108,9 @@ COMMON = [
 ]
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
-DEFAULT = f"-p craft-image-codecs --locked --profile ci {CONFIG}"
+DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
+NO_TIFF_FEATURES = "dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm"
+NO_TIFF = f"-p craft-image-codecs --no-default-features --features {NO_TIFF_FEATURES} --locked --profile ci {CONFIG}"
 TARGETS = "--lib --bins --tests"
 EXAMPLES = "--example stubicc --example h264_h264enc_bench"
 AUDIT_PACKAGES = ("craft-ui-contract", "craft-ui-widgets", "craft-ui-panels", "craft-ui-patterns",
@@ -125,6 +127,7 @@ def run_commands(test_filter="all()"):
         f"-E {test_filter} --no-tests=warn",
         DOCTESTS,
         f"nextest run {DEFAULT} -E {test_filter} --no-tests=warn {TARGETS}",
+        f"nextest run {NO_TIFF} -E {test_filter} --no-tests=warn {TARGETS}",
     ]
 
 
@@ -135,6 +138,7 @@ def archive_commands(directory, test_filter="all()"):
         f"nextest archive {ALL} {TARGETS} {EXAMPLES} -E ({test_filter}) & ({SHARD_2}) "
         f"--archive-file {directory}/2/a.tar.zst",
         f"nextest archive {DEFAULT} {TARGETS} -E {test_filter} --archive-file {directory}/3/a.tar.zst",
+        f"nextest archive {NO_TIFF} {TARGETS} -E {test_filter} --archive-file {directory}/4/a.tar.zst",
     ]
 
 
@@ -162,6 +166,28 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
 
+    def test_the_tiff_off_run_keeps_every_other_default_codec(self):
+        manifest = tomllib.loads((ROOT / "crates/image-codecs/Cargo.toml").read_text(encoding="utf-8"))
+        default = manifest["features"]["default"]
+        self.assertIn("tiff", default)
+        self.assertEqual(set(NO_TIFF_FEATURES.split(",")), set(default) - {"tiff"})
+
+    def test_run_omits_tiff_off_when_codecs_are_not_selected(self):
+        selected = "package(=craft-geom)"
+        for os_name in ("Linux", "macOS", "Windows"):
+            with self.subTest(os=os_name):
+                result, _ = step("run", os_name, tests="some", test_filter=selected, CRAFT_IMAGE_CODECS="false")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (["powershell.exe"] if os_name == "Windows" else []) + run_commands(selected)[:-1]
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_archive_omits_tiff_off_when_codecs_are_not_selected(self):
+        selected = "package(=craft-ui-widgets)"
+        result, made = step("archive", tests="some", test_filter=selected, CRAFT_IMAGE_CODECS="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(made, ["1", "2", "3"])
+        self.assertEqual(result.stdout.splitlines(), archive_commands(archive_dir(result), selected)[:-1])
+
     def test_a_selection_filters_every_nextest_run_and_none_runs_nothing(self):
         selected = "package(=craft-geom) | package(=craft-svg)"
         result, _ = step("run", tests="some", test_filter=selected)
@@ -176,7 +202,7 @@ class WorkspaceTests(unittest.TestCase):
         selected = "package(=craft-ui-widgets) | package(=craft-svg)"
         result, made = step("archive", tests="some", test_filter=selected)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(made, ["1", "2", "3"])
+        self.assertEqual(made, ["1", "2", "3", "4"])
         self.assertEqual(result.stdout.splitlines(), archive_commands(archive_dir(result), selected))
         # The audit's archive is the same build as shard 1's: only the filter and the file differ.
         first, audit = (re.sub(r" -E .* --archive-file .*", "", line) for line in result.stdout.splitlines()[:2])
@@ -198,12 +224,13 @@ class WorkspaceTests(unittest.TestCase):
     def test_each_shard_runs_its_archive_and_shard_2_also_audits(self):
         expected = "nextest run --archive-file /a/b.tar.zst --workspace-remap . --profile ci --no-tests=warn"
         # Shard 2 audits only the audit crates of its archive.
-        for shard, lines in (("1", [expected]), ("2", [expected, f"AUDIT {expected} -E {AUDIT}"]), ("3", [expected])):
+        for shard, lines in (("1", [expected]), ("2", [expected, f"AUDIT {expected} -E {AUDIT}"]), ("3", [expected]),
+                             ("4", [expected])):
             with self.subTest(shard=shard):
                 result, _ = step("shard", GATE_SHARD=shard, NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), lines)
-        result, _ = step("shard", GATE_SHARD="4", NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
+        result, _ = step("shard", GATE_SHARD="5", NEXTEST_ARCHIVE_FILE="/a/b.tar.zst")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
 
@@ -214,6 +241,16 @@ class WorkspaceTests(unittest.TestCase):
                                       ("some", everything_but.replace("craft-menu", "craft-svg"), "true")):
             with self.subTest(tests=tests, skip=skip):
                 result, _ = step("audit", tests=tests, CRAFT_TEST_SKIP=skip)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_codecs_reports_whether_image_codecs_are_selected(self):
+        for tests, skip, expected in (("none", "", "false"), ("all", "craft-image-codecs", "true"),
+                                      ("some", "", "true"), ("some", "craft-image-codecs", "false"),
+                                      ("some", "craft-svg craft-image-codecs craft-geom", "false"),
+                                      ("some", "craft-image-codecs-extra other-craft-image-codecs", "true")):
+            with self.subTest(tests=tests, skip=skip):
+                result, _ = step("codecs", tests=tests, CRAFT_TEST_SKIP=skip)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), expected)
 
@@ -305,7 +342,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n", source)
         self.assertIn("          select-tests: true\n", source)
         self.assertIn("        CRAFT_TESTS=${{ needs.platforms.outputs.tests }}\n"
-                      "        CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}\n", source)
+                      "        CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}\n"
+                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}\n", source)
+        self.assertIn('          echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"\n', source)
+        self.assertIn("      codecs: ${{ steps.audit.outputs.codecs }}\n", source)
+        self.assertIn("          CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}\n", source)
         self.assertIn("      env: *env\n", source)
         # The macOS and Windows legs run the Linux leg's blocks and steps, not copies of them.
         self.assertIn("      lint-command: &lint |\n", source)
@@ -315,10 +356,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("windows-command", source)
         # Only the Linux leg splits into a build job and shards, and only for the audit.
         self.assertEqual(source.count("test-shards:"), 1)
-        self.assertIn("test-shards: ${{ needs.platforms.outputs.audit == 'true' && 3 || 0 }}", source)
+        self.assertIn("test-shards: ${{ needs.platforms.outputs.audit == 'true' && "
+                      "(needs.platforms.outputs.codecs == 'true' && 4 || 3) || 0 }}", source)
         # The Linux leg's entry, which keeps workspace crates, is named after every profile override;
         # the macOS and Windows legs' dependency-only entries after the settings that reach a
-        # dependency, so next restores main's (test_profile_overrides_name_only_workspace_members).
+        # dependency (test_profile_overrides_name_only_workspace_members).
         self.assertIn("cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}\n", source)
         self.assertIn("      cache-version: v2-${{ needs.platforms.outputs.deps-profile }}\n", source)
         self.assertIn("      deps-profile: ${{ steps.audit.outputs.deps-profile }}\n", source)

@@ -1,12 +1,12 @@
-//! Synthetic input through the window host: held presses and keys, modifiers, the wheel, Caps Lock, hover rest,
+//! Synthetic input through the window host: held presses and keys, drags, modifiers, the wheel, Caps Lock, hover rest,
 //! document coordinates and input-method compositions, as the passes see them, and the params refused before
 //! anything is queued.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_automation::access::NO_TREE;
-use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
+use craft_automation::access::{NO_CONTROL, NO_TREE};
+use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
 use craft_ui::runtime::windows::WindowHost;
@@ -121,6 +121,78 @@ fn a_held_press_stays_down_until_its_release() {
     assert!(!rig.now().primary_down, "the release lets it go");
     rig.send("ui.click", json!({"x": 10, "y": 10}));
     assert!(!rig.now().primary_down, "a click without hold releases");
+}
+
+/// `ui.drag` presses at its start, moves with the button down through `steps` points towards its end, each on a pass
+/// of its own, and lets go at the end. Its points are mapped as every request's are.
+#[trial]
+fn a_drag_presses_moves_held_and_releases_at_its_end() {
+    let mut rig = Rig::new();
+    rig.fx.settle();
+    rig.take();
+    rig.send(
+        "ui.drag",
+        json!({"from": {"x": 200, "y": 100, "coordinates": "document"}, "to": {"x": 600, "y": 300, "coordinates": "document"}, "steps": 4}),
+    );
+    let (from, to) = (pos2(100.0, 50.0), pos2(300.0, 150.0));
+    let passes = rig.take();
+    let held: Vec<Pos2> = passes.iter().filter(|pass| pass.primary_down).filter_map(|pass| pass.pos).collect();
+    assert_eq!(held.first(), Some(&from), "the press goes down at the mapped start");
+    let moved: Vec<Pos2> = held.iter().copied().filter(|at| *at != from).collect();
+    assert!(moved.len() >= 3, "the moves land on passes of their own with the button down: {held:?}");
+    assert!(moved.windows(2).all(|pair| pair[1].x >= pair[0].x && pair[1].y >= pair[0].y), "they head for the end: {moved:?}");
+    let released = passes.iter().flat_map(|pass| &pass.events).find_map(|event| match event {
+        Event::PointerButton { pressed: false, pos, .. } => Some(*pos),
+        _ => None,
+    });
+    assert_eq!(released, Some(to), "the release is at the mapped end");
+    assert!(passes.last().is_some_and(|pass| !pass.primary_down), "nothing stays held");
+}
+
+/// `ui.drag` presses at `from`, moves to `to` in `steps` even steps with the button down, releases at `to` with its
+/// modifiers held throughout, then lets them go. Each point is in its own space: `to` here is a document point.
+#[trial]
+fn a_drag_presses_moves_in_steps_and_releases_at_its_end() {
+    let mut rig = Rig::new();
+    rig.fx.settle();
+    rig.take();
+    let to = map(0, pos2(220.0, 40.0)).expect("the test map places every point");
+    rig.send("ui.drag", json!({"from": {"x": 10, "y": 20}, "to": {"x": 220, "y": 40, "coordinates": "document"}, "steps": 4, "shift": true}));
+    let after = rig.now();
+    let events: Vec<Event> = rig.take().into_iter().flat_map(|pass| pass.events).collect();
+    let buttons: Vec<(Pos2, bool, bool)> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers } => Some((*pos, *pressed, modifiers.shift)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, vec![(pos2(10.0, 20.0), true, true), (to, false, true)], "one press at `from`, one release at `to`, both with Shift");
+    let held = events.iter().skip_while(|event| !matches!(event, Event::PointerButton { pressed: true, .. }));
+    let moves: Vec<Pos2> = held
+        .take_while(|event| !matches!(event, Event::PointerButton { pressed: false, .. }))
+        .filter_map(|event| match event {
+            Event::PointerMoved(at) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves.len(), 4, "one move per step while the button is down: {moves:?}");
+    assert!(moves.windows(2).all(|pair| pair[1].x > pair[0].x), "each step goes further towards `to`: {moves:?}");
+    assert_eq!(moves.last(), Some(&to), "the last step lands on `to`");
+    assert!(!after.primary_down && !after.shift, "the drag leaves no button or modifier held");
+}
+
+/// A drag keeps its modifiers held after its release while other input stays down, as a click does.
+#[trial]
+fn a_drag_keeps_its_modifiers_while_a_held_key_stays_down() {
+    let mut rig = Rig::new();
+    rig.send("ui.key", json!({"key": "Space", "hold": true}));
+    rig.send("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 60, "y": 10}, "steps": 2, "shift": true}));
+    let after = rig.now();
+    assert!(after.space_down && !after.primary_down, "the key stays down and the drag's button is up");
+    assert!(after.shift, "the modifiers stay with the held key");
+    rig.send("ui.release", json!({}));
+    assert!(!rig.now().space_down && !rig.now().shift, "the release lets everything go");
 }
 
 /// A move's modifiers stay held after it (a hover with modifiers); a click that holds nothing lets its own go.
@@ -292,51 +364,108 @@ fn document_points_need_a_canvas() {
     assert_eq!(screen, Some(Ok(())));
 }
 
-/// A step handed to the input whose pass has not run is withdrawn when the focus moved, and when the application
-/// withdraws the input because its document changed: the integration's preserved copy leaves the input, no key
-/// stays down, and the waiters fail with `TARGET_CHANGED`.
+/// A drag whose end cannot be placed is refused whole: its press at a screen point is not queued either. That holds
+/// for a document end without a canvas and for a control end that names no control of the window.
 #[trial]
-fn queued_input_is_withdrawn_when_its_target_changes() {
+fn a_drag_with_an_end_it_cannot_place_queues_no_press() {
+    let mut rig = Rig::new();
+    rig.fx.settle();
+    let (host, ctx) = (rig.host(), rig.fx.ctx().clone());
+    let none = |_: usize, _: Pos2| None;
+    let params = json!({"from": {"x": 1, "y": 1}, "to": {"x": 5, "y": 5, "coordinates": "document"}});
+    assert_eq!(input_method("ui.drag", &params, &host, ViewportId::ROOT, &none), Some(Err(NO_DOCUMENT.to_owned())));
+    assert!(host.injected_idle());
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refused drag queued nothing");
+    let params = json!({"from": {"x": 1, "y": 1}, "to": {"control": {"name": "Save"}, "x": 4}});
+    let answer = input_method("ui.drag", &params, &host, ViewportId::ROOT, &map);
+    assert!(matches!(&answer, Some(Err(error)) if error.starts_with(NO_CONTROL)), "{answer:?}");
+    assert!(host.injected_idle());
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the drag to an unplaced control queued nothing");
+}
+
+/// The reply a waiter on `method` gets once `channel` polls `rig`'s host after its passes ran out of input.
+fn answer_after_input(rig: &mut Rig, channel: &mut craft_automation::control::ControlChannel, reply: &std::sync::mpsc::Receiver<Value>) -> Value {
+    let host = rig.host();
+    for _ in 0..32 {
+        channel.poll_input(&host);
+        if let Ok(answer) = reply.try_recv() {
+            return answer;
+        }
+        rig.fx.frame(Vec::new());
+    }
+    panic!("the waiter is answered");
+}
+
+/// A click at a point handed to the input whose pass has not run is withdrawn when the focus moved, and when the
+/// application withdraws the input because its document or layout changed: its point now means another place. The
+/// integration's preserved copy leaves the input, the rest of the click goes with it, no button stays down, and the
+/// waiter fails with `TARGET_CHANGED`.
+#[trial]
+fn a_click_at_a_point_is_withdrawn_when_its_target_changes() {
     use craft_automation::control::{ControlChannel, ControlRequest, Reply};
     use craft_automation::synthetic::TARGET_CHANGED;
     use craft_ui::runtime::egui::injected::move_focus_without_pass;
 
-    let waiting = |channel: &mut ControlChannel| {
-        let (req, reply) = ControlRequest::new("ui.key", json!({"key": "A"}));
-        channel.settle(req, Reply::AfterInput, None, 0.0);
-        reply
-    };
     let (_transport, requests) = std::sync::mpsc::channel();
     let mut channel = ControlChannel::new(requests);
     let mut rig = Rig::new();
     let (host, ctx) = (rig.host(), rig.fx.ctx().clone());
+    let changes: [&dyn Fn(); 2] =
+        [&|| move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere")), &|| host.withdraw_injected(ViewportId::ROOT)];
+    for change in changes {
+        input_method("ui.click", &json!({"x": 30, "y": 20}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new("ui.click", json!({"x": 30, "y": 20}));
+        channel.settle(req, Reply::AfterInput, None, 0.0);
+        let handed = hook_without_pass(&ctx, ViewportId::ROOT);
+        assert!(!handed.is_empty(), "the move was handed to the input");
+        change();
+        rig.take();
+        rig.fx.frame(handed);
+        let answer = answer_after_input(&mut rig, &mut channel, &reply);
+        let passes = rig.take();
+        let pointer = |event: &&Event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. });
+        assert!(!passes.iter().flat_map(|pass| &pass.events).any(|event| pointer(&event)), "the click left the input");
+        assert!(passes.iter().all(|pass| !pass.primary_down), "no button stays down");
+        assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+        assert!(host.injected_idle());
+    }
+}
 
-    input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
-    let reply = waiting(&mut channel);
-    let handed = hook_without_pass(&ctx, ViewportId::ROOT);
-    assert!(!handed.is_empty(), "the press was handed to the input");
-    move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere"));
-    rig.take();
-    rig.fx.frame(handed);
-    assert!(rig.take().iter().flat_map(|pass| &pass.events).all(|event| !matches!(event, Event::Key { .. })), "the preserved press is removed");
-    channel.poll_input(&host);
-    let answer = reply.try_recv().expect("the waiter is answered");
-    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+/// A key handed to the input whose pass has not run stays when the focus moved or the application withdrew its input:
+/// it goes to the focus current when it runs, as a user's next key does, and its waiter is answered with success.
+#[trial]
+fn a_key_goes_to_the_focus_current_when_it_runs() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_ui::runtime::egui::injected::move_focus_without_pass;
 
-    input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
-    let reply = waiting(&mut channel);
-    let handed = hook_without_pass(&ctx, ViewportId::ROOT);
-    assert!(!handed.is_empty(), "the press was handed to the input");
-    host.withdraw_injected(ViewportId::ROOT);
-    rig.take();
-    rig.fx.frame(handed);
-    let passes = rig.take();
-    assert!(passes.iter().flat_map(|pass| &pass.events).all(|event| !matches!(event, Event::Key { .. })), "the preserved press is removed");
-    assert!(passes.iter().all(|pass| !pass.any_key_down), "no key stays down");
-    channel.poll_input(&host);
-    let answer = reply.try_recv().expect("the waiter is answered");
-    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
-    assert!(host.injected_idle());
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let mut channel = ControlChannel::new(requests);
+    let mut rig = Rig::new();
+    let (host, ctx) = (rig.host(), rig.fx.ctx().clone());
+    let changes: [&dyn Fn(); 2] =
+        [&|| move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere")), &|| host.withdraw_injected(ViewportId::ROOT)];
+    for change in changes {
+        input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new("ui.key", json!({"key": "A"}));
+        channel.settle(req, Reply::AfterInput, None, 0.0);
+        let handed = hook_without_pass(&ctx, ViewportId::ROOT);
+        assert!(!handed.is_empty(), "the press was handed to the input");
+        change();
+        rig.take();
+        rig.fx.frame(handed);
+        let answer = answer_after_input(&mut rig, &mut channel, &reply);
+        let passes = rig.take();
+        let keys = |pressed: bool| {
+            passes
+                .iter()
+                .flat_map(|pass| &pass.events)
+                .filter(|event| matches!(event, Event::Key { key: Key::A, pressed: p, .. } if *p == pressed))
+                .count()
+        };
+        assert_eq!((keys(true), keys(false)), (1, 1), "the press ran once and its release came");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(passes.last().is_some_and(|pass| !pass.any_key_down), "no key stays down");
+    }
 }
 
 /// An unknown field, a wrong type, an unknown name, too many clicks or a point too far out refuses the whole request
@@ -358,6 +487,14 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.move", json!({"x": 10, "y": 10, "rest": "long"})),
         ("ui.move", json!({"x": 10, "y": 10, "coordinates": "page"})),
         ("ui.move", json!({"x": 10, "y": -far})),
+        ("ui.drag", json!({"from": {"x": 10}})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"x": 20, "nudge": 1}})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": [20, 20]})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"x": far}})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"x": 20}, "steps": 0})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"x": 20}, "steps": MAX_DRAG_STEPS + 1})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"x": 20}, "x": 5})),
+        ("ui.drag", json!({"from": {"x": 10}, "to": {"control": {"name": "Save"}, "coordinates": "document"}})),
         ("ui.key", json!({"key": "A", "hold": true, "nudge": 1})),
         ("ui.key", json!({"key": 5})),
         ("ui.key", json!({"key": "NoSuchKey", "hold": true})),
@@ -373,6 +510,8 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.focus", json!({})),
         ("ui.drop", json!({"paths": []})),
         ("ui.drop", json!({"paths": ["a.pdf"], "alt": true})),
+        ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50}, "steps": 0})),
+        ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50, "y": 50}, "steps": MAX_DRAG_STEPS + 1})),
     ];
     for (method, params) in &refused {
         let answer = input_method(method, params, &host, ViewportId::ROOT, &map);

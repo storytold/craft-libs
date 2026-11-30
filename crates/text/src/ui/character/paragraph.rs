@@ -229,9 +229,9 @@ impl<'a> ParagraphControls<'a> {
     }
 
     /// As [`show`](Self::show), with the host's rows drawn by `between` after the alignment and direction rows and
-    /// before the indents.
-    pub fn show_with(self, ui: &mut Ui, between: impl FnOnce(&mut Ui)) -> ParagraphControlsOutput {
-        let mut between = Some(between);
+    /// before the indents. `between` runs in every run of the controls' body, its measuring runs included, so its rows
+    /// count in the height the controls measure.
+    pub fn show_with(self, ui: &mut Ui, mut between: impl FnMut(&mut Ui)) -> ParagraphControlsOutput {
         let direction_row = self.direction_row;
         let values = self.values;
         let point_text = self.point_text;
@@ -256,9 +256,7 @@ impl<'a> ParagraphControls<'a> {
             if direction_row != DirectionRow::Hidden {
                 edits.extend(toggle_row(ui, Some(&words.direction), &directions));
             }
-            if let Some(between) = between.take() {
-                between(ui);
-            }
+            between(ui);
 
             Grid::new(&TWO_COLUMNS).fill_width().show(ui, |ui, _| {
                 let start = LengthRow {
