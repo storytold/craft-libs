@@ -391,6 +391,41 @@ fn an_overflowing_bodys_settled_memo_children_run_no_measuring_run_when_it_measu
     assert_eq!(ran("::Line"), 0, "no settled line ran, in a measuring run or the real run: {runs:?}");
 }
 
+/// A memoized view holding one button, `Line <at>`.
+#[derive(MemoProps)]
+struct Labeled {
+    at: usize,
+}
+
+fn labeled(props: &mut Labeled, ui: &mut Ui) -> usize {
+    Button::new(format!("Line {}", props.at)).show(ui);
+    props.at
+}
+
+/// The buttons of 30 memoized views in a scrolling body the first few fill, each view shown out of view when `out`
+/// holds: whether the first and the last button have accessibility nodes after the body settles.
+fn labeled_nodes(out: bool) -> (bool, bool) {
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("labeled").show(ui, |ui, _| {
+            for at in 0..30 {
+                let view = MemoView::new(("labeled", at), Labeled { at }, labeled);
+                let view = if out { view.shown_out_of_view() } else { view };
+                view.show(ui);
+            }
+        });
+    });
+    fixture.room(VIEW).settle();
+    (fixture.by_label("Line 0").is_some(), fixture.by_label("Line 29").is_some())
+}
+
+/// A memoized view in a scrolling body takes its extent out of view without running; one shown out of view runs or
+/// replays there, so its button keeps its node while the body has scrolled away from it.
+#[trial]
+fn a_memo_view_shown_out_of_view_keeps_its_nodes_out_of_view() {
+    assert_eq!(labeled_nodes(false), (true, false), "out of view, a view's button has no node");
+    assert_eq!(labeled_nodes(true), (true, true), "a view shown out of view keeps its button's node");
+}
+
 /// A vertical scroll body of `Lazy` children, child `at` as tall as `height(at)` and estimated at `estimate(at)`
 /// before it ran. It counts each child's runs and keeps the rects of the children the last real pass ran.
 struct LazyColumn {
