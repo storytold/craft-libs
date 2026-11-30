@@ -529,11 +529,12 @@ impl Fixture {
         let Some(mut paint) = self.frames.take_paint() else { return out };
         // Only the shapes are asked for: the texture changes since the first recorded frame go unrendered.
         paint.textures_delta.clear();
+        let mut shapes = Vec::new();
+        let options = self.ctx().tessellation_options(|options| *options);
         for clipped in paint.shapes {
-            let mut shapes = Vec::new();
-            fixture::flatten(clipped.shape, &mut shapes);
-            out.extend(shapes.into_iter().map(|shape| (clipped.clip_rect, shape)));
+            fixture::flatten(clipped, paint.pixels_per_point, options, &mut shapes);
         }
+        out.extend(shapes.into_iter().map(|(shape, clip)| (clip, shape)));
         out
     }
 
@@ -542,14 +543,15 @@ impl Fixture {
     pub fn frame_shapes_with(&mut self, events: Vec<Event>) -> Vec<egui::Shape> {
         self.frames.record_paint();
         self.frame(events);
-        let mut shapes = Vec::new();
-        let Some(mut paint) = self.frames.take_paint() else { return shapes };
+        let Some(mut paint) = self.frames.take_paint() else { return Vec::new() };
         // Only the shapes are asked for: the texture changes since the first recorded frame go unrendered.
         paint.textures_delta.clear();
+        let mut shapes = Vec::new();
+        let options = self.ctx().tessellation_options(|options| *options);
         for clipped in paint.shapes {
-            fixture::flatten(clipped.shape, &mut shapes);
+            fixture::flatten(clipped, paint.pixels_per_point, options, &mut shapes);
         }
-        shapes
+        shapes.into_iter().map(|(shape, _)| shape).collect()
     }
 
     /// `n` frames with no events.

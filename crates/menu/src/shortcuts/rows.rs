@@ -28,6 +28,22 @@ pub(crate) enum AreaId {
     Fixed,
 }
 
+impl AreaId {
+    /// The area's tail under the Show select's key: a panel scope by its name, the other kinds under their own word,
+    /// so no two areas share one.
+    pub(crate) fn key_tail(&self) -> String {
+        match self {
+            AreaId::All => "all".into(),
+            AreaId::Menu(menu) => format!("menu.{menu}"),
+            AreaId::Tools => "tools".into(),
+            AreaId::Panel(panel) => panel.clone(),
+            AreaId::Other => "other".into(),
+            AreaId::App(id) => format!("app.{id}"),
+            AreaId::Fixed => "fixed".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AreaEntry {
     pub id: AreaId,

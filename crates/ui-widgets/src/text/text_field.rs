@@ -243,6 +243,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Leaving the field with text that is no value keeps that text, marked invalid, and the value the field last
+    /// gave, instead of putting the run's start back (`TextOptions::keeps_rejected`). Escape still puts it back.
+    #[must_use]
+    pub fn keeps_rejected(mut self) -> Self {
+        self.options.keeps_rejected = true;
+        self
+    }
+
     /// The field asks for the width of `chars` characters instead of the field length (`size.length.field`): `chars`
     /// times the width of a `0` in the face the field draws (the body face, or the monospace face of a
     /// [`mono`](Self::mono) field), as CSS's `ch` unit, plus the field's padding. The width

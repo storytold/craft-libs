@@ -765,13 +765,29 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
     }
 }
 
+/// The Author field takes an author longer than a single-line field's default limit whole, so the host's save is
+/// what refuses one too long (q744), not the field silently dropping what was typed past the limit.
+#[trial]
+fn the_author_field_keeps_an_author_longer_than_the_single_line_default() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(6), start: secs(1.0), ..Marker::default() };
+    let mut dialog = dialog(review(&point, format));
+    let typed = "a".repeat(1100);
+    dialog.press(MarkerWords::default().author.as_str());
+    dialog.fixture.type_text(&typed).settle();
+    let saved = dialog.saved();
+    assert_eq!(saved.author, typed, "the whole author reaches the saved draft");
+}
+
 /// A keyed Marker dialog's OK is `<key>.apply`, as the apps' automation has always named it, not the form's generic
 /// `<key>.ok`; the keyed button is the one that saves.
 #[trial]
 fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
     let format = TimeFormat::timecode(FrameRate::FPS_30);
     let point = Marker { id: MarkerId(4), start: secs(1.0), name: "Cue".into(), ..Marker::default() };
-    let mut dialog = dialog(review(&point, format).automation_key("marker"));
+    let keyed = review(&point, format).automation_key("marker");
+    assert_eq!(craft_ui::dialog::StackDialog::key(&keyed), Some("marker"), "the dialog host lists the dialog under its key");
+    let mut dialog = dialog(keyed);
     let tree = dialog.fixture.tree();
     let apply = tree.find_key("marker.apply");
     eprintln!("DIAG a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves: apply {} ok {}", apply.len(), tree.find_key("marker.ok").len());

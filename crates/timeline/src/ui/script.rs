@@ -11,10 +11,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, MoveMods, NavMove, PartKey, PartRef,
-    PointerButton, PressPhase, Proposal, ScrollSpan, Sense,
+    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase,
+    Proposal, ScrollSpan, Sense,
 };
-use craft_keymap::Mods;
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
@@ -27,7 +27,7 @@ use craft_ui::primitives::{ContentPainterCx, DocRun, DocText, HAlign, LineBreaks
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::{ActivateKeys, FocusRequest, KeepKeys, KeyUse};
+use craft_ui::runtime::focus::{ActivateKeys, FocusRequest, KeyUse};
 use craft_ui::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, ScrollBarKind, ScrollBarLook, Span as RunSpan, StyleCx, SurfaceKind, TypeRole,
 };
@@ -68,6 +68,13 @@ const THUMBNAIL_WIDTHS: (f32, f32) = (64.0, 192.0);
 const THUMBNAIL_WIDTH: f32 = 96.0;
 /// Candle part indexes fold a take id and a row: rows below this bound, so no two candles share an index.
 const ROW_BOUND: u64 = 1 << 20;
+
+/// The chords the focused body acts on: Alt with Up or Down moves the selected take's top end, with Shift its bottom
+/// end.
+const TAKE_END_KEYS: [Chord; 4] = {
+    const ALT_SHIFT: Mods = Mods { alt: true, shift: true, ..Mods::NONE };
+    [Chord::new(Mods::ALT, Key::Up), Chord::new(Mods::ALT, Key::Down), Chord::new(ALT_SHIFT, Key::Up), Chord::new(ALT_SHIFT, Key::Down)]
+};
 
 /// Why the parts other than the body take no focus stop.
 const POINTER_ONLY: &str = "the host's script commands, and Alt with Up or Down on the canvas, do what these parts do";
@@ -988,11 +995,13 @@ impl<'a> LinedScript<'a> {
                     .pointer_only(POINTER_ONLY);
                 parts.push((CANDLE.at(index), Kind::Candle { take: span.take, row }));
             }
+            // A take's ends lie over everything else, a thumbnail that covers them included, as production's end grips
+            // take a press there.
             for (key, top) in [(EDGE_TOP, true), (EDGE_BOTTOM, false)] {
                 let Some(rect) = geometry.edge_rect(column, top).map(|rect| rect.intersect(body)).filter(|rect| rect.is_positive()) else { continue };
                 cx.part(key.at(span.take), rect)
                     .sense(Sense::CLICK | Sense::DRAG)
-                    .priority(HitPriority::new(HitLevel::Edge, 2))
+                    .priority(HitPriority::new(HitLevel::Handle, 4))
                     .cursor(CursorIcon::ResizeVertical)
                     .drag_cursor(CursorIcon::ResizeVertical)
                     .tooltip(words.handle_tip.clone())
@@ -1012,7 +1021,7 @@ impl<'a> LinedScript<'a> {
                 parts.push((MARK.at(mark.id), Kind::Mark { take: span.take, mark: mark.id }));
             }
         }
-        // Thumbnails lie over the candles and the text, as their paint does.
+        // Thumbnails lie over the candles, the marks and the text, as their paint does.
         for place in &geometry.setups {
             let Some(rect) = geometry.thumbnail_rect(place).map(|rect| rect.intersect(body)).filter(|rect| rect.is_positive()) else { continue };
             cx.part(SETUP.at(place.id), rect)
@@ -1265,14 +1274,14 @@ impl<'a> LinedScript<'a> {
     }
 
     /// Alt with Up or Down moves the selected take's top end a row, with Shift its bottom end, never past the other.
-    /// Only those moves are taken, and only with a take selected: every other move stays for the host's shortcuts.
+    /// Only those chords are the body's (`TAKE_END_KEYS`): every other arrow stays for the host's shortcuts.
     fn keys(&self, cx: &mut Cx<'_, Self>, rows: usize, events: &mut Vec<ScriptEvent>) {
+        let pressed: Vec<Chord> = TAKE_END_KEYS.into_iter().filter(|chord| cx.take_claimed(*chord)).collect();
         let Some(id) = self.selection.take else { return };
         let Some((first, last)) = find_take(self.setups, id).and_then(|take| coverage(take, rows, None)) else { return };
-        let ours = |step: NavMove, mods: MoveMods| matches!(step, NavMove::Up | NavMove::Down) && mods.fine && !mods.lead;
-        while let Some((step, mods)) = cx.intents().take_move_where(ours) {
-            let up = step == NavMove::Up;
-            let top = !mods.extend;
+        for chord in pressed {
+            let up = chord.key == Key::Up;
+            let top = !chord.mods.shift;
             let at = if top { first } else { last };
             let next = if up { at.checked_sub(1) } else { at.checked_add(1) };
             if let Some(row) = next.filter(|next| *next < rows && if top { *next <= last } else { *next >= first }) {
@@ -1420,8 +1429,7 @@ impl<'a> LinedScript<'a> {
 
     /// The open editor over its row's text or label: a single-line field whose line breaks are the host's, or a label
     /// field that submits.
-    fn paint_editor(&mut self, ui: &mut PaintUi<'_>, geometry: &ScriptGeometry, words: &ScriptWords) {
-        let own = self.automation_key_ref().map(str::to_owned);
+    fn paint_editor(&mut self, ui: &mut PaintUi<'_>, own: Option<&str>, geometry: &ScriptGeometry, words: &ScriptWords) {
         let Some(editor) = self.editor.as_mut() else { return };
         let Some(info) = self.rows.get(editor.row).filter(|_| geometry.visible_rows().contains(&editor.row)) else { return };
         let (rect, label, tail) = match editor.field {
@@ -1442,7 +1450,7 @@ impl<'a> LinedScript<'a> {
             field = field.request_focus(FocusRequest::Take);
         }
         if let Some(own) = own {
-            field = field.automation_key(part_key(&own, &tail));
+            field = field.automation_key(part_key(own, &tail));
         }
         self.pass.editor = Some(ui.child(("editor", info.id, editor.field as u8), rect, field));
     }
@@ -1575,9 +1583,9 @@ impl<'a> LinedScript<'a> {
 
 impl Component for LinedScript<'_> {
     const ROLE: Role = Role::GROUP;
-    // The body acts on two of its moves only, so it declares none (`KeyUse::moves`): an arrow it leaves reaches a
-    // shortcut scoped around it.
-    const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
+    // The body keeps no arrows and declares no moves: it claims only the chords it acts on, so any other arrow reaches
+    // a shortcut scoped around it.
+    const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer).with_activate(ActivateKeys::Neither).with_claims(&TAKE_END_KEYS);
     const SINGLE_VALUE: bool = true;
     const BINDS_VIEW: bool = true;
     type Style = LinedScriptStyle;
@@ -1690,7 +1698,8 @@ impl Component for LinedScript<'_> {
         if body.is_positive() {
             ui.clipped(body, |ui| {
                 self.paint_rows(ui, &geometry, &words);
-                self.paint_editor(ui, &geometry, &words);
+                // The pass's own key: the props' copy has moved into the pass by now.
+                self.paint_editor(ui, cx.resolved.automation_key, &geometry, &words);
                 self.paint_takes(ui, &geometry);
                 self.paint_setups(ui, cx, &geometry);
                 if let Some(Grab::Lasso(lasso)) = &self.pass.grab {
@@ -1714,7 +1723,7 @@ impl Component for LinedScript<'_> {
     /// A sub-node per declared part, keyed under the script's key; the take numbers and the take scroll bar besides.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<ScriptWords>();
-        let own = self.automation_key_ref();
+        let own = cx.resolved.automation_key;
         let geometry = &self.pass.geometry;
         let line = |row: usize| self.rows.get(row).map(|info| info.id);
         for (part, kind) in &self.pass.parts {

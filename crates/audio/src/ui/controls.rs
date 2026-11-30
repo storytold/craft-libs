@@ -108,6 +108,7 @@ pub struct PanKnob<'a> {
     label: Label,
     value: Bind<'a, f64>,
     key: Option<std::sync::Arc<str>>,
+    value_key: Option<std::sync::Arc<str>>,
     /// The pan range.
     #[prop]
     range: RangeInclusive<f64>,
@@ -122,12 +123,27 @@ pub struct PanKnob<'a> {
 impl<'a> PanKnob<'a> {
     /// A knob named `label` editing `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>) -> Self {
-        Self { label: label.into(), value, key: None, range: -100.0..=100.0, captions: ("L".into(), "R".into()), value_field: true }
+        Self {
+            label: label.into(),
+            value,
+            key: None,
+            value_key: None,
+            range: -100.0..=100.0,
+            captions: ("L".into(), "R".into()),
+            value_field: true,
+        }
     }
 
     /// Names the dial for automation.
     pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    /// Names the inline number field for automation, with a key the host chooses whole (it need not sit under the
+    /// dial's key).
+    pub fn value_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.value_key = Some(key.into());
         self
     }
 
@@ -156,7 +172,12 @@ impl<'a> PanKnob<'a> {
                 edit
             });
             let typed = if self.value_field {
-                NumberField::new(self.label.clone(), Bind::given(shown))
+                let field = NumberField::new(self.label.clone(), Bind::given(shown));
+                let field = match &self.value_key {
+                    Some(key) => field.automation_key(key.clone()),
+                    None => field,
+                };
+                field
                     .range(self.range.clone())
                     .look(FieldLook::Inline)
                     .step(1.0)

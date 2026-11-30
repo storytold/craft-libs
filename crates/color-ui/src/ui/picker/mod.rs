@@ -113,6 +113,8 @@ pub struct ColorPickerOutput {
     pub screen_pick: Option<ScreenPickGesture>,
     /// The Choose Color press this pass.
     pub choose: bool,
+    /// The compare block's current half was activated this pass.
+    pub restored: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -191,6 +193,7 @@ struct Collected {
     edits: EditEvents<PickedColor>,
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
+    restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -319,6 +322,10 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
+    /// last valid one typed, instead of the field putting back the colour it started from.
+    #[prop]
+    keeps_incomplete_hex: bool,
     /// The Full layout's compare block: the colour being edited over this one, the colour the host started from; a
     /// click on it sets it again, with the model values it carries. Without it the block shows the colour at the
     /// picker's first show.
@@ -357,6 +364,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            keeps_incomplete_hex: false,
             compare: None,
             compare_none: false,
             warnings: Vec::new(),
@@ -423,6 +431,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
             compare,
             compare_none,
             warnings,
@@ -461,6 +470,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            keeps_incomplete_hex,
             key: automation_key.as_ref().map(|key| key.to_string()),
             retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
             panel_error: panel_error.map(Label::from),
@@ -487,8 +497,8 @@ impl<'a> ColorPicker<'a> {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose }
+        let (events, screen_pick, choose, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, restored }
     }
 }
 
@@ -546,7 +556,7 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -652,7 +662,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose)
+        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
