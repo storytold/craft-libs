@@ -260,9 +260,11 @@ pub fn opcode(b: u8) -> Op {
         0xc7 => op("ifnonnull", O::Branch2),
         0xc8 => op("goto_w", O::Branch4),
         0xc9 => op("jsr_w", O::Branch4),
-        0xca => op("breakpoint", O::None),
-        0xfe => op("impdep1", O::None),
-        0xff => op("impdep2", O::None),
+        // `breakpoint`, `impdep1` and `impdep2` are reserved for implementation use and must
+        // not appear in a class file (JVMS 6.2), so they have names but no decodable operands.
+        0xca => op("breakpoint", O::Reserved),
+        0xfe => op("impdep1", O::Reserved),
+        0xff => op("impdep2", O::Reserved),
         _ => op("unknown", O::Reserved),
     }
 }
@@ -347,7 +349,9 @@ pub fn decode_one(code: &[u8], pc: usize) -> Option<Insn> {
     let mut insn = base(pc, b, o.name);
     let rel = |d: i32| pc as i64 + i64::from(d);
     match o.operands {
-        Operands::None | Operands::Reserved => {}
+        Operands::None => {}
+        // A reserved opcode is not an instruction: `decode` must report the method incomplete.
+        Operands::Reserved => return None,
         Operands::Byte => {
             insn.int = Some(s8(code, pc + 1)?);
             insn.len = 2;
@@ -633,6 +637,24 @@ mod tests {
         assert_eq!(opcode(0xb6).name, "invokevirtual");
         assert_eq!(opcode(0x10).name, "bipush");
         assert_eq!(opcode(0xc4).name, "wide");
+    }
+
+    #[test]
+    fn reserved_opcodes_are_not_instructions() {
+        // 0xca is `breakpoint`, 0xcb..=0xfd are reserved and 0xfe/0xff are `impdep1`/`impdep2`;
+        // none of them may appear in class-file code, so neither they nor the bytes after them
+        // decode as instructions.
+        for op in 0xca..=0xffu8 {
+            let code = [op, 0x03, 0xb1]; // the reserved byte, then iconst_0; ireturn
+            assert!(decode_one(&code, 0).is_none(), "opcode {op:#04x}");
+            let (decoded, complete) = decode(&code, 100);
+            assert!(!complete, "opcode {op:#04x}");
+            assert!(decoded.is_empty(), "opcode {op:#04x}");
+        }
+        // A body of defined opcodes still decodes completely.
+        let (decoded, complete) = decode(&[0x03, 0xb1], 100);
+        assert!(complete);
+        assert_eq!(decoded.len(), 2);
     }
 
     #[test]
