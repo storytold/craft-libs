@@ -551,19 +551,9 @@ impl<'a> Canvas<'a> {
         }
         // Under Autoscroll the middle button's press on the background (no tool region holds it) is the autoscroll's;
         // elsewhere a middle drag pans the view 1:1.
-        let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
-        let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
-        if held_pan {
-            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
-        }
-        let (_, drag) = self.background_press(cx);
-        if let Some(delta) = drag {
+        if let Some(delta) = self.middle_pan(cx, &press, on_region) {
             pan(&mut view, delta);
             jumped = true;
-        } else if let Some(delta) = (!middle).then(|| self.middle_drag_over_content(cx)).flatten() {
-            pan(&mut view, delta);
-            jumped = true;
-            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let mut swallowing = false;
         if !measure::active(&ctx) {
@@ -842,6 +832,21 @@ impl<'a> Canvas<'a> {
     fn snapped(&self, os: craft_keymap::Platform) -> Option<Snap> {
         let view = self.settled.map(|settled| settled.shown).or(self.given)?;
         self.snap.clone().map(|snap| snap.at(&view, os))
+    }
+
+    /// The pan of this pass's middle drag, and its grabbing cursor: a drag of the background's own middle press
+    /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws.
+    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool) -> Option<Vec2> {
+        let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
+        if middle && self.middle_pans(on_region) && press.phase.is_drag() {
+            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+        }
+        let (_, drag) = self.background_press(cx);
+        let over_content = if drag.is_none() && !middle { self.middle_drag_over_content(cx) } else { None };
+        if over_content.is_some() {
+            cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+        }
+        drag.or(over_content)
     }
 
     /// The pan of a middle drag that began over what the canvas draws (a node graph's nodes, which take the press for
