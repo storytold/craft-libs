@@ -80,6 +80,7 @@
       "dark": {
         "accent.soft": "#2f6bdf2e",
         "accent.solid": "#2f6bdf",
+        "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
         "line.border": "#303030",
         "line.control_edge": "#505050",
@@ -95,7 +96,8 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
         "text.normal": "#d1d1d1",
-        "text.on_accent": "#ffffff"
+        "text.on_accent": "#ffffff",
+        "text.on_strong": "#ffffff"
       }
     }
   }
