@@ -320,7 +320,8 @@ fn show_leaves(ui: &mut Ui, root: &ProbeRoot, ctx: &Context) -> Vec<SenseReport>
 fn show_leaf(ui: &mut Ui, root: &ProbeRoot, member: &ProbeMember, ctx: &Context) -> SenseReport {
     let decls = member_decls(&member.parts);
     let id = id_of(member.name);
-    let result = sensing::sense_root(ui, RootSpec { id, rect: member.rect, own_sense: member.sense, own: &decls, enabled: root.enabled });
+    let result =
+        sensing::sense_root(ui, RootSpec { id, rect: member.rect, press: None, own_sense: member.sense, own: &decls, enabled: root.enabled });
     request_cursor(ctx, &decls, &result.parts);
     SenseReport {
         id,
@@ -342,7 +343,7 @@ pub fn show(ui: &mut Ui, roots: &[ProbeRoot]) -> Vec<RootReport> {
 fn show_root(ui: &mut Ui, ctx: &Context, root: &ProbeRoot) -> RootReport {
     let id = id_of(root.name);
     let decls = member_decls(&root.parts);
-    let result = sensing::sense_root(ui, RootSpec { id, rect: root.rect, own_sense: root.sense, own: &decls, enabled: root.enabled });
+    let result = sensing::sense_root(ui, RootSpec { id, rect: root.rect, press: None, own_sense: root.sense, own: &decls, enabled: root.enabled });
     request_cursor(ctx, &decls, &result.parts);
     if let Some((cursor, priority)) = &root.cursor
         && result.response.hovered()

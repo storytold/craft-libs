@@ -217,6 +217,67 @@ fn the_window_is_movable_from_the_free_band_and_not_from_a_control_over_it() {
     }
 }
 
+/// The window commands a title bar holding a document tab strip sends for a drag of the strip's empty room and for a
+/// double click on it, and whether the OS may move the window (macOS `NSWindow.movable`) with the pointer resting
+/// there. With `passes` the strip passes its empty room to the bar (`TabStrip::passes_empty_room`).
+fn strip_room_sent(passes: bool) -> (Vec<ViewportCommand>, Vec<ViewportCommand>, bool) {
+    use craft_behavior::keyed;
+    use craft_ui::contract::{ShowCollection as _, ShowContainer as _};
+    use craft_ui::shell::title_bar::window_movable;
+    use craft_ui::tabs::{Tab, TabStrip};
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let (strip, movable) = (Cell::new(Rect::NOTHING), Cell::new(false));
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            let _ = TitleBar::new().show(ui, |ui, _| {
+                let keys = [0_usize, 1];
+                let source = keyed(&keys, |key: &usize| *key);
+                let tabs = TabStrip::new("Documents").shown(0);
+                let tabs = if passes { tabs.passes_empty_room() } else { tabs };
+                let out = tabs.show_items(ui, &source, &mut |key, _| Tab::new(["One.pdf", "Two.pdf"][*key]));
+                strip.set(out.response.response.rect);
+            });
+            movable.set(window_movable(ui.ctx()));
+        })
+    };
+    frame(vec![]);
+    frame(vec![]);
+    // Two short tabs at the start of a strip as wide as the bar: its end is empty room.
+    let room = Pos2::new(strip.get().right() - 40.0, strip.get().center().y);
+    let to = room - vec2(40.0, 0.0);
+    let run = |steps: Vec<Vec<Event>>| -> Vec<ViewportCommand> {
+        steps
+            .into_iter()
+            .flat_map(|events| frame(events).commands)
+            .map(|(_, command)| command)
+            .filter(|command| matches!(command, ViewportCommand::StartDrag | ViewportCommand::Maximized(_)))
+            .collect()
+    };
+    let drag = run(vec![vec![moved(room)], vec![press(room)], vec![moved(to)], vec![release(to)], vec![]]);
+    let double = run(vec![vec![moved(room)], vec![press(room)], vec![release(room)], vec![press(room)], vec![release(room)], vec![]]);
+    frame(vec![moved(room)]);
+    frame(vec![]);
+    (drag, double, movable.get())
+}
+
+/// A document tab strip in a title bar that passes its empty room leaves that room to the bar's move band: a drag
+/// there moves the window, a double click maximizes it and the OS may move the window from it (macOS). A strip that
+/// keeps its empty room takes those presses, so the window could not be moved or zoomed from the bar once tabs filled
+/// it (pdfcraft#8673).
+#[trial]
+fn a_tab_strip_that_passes_its_empty_room_leaves_it_to_the_move_band() {
+    let (drag, double, movable) = strip_room_sent(true);
+    assert!(drag.contains(&ViewportCommand::StartDrag), "a drag of the empty room moves the window: {drag:?}");
+    assert!(double.contains(&ViewportCommand::Maximized(true)), "a double click on the empty room maximizes the window: {double:?}");
+    assert!(movable, "the OS may move the window from the empty room");
+    let (drag, double, movable) = strip_room_sent(false);
+    assert!(drag.is_empty() && double.is_empty(), "a strip that keeps its room takes its presses: {drag:?} {double:?}");
+    assert!(!movable, "nor may the OS move the window from it");
+}
+
 /// The shell sends the window title once after a change and not again while the viewport reports it; an embedded shell
 /// sends none.
 #[trial]

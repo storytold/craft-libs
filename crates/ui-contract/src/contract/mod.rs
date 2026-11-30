@@ -469,6 +469,15 @@ pub trait Component: Meta + Sized {
         if Self::CANVAS_CONTROL { Sense::empty() } else { <Self::Shape as ShowShape>::DEFAULT_SENSE }
     }
 
+    /// Where the root's own shape takes the presses its sense asks for, when that is less than its rect (`rect`, with
+    /// `content_rect` inside its padding): `None`, the default, for the whole rect. Elsewhere the root only hovers, so a
+    /// press there goes to what lies beneath it, such as a title bar's move band under a tab strip's empty room. The
+    /// root's parts and members keep their own shapes. Read after the parts step.
+    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
+        let _ = (rect, content_rect, rtl);
+        None
+    }
+
     /// The distance one wheel line scrolls the component when it senses the wheel itself: the service converts the
     /// device's lines to points with it. A scroll region and a collection state theirs in their props.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {

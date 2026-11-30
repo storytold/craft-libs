@@ -297,6 +297,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.sense()
     }
 
+    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
+        self.comp.press_area(rect, content_rect, rtl)
+    }
+
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {
         self.comp.wheel_notch()
     }

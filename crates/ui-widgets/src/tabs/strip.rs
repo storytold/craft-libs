@@ -548,6 +548,12 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// Ctrl or Cmd held.
     #[prop(flag)]
     wheel_selects: bool,
+    /// A press on the empty room (the part of the row no tab, overflow button or end item takes) goes to what lies
+    /// beneath the strip instead of the strip: in a title bar, to its move band, so a drag there moves the window and a
+    /// double click acts as the bar's does. The strip then reports no `empty_drag` or `empty_double`, and a secondary
+    /// click there is no tab's. Its tabs (with their context menus), end items, overflow button and wheel are unchanged.
+    #[prop(flag)]
+    passes_empty_room: bool,
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
     can_drag: Option<RowTest<'a, K>>,
@@ -613,6 +619,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             shown: None,
             tear_off: false,
             wheel_selects: false,
+            passes_empty_room: false,
             can_drag: None,
             can_close: None,
             roles: None,
@@ -852,6 +859,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             sense |= Sense::MIDDLE_CLICK;
         }
         sense
+    }
+
+    /// A strip that passes its empty room takes presses over its tabs alone: the end items and the overflow button are
+    /// parts with presses of their own, and the empty room is left to what lies beneath.
+    fn press_area(&self, _: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
+        if !self.passes_empty_room {
+            return None;
+        }
+        let report = self.report();
+        Some(Flow::new(content_rect, rtl).take_end(report.ends_room).1.take_start(report.tabs_end).0)
     }
 
     /// The end items at the end of the row, a focus stop each, and the overflow button, at the end of the room the

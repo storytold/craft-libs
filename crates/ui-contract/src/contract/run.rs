@@ -559,6 +559,8 @@ pub(crate) trait ErasedPass<'a> {
     fn sense(&self) -> Sense;
     /// The component's own sense.
     fn comp_sense(&self) -> Sense;
+    /// `Component::press_area`.
+    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect>;
     /// `Component::wheel_notch`.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch;
     /// Whether the component is bound, and whether its binding has a reset value.
@@ -829,7 +831,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
 fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootSpec<'_>, owns_arena: bool) -> sensing::RootResult {
     match member {
         Some(arena) => {
-            let RootSpec { id, rect, own_sense, own, enabled } = spec;
+            let RootSpec { id, rect, own_sense, own, enabled, .. } = spec;
             let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled });
             sensing::RootResult {
                 response: sensed.response,
@@ -1068,8 +1070,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }
+    let press_area = if inert { None } else { e.press_area(hit, content_rect, rtl) };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } =
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena);
+        sense_root(ui, member, RootSpec { id, rect: hit, press: press_area, own_sense: own, own: decls, enabled }, arena);
     if label.is_some() {
         let shown = response.rect.intersect(rect);
         response.rect = Rect::from_min_max(shown.min, shown.max.max(shown.min));

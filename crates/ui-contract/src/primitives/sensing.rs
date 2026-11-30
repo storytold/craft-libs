@@ -763,6 +763,8 @@ pub(crate) fn part_press(ctx: &Context, owner: Id, part: PartRef) -> PartPress {
 pub(crate) struct RootSpec<'a> {
     pub id: Id,
     pub rect: Rect,
+    /// Where the root's own shape takes a press, when less than `rect` (`Component::press_area`).
+    pub press: Option<Rect>,
     pub own_sense: Sense,
     pub own: &'a [PartDecl],
     pub enabled: bool,
@@ -811,6 +813,14 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     // The root's background lies below its parts and members and hovers wherever nothing of the root above it takes
     // the pointer; it takes a press when the root senses one itself.
     let background = background_shape(spec.id, spec.rect, spec.own_sense | Sense::HOVER);
+    // A root that takes presses on less than its rect hovers over all of it and takes its presses only there.
+    let (background, pressed) = match spec.press {
+        Some(area) => (
+            background_shape(spec.id, spec.rect, Sense::HOVER),
+            Some(background_shape(spec.id, area.intersect(spec.rect), spec.own_sense | Sense::HOVER)),
+        ),
+        None => (background, None),
+    };
     pointer::record_widgets_in(ctx, read.viewport, layer, spec.id, &widgets, sense.contains(Sense::CLICK));
     let info = RootInfo { id: spec.id, rect: spec.rect };
     journal_root(ctx, arena, info, spec.own, layer);
@@ -834,7 +844,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
         layer,
         spec.id,
         clip,
-        std::iter::once(background).chain(own_shapes(spec.own, spec.id, read.target())),
+        std::iter::once(background).chain(pressed).chain(own_shapes(spec.own, spec.id, read.target())),
     );
     let mut response = response;
     response::restrict_enabled(&mut response, spec.enabled);
