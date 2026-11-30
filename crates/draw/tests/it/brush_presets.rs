@@ -1,8 +1,11 @@
 //! The Brush Preset picker: Rename Brush… in the gear opens the browser's name field on the current preset; the app
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
-//! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert.
+//! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert; the
+//! recent row under the search row picks its presets and Show Recent Brushes hides it.
 
-use craft_draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, brush_row};
+use craft_draw::ui::brush_presets::{
+    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, brush_row,
+};
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource};
@@ -305,4 +308,94 @@ fn a_size_drag_runs_the_head_and_replays_the_preset_list() {
     }
     fixture.frame(vec![release(from + Vec2::new(32.0, 0.0))]);
     assert_ne!(host.borrow().values.diameter, OPENED.diameter, "the drag edited the size");
+}
+
+/// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
+/// most eight, and a preset that no longer exists leaves it.
+#[trial]
+fn note_recent_keeps_the_newest_eight_that_still_exist() {
+    let mut state = BrushPickerState::<u32>::new();
+    let all = |_: &u32| true;
+    assert!(state.note_recent(Some(&1), all));
+    assert!(!state.note_recent(Some(&1), all), "the same preset again changes nothing");
+    assert!(state.note_recent(Some(&2), all));
+    assert!(state.note_recent(Some(&1), all));
+    assert_eq!(state.recent, vec![1, 2], "a preset picked again moves to the front");
+    for key in 3..=12 {
+        let _ = state.note_recent(Some(&key), all);
+    }
+    assert_eq!(state.recent, (5..=12).rev().collect::<Vec<_>>(), "the row keeps the newest eight");
+    assert!(state.note_recent(None, |key| *key != 12));
+    assert_eq!(state.recent.first(), Some(&11), "a deleted preset leaves the row");
+    assert!(!state.note_recent(Some(&40), |key| *key != 40), "a preset that does not exist is not noted");
+    assert!(!state.release_recent(), "no hold to end");
+}
+
+/// Show Recent Brushes is part of the remembered view: it comes back through `restore`, and settings saved before it
+/// existed keep the row shown.
+#[trial]
+fn show_recent_brushes_round_trips_through_the_settings() {
+    let mut state = BrushPickerState::<u32>::new();
+    assert!(state.recent_row && state.settings().recent_row, "the row shows by default");
+    state.recent_row = false;
+    let saved = serde_json::to_value(state.settings()).expect("the settings serialise");
+    let mut fresh = BrushPickerState::<u32>::new();
+    fresh.restore(&serde_json::from_value::<BrushPickerSettings>(saved).expect("the settings read back"));
+    assert!(!fresh.recent_row, "the hidden row stays hidden");
+    let old: BrushPickerSettings = serde_json::from_value(serde_json::json!({"search": false})).expect("old settings read");
+    assert!(old.recent_row, "settings without the key show the row");
+}
+
+/// A picker over two presets with no current preset and the recent row holding Soft Round then Hard Round, opened
+/// from its field.
+fn recent_rig() -> (Fixture, Rc<RefCell<Host>>) {
+    let mut state = BrushPickerState::new();
+    state.recent = vec![1, HARD];
+    let host = Rc::new(RefCell::new(Host { current: None, state, picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, picks } = &mut *host;
+        let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+        let values = BrushPickerValues::new(12.0, Some(1.0));
+        let out = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values).show(ui);
+        picks.extend(out.picks);
+    });
+    fixture.room(Vec2::new(480.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    (fixture, host)
+}
+
+/// The recent row sits under the search row; a click on its first tile picks Soft Round and keeps the picker open.
+#[trial]
+fn a_click_on_a_recent_tile_picks_that_preset() {
+    let (mut fixture, host) = recent_rig();
+    let gear = fixture.by_label("Brush Preset Options").expect("the gear sits in the search row");
+    let row = fixture.by_label("Recent brushes").expect("the recent row shows");
+    assert!(row.rect.min.y >= gear.rect.max.y - 1.0, "the row is under the search row: {:?} / {:?}", gear.rect, row.rect);
+    fixture.click_at(row.rect.left_top() + Vec2::splat(12.0));
+    fixture.idle(3);
+    let host = host.borrow();
+    assert!(host.picks.contains(&BrushPick::Select(1)), "the tile's preset is picked: {:?}", host.picks);
+    assert_eq!(host.current, Some(1), "the binding holds it");
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "a click keeps the picker open");
+    assert_eq!(host.state.recent, vec![1, HARD], "the row keeps its order");
+}
+
+/// The gear's Show Recent Brushes hides the row and reports the changed view for the app to save.
+#[trial]
+fn show_recent_brushes_hides_the_row() {
+    let (mut fixture, host) = recent_rig();
+    assert!(fixture.by_label("Recent brushes").is_some(), "the row shows");
+    let gear = fixture.by_label("Brush Preset Options").expect("the gear shows");
+    fixture.click(&gear);
+    fixture.idle(3);
+    let toggle = fixture.by_label("Show Recent Brushes").expect("the gear lists Show Recent Brushes");
+    fixture.click(&toggle);
+    fixture.idle(3);
+    assert!(!host.borrow().state.recent_row, "the box turned the row off");
+    assert!(fixture.by_label("Recent brushes").is_none(), "the row is gone");
 }
