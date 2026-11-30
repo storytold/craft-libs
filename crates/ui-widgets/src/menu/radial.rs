@@ -649,9 +649,12 @@ enum Step {
     Move(NavMove),
     Up(Key, Option<Pos2>),
     Activate,
+    /// Assistive technology focused the item part.
+    Focus(PartRef),
 }
 
-/// The returned steps contain navigation, activation, and releases of the opening key and arrows in arrival order.
+/// The returned steps contain navigation, activation, assistive focus on an item, and releases of the opening key and
+/// arrows in arrival order.
 fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<Step> {
     use craft_behavior::Intent;
 
@@ -660,12 +663,14 @@ fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, ar
         Intent::Move(_, mods) => !mods.fine && !mods.lead,
         Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
         Intent::Activate => true,
+        Intent::Access(request) => request.action == craft_behavior::AccessAction::Focus && request.target.is_some_and(|part| part.key == ITEM),
         _ => false,
     }) {
         match intent {
             Intent::Move(mv, _) => steps.push(Step::Move(mv)),
             Intent::Release { key, pointer, .. } => steps.push(Step::Up(key, pointer)),
             Intent::Activate => steps.push(Step::Activate),
+            Intent::Access(request) => steps.extend(request.target.map(Step::Focus)),
             _ => {}
         }
     }
@@ -931,6 +936,15 @@ impl Component for Ring<'_> {
                 Step::Activate => {
                     if activation.is_some() && close.is_none() {
                         pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
+                    }
+                }
+                Step::Focus(part) => {
+                    // Assistive technology focusing an enabled item makes it the highlight, so Enter picks the item that
+                    // has focus. A slot whose command the app replaced since the last pass keeps the highlight where it is.
+                    if let Some(at) = (0..self.items.len()).find(|at| part == Self::item(*at)).filter(|at| enabled[*at] && same(*at)) {
+                        memory.highlight = Some(at);
+                        memory.keyed = true;
+                        memory.acted = memory.holding;
                     }
                 }
                 Step::Move(mv) => {

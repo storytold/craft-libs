@@ -1138,7 +1138,9 @@ fn route_access(
         return;
     }
     match request.kind() {
-        ActionKind::Focus if node.focusable => {}
+        // A focusable part with no focus stop of its own (a pointer-only ring item) names its part: the component
+        // decides what focusing it means.
+        ActionKind::Focus if node.focusable && (node.part.is_none() || focus::stop_rec(ctx, (node.owner, node.part)).is_some()) => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
                 // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.

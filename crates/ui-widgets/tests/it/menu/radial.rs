@@ -583,6 +583,18 @@ fn accessible_focus_follows_arrow_and_tab_navigation() {
 }
 
 #[trial]
+fn an_accessible_focus_on_an_item_makes_it_the_one_enter_picks() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let (mut fixture, state) = opened();
+    let cut = fixture.by_label("Cut").expect("the item Cut");
+    fixture.access(AccessActionKind::Focus, &cut).settle();
+    assert!(picked(&state).is_empty(), "a focus request does not activate the item");
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "Enter picks the item assistive technology focused");
+}
+
+#[trial]
 fn alt_escape_before_the_opening_key_release_cancels_the_flick_like_escape() {
     let (mut fixture, state) = held_open();
     fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_press(Key::Escape, Modifiers::ALT), key_release(Key::Q, Modifiers::NONE)]);
