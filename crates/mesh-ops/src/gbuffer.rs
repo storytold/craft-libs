@@ -349,7 +349,7 @@ impl UvGBuffer {
                                     }
                                 }
                                 let (mut b1, mut b2) = (b1 as f32, b2 as f32);
-                                if opposite_zero {
+                                if opposite_zero && 1.0 - b1 - b2 != 0.0 {
                                     // On the edge from vertex 1 to vertex 2 the larger weight is
                                     // rounded and the smaller one is its exact complement in
                                     // `f32`, so the weight of vertex 0 is exactly zero.
