@@ -222,6 +222,9 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
     let rect = Rect::new(x0, y0, x0 + w, y0 + h);
     let sides = o.sides.clamp(*SIDES.start(), *SIDES.end());
     let geometry = match o.kind {
+        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
+        // An empty answer is a rectangle 0 wide whatever the kind ([`CreatedShape::empty`]).
+        _ if w == 0.0 => ShapeGeometry::Rect { rect, radii: [0.0; 4] },
         ShapeKind::Rectangle | ShapeKind::RoundedRectangle => {
             let most = w.min(h) / 2.0;
             let radii = o.radii.map(|r| if r.is_finite() { r.clamp(0.0, most) } else { 0.0 });
@@ -233,7 +236,6 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
             let ratio = if o.star_ratio.is_finite() { o.star_ratio.clamp(0.01, 1.0) } else { 1.0 };
             ShapeGeometry::Polygon { rect, sides, star_ratio: ratio }
         }
-        ShapeKind::Line | ShapeKind::Custom => return Err(String::new()),
     };
     Ok(CreatedShape { kind: o.kind, geometry, from_center: o.from_center, empty: w == 0.0 })
 }
@@ -399,7 +401,9 @@ fn shown_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: (f64, f6
 /// `false` and nothing changes when `value` does not convert.
 fn set_size(document: &GuideUnits, axis: usize, unit: UnitKind, size: &mut (f64, f64), value: f64) -> bool {
     let Some(px) = document.to_pixels(length(value, unit), extent_of(document, axis)) else { return false };
-    let px = thousandths(px);
+    // A size that is not 0 does not round to 0, which a Width with `zero_width` would take for an empty shape: it
+    // stays as given, so the answer refuses it (or the field lifts it to 1 px), as before 0 was taken.
+    let px = if px != 0.0 && thousandths(px) == 0.0 { px } else { thousandths(px) };
     if axis == 0 {
         size.0 = px;
     } else {

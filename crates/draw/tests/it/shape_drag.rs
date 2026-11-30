@@ -398,7 +398,18 @@ fn a_zero_width_dialog_takes_a_width_of_zero_and_answers_nothing_to_create() {
     assert!(!shape.empty);
     assert_eq!(shape.geometry.bounds(), Rect::new(10.0, 20.0, 11.0, 120.0));
 
-    for (zero, field, value) in [(true, "height", 0.0), (true, "width", 0.5), (true, "width", -1.0), (false, "width", 0.0)] {
+    // Every kind answers an empty shape as a rectangle 0 wide.
+    for kind in [ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let id = open_zero_width(&mut host, kind);
+        assert_eq!(host.set_json_field(&ctx, id, "width", json!(0)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("OK answers");
+        assert!(shape.empty, "{kind:?}");
+        assert!(matches!(shape.geometry, ShapeGeometry::Rect { .. }), "{kind:?}: {:?}", shape.geometry);
+    }
+
+    // A Width that only rounds to 0 is refused like any other under a pixel.
+    let refused = [(true, "height", 0.0), (true, "width", 0.5), (true, "width", -1.0), (true, "width", 0.0004), (true, "width", -0.0004)];
+    for (zero, field, value) in refused.into_iter().chain([(false, "width", 0.0)]) {
         let kind = ShapeKind::Rectangle;
         let id = if zero { open_zero_width(&mut host, kind) } else { open_create(&mut host, kind) };
         assert_eq!(host.set_json_field(&ctx, id, field, json!(value)), Ok(()));
