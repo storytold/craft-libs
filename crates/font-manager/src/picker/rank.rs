@@ -127,6 +127,8 @@ struct Reads {
     waiting: HashSet<(String, ReadKind)>,
     needed: HashSet<(String, ReadKind)>,
     inline_frame: Option<u64>,
+    /// The frame of the last pass that listed with reads, which a closed popup's pass leaves its repaint to.
+    listed_frame: Option<u64>,
     /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
     /// while it has reads to report.
     waker: Waker,
@@ -224,11 +226,13 @@ impl FamilyInfos {
                 waiting: HashSet::new(),
                 needed: HashSet::new(),
                 inline_frame: None,
+                listed_frame: None,
                 waker,
             });
         }
         let Some(reads) = reads.as_mut() else { return };
         reads.needed.clear();
+        reads.listed_frame = Some(cx.response.ctx.cumulative_frame_nr());
         // The repaint is in place before this pass submits or resumes reads; the pass's end clears it when none wait.
         let ctx = cx.response.ctx.clone();
         let viewport = ctx.viewport_id();
@@ -245,6 +249,17 @@ impl FamilyInfos {
                     lock(&self.scripts).insert(family, scripts);
                 }
             }
+        }
+    }
+
+    /// The read already held for `family`: the empty read for a family the catalog does not hold, nothing while unread.
+    fn cached_read(&self, family: &str, kind: ReadKind) -> Option<FontRead> {
+        if !self.families.contains_key(family) {
+            return Some(kind.empty());
+        }
+        match kind {
+            ReadKind::Shape => lock(&self.shapes).get(family).copied().map(FontRead::Shape),
+            ReadKind::Scripts => lock(&self.scripts).get(family).cloned().map(FontRead::Scripts),
         }
     }
 
@@ -268,13 +283,13 @@ impl FamilyInfos {
         reads.needed.insert(key.clone());
         if reads.waiting.insert(key.clone()) {
             let (catalog, face) = (Arc::clone(catalog), info.regular.clone());
-            reads.queue.submit(
-                key,
-                Priority::BACKGROUND,
-                move |cancel| {
-                    if cancel.is_cancelled() { kind.empty() } else { kind.read(&catalog, &face) }
-                },
-            );
+            reads.queue.submit(key, Priority::BACKGROUND, move |cancel| {
+                if cancel.is_cancelled() {
+                    return kind.empty();
+                }
+                // A read that panics delivers the empty read, so its key leaves `waiting` like any other.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kind.read(&catalog, &face))).unwrap_or_else(|_| kind.empty())
+            });
         }
         None
     }
@@ -807,6 +822,30 @@ pub(super) fn ui_list(
         read
     });
     infos.advance_reads(cx, pending.get());
+    (rows, comparable, pending.get())
+}
+
+/// [`ui_list`] for a closed popup, which may still draw while it fades: the rows the reads already held allow, with
+/// no new reads, and whether rows still wait on reads. Unless a pass of this frame listed with reads, the repaint for
+/// finished reads is dropped.
+pub(super) fn closed_list(
+    catalog: &Arc<Catalog>,
+    infos: &FamilyInfos,
+    listing: &Listing<'_>,
+    language: &Language<'_>,
+    cx: &Cx<'_, FontPicker<'_>>,
+) -> (Vec<FamilyRow>, bool, bool) {
+    if let Some(reads) = lock(&infos.reads).as_ref()
+        && reads.listed_frame != Some(cx.response.ctx.cumulative_frame_nr())
+    {
+        *lock(&reads.waker) = None;
+    }
+    let pending = Cell::new(false);
+    let (rows, comparable) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+        let read = infos.cached_read(family, kind);
+        pending.set(pending.get() || read.is_none());
+        read
+    });
     (rows, comparable, pending.get())
 }
 

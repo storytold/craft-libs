@@ -601,6 +601,7 @@ fn closed_property_field_from(names: &[&'static str]) -> (Fixture, Rc<RefCell<St
 #[trial]
 fn closed_field_steps_wait_for_outline_properties() {
     let (mut fx, family, jobs) = closed_property_field();
+    assert_eq!(jobs.waiting(), 0, "the closed field has not queued outline reads");
     fx.key(Key::ArrowDown, Modifiers::NONE);
     assert_eq!(family.borrow().as_str(), "Book");
     assert!(jobs.waiting() > 0);

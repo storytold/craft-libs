@@ -814,6 +814,8 @@ struct Typing {
     focused: bool,
     steps: Vec<ClosedInput>,
     steps_origin: Option<(Option<String>, Option<String>)>,
+    /// `steps_origin` holds a family the replay wrote, so a host that clears its host row for it has not changed it.
+    steps_origin_family: bool,
     discard_wheel: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
@@ -824,12 +826,26 @@ struct ClosedInput {
     moves: Vec<bool>,
     wheel_along: Option<(WheelPhase, f64)>,
     wheel_ended: bool,
+    replay_alone: bool,
 }
 
 /// Keeps `inputs` for the closed field to replay in the next pass, and asks for that pass now.
 fn defer_inputs(cx: &mut Cx<'_, FontPicker<'_>>, inputs: Vec<ClosedInput>) {
     cx.memory::<Typing>().steps = inputs;
     craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, 0.0);
+}
+
+/// Records the selection the closed field holds once `last` is applied, which inputs deferred after it check against: the
+/// family a family stop writes, the host row a host stop reports, else the value and host row as they are.
+fn deferred_origin(cx: &mut Cx<'_, FontPicker<'_>>, current_host: Option<&String>, all: &[Stop], last: Option<(usize, Option<WheelPhase>)>) {
+    let (origin, family) = match last.and_then(|(at, _)| all.get(at)) {
+        Some(Stop::Family(family)) => ((Some(family.clone()), current_host.cloned()), true),
+        Some(Stop::Host(key)) => ((cx.value().cloned(), Some(key.clone())), false),
+        None => ((cx.value().cloned(), current_host.cloned()), false),
+    };
+    let typing = cx.memory::<Typing>();
+    typing.steps_origin = Some(origin);
+    typing.steps_origin_family = family;
 }
 
 /// The interface language code of the host, English without one.
@@ -1100,25 +1116,27 @@ impl<'a> FontPicker<'a> {
         // past on the way to a host row (or the other way round) is neither written nor reported. `last` holds that
         // stop, with the wheel phase when the wheel reached it (a run's start is kept).
         let mut last: Option<(usize, Option<WheelPhase>)> = None;
+        let mut wheel_replays_alone = false;
         let mut start = current;
         // A lone input (this pass's) replays as it comes: a new gesture's start commits a run that is still open.
         let queued = inputs.len() > 1;
         let mut inputs = inputs.into_iter();
-        while let Some(ClosedInput { moves, wheel_along, wheel_ended }) = inputs.next() {
-            // In a queue that replays while a run from an earlier pass is open, the run's own ticks and end replay
-            // into it. Arrow moves or a new gesture end the run here, and they and the inputs after them replay in
+        while let Some(ClosedInput { moves, wheel_along, wheel_ended, replay_alone }) = inputs.next() {
+            // While a run from an earlier pass is open, the run's own ticks and end replay into it. Arrow moves or a
+            // new gesture end the run here, in a queue or in a lone input, and they and the inputs after them replay in
             // the next pass, so the run's pick is reported on its own; arrows that cannot move leave it open. Once a
             // tick reached a host row, the inputs after it stay in this pass's one move, which goes on from that row
             // without running it.
             let arrows_move = moves.iter().fold(current, |at, &forward| step_stop(&stops, at, forward)) != current;
-            if queued
-                && cx.in_wheel_run()
+            if cx.in_wheel_run()
                 && (last.is_none() || (is_family(&last) && matches!(last, Some((_, Some(_))))))
                 && (arrows_move || matches!(wheel_along, Some((WheelPhase::Start, _))))
             {
-                self.apply_stop(cx, all, start, last.take());
+                self.apply_stop(cx, all, start, last);
                 cx.wheel_run(WheelPhase::End, None);
-                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended }).chain(inputs).collect());
+                deferred_origin(cx, self.current_host.as_ref(), all, last.take());
+                cx.memory::<Typing>().steps_origin_family = true;
+                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended, replay_alone }).chain(inputs).collect());
                 return;
             }
             // A new gesture that begins in the pass the last one ended commits that gesture's stop, and this input
@@ -1126,13 +1144,15 @@ impl<'a> FontPicker<'a> {
             // leaves. Each gesture stays its own edit, also for a caller that writes only committed picks back. A
             // gesture that ended where it started commits nothing, and the replay goes on in this pass. A gesture that
             // reached a host row stays in this pass's one move, so the row runs once.
-            if matches!(wheel_along, Some((WheelPhase::Start, _)))
+            if (matches!(wheel_along, Some((WheelPhase::Start, _))) || (wheel_replays_alone && arrows_move))
                 && matches!(last, Some((_, Some(_))))
                 && is_family(&last)
+                && let committed = last
                 && (self.apply_stop(cx, all, start, last.take()) || cx.in_wheel_run())
             {
                 cx.wheel_run(WheelPhase::End, None);
-                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended }).chain(inputs).collect());
+                deferred_origin(cx, self.current_host.as_ref(), all, committed);
+                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended, replay_alone }).chain(inputs).collect());
                 return;
             }
             if !moves.is_empty() {
@@ -1144,6 +1164,29 @@ impl<'a> FontPicker<'a> {
                 current = to;
                 if to != here {
                     last = to.map(|at| (at, None));
+                }
+                // In a lone input the arrows' family stop is its own edit, so a wheel step in the same input starts
+                // a separate one from there; only replayed queues fold the two into one move. An open wheel run, or
+                // a wheel step that reaches a host row, keeps the one move.
+                let wheel_to_family = wheel_along.is_some_and(|(_, along)| {
+                    let stop = (0..along.abs().round() as usize).fold(current, |stop, _| step_stop(&stops, stop, along < 0.0));
+                    matches!(stop.and_then(|at| all.get(at)), Some(Stop::Family(_)))
+                });
+                // The wheel's part replays in the next pass, from the value the caller applied for the arrow. From a
+                // host row the next pass would start at that row again, so the two stay one move there.
+                if !queued
+                    && self.current_host.is_none()
+                    && wheel_to_family
+                    && !cx.in_wheel_run()
+                    && is_family(&last)
+                    && self.apply_stop(cx, all, start, last)
+                {
+                    deferred_origin(cx, self.current_host.as_ref(), all, last);
+                    defer_inputs(
+                        cx,
+                        std::iter::once(ClosedInput { moves: Vec::new(), wheel_along, wheel_ended, replay_alone: true }).chain(inputs).collect(),
+                    );
+                    return;
                 }
             }
             // The wheel steps one stop a line down for a step forward, as one run the wheel's end commits.
@@ -1178,6 +1221,7 @@ impl<'a> FontPicker<'a> {
                     last = Some((at, Some(if started { WheelPhase::Start } else { phase })));
                 }
             }
+            wheel_replays_alone |= replay_alone;
         }
         self.apply_stop(cx, all, start, last);
     }
@@ -1399,7 +1443,10 @@ impl Component for FontPicker<'_> {
         let origin = (cx.value().cloned(), self.current_host.clone());
         let typing = cx.memory::<Typing>();
         let mut inputs = std::mem::take(&mut typing.steps);
-        if typing.steps_origin.take().is_some_and(|before| before != origin) {
+        // A host that clears its host row for a family the replay wrote keeps the deferred inputs.
+        let family_written = std::mem::take(&mut typing.steps_origin_family);
+        if typing.steps_origin.take().is_some_and(|before| before.0 != origin.0 || (before.1 != origin.1 && !(family_written && origin.1.is_none())))
+        {
             let wheel_active = inputs.iter().rev().find_map(|input| if input.wheel_ended { Some(false) } else { input.wheel_along.map(|_| true) });
             let wheel_active = wheel_active.unwrap_or_else(|| cx.in_wheel_run());
             cx.memory::<Typing>().discard_wheel |= wheel_active;
@@ -1426,7 +1473,7 @@ impl Component for FontPicker<'_> {
             return;
         }
         if !moves.is_empty() || wheel_along.is_some() || wheel_ended {
-            inputs.push(ClosedInput { moves, wheel_along, wheel_ended });
+            inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
         let settings = read(&mut self.settings, cx);
         let filters = read(&mut self.filters, cx).unwrap_or_default();
