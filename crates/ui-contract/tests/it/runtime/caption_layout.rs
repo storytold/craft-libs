@@ -393,6 +393,7 @@ fn child() {
         while !change.with_file_name("monitor.ready").exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(change.with_file_name("monitor.ready").exists(), "{}: the stand-in's monitor started", var(CHILD));
     }
     let fresh = change.with_extension("new");
     std::fs::write(&fresh, var(CHANGE_TO)).expect("the new setting");
