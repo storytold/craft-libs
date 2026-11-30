@@ -1527,6 +1527,61 @@ fn the_info_panel_shows_rgb_and_cmyk_as_two_aligned_columns() {
     assert!(fixture.texts().iter().any(|run| run.text == ":"), "a label carries its colon");
 }
 
+/// The Info panel over a colour, with its first readout set to `gray`, settled.
+fn info_gray(gray: Option<Option<u8>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let color = craft_color_ui::ui::InfoColor::from_parts([10, 200, 30], [1, 22, 33, 44]);
+        let readings = craft_color_ui::ui::InfoReadings::new().color(Some(color)).gray(gray).document(Some([640, 480]));
+        let _ = craft_color_ui::ui::InfoPanel::new("Info", &readings).show(ui);
+    });
+    fixture.settle();
+    fixture
+}
+
+/// The leftmost painted "K" name of `fixture`.
+fn first_k(fixture: &Fixture) -> egui::Rect {
+    fixture
+        .texts()
+        .iter()
+        .filter(|run| run.text.trim_end_matches(':') == "K")
+        .map(|run| run.rect)
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("a K")
+}
+
+/// A gray first readout (Quick Mask's channel) is one K row in the left half, in percent, in place of R, G and B; the
+/// CMYK half beside it stays.
+#[trial]
+fn the_info_panel_shows_a_single_k_first_readout_when_given_a_gray_value() {
+    let fixture = info_gray(Some(Some(73)));
+    for gone in ["R", "G", "B", "10", "200", "30"] {
+        assert!(!fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == gone), "no {gone} in the first readout");
+    }
+    let names = fixture.texts().iter().filter(|run| run.text.trim_end_matches(':') == "K").count();
+    assert_eq!(names, 2, "a K in each half");
+    let (k, c, value) = (first_k(&fixture), run(&fixture, "C"), run(&fixture, "73%"));
+    assert!(k.right() < c.left(), "the gray K sits in the left half: {k:?} {c:?}");
+    assert!(value.left() > k.right() && (value.center().y - k.center().y).abs() < 2.0, "its value sits beside it: {value:?}");
+    assert!(value.right() < c.left(), "its value is in the left half: {value:?} {c:?}");
+    assert!(fixture.by_label("44%").is_some(), "the CMYK half beside it stays");
+    let blank = info_gray(Some(None));
+    let k = first_k(&blank);
+    let dash =
+        blank.texts().iter().any(|run| run.text == "\u{2013}" && run.rect.left() > k.right() && (run.rect.center().y - k.center().y).abs() < 2.0);
+    assert!(dash, "off the canvas the gray K shows a dash");
+    assert!(info_gray(Some(Some(200))).by_label("100%").is_some(), "a gray value above 100 reads as 100%");
+}
+
+/// Without a gray value the first readout stays R, G and B.
+#[trial]
+fn the_info_panel_keeps_rgb_first_without_a_gray_value() {
+    let fixture = info_gray(None);
+    for kept in ["R", "G", "B", "10", "200", "30"] {
+        assert!(fixture.texts().iter().any(|run| run.text.trim_end_matches(':') == kept), "{kept} shows");
+    }
+    assert_eq!(fixture.texts().iter().filter(|run| run.text.trim_end_matches(':') == "K").count(), 1, "one K, the CMYK one");
+}
+
 #[trial]
 fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     use craft_color_ui::ui::InfoMeasure;

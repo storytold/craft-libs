@@ -119,6 +119,10 @@ impl InfoMeasure {
 pub struct InfoReadings<'a> {
     /// The colour under the pointer.
     pub color: Option<InfoColor>,
+    /// A gray value in percent in place of the first readout's R, G and B, such as the Quick Mask channel under the
+    /// pointer: `None`, the default, shows R, G and B; `Some(None)` a single K row with a dash (off the canvas);
+    /// `Some(Some(k))` a single K row with `k`%. The CMYK half beside it stays.
+    pub gray: Option<Option<u8>>,
     /// The pointer's position.
     pub position: Option<[Label; 2]>,
     /// The selection's extent.
@@ -141,6 +145,15 @@ impl<'a> InfoReadings<'a> {
     #[must_use]
     pub fn color(mut self, color: Option<InfoColor>) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Sets a gray value in percent for the first readout: `Some` shows a single K row in place of R, G and B (a dash
+    /// for `Some(None)`), as Quick Mask reads its channel; `None`, the default, keeps R, G and B. Values above 100 read
+    /// as 100.
+    #[must_use]
+    pub fn gray(mut self, gray: Option<Option<u8>>) -> Self {
+        self.gray = gray;
         self
     }
 
@@ -262,6 +275,9 @@ impl<'a> InfoPanel<'a> {
                         ]);
                     }
                     None => {}
+                }
+                if let (Some(gray), Some(first)) = (readings.gray, blocks.first_mut()) {
+                    first[0] = vec![(name(&words.k), percent(gray.map(|gray| gray.min(100))))];
                 }
                 let (position, extent) = (readings.position.as_ref(), readings.extent.as_ref());
                 let axes = [(name(&words.x), name(&words.w)), (name(&words.pos_y), name(&words.h))];
