@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use std::sync::Arc;
 
-use super::browser::{BrowserTools, PresetBrowser, TipFn};
+use super::browser::{BrowserBand, BrowserTools, PresetBrowser, TipFn};
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::PresetFooterOptions;
 use super::model::{CellShape, PresetRow, PresetRowMenu};
@@ -176,6 +176,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The host's controls at the reading end of the browser's toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
+    /// The host's content between the browser's toolbar and its presets, whose events join the browser's (a pick
+    /// there picks as a pick of a preset does).
+    #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
+    band: Option<BrowserBand<'a, K>>,
     /// The id of the browser in the popover, which `PresetBrowser::request_rename` names: a host that starts a rename
     /// from its own control (a menu's Rename) gives one.
     #[prop]
@@ -264,6 +268,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar: self.toolbar,
             search: self.search,
             tools: self.tools.as_mut().map(|tools| BrowserTools::new(move |ui| tools.show(ui))),
+            band: self.band.as_mut().map(|band| BrowserBand::new(move |ui| band.show(ui))),
             browser_id: self.browser_id,
             row_menu: self.row_menu,
             tip: self.tip.as_deref().map(|tip| Box::new(move |ui: &mut Ui, key: &K| tip(ui, key)) as TipFn<'_, K>),
@@ -306,6 +311,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar: false,
             search: true,
             tools: None,
+            band: None,
             browser_id: None,
             row_menu: PresetRowMenu::Standard,
             tip: None,
@@ -363,6 +369,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             toolbar,
             search,
             mut tools,
+            mut band,
             browser_id,
             row_menu,
             tip,
@@ -448,6 +455,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 }
                 if let Some(tools) = tools.as_mut() {
                     browser = browser.tools(|ui| tools.show(ui));
+                }
+                if let Some(band) = band.as_mut() {
+                    browser = browser.band(|ui| band.show(ui));
                 }
                 if let Some(id) = browser_id {
                     browser = browser.browser_id(id);
