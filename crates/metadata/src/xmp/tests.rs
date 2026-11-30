@@ -38,7 +38,7 @@ fn document_properties_and_existing_photoshop_namespace_round_trip() {
         ("photoshop:ColorMode", Some("3")),
         ("photoshop:ICCProfile", Some("A & B")),
     ] {
-        assert_eq!(result.field(key).and_then(XmpValue::text), value, "{key}");
+        assert_eq!(result.values.get(key).and_then(XmpValue::text), value, "{key}");
     }
     assert!(!write_xmp_with(&meta, &with).contains("xmp:CreateDate"), "existing callers do not acquire new fields");
 }
