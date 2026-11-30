@@ -367,7 +367,6 @@ fn packed_if_evicts_unused_entries_past_capacity_and_reloads_evicted_keys() {
         let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || Some(square(16, shade(100)))).unwrap();
         assert_eq!(tex.size, PixelSize::new(16, 16));
     });
-    next_frame(&mut frames);
     frame(&mut frames, || {
         for key in 1u32..513 {
             let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, key, || Some(square(16, shade(100)))).unwrap();

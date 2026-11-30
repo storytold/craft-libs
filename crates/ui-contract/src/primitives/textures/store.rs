@@ -406,6 +406,8 @@ struct Inner<K> {
     uploads: usize,
     upload_bytes: usize,
     evicted: usize,
+    /// Last frame a cache-read (`state`) ran an eviction sweep, so repeated protected hits in one frame stay O(1).
+    read_evict_frame: Option<u64>,
     /// Debug names of the egui textures (`"<salt>/<n>"`).
     name: Arc<str>,
     next_name: u64,
@@ -821,6 +823,7 @@ impl<K: TextureKey> Inner<K> {
             uploads: 0,
             upload_bytes: 0,
             evicted: 0,
+            read_evict_frame: None,
             name,
             next_name: 0,
             doomed: Vec::new(),
@@ -845,7 +848,10 @@ impl<K: TextureKey> Inner<K> {
             (Picture::Failed(failure), _) if same => TextureState::Failed { failure: failure.clone() },
             _ => TextureState::Missing,
         };
-        self.evict(frame);
+        if self.read_evict_frame != Some(frame) {
+            self.read_evict_frame = Some(frame);
+            self.evict(frame);
+        }
         state
     }
 
