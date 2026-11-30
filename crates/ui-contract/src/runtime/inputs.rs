@@ -28,8 +28,8 @@ pub(crate) enum Input {
     /// The keys held, Caps Lock and whether a key arrived (`keys::input::down`, `keyed`, `lock_keys::caps_lock`).
     Keys,
     /// The platform and window facts (`EnvView::shell`) and the viewport's safe rect (`areas::safe_rect`): its
-    /// content rect and the visible part of its monitor. Also the root window's frame (`WindowHost::frame`), whose
-    /// caption buttons follow the desktop.
+    /// content rect and the visible part of its monitor. Also each window's frame (`WindowHost::frame`), whose caption
+    /// buttons follow the desktop.
     Shell,
     /// The keyboard layout (`EnvView::keyboard_layout`).
     Keyboard,

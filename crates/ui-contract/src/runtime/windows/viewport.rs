@@ -63,6 +63,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
     let (chrome, captions) = frame_of_spec(ctx, spec);
+    // A window whose frame changed (the desktop's caption layout, a new decision) moves its window facts, so the
+    // views that read its frame run again.
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.chrome != Some(chrome) || record.captions != captions) {
+        crate::runtime::inputs::bump_in(ctx, viewport, crate::runtime::inputs::Input::Shell);
+    }
     let standing = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.kind = Some(spec.kind);
         record.chrome = Some(chrome);

@@ -583,6 +583,63 @@ fn a_versioned_title_bar_follows_the_desktops_caption_layout() {
     assert_eq!(buttons("close,minimize:"), ["Close", "Minimize"], "and the next one");
 }
 
+/// A document window shows the root decision's caption buttons, and a versioned title bar in it follows the desktop's
+/// layout as the main window's does: its own window facts move when its frame does.
+#[trial]
+fn a_versioned_title_bar_in_a_document_window_follows_the_desktops_caption_layout() {
+    use craft_host::caption_layout::{LayoutReading, LayoutSource, RawLayout};
+    use craft_host::target::{Backend, Os, WindowKind};
+    use craft_ui::contract::{Props as _, ShowContainer as _};
+    use craft_ui::shell::DocumentWindow;
+    use craft_ui::testing::windows::{FakeSystem, report_os_caption_layout};
+    use craft_window::policy::{Runtime, TitleBarPref};
+    let desktop = Desktop { kind: DesktopKind::Gnome, ssd: Some(false), gtk_theme: None, icon_theme: None };
+    let decision =
+        craft_window::policy::decide(Os::Linux, Runtime::Native, Backend::Wayland, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).frame(decision));
+    let inner = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(600.0, 400.0));
+    let info = ViewportInfo {
+        inner_rect: Some(inner),
+        outer_rect: Some(inner),
+        native_pixels_per_point: Some(1.0),
+        focused: Some(true),
+        ..ViewportInfo::default()
+    };
+    let buttons = |layout: &str| -> Vec<String> {
+        let reading = LayoutReading::new(LayoutSource::DesktopService, RawLayout::Names(layout.into()), "gsettings");
+        report_os_caption_layout(&windows.ctx, Some(reading));
+        let mut out = None;
+        for _ in 0..3 {
+            windows.child_info(info.clone());
+            out = Some(windows.frame(vec![], vec![], |ui| {
+                DocumentWindow::new("Landscape.psd").id_salt("landscape").show(ui, |ui, _| {
+                    AppShell::new(WindowKey::new("landscape"))
+                        .title_bar(
+                            |_| Some(1),
+                            |ui, _, _: &mut ()| {
+                                TitleBar::new().show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {});
+                            },
+                        )
+                        .show(ui, &mut ());
+                });
+            }));
+        }
+        let out = out.expect("the frames ran");
+        let tree = &out.trees.iter().rev().find(|(viewport, _)| *viewport != ViewportId::ROOT).expect("the document window's pass ran").1;
+        let mut shown: Vec<(f32, String)> = tree
+            .with_role(Role::BUTTON)
+            .into_iter()
+            .filter_map(|key| Some((tree.bounds_of(key)?.left(), tree.name_of(key)?.to_owned())))
+            .filter(|(_, name)| ["Minimize", "Maximize", "Close"].contains(&name.as_str()))
+            .collect();
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        shown.into_iter().map(|(_, name)| name).collect()
+    };
+    assert_eq!(buttons("appmenu:minimize,maximize,close"), ["Minimize", "Maximize", "Close"], "the desktop's layout at start");
+    assert_eq!(buttons("appmenu:close"), ["Close"], "a new layout reaches the document window's replaying title bar");
+    assert_eq!(buttons("close,minimize:"), ["Close", "Minimize"], "and the next one");
+}
+
 /// The Windows look on Linux (`CRAFT_CAPTION_STYLE=windows`) changes how the caption buttons look, not which end they
 /// sit at. In a right-to-left UI the settings portal's standard placement puts Close at the leading end, the right one,
 /// and minimize then maximize at the trailing end read from the right, as the desktop's own look does: the placement
