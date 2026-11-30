@@ -245,7 +245,12 @@ impl AgentBridgeServer {
         Ok(())
     }
 
-    fn validate_schema_array(arr: &[serde_json::Value], schema_obj: &serde_json::Map<String, serde_json::Value>, path: &str, depth: usize) -> Result<(), String> {
+    fn validate_schema_array(
+        arr: &[serde_json::Value],
+        schema_obj: &serde_json::Map<String, serde_json::Value>,
+        path: &str,
+        depth: usize,
+    ) -> Result<(), String> {
         if let Some(min_items) = schema_obj.get("minItems").and_then(serde_json::Value::as_u64)
             && (arr.len() as u64) < min_items
         {
@@ -361,11 +366,7 @@ impl AgentBridgeServer {
             return Some(JsonRpcError { code: -32602, message: format!("Unknown tool: {tool_name}"), data: None });
         };
         if let Err(reason) = Self::validate_schema(arguments, &tool.input_schema, "arguments", 0) {
-            return Some(JsonRpcError {
-                code: -32602,
-                message: format!("Invalid arguments for tool '{tool_name}': {reason}"),
-                data: None,
-            });
+            return Some(JsonRpcError { code: -32602, message: format!("Invalid arguments for tool '{tool_name}': {reason}"), data: None });
         }
         None
     }
@@ -761,7 +762,9 @@ mod protocol_tests {
 
         let bad_bounds: serde_json::Value = serde_json::from_str(
             &server
-                .handle_rpc_message(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","page":0}}}"#)
+                .handle_rpc_message(
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","page":0}}}"#,
+                )
                 .expect("minimum error response"),
         )
         .expect("json");
@@ -769,7 +772,9 @@ mod protocol_tests {
 
         let extra_prop: serde_json::Value = serde_json::from_str(
             &server
-                .handle_rpc_message(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","extra":true}}}"#)
+                .handle_rpc_message(
+                    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","extra":true}}}"#,
+                )
                 .expect("additionalProperties error response"),
         )
         .expect("json");
@@ -778,7 +783,9 @@ mod protocol_tests {
 
         let ok_resp: serde_json::Value = serde_json::from_str(
             &server
-                .handle_rpc_message(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","page":5}}}"#)
+                .handle_rpc_message(
+                    r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_page","arguments":{"mode":"read","page":5}}}"#,
+                )
                 .expect("valid response"),
         )
         .expect("json");
@@ -815,9 +822,7 @@ mod protocol_tests {
 
         // Invalid tools/call notification fails validation without calling execute_action and emits no response.
         assert!(
-            server
-                .handle_rpc_message(r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"open_doc","arguments":{"path":123}}}"#)
-                .is_none()
+            server.handle_rpc_message(r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"open_doc","arguments":{"path":123}}}"#).is_none()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
