@@ -404,13 +404,13 @@
       "path": "src/pattern.rs",
       "source_sha256": "17b49a465275c20e6645dea9443f2cb3a64c594925fd860e74b80b44d5344e37",
       "source_git_blob": "9295f51709f8915951d7b9afca9411651d65a1f8",
-      "sha256": "dccd845f4d6f72c43f78fdeca0ed12064fc1e49f8991c1682bc079e2d0e9e9e8"
+      "sha256": "4621fe8b85f472e731e2c01d0f92ec1662c7d9d0f0e20f520fd9c926201af8d5"
     },
     {
       "path": "src/self_draw_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "9d7c7af03161eb4ad00aaa6db8a4df3c11fa340281b2fc27c22ca83b5aa11d23"
+      "sha256": "1f0a93fb387d3ba51c1348ed69fe567fdb2be88ee57506400cd66644dadadb85"
     },
     {
       "path": "src/shading.rs",
