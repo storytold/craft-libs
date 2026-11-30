@@ -287,7 +287,7 @@ impl Mesh {
             return Err(GeomError::Invalid("mesh has non-finite positions".into()));
         }
         for s in &self.submeshes {
-            if s.start as usize + s.count as usize > self.indices.len() || s.material >= self.materials.len().max(1) {
+            if u64::from(s.start) + u64::from(s.count) > self.indices.len() as u64 || s.material >= self.materials.len().max(1) {
                 return Err(GeomError::Invalid(format!("submesh {} is out of range", s.name)));
             }
         }
@@ -530,23 +530,30 @@ impl Mesh {
     /// materials are duplicated first, so the other triangles keep their UVs and tangents. The
     /// tangents of the material's vertices are then computed again from the new UVs.
     ///
-    /// A mesh with an out-of-range index is left unchanged: a vertex appended by a split could
-    /// otherwise take that index and make the triangle valid.
-    pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) {
-        self.remap_material_uvs(m, false, |_, uv| f(uv));
+    /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, `m` is not a
+    /// material of the mesh, a submesh starts or ends inside a triangle, or another material
+    /// also lists one of the material's triangles.
+    pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
+        self.remap_material_uvs(m, false, |_, uv| f(uv))
     }
 
     /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
     /// belongs to: piecewise maps (UV tiles of different sizes) then place a corner on a tile
     /// border with its own triangle's tile. A vertex whose corners map to different UVs is split.
-    pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) {
-        self.remap_material_uvs(m, true, f);
+    pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+        self.remap_material_uvs(m, true, f)
     }
 
     /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
-    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) {
-        if self.indices.iter().any(|&index| index as usize >= self.positions.len()) {
-            return;
+    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+        // A vertex appended by a split could take an out-of-range index and make its triangle
+        // valid, and appended vertices would not line up with attributes of another length.
+        self.validate()?;
+        if m >= self.materials.len().max(1) {
+            return Err(GeomError::Invalid(format!("material {m} is out of range")));
+        }
+        if self.submeshes.iter().any(|s| !s.start.is_multiple_of(3) || !s.count.is_multiple_of(3)) {
+            return Err(GeomError::Invalid("UV remap needs submeshes that start and end on triangles".into()));
         }
         let mut material_triangles: Vec<usize> = self.listed_triangles(m).collect();
         if per_corner {
@@ -557,6 +564,23 @@ impl Mesh {
         for t in &material_triangles {
             if let Some(x) = in_material.get_mut(*t) {
                 *x = true;
+            }
+        }
+        // A triangle another material also lists shares its index slots, so a remap would change
+        // that material's UVs and tangents too.
+        // The other listings are merged first, so each triangle is checked once.
+        let triangle_count = self.triangle_count();
+        let mut others: Vec<std::ops::Range<usize>> =
+            self.submeshes.iter().filter(|s| s.material != m).map(|s| self.listed_range(s, triangle_count)).filter(|r| !r.is_empty()).collect();
+        others.sort_unstable_by_key(|r| r.start);
+        let mut next = 0;
+        for r in others {
+            let start = r.start.max(next);
+            if start < r.end {
+                if in_material.get(start..r.end).is_some_and(|slice| slice.contains(&true)) {
+                    return Err(GeomError::Invalid(format!("material {m} shares triangles with another material")));
+                }
+                next = r.end;
             }
         }
 
@@ -602,7 +626,7 @@ impl Mesh {
             if changed {
                 self.recompute_tangents_of(&material_triangles, &vertices);
             }
-            return;
+            return Ok(());
         }
 
         // Each corner is mapped from the UVs before any is replaced: new UVs are written at the
@@ -649,13 +673,14 @@ impl Mesh {
         }
         // A map that leaves every UV as it was keeps the stored tangents.
         if !changed {
-            return;
+            return Ok(());
         }
 
         let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
         vertices.sort_unstable();
         vertices.dedup();
         self.recompute_tangents_of(&material_triangles, &vertices);
+        Ok(())
     }
 
     /// Recompute the tangents of `vertices` (ascending) from `triangles`, the only triangles
@@ -2714,7 +2739,7 @@ mod tests {
         m.submeshes =
             vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 3 }, SubMesh { name: "b".into(), material: 1, start: 3, count: 3 }];
         let before = m.clone();
-        m.map_material_uvs(1, |uv| uv + Vec2::X);
+        m.map_material_uvs(1, |uv| uv + Vec2::X).unwrap();
         m.validate().unwrap();
         assert_eq!(m.vertex_count(), 6, "the two shared vertices are split");
         assert_eq!(&m.indices[..3], &before.indices[..3]);
@@ -2752,9 +2777,9 @@ mod tests {
             let mut m = two_materials();
             let before = m.clone();
             if per_corner {
-                m.map_material_uvs_with(1, |_, uv| map(uv));
+                m.map_material_uvs_with(1, |_, uv| map(uv)).unwrap();
             } else {
-                m.map_material_uvs(1, map);
+                m.map_material_uvs(1, map).unwrap();
             }
             m.validate().unwrap();
             for k in 0..3 {
@@ -2773,7 +2798,7 @@ mod tests {
         let uvs = vec![Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(1.5, 0.0)];
         let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
         // Tile 0 packs into 0..0.5 and tile 1 into 0.6..1.1.
-        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv * 0.5 } else { (uv - Vec2::X) * 0.5 + Vec2::new(0.6, 0.0) });
+        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv * 0.5 } else { (uv - Vec2::X) * 0.5 + Vec2::new(0.6, 0.0) }).unwrap();
         m.validate().unwrap();
         assert_eq!(m.vertex_count(), 6, "the two border vertices are split");
         let u = |t: usize| m.tri(t).unwrap().map(|v| m.uvs[v].x);
@@ -2785,7 +2810,7 @@ mod tests {
     fn material_uvs_keep_vertices_shared_when_the_map_agrees() {
         let mut m = quad();
         let count = m.vertex_count();
-        m.map_material_uvs_with(0, |_, uv| uv * 0.5);
+        m.map_material_uvs_with(0, |_, uv| uv * 0.5).unwrap();
         m.validate().unwrap();
         assert_eq!(m.vertex_count(), count);
     }
@@ -2795,9 +2820,9 @@ mod tests {
         let mut m = quad();
         m.tangents = vec![Vec4::new(0.6, 0.8, 0.0, -1.0); m.vertex_count()];
         let before = m.clone();
-        m.map_material_uvs(0, |uv| uv);
+        m.map_material_uvs(0, |uv| uv).unwrap();
         assert_eq!(m.tangents, before.tangents);
-        m.map_material_uvs_with(0, |_, uv| uv);
+        m.map_material_uvs_with(0, |_, uv| uv).unwrap();
         assert_eq!(m.tangents, before.tangents);
     }
 
@@ -2807,16 +2832,16 @@ mod tests {
         m.uvs[0] = Vec2::new(f32::NAN, 0.0);
         m.tangents = vec![Vec4::new(0.6, 0.8, 0.0, -1.0); m.vertex_count()];
         let before = m.clone();
-        m.map_material_uvs(0, |uv| uv);
+        m.map_material_uvs(0, |uv| uv).unwrap();
         assert_eq!(m.tangents, before.tangents);
-        m.map_material_uvs_with(0, |_, uv| uv);
+        m.map_material_uvs_with(0, |_, uv| uv).unwrap();
         assert_eq!(m.tangents, before.tangents);
     }
 
     #[test]
     fn material_uv_remaps_keep_an_out_of_range_index_out_of_range() {
         // As in the mirrored-side test below, plus a triangle whose index 4 is the slot the first
-        // vertex a split appends would take. The mesh is left unchanged.
+        // vertex a split appends would take. The remap fails and leaves the mesh unchanged.
         let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
         let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
         let mirror = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) };
@@ -2824,10 +2849,47 @@ mod tests {
         m.indices.extend([2, 3, 4]);
         m.submeshes = vec![SubMesh { name: "m".into(), material: 0, start: 0, count: 9 }];
         let before = m.clone();
-        m.map_material_uvs_with(0, mirror);
-        m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y));
+        assert!(m.map_material_uvs_with(0, mirror).is_err());
+        assert!(m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y)).is_err());
         assert_eq!(m, before);
         assert!(m.indices[8] as usize >= m.vertex_count());
+    }
+
+    #[test]
+    fn material_uv_remaps_leave_meshes_with_short_attributes_unchanged() {
+        let mirror = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) };
+        let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        let full = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        for strip in [|m: &mut Mesh| m.tangents.clear(), |m: &mut Mesh| m.colors = vec![Vec4::ONE; 2]] {
+            let mut m = full.clone();
+            strip(&mut m);
+            let before = m.clone();
+            assert!(m.map_material_uvs_with(0, mirror).is_err());
+            assert_eq!(m, before);
+        }
+    }
+
+    #[test]
+    fn material_uv_remaps_leave_triangles_listed_by_two_materials_unchanged() {
+        let mut m = quad();
+        m.materials = vec!["a".into(), "b".into()];
+        m.submeshes =
+            vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 6 }, SubMesh { name: "b".into(), material: 1, start: 3, count: 3 }];
+        let before = m.clone();
+        assert!(m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y)).is_err());
+        assert_eq!(m, before);
+        // Material b alone overlaps material a too.
+        assert!(m.map_material_uvs(1, |uv| Vec2::new(-uv.x, uv.y)).is_err());
+        assert_eq!(m, before);
+        // A material the mesh does not have.
+        assert!(m.map_material_uvs(2, |uv| uv).is_err());
+        // A listing that starts inside a triangle shares index slots with the next triangle.
+        m.submeshes =
+            vec![SubMesh { name: "a".into(), material: 0, start: 3, count: 3 }, SubMesh { name: "b".into(), material: 1, start: 1, count: 3 }];
+        let before = m.clone();
+        assert!(m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y)).is_err());
+        assert_eq!(m, before);
     }
 
     #[test]
@@ -2838,7 +2900,7 @@ mod tests {
         let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
         let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
         let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
-        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) });
+        m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) }).unwrap();
         m.validate().unwrap();
         let first = m.tangents[m.indices[0] as usize];
         for k in 0..3 {
