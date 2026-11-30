@@ -525,9 +525,10 @@ pub struct RunProps {
     pub no_proof: Option<bool>,
     pub normalize_height: Option<bool>,
     /// The `a:ext` children of this element's `a:extLst` that the readers don't model, kept
-    /// verbatim so an app's own extensions survive open and save. Not inherited.
+    /// verbatim so an app's own extensions survive open and save. Not inherited. Shared, so the
+    /// runs one `a:r` splits into at its line breaks hold one copy, not one each.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_ext: Option<String>,
+    pub raw_ext: Option<std::sync::Arc<str>>,
 }
 
 fn bounded_language<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

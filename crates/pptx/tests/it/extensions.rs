@@ -29,8 +29,8 @@ fn deck_with_extensions() -> Presentation {
     let mut p = common::deck();
     let mut para = Paragraph::default();
     para.props.raw_ext = Some(ext("para"));
-    para.end_props.raw_ext = Some(ext("end"));
-    para.runs.push(Run::with("Hi", RunProps { raw_ext: Some(ext("run")), ..Default::default() }));
+    para.end_props.raw_ext = Some(ext("end").into());
+    para.runs.push(Run::with("Hi", RunProps { raw_ext: Some(ext("run").into()), ..Default::default() }));
     let mut text = TextBody::from_text("");
     text.paragraphs = vec![para];
     add(&mut p, Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 50.0)), text: Some(text), raw_ext: Some(ext("shape")), ..Default::default() });
@@ -76,11 +76,16 @@ fn kept_extensions_survive_two_saves() {
     let shapes = &p.slides[0].shapes;
     let text = shapes.iter().find_map(|s| s.text.as_ref()).unwrap();
     let para = &text.paragraphs[0];
-    let has = |r: &Option<String>, v: &str| r.as_deref().is_some_and(|r| r.contains(&format!(r#"v="{v}""#)));
-    assert!(has(&para.props.raw_ext, "para") && has(&para.runs[0].props.raw_ext, "run") && has(&para.end_props.raw_ext, "end"), "{para:?}");
-    assert!(shapes.iter().any(|s| has(&s.raw_ext, "shape")));
-    assert!(shapes.iter().any(|s| s.is_group() && has(&s.raw_ext, "group")));
-    assert!(shapes.iter().any(|s| matches!(&s.kind, ShapeKind::Table(t) if has(&t.raw_ext, "table"))));
+    let has = |r: Option<&str>, v: &str| r.is_some_and(|r| r.contains(&format!(r#"v="{v}""#)));
+    assert!(
+        has(para.props.raw_ext.as_deref(), "para")
+            && has(para.runs[0].props.raw_ext.as_deref(), "run")
+            && has(para.end_props.raw_ext.as_deref(), "end"),
+        "{para:?}"
+    );
+    assert!(shapes.iter().any(|s| has(s.raw_ext.as_deref(), "shape")));
+    assert!(shapes.iter().any(|s| s.is_group() && has(s.raw_ext.as_deref(), "group")));
+    assert!(shapes.iter().any(|s| matches!(&s.kind, ShapeKind::Table(t) if has(t.raw_ext.as_deref(), "table"))));
 }
 
 #[test]
@@ -130,6 +135,28 @@ fn a_prefix_declared_on_the_extension_list_stays_declared_on_the_kept_extension(
     common::assert_prefixes_bound(SLIDE, xml.as_bytes());
     for v in ["para", "run", "end", "table", "shape", "group"] {
         assert!(xml.contains(&format!(r#"v="{v}""#)), "{v}: {xml}");
+    }
+}
+
+#[test]
+fn a_default_namespace_declared_on_the_extension_list_stays_declared_on_the_kept_extension() {
+    let pptx = common::export(&deck_with_extensions());
+    let doc = common::rewrite(
+        &pptx,
+        |n, data| {
+            if n != SLIDE {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            Some(xml.replace(r#"<t:data xmlns:t="urn:test" "#, "<data ").replace("<a:extLst>", r#"<a:extLst xmlns="urn:test">"#).into_bytes())
+        },
+        &[],
+    );
+    let xml = common::part(&common::export(&common::import(&doc)), SLIDE);
+    for v in ["para", "run", "end", "table", "shape", "group"] {
+        let at = xml.find(&format!(r#"v="{v}""#)).unwrap_or_else(|| panic!("{v}: {xml}"));
+        let ext = &xml[xml[..at].rfind("<a:ext ").unwrap()..at];
+        assert!(ext.contains(r#"xmlns="urn:test""#), "{v}: {ext}");
     }
 }
 

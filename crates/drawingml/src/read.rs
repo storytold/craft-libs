@@ -470,15 +470,21 @@ pub fn kept_exts(src: &dyn Source, parent: &El, skip: &[&str]) -> Option<String>
     (!out.is_empty()).then_some(out)
 }
 
-/// `e` with the declarations of the prefixes it uses that its enclosing `list` binds and `e`
-/// itself doesn't, so they survive being written into another element.
+/// `e` with the declarations it needs that its enclosing `list` makes and `e` itself doesn't: the
+/// prefixes it uses, and the default namespace when an unprefixed name in it depends on it. So
+/// they survive being written into another element.
 fn with_list_ns(e: &El, list: &El) -> El {
     let used = xmlx::used_prefixes(e);
+    let default = xmlx::uses_outer_default(e);
     let add: Vec<(String, String)> = list
         .attrs
         .iter()
         .filter(|(k, v)| {
-            k.strip_prefix("xmlns:").is_some_and(|p| used.contains(p)) && v.len() <= xmlx::MAX_NS_VALUE && !e.attrs.iter().any(|(a, _)| a == k)
+            let wanted = match k.strip_prefix("xmlns:") {
+                Some(p) => used.contains(p),
+                None => k == "xmlns" && default,
+            };
+            wanted && v.len() <= xmlx::MAX_NS_VALUE && !e.attrs.iter().any(|(a, _)| a == k)
         })
         .cloned()
         .collect();
@@ -635,7 +641,7 @@ pub fn rpr(src: &mut dyn Source, r: &El) -> RunProps {
         kern: r.attr_local("kern").and_then(value::to_f64).map(|k| (k / 100.0).clamp(0.0, 4000.0)),
         no_proof: r.attr_local("noProof").and_then(value::to_bool),
         normalize_height: r.attr_local("normalizeH").and_then(value::to_bool),
-        raw_ext: kept_exts(src, r, &[]),
+        raw_ext: kept_exts(src, r, &[]).map(std::sync::Arc::from),
         ..Default::default()
     };
     for e in r.elements() {
@@ -830,6 +836,30 @@ mod tests {
         let rel = r#"<a:ext uri="{1}"><t:p xmlns:t="t" r:embed="rId4"/></a:ext>"#;
         let x = format!(r#"<a:rPr xmlns:a="a" xmlns:r="r"><a:extLst>{rel}{}</a:extLst></a:rPr>"#, EXT.repeat(xmlx::MAX_KEPT_EXTS + 1));
         assert_eq!(kept(&x).unwrap().matches("<a:ext ").count(), xmlx::MAX_KEPT_EXTS);
+    }
+
+    #[test]
+    fn a_default_namespace_declared_on_the_extension_list_stays_declared() {
+        let x = r#"<a:rPr xmlns:a="a"><a:extLst xmlns="urn:payload"><a:ext uri="{3}"><data v="1"/></a:ext></a:extLst></a:rPr>"#;
+        let ext = parse(kept(x).unwrap().as_bytes()).unwrap();
+        assert_eq!(ext.attrs.iter().find(|(k, _)| k == "xmlns").map(|(_, v)| v.as_str()), Some("urn:payload"));
+        let own = r#"<a:rPr xmlns:a="a"><a:extLst xmlns="urn:payload"><a:ext uri="{3}"><data xmlns="urn:own" v="1"/></a:ext></a:extLst></a:rPr>"#;
+        assert!(!kept(own).unwrap().contains("urn:payload"));
+    }
+
+    #[test]
+    fn the_runs_one_text_splits_into_share_one_copy_of_its_kept_extensions() {
+        // A hostile run with a large extension and many line breaks must not copy the extension
+        // into every piece.
+        let x = format!(
+            r#"<a:p xmlns:a="a"><a:r><a:rPr><a:extLst>{EXT}</a:extLst></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
+            "x
+"
+            .repeat(100)
+        );
+        let para = paragraph(&mut crate::part::NoSource, &parse(x.as_bytes()).unwrap());
+        let exts: Vec<_> = para.runs.iter().filter_map(|r| r.props.raw_ext.as_ref()).collect();
+        assert!(exts.len() > 100 && exts.windows(2).all(|w| std::sync::Arc::ptr_eq(w[0], w[1])), "{}", exts.len());
     }
 
     #[test]

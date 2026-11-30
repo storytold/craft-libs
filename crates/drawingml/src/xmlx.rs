@@ -167,7 +167,7 @@ pub(crate) fn used_prefixes(el: &El) -> HashSet<&str> {
 
 /// Does `el` or a descendant have an unprefixed name that no `xmlns` inside `el` binds? Such a
 /// name is in the default namespace of the part it was read from. Attributes never are.
-fn uses_outer_default(el: &El) -> bool {
+pub(crate) fn uses_outer_default(el: &El) -> bool {
     fn rec(e: &El, depth: usize) -> bool {
         if depth > MAX_DEPTH || e.attrs.iter().any(|(k, _)| k == "xmlns") {
             return false;
