@@ -581,3 +581,28 @@ fn accessible_focus_follows_arrow_and_tab_navigation() {
     key(&mut fixture, Key::Enter, Modifiers::NONE);
     assert_eq!(picked(&state), vec!["cut".to_owned()], "Enter activates the announced item");
 }
+
+#[trial]
+fn alt_escape_before_the_opening_key_release_cancels_the_flick_like_escape() {
+    let (mut fixture, state) = held_open();
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_press(Key::Escape, Modifiers::ALT), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "Alt+Escape closes the ring as Escape does, so it cancels the flick");
+    assert!(!is_open(&state));
+    assert_eq!(state.borrow().last_closed, Some(CloseReason::Escape));
+}
+
+#[trial]
+fn a_press_held_while_its_item_is_disabled_and_enabled_again_picks_nothing() {
+    let (mut fixture, state) = opened();
+    let copy = item_center(&fixture, "Copy");
+    fixture.frame(vec![pointer::moved(copy), pointer::press(copy)]);
+    state.borrow_mut().items[0] = RadialItem::new("copy", "Copy").disabled("Nothing is selected");
+    fixture.frame(vec![]);
+    state.borrow_mut().items[0] = RadialItem::new("copy", "Copy");
+    fixture.frame(vec![]);
+    fixture.frame(vec![pointer::release(copy)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "a press on Copy while it was disabled picks nothing");
+    assert!(is_open(&state));
+}

@@ -689,6 +689,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         with(ctx, viewport, |stage| {
             stage.keyed = false;
             stage.stirred = false;
+            stage.releases.clear();
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();

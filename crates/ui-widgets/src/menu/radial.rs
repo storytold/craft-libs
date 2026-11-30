@@ -628,8 +628,8 @@ struct RingMemory {
     placed: bool,
     /// The id of each slot's command in the last pass.
     ids: Vec<String>,
-    /// The command the primary button went down on, while it is down.
-    pressed: Option<String>,
+    /// The slot and the command the primary button went down on, while it is down.
+    pressed: Option<(usize, String)>,
     /// The arrows or Tab moved the highlight since the pointer last moved: the caption names the highlight.
     keyed: bool,
     /// The enabled item under the pointer in the last pass.
@@ -735,6 +735,28 @@ impl Ring<'_> {
             memory.keyed = true;
             memory.acted = memory.holding;
         }
+    }
+
+    /// Tracks the press on item `index` and returns whether a click picks it. `live` says the item is enabled and holds
+    /// the command it was drawn with.
+    fn read_item(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, index: usize, live: bool, ids: &[String]) -> bool {
+        let part = cx.part(Self::item(index));
+        if matches!(part.press.phase, PressPhase::Down { .. }) {
+            memory.pressed = live.then(|| (index, ids[index].clone()));
+        } else if !live && memory.pressed.as_ref().is_some_and(|(at, _)| *at == index) {
+            // A held press whose item the app disabled or replaced picks nothing, also after the item comes back.
+            memory.pressed = None;
+        }
+        // A click picks only the command its press went down on; an AccessKit click has no press.
+        let held = memory.pressed.as_ref().is_some_and(|(at, id)| *at == index && ids.get(index) == Some(id));
+        cx.part_activated(Self::item(index)).is_some_and(|activation| live && (activation != FireSource::Pointer || held))
+    }
+
+    /// Whether an Escape or a press outside the disc arrived before `release` of the opening key.
+    fn dismissed_before(&self, cx: &Cx<'_, Self>, release: &crate::runtime::keys::KeyRelease) -> bool {
+        // The recorded presses are on the screen; the ring's rect is in its layer.
+        let to_layer = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse();
+        release.escape_before || release.presses_before.iter().any(|pos| (to_layer * *pos).distance(cx.rect.center()) > self.size.outer_radius())
     }
 
     /// The enabled item `step` places from `from` in drawn order, round the ring.
@@ -872,16 +894,7 @@ impl Component for Ring<'_> {
             }
         }
         for (index, on) in enabled.iter().enumerate() {
-            let part = cx.part(Self::item(index));
-            if matches!(part.press.phase, PressPhase::Down { .. }) {
-                memory.pressed = (*on && same(index)).then(|| ids[index].clone());
-            }
-            // A click picks only the command its press went down on; an AccessKit click has no press.
-            if let Some(activation) = cx.part_activated(Self::item(index))
-                && *on
-                && same(index)
-                && (activation != FireSource::Pointer || memory.pressed.as_ref() == ids.get(index))
-            {
+            if self.read_item(cx, &mut memory, index, *on && same(index), &ids) {
                 pick = Some(index);
             }
         }
@@ -946,9 +959,7 @@ impl Component for Ring<'_> {
                         continue;
                     }
                     memory.holding = false;
-                    let dismissed = release.as_ref().is_some_and(|release| {
-                        release.escape_before || release.presses_before.iter().any(|pos| pos.distance(cx.rect.center()) > self.size.outer_radius())
-                    });
+                    let dismissed = release.as_ref().is_some_and(|release| self.dismissed_before(cx, release));
                     if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
                         continue;
                     }
@@ -1025,7 +1036,8 @@ impl Component for Ring<'_> {
         for (index, item) in self.items.iter().enumerate() {
             let at = self.size.item_center(center, index, count, rtl);
             let shape = PaintShape::Circle(at, self.size.button / 2.0);
-            let lit = item.enabled && (hovered == Some(index) || highlight == Some(index));
+            // After the arrows or Tab only the highlight Enter picks is lit, until the pointer moves.
+            let lit = item.enabled && (highlight == Some(index) || (!memory.keyed && hovered == Some(index)));
             if item.enabled {
                 draw.fill(&shape, cx.resolve(if lit { &style.highlight } else { &style.item }));
             } else {
