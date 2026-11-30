@@ -1200,9 +1200,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .edit_points(&points)
                 .wheel_scroll(wheel_scroll)
                 .overlay(&overlay);
-            // `<key>.tracks` names the time area, the lanes right of the headers.
+            // `<key>.tracks` names the time area, the lanes right of the headers; `<key>.zoomBar` its zoom scroll bar's
+            // thumb and `<key>.zoomBar.track` the bar.
             let area = match shared.key {
-                Some(key) => area.track_key(part_key(key, "tracks")),
+                Some(key) => {
+                    let bar = part_key(key, "zoomBar");
+                    area.track_key(part_key(key, "tracks")).bar_keys(bar.clone(), part_key(&bar, "track"))
+                }
                 None => area,
             };
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };

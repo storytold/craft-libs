@@ -226,7 +226,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         read_only: resolved.read_only,
         focusable,
         clickable: resolved.enabled && input.sense.contains(Sense::CLICK),
-        context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
+        context_menu: offers_menu(ctx, id, core, input.decls),
         keeps_name: resolved.keeps_name,
         scrolls: input.scrolls,
         access: &access,
@@ -294,6 +294,14 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     }
     let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
     report_parts(core, input.decls, &access.nodes, &paint.faces, parent);
+}
+
+/// Whether the root's node offers a context menu: a context opener on it, or, while enabled, a value part that takes a
+/// secondary click (a value part stands for the root, which has no node of its own for it).
+fn offers_menu(ctx: &egui::Context, id: egui::Id, core: &CxCore<'_>, decls: &Decls) -> bool {
+    crate::runtime::egui::access::offers_context_menu(ctx, id)
+        || (core.resolved.enabled
+            && decls.iter().any(|(decl, _)| core.value_parts.contains(&(decl.key, decl.index)) && decl.sense.contains(Sense::CONTEXT_CLICK)))
 }
 
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a

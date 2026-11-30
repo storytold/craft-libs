@@ -1505,14 +1505,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let panels = &panels;
             let words = &words;
             let GroupParts { titles, hosted, states } = parts_of();
-            let (place, menu_key, panel_key) = {
+            let (place, menu_key, menu_rows_key, panel_key) = {
                 let host = panels.borrow();
-                (host.header_place(members, at), host.menu_key(&members[at]), host.panel_key(&members[at]))
+                let panel = &members[at];
+                (host.header_place(members, at), host.menu_key(panel), host.menu_rows_key(panel), host.panel_key(panel))
             };
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
                 .extra(move |ui, body| panels.borrow_mut().group_header(members, at, ui, body))
                 .header_place(place)
                 .menu_key(menu_key)
+                .menu_rows_key(menu_rows_key)
                 .members(members)
                 .source_key(&source_key)
                 .dock(self.dock)

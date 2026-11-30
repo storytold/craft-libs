@@ -459,6 +459,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The script name the host gives the panel-menu button; `None` leaves the button unkeyed.
     #[prop(optional)]
     menu_key: Option<Arc<str>>,
+    /// The key the panel menu's rows are keyed under (`<key>.<row part>`); `None` keys them under `menu_key`.
+    #[prop(optional)]
+    menu_rows_key: Option<Arc<str>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     /// The group's rect this pass, which the header registers with the group's layer for `DockTargets::panel_at`.
@@ -505,6 +508,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             source_key: None,
             members: &[],
             menu_key: None,
+            menu_rows_key: None,
             size: Vec2::ZERO,
             rect: Rect::NOTHING,
             id: Id::NULL,
@@ -677,8 +681,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = menu.rows();
-        // The rows are keyed under the panel-menu button's key (`<menu key>.<row part>`); the menu's own node takes none.
-        let rows_key = self.menu_key.clone();
+        // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
+        // node takes none.
+        let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
         if let Some(item) = ui.show(popup, layer, |ui, _| {
             Menu::inline(name.clone())

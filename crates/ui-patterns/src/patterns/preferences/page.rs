@@ -356,7 +356,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                 let mut rows = |ui: &mut Ui| {
                     Stack::new().id_salt(at).show(ui, |ui, _| {
                         for row in &group.rows {
-                            show_row(ui, host, row, units, PreferencesLayout::Paged, &mut out.rows);
+                            show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
                         }
                     });
                 };
@@ -437,7 +437,7 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                 let name = group.title.clone().unwrap_or_else(|| page.title.clone());
                 FieldGroup::new(name).show(ui, |ui, _| {
                     for row in &group.rows {
-                        show_row(ui, host, row, units, PreferencesLayout::Cards, &mut out.rows);
+                        show_row(ui, host, row, units, (PreferencesLayout::Cards, key), &mut out.rows);
                     }
                 });
             };
