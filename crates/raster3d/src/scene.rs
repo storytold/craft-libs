@@ -124,6 +124,9 @@ pub struct Light {
     pub cos_outer: f32,
     /// 0 none, 1 smooth, 2 inverse square clamped. Other values return [`RenderError::BadLight`].
     pub falloff: u32,
+    /// For point and spot lights with falloff 1 or 2, the distance factor stays at 1 within the radius.
+    /// With falloff 2, a radius below 1 counts as 1; beyond that radius, the distance factor is (radius / distance)².
+    /// Falloff 0 ignores the radius.
     pub radius: f32,
     pub falloff_distance: f32,
     /// First shadow map (point lights, and spot lights whose outer cone's half angle is over 1.40
