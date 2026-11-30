@@ -7,8 +7,9 @@ use std::rc::Rc;
 use craft_timeline::ui::{TimelineView, WheelScroll};
 use craft_timeline::{FollowMode, FrameRate, Tick, TimeFormat, TimeView};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{CursorIcon, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
@@ -469,4 +470,47 @@ fn a_fitted_strip_from_an_origin_shows_exactly_its_span() {
     let (whole, _) = fitted_strip(None);
     assert_eq!(whole.start, Tick::ZERO, "the plain fit starts at zero");
     assert!(whole.points_per_second < exact.points_per_second, "the plain fit shows more time");
+}
+
+/// A host's command scoped around the time area, bound to a Cmd arrow the area does not act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "host", scope = "trial.time")]
+#[non_exhaustive]
+pub enum HostCommand {
+    #[command(label = "Nudge Right", default = "Cmd+Right")]
+    NudgeRight,
+}
+
+/// With the time area focused, Cmd+Right (no move of the area's own) runs the command scoped around it, and a bare
+/// Right still steps the playhead and runs no command.
+#[trial]
+fn a_cmd_arrow_the_time_area_leaves_reaches_a_scoped_command_and_a_bare_arrow_moves_the_playhead() {
+    let mut view = TimeView::new(Tick::ZERO, 40.0);
+    let runs = Rc::new(Cell::new(0_usize));
+    let moved = Rc::new(Cell::new(None::<Tick>));
+    let id = Rc::new(Cell::new(None));
+    let (counted, seen, area) = (runs.clone(), moved.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.max_rect();
+        Stack::new().sizing(Sizing::Fill).command_scope(<HostCommand as CommandSet>::SCOPE).show_at(ui, room, |ui, cx| {
+            while cx.take_command::<HostCommand>().is_some() {
+                counted.set(counted.get() + 1);
+            }
+            let format = TimeFormat::timecode(FrameRate::FPS_30);
+            let out = TimelineView::new(AREA, Bind::bound(&mut view), format, seconds(60.0)).show(ui, |_, _| {});
+            if let Some(to) = out.output.playhead.as_ref().and_then(|edit| edit.value()) {
+                seen.set(Some(*to));
+            }
+            area.set(Some(out.output.view.response.id));
+        });
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    request(fixture.ctx(), FocusTarget::Id(id.get().expect("the view ran")));
+    fixture.settle();
+    fixture.key(Key::ArrowRight, Modifiers::COMMAND).settle();
+    assert_eq!(runs.get(), 1, "Cmd+Right ran the scoped command");
+    assert_eq!(moved.get(), None, "and moved no playhead");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(moved.get().is_some_and(|to| to > Tick::ZERO), "a bare Right stepped the playhead forward");
+    assert_eq!(runs.get(), 1, "and ran no command");
 }
