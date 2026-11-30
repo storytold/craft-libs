@@ -8,13 +8,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
-use craft_timeline::ui::stack;
 use craft_timeline::ui::{ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool};
+use craft_timeline::ui::{SwitchFaces, stack};
 use craft_timeline::{ActionId, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
 use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::pointer::{middle, moved, secondary, wheel};
 use craft_ui::testing::{Fixture, Frames, Target, trial};
 use egui::{CursorIcon, Key, Modifiers, Pos2, Rect, Ui, Vec2};
@@ -1309,6 +1310,36 @@ fn a_tracks_switches_are_keyed_under_its_track_as_its_host_buttons_are() {
     let button_key = tree.key_of(button.node).map(str::to_owned).expect("the button has a key");
     let track_key = button_key.strip_suffix(".voiceover").unwrap_or_else(|| panic!("the button is keyed <track key>.voiceover: {button_key}"));
     assert_eq!(tree.key_of(target.node), Some(format!("{track_key}.target").as_str()), "the targeting switch is keyed under the track");
+}
+
+/// Under the lettered look an audio track's Mute and Solo show their letters on faces that take their measured column,
+/// wider than an icon switch's square, so the letter is not cut to an ellipsis; each keeps its full name.
+#[trial]
+fn lettered_mute_and_solo_faces_are_wider_than_an_icon_switch() {
+    let mut panel = panel();
+    let shown = panel.sequence.clone();
+    panel.fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(SwitchFaces::Letters);
+            },
+            |ui| show(&shown, ui),
+        );
+    });
+    panel.fixture.room(PANEL_ROOM);
+    panel.fixture.settle();
+    let a1 = panel.row("A1");
+    let lock = panel.in_row("Toggle Track Lock", a1);
+    for name in ["Mute Track", "Solo Track"] {
+        let face = panel.in_row(name, a1);
+        assert!(
+            face.rect.width() > lock.rect.width() + 0.5,
+            "{name}'s lettered face is wider than the lock's square: {:?} against {:?}",
+            face.rect,
+            lock.rect
+        );
+    }
 }
 
 /// A host that names its own part for a switch column finds that column's switches by it, still under the track: an

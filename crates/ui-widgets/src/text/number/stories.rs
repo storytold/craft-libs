@@ -297,6 +297,31 @@ fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.flatten().map(StoryOutput::from).unwrap_or_default()
 }
 
+/// Fields at the stepped precision ([`NumberPrecision::Stepped`]): each writes its step's decimals in full.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Stepped precision")]
+fn number_field_stepped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberPrecision::Stepped);
+        },
+        |ui| {
+            FieldGroup::new("Stepped precision")
+                .show(ui, |ui, _| {
+                    let first = row("Tenths").show(ui, |ui, _| {
+                        NumberField::new("Level", data.bind("level", Some(0.0))).range(-96.0..=15.0).step(0.1).unit("dB").show(ui).edit
+                    });
+                    row("Hundredths").show(ui, |ui, _| {
+                        NumberField::new("Ratio", data.bind("ratio", Some(1.0))).range(RANGE).step(0.01).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
 #[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Floor text")]
 fn number_field_floor_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Level", data.bind("floor", Some(-96.0))).range(-96.0..=15.0).floor_text("−∞").unit("dB").show(ui).edit.into()

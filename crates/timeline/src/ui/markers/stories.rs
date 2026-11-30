@@ -3,11 +3,11 @@
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{MarkerDialog, MarkerDraft, MarkerFields, MarkerStrip};
+use super::{MarkerDialog, MarkerDraft, MarkerFields, MarkerNames, MarkerStrip};
 use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
@@ -74,6 +74,22 @@ fn point_and_range_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let markers = [point(), range()];
     let mut view = *data.value("view", start_view());
     let shown = in_view(ui, &mut view, |ui| MarkerStrip::new("Markers", &markers).bin().show(ui));
+    *data.value("view", start_view()) = view;
+    shown
+}
+
+/// The strip under [`MarkerNames::Tooltip`]: flags only, each name in its flag's tooltip.
+#[story(MarkerStrip<'static>, covers = [], title = "Names in tooltips")]
+fn names_in_tooltips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let markers = [point(), range()];
+    let mut view = *data.value("view", start_view());
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(MarkerNames::Tooltip);
+        },
+        |ui| in_view(ui, &mut view, |ui| MarkerStrip::new("Markers", &markers).show(ui)),
+    );
     *data.value("view", start_view()) = view;
     shown
 }

@@ -47,6 +47,8 @@ craft_ui::words! {
         output: "timeline.output" = "Toggle Track Output";
         mute: "timeline.mute" = "Mute Track";
         solo: "timeline.solo" = "Solo Track";
+        mute_letter: "timeline.muteLetter" = "M";
+        solo_letter: "timeline.soloLetter" = "S";
         no_label: "timeline.noLabel" = "None";
         empty: "timeline.empty" = "Drop media here to create sequence.";
         overview: "timeline.overview" = "Overview";
