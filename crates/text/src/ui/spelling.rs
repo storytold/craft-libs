@@ -333,8 +333,8 @@ impl CheckSpellingDialog {
                     _ => {}
                 }
             }
-            if let Some(label) = item.as_ref().and_then(|item| item.language_label.as_deref()) {
-                Text::new(label).show(ui);
+            if let Some(label) = item.as_ref().and_then(|item| item.language_label.as_ref()) {
+                Text::new(label.clone()).show(ui);
             }
             let mut checked = *all_layers;
             Checkbox::new(Bind::bound(&mut checked)).label(words.all_layers.clone()).show(ui);
