@@ -238,14 +238,6 @@ impl StreamResampler {
         self.from
     }
 
-    /// Set the input rate; a different rate starts a new stream, so the phase and the carried
-    /// sample are dropped.
-    pub fn set_rate(&mut self, from: u32) {
-        if from != self.from {
-            *self = StreamResampler::new(from);
-        }
-    }
-
     /// Resample one block, appending its 16 kHz samples to `out`. Output that still needs the
     /// block's next sample waits for the following block, so a position is written once.
     pub fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) {
@@ -284,13 +276,26 @@ impl StreamResampler {
     /// Append the last samples a stream of `push`ed blocks still owes: the positions from the
     /// final carried sample to the stream's end.
     pub fn flush(&mut self, out: &mut Vec<f32>) {
-        if self.from == 0 || self.from == TARGET_RATE {
+        self.drain(|sample| out.push(sample));
+    }
+
+    /// How many samples [`StreamResampler::flush`] would append right now, so a caller can hold
+    /// room for them before it accepts another block. Exact: it runs the same loop on a copy.
+    pub fn pending(&self) -> usize {
+        let mut probe = self.clone();
+        let mut count = 0usize;
+        probe.drain(|_| count = count.saturating_add(1));
+        count
+    }
+
+    fn drain(&mut self, mut emit: impl FnMut(f32)) {
+        if self.from == 0 || self.from == TARGET_RATE || self.taken == 0 {
             return;
         }
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
         let last = self.previous.unwrap_or(0.0);
         while self.next < self.taken as f64 {
-            out.push(last);
+            emit(last);
             self.next += step;
         }
     }
@@ -397,9 +402,13 @@ mod tests {
         resampler.push(&[0.25, f32::NAN, 4.0], &mut out);
         resampler.flush(&mut out);
         assert_eq!(out, vec![0.25, 0.0, 1.0], "same-rate samples are only cleaned");
-        let mut changed = StreamResampler::new(TARGET_RATE);
-        changed.set_rate(8_000);
-        assert_eq!(changed.from_rate(), 8_000, "a format change starts a new phase");
+        assert_eq!(resampler.pending(), 0, "a same-rate stream owes no samples");
+        let mut slow = StreamResampler::new(8_000);
+        let mut eight = Vec::new();
+        slow.push(&[0.25], &mut eight);
+        assert_eq!((eight.len(), slow.pending()), (0, 2), "one 8 kHz sample owes two 16 kHz samples");
+        slow.flush(&mut eight);
+        assert_eq!((eight, slow.pending()), (vec![0.25, 0.25], 0), "flush releases exactly what pending counted");
     }
 
     #[test]

@@ -291,11 +291,15 @@ impl Recognizer for FakeRecognizer {
             return Err(AsrError::provider(message));
         }
         self.started = true;
-        // A new session starts clean: the cap counts its lines, and the previous session's lines
-        // are not reported by its polls. They stay in the queue until `start`, so a host can still
+        // A new session starts clean: the cap counts its lines, the previous session's lines are
+        // not reported by its polls, and its unfinished partial is dropped rather than finalized
+        // by this session's first block. Queued lines stay until `start`, so a host can still
         // drain the final line after `finish`.
         self.emitted = 0;
         self.queue.clear();
+        self.current = None;
+        self.showing_partial = false;
+        self.partial_span = None;
         self.status = Status::running("fake", Some("en".into()));
         Ok(())
     }
@@ -465,6 +469,20 @@ mod tests {
         let lines = fake.poll();
         assert_eq!(lines.len(), 1, "a new session does not report the previous one's lines");
         assert_eq!(lines[0].text, "two");
+    }
+
+    #[test]
+    fn a_restart_drops_the_previous_sessions_partial() {
+        let mut fake = FakeRecognizer::scripted(&["one", "two"]);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll().len(), 1, "the first session's partial");
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        let lines = fake.poll();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "two", "the new session does not finalize the previous partial");
+        assert!(!lines[0].r#final);
     }
 
     #[test]

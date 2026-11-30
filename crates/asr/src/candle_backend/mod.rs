@@ -214,11 +214,24 @@ impl WhisperRecognizer {
         }
     }
 
-    /// Decode the retained audio as one final line. A zero segment cap is refused before any
-    /// inference, so a bad limit does not cost a decode.
+    /// Refuse a cumulative length past the session's audio cap.
+    fn check_samples(&self, samples: usize) -> Result<(), AsrError> {
+        if samples > self.limits.max_samples {
+            return Err(AsrError::Audio(AudioError::TooManySamples { samples, max: self.limits.max_samples }));
+        }
+        Ok(())
+    }
+
+    /// Decode the retained audio as one final line. The audio cap and a zero segment cap are
+    /// refused before any inference, so a bad limit does not cost a decode.
     fn decode_last_window(&mut self) -> Result<(), AsrError> {
         if !self.started || self.buffer.is_empty() {
             return Ok(());
+        }
+        // `feed` reserves room for the flush, and this is the final length the decoder sees.
+        if let Err(error) = self.check_samples(self.buffer.len()) {
+            self.status = Status::failed(error.to_string());
+            return Err(error);
         }
         if self.limits.max_segments == 0 {
             self.status = Status::failed("the segment limit is zero");
@@ -273,16 +286,27 @@ impl Recognizer for WhisperRecognizer {
             return Err(AsrError::NotRunning);
         }
         audio.validate(&self.limits)?;
-        // The resampler keeps its phase across blocks: one stream gives the same 16 kHz samples
-        // whether the host sends it in one block or many.
-        self.resampler.set_rate(audio.sample_rate);
-        let mut mono = Vec::new();
-        self.resampler.push(&audio.mono(), &mut mono);
-        let total = self.buffer.len().saturating_add(mono.len());
-        if total > self.limits.max_samples {
-            return Err(AsrError::Audio(AudioError::TooManySamples { samples: total, max: self.limits.max_samples }));
+        if audio.frames() == 0 {
+            // Nothing to resample: an empty block must not end the current rate's stream or drop
+            // the output a previous block still owes.
+            return Ok(());
         }
+        // The resampler keeps its phase across blocks: one stream gives the same 16 kHz samples
+        // whether the host sends it in one block or many. Work on a candidate, so a block the
+        // cumulative cap refuses leaves the session's resampler where it was.
+        let mut resampler = self.resampler.clone();
+        let mut mono = Vec::new();
+        if resampler.from_rate() != audio.sample_rate {
+            // A new rate ends the old stream: release what it owes before starting over.
+            resampler.flush(&mut mono);
+            resampler = StreamResampler::new(audio.sample_rate);
+        }
+        resampler.push(&audio.mono(), &mut mono);
+        // The cap covers what a later flush will append, so an accepted block cannot overflow it.
+        let total = self.buffer.len().saturating_add(mono.len()).saturating_add(resampler.pending());
+        self.check_samples(total)?;
         self.buffer.append(&mut mono);
+        self.resampler = resampler;
         Ok(())
     }
 
@@ -549,6 +573,62 @@ mod tests {
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a replaced file is refused");
         std::fs::remove_file(dir.path().join("model.bin")).expect("remove");
         assert!(verified_assets(dir.path(), &manifest).is_err(), "a missing file is refused");
+    }
+
+    fn running(limits: Limits) -> WhisperRecognizer {
+        let mut recognizer = WhisperRecognizer::new("nowhere", None, limits);
+        recognizer.started = true;
+        recognizer.status = Status::running(crate::WHISPER_TINY_ID, None);
+        recognizer
+    }
+
+    #[test]
+    fn an_empty_block_does_not_end_the_streams_rate() {
+        let mut recognizer = running(Limits::default());
+        recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).unwrap_or(());
+        let before = recognizer.resampler.clone();
+        recognizer.feed(&AudioBuffer::new(Vec::new(), TARGET_RATE, 1)).unwrap_or(());
+        assert_eq!(recognizer.resampler, before, "an empty block keeps the phase and the carried sample");
+        assert_eq!(recognizer.resampler.from_rate(), 8_000);
+    }
+
+    #[test]
+    fn a_rate_change_flushes_the_previous_stream_first() {
+        let mut recognizer = running(Limits::default());
+        recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).unwrap_or(());
+        recognizer.feed(&AudioBuffer::new(vec![0.5], TARGET_RATE, 1)).unwrap_or(());
+        assert_eq!(recognizer.resampler.from_rate(), TARGET_RATE);
+        assert_eq!(recognizer.buffer, vec![0.25, 0.25, 0.5], "the 8 kHz stream's two samples are kept, then the 16 kHz one");
+    }
+
+    #[test]
+    fn a_block_past_the_audio_cap_leaves_the_resampler_untouched() {
+        let mut recognizer = running(Limits { max_samples: 2, ..Limits::default() });
+        recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).unwrap_or(());
+        let before = recognizer.resampler.clone();
+        let too_much = AudioBuffer::new(vec![0.75, 0.75], 8_000, 1);
+        assert!(matches!(recognizer.feed(&too_much), Err(AsrError::Audio(AudioError::TooManySamples { .. }))));
+        assert_eq!(recognizer.resampler, before, "a rejected block does not move the phase");
+        assert!(recognizer.buffer.is_empty(), "and installs none of its samples");
+        // A later finish flushes the accepted block, not the rejected one.
+        assert!(matches!(recognizer.finish(), Err(AsrError::Provider(_))), "there is no model to decode with");
+    }
+
+    #[test]
+    fn a_final_buffer_past_the_audio_cap_is_refused_before_inference() {
+        let mut recognizer = running(Limits { max_samples: 4, ..Limits::default() });
+        recognizer.buffer = vec![0.0; 5];
+        assert!(matches!(recognizer.finish(), Err(AsrError::Audio(AudioError::TooManySamples { samples: 5, max: 4 }))));
+        assert_eq!(recognizer.status.state, State::Failed);
+        assert!(!recognizer.started, "the over-cap session is released");
+        assert!(recognizer.buffer.is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_fills_the_audio_cap_exactly_is_accepted() {
+        let mut recognizer = running(Limits { max_samples: 4, ..Limits::default() });
+        recognizer.feed(&AudioBuffer::new(vec![0.4, 0.4], 8_000, 1)).expect("four resampled samples fit the cap");
+        assert!(matches!(recognizer.finish(), Err(AsrError::Provider(_))), "the cap is not what refuses this stream");
     }
 
     #[test]
