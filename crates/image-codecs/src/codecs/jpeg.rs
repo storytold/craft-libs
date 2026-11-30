@@ -675,7 +675,7 @@ const RUN: usize = 4;
 
 /// A baseline JPEG decoded a group of rows at a time, for a caller that writes them into its own
 /// storage and never needs the whole decoded image (see [`craft_jpeg::Bands`]). The samples,
-/// metadata and warnings are what [`decode`] gives for the file, except that the samples come
+/// metadata and warnings match the full-image decoder, except that the samples come
 /// from `craft-jpeg`'s decoder, not `zune-jpeg`'s: equal within the difference between the two
 /// inverse transforms and chroma upsamplings.
 pub struct JpegBands<'a> {
@@ -695,11 +695,11 @@ pub struct JpegBands<'a> {
 }
 
 impl<'a> JpegBands<'a> {
-    /// Opens `bytes` for decoding in bands, checked against `limits` as [`decode`] checks the
-    /// whole image (sizes and decoded bytes; nothing that size is allocated). `Ok(None)`: decode
+    /// Opens `bytes` for decoding in bands, checked against `limits` in the same way as the
+    /// full-image decoder (sizes and decoded bytes; nothing that size is allocated). `Ok(None)`: decode
     /// the file whole instead. That is any file but a sequential Huffman-coded 8-bit one with
     /// all its components in one scan, and one whose EXIF orientation turns it. Errors are the
-    /// ones [`decode`] reports for the file before it decodes.
+    /// ones the full-image decoder reports for the file before it decodes.
     pub fn open(bytes: &'a [u8], limits: &Limits) -> Result<Option<Self>, CodecError> {
         let meta = scan_metadata(bytes);
         let Some((w, h, nc)) = meta.frame else { return Ok(None) };
@@ -828,7 +828,7 @@ impl<'a> JpegBands<'a> {
     }
 
     /// Decodes the image in groups of rows, in order, handing each to `sink` with the row of its
-    /// first. A group is about [`GROUP_BYTES`]. Where restart intervals start lines of MCUs
+    /// first. Groups aim for a target byte size. Where restart intervals start lines of MCUs
     /// ([`craft_jpeg::Bands::find_seek_points`]) the stretches between them decode on all
     /// cores; elsewhere the rows decode in order. The next group decodes while `sink` takes the
     /// last, so two groups exist at a time.
