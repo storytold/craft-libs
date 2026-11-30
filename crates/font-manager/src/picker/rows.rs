@@ -14,13 +14,14 @@ use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, Overlay, OverlayUi, Overlays as _, Props as _, Remember as _, Show as _,
-    ShowCollection as _, ShowContainer as _, ToggleColumn, WordSetCx as _, clicked,
+    Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, Overlay, OverlayUi, Overlays as _, PopupKind, Props as _, Remember as _,
+    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
 use craft_ui::pickers::Select;
+use craft_ui::popover::Popover;
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::StageAccess;
@@ -411,6 +412,12 @@ struct PreviewChoices<'s, 'a> {
     key: &'s mut Option<String>,
 }
 
+/// The `Popup` layout's filter button: whether its popover is open, kept across passes.
+#[derive(Clone, Default)]
+struct FilterPopup {
+    open: bool,
+}
+
 /// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology and
 /// Variable; the similar chip while Show Similar Fonts is on; and, while samples show, the Font Preview Size row and the
 /// Sample Text dropdown when the host offers sample texts.
@@ -596,7 +603,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut filters = bound_filters.clone().filter(|_| !plain);
     let actions = picker.actions;
     let has_filters = filters.is_some();
-    let chips = picker.filter_layout == FilterLayout::Chips;
+    let chips = matches!(picker.filter_layout, FilterLayout::Chips | FilterLayout::Popup);
+    let popup_filters = picker.filter_layout == FilterLayout::Popup;
     let on_white = settings.as_ref().is_some_and(|s| s.samples_on_white);
     let mut preview_size = settings.as_ref().map(|s| s.preview);
     let (sets, scripts) = (picker.sets, picker.scripts);
@@ -646,6 +654,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
     let overlay = Overlay::dropdown().dismiss(Dismiss::new().focus_left(true)).list(families);
+    let mut filter_open = cx.memory::<FilterPopup>().open;
     let faces_at = &*cx;
     let events = ui.show(popup, overlay, |ui, _| {
         let mut events = Vec::new();
@@ -663,7 +672,20 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 FontPreviewBanner::new(label, &shown_name, &shown_text, face).on_white(on_white).show(ui);
             }
             if let Some(filters) = filters.as_mut() {
-                if chips {
+                if popup_filters {
+                    let button = IconButton::new(IconSpec::svg(IconId::new("funnel")))
+                        .label(words.filter.clone())
+                        .selected(filters.any())
+                        .popup(PopupKind::Menu)
+                        .show(ui);
+                    if clicked(&button) {
+                        filter_open = !filter_open;
+                    }
+                    Popover::new(words.filter.clone(), Bind::bound(&mut filter_open)).opened_by(&button).show(ui, |ui, _| {
+                        let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
+                        filter_chips(ui, filters, choices, sets, scripts, &words);
+                    });
+                } else if chips {
                     let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
                     filter_chips(ui, filters, choices, sets, scripts, &words);
                 } else {
@@ -753,6 +775,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         });
         events
     });
+    cx.memory::<FilterPopup>().open = filter_open;
     let mut picked: Option<SlotKey> = None;
     for event in events.into_iter().flatten() {
         match event {

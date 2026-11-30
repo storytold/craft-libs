@@ -1343,6 +1343,33 @@ fn a_star_flips_the_favourite_without_picking_or_closing() {
     assert_eq!(state.family, "Inter", "the star picks nothing");
 }
 
+/// The `Popup` layout keeps the chips behind one filter button, so the list starts under that row.
+#[trial]
+fn the_popup_layout_keeps_the_filters_behind_one_button() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let held = Rc::clone(&filters);
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = held.borrow_mut();
+        FontPicker::new("Font family", Bind::given("Inter".to_owned()), &catalog)
+            .filters(Bind::bound(&mut *filters))
+            .filter_layout(FilterLayout::Popup)
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(!present(&fx, "Font Technology"), "the chips wait in the popover");
+    let button = fx.by_label("Filter").expect("the one filter button");
+    fx.click(&button);
+    fx.settle();
+    assert!(present(&fx, "Font Technology"), "the filter button opens the chips");
+    let favorites = fx.by_label("Show favorite fonts").expect("the favorites chip");
+    fx.click(&favorites);
+    fx.settle();
+    assert!(filters.borrow().favorites, "the chip writes the shared filters");
+}
+
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.
 #[trial]
 fn a_class_narrows_the_list_and_all_classes_restores_it() {

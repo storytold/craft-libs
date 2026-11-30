@@ -55,6 +55,8 @@ craft_ui::words! {
         classes: "fontPicker.classes" = "Filter by class";
         all_classes: "fontPicker.allClasses" = "All Classes";
         clear_all: "fontPicker.clearAll" = "Clear All";
+        /// The name of the `Popup` layout's filter button.
+        filter: "fontPicker.filter" = "Filter";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
@@ -309,7 +311,7 @@ impl<'a> FamilySet<'a> {
 
 /// Named layout of the list's filter area. `Toolbar`: the toggle row and class column. `Chips`: rows of chip toggles
 /// (the script row; Favorites, the host sets, Any Kind and the classes; Font Technology and Variable; the Font
-/// Preview Size row).
+/// Preview Size row). `Popup`: one filter button whose popover holds those chips, so the list keeps the height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FilterLayout {
@@ -318,6 +320,8 @@ pub enum FilterLayout {
     Toolbar,
     /// Rows of chip toggles.
     Chips,
+    /// A filter button that opens the chips in a popover.
+    Popup,
 }
 
 /// What narrows the list. Every filter off shows every installed family.
