@@ -318,7 +318,11 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     })
 }
 
-/// The colour of the scrim behind a modal layer.
-pub(crate) fn scrim_color(tokens: &UiTokens) -> Color32 {
-    color(tokens.color.surface.scrim)
+/// The colour of the scrim behind a modal layer in `env`: `surface.scrim`, or nothing under
+/// [`ModalBackdrop::Clear`](super::ModalBackdrop::Clear).
+pub(crate) fn scrim_color(env: &crate::runtime::env::Env) -> Color32 {
+    match env.get::<super::ModalBackdrop>() {
+        super::ModalBackdrop::Dim => color(env.tokens.color.surface.scrim),
+        super::ModalBackdrop::Clear => Color32::TRANSPARENT,
+    }
 }

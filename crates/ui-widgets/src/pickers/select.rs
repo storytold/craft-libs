@@ -508,7 +508,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 });
             }
-            let rows = EntryRows::new(entries, &labels);
+            let rows = EntryRows::new(entries, &labels, cx.env.get::<crate::list::ChosenOption>());
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()

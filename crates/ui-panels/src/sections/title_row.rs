@@ -72,6 +72,17 @@ pub enum QuietTitleRow {
     Text,
 }
 
+/// Where a title row's title stands along the row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TitleAlign {
+    /// At the start edge, after the lead and the icon.
+    #[default]
+    Start,
+    /// On the row's centre, as far as the parts at its edges leave room: a centred dialog title.
+    Centre,
+}
+
 /// What a title row's action parts ask the container to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -249,6 +260,9 @@ pub struct TitleRow<'a> {
     /// Whether the gate's value is mixed: the check box lead shows the mixed face.
     #[prop]
     gate_mixed: bool,
+    /// Where the title stands; a centred title runs no note after it.
+    #[prop]
+    align: TitleAlign,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -285,6 +299,7 @@ impl<'a> TitleRow<'a> {
             handle: false,
             lead: Lead::None,
             gate_mixed: false,
+            align: TitleAlign::Start,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -333,7 +348,7 @@ impl<'a> TitleRow<'a> {
 
     /// Divides the room left between the lead and the actions: the icon, the title, the note after it and the subtitle
     /// at the end. The subtitle shows when every text fits whole; the note uses the room after the title.
-    fn place(&self, mut band: Flow, cx: &PartsCx<'_, Self>) -> Placed {
+    fn place(&self, row: Rect, mut band: Flow, cx: &PartsCx<'_, Self>) -> Placed {
         // A disclosure's glyph sits a gap before the title, as a title's own icon does; the gap is part of the title band,
         // so a click beside the glyph toggles too.
         if matches!(self.lead, Lead::Disclosure(_)) {
@@ -365,6 +380,14 @@ impl<'a> TitleRow<'a> {
                 subtitle = Some(slot);
                 band = rest.take_end(cx.gap()).1;
             }
+        }
+        if self.align == TitleAlign::Centre {
+            // Centred on the whole row, so the actions at one edge do not pull it aside, and kept in the band.
+            let room = band.rect();
+            let width = title.min(room.width());
+            let x = (row.center().x - width / 2.0).clamp(room.left(), room.right() - width);
+            let title = Rect::from_min_size(egui::pos2(x, room.top()), Vec2::new(width, room.height()));
+            return Placed { icon, handle, title, note: None, subtitle };
         }
         if self.note.is_some() && title + cx.gap() < band.rect().width() {
             let (title, rest) = band.take_start(title);
@@ -472,7 +495,7 @@ impl Component for TitleRow<'_> {
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
-        let placed = self.place(flow, cx);
+        let placed = self.place(rect, flow, cx);
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();

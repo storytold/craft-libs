@@ -21,9 +21,9 @@ pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsS
 pub use predicate::{DropTest, RowTest, RowText};
 pub(crate) use row::RowThumb;
 pub use row::{
-    CellStatus, CommandHighlight, HueTarget, LabelUnderline, LeadColumn, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput,
-    RowProgress, RowRun, RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets, TrailingFace,
-    TrailingPart, TreeIndent, TreeLeaves, label_color_label, tree_steps,
+    CellStatus, ChosenOption, CommandHighlight, HueTarget, LabelUnderline, LeadColumn, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk,
+    RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets,
+    TrailingFace, TrailingPart, TreeIndent, TreeLeaves, label_color_label, tree_steps,
 };
 pub use toggle::{ToggleCell, ToggleFace, ToggleState};
 pub use tree::OpenSet;

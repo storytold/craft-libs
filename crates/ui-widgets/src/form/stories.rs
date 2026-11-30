@@ -171,6 +171,26 @@ fn field_with_cross_field_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
     out.map(StoryOutput::from).unwrap_or_default()
 }
 
+/// A form of an app that sets `UncaptionedRows::Start` at its root: the check box row starts at the row's start under
+/// the "Timecode" caption, not in the control column.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Uncaptioned rows at the start")]
+fn field_group_uncaptioned_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::contract::UncaptionedRows::Start);
+        },
+        |ui| {
+            FieldGroup::new("Frame hold").show(ui, |ui, _| {
+                crate::choice::Checkbox::new(data.bind("hold", true)).label("Hold On").show(ui);
+                Field::new("Timecode").show(ui, |ui, _| NumberField::new("Timecode", data.bind("frame", Some(23.0))).show(ui));
+                crate::choice::Checkbox::new(data.bind("filters", false)).label("Hold Filters").show(ui);
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
 #[story(FieldGroup, covers = [Default], drive = Drive::Never)]
 fn field_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = [("Width", "width"), ("Corner radius", "radius"), ("Maximum number of layers", "layers")];

@@ -18,7 +18,7 @@ pub(crate) mod path_row;
 pub(crate) mod preview;
 
 pub use dialog::{
-    BelowRows, DialogLayout, HostedParamDialog, ParamDialog, ParamDialogOutput, ParamDialogWords, ParamLayout, ParamPresets, ParamResult, ParamTab,
+    BelowRows, DialogLayout, FormLook, HostedParamDialog, ParamDialog, ParamDialogOutput, ParamDialogWords, ParamLayout, ParamPresets, ParamResult, ParamTab,
     ResetFooter, ResetPick, SharedOverlay, SharedRows, set_param_field,
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};

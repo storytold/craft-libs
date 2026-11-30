@@ -245,7 +245,7 @@ pub struct PropertyRows<'a> {
     end: Tick,
     playhead: Tick,
     list_width: f32,
-    reveal: Option<RowKey>,
+    divider_key: Option<&'static str>,
 }
 
 impl<'a> PropertyRows<'a> {
@@ -260,7 +260,7 @@ impl<'a> PropertyRows<'a> {
         format: TimeFormat,
         end: Tick,
     ) -> Self {
-        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0, reveal: None }
+        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0, divider_key: None }
     }
 
     /// The playhead time, for the navigators.
@@ -270,18 +270,18 @@ impl<'a> PropertyRows<'a> {
         self
     }
 
-    /// Scrolls the row `key` into view this pass, a one-shot request (an effect just added, as the reference
-    /// application brings it into view).
-    #[must_use]
-    pub fn reveal(mut self, key: Option<RowKey>) -> Self {
-        self.reveal = key;
-        self
-    }
-
     /// The width of the list column: the host's stored width, the one source of the list's width.
     #[must_use]
     pub fn list_width(mut self, width: f32) -> Self {
         self.list_width = width;
+        self
+    }
+
+    /// The full automation key of the divider between the list and the lanes, the list column's resize grip: an
+    /// app's own key for it.
+    #[must_use]
+    pub fn divider_key(mut self, key: &'static str) -> Self {
+        self.divider_key = Some(key);
         self
     }
 
@@ -293,7 +293,7 @@ impl<'a> PropertyRows<'a> {
     /// glyph places; a row scrolled out of view has no glyph, while its keys still count for the group's clamp and
     /// snap.
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
-        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, reveal } = self;
+        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
         let env = Env::of(ui);
         let sizes = RowSizes::of(&env.tokens).column(value_column(ui, &env, rows, list_width));
         let words = env.words::<PropertyRowsWords>();
@@ -339,7 +339,7 @@ impl<'a> PropertyRows<'a> {
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            let mut response = show_rows(ui, rows, (&label, reveal), list_width, (&heights, &needs), sizes);
+            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), (&heights, &needs), sizes);
             let mut gathered = Gathered::default();
             let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
             let clip = response.response.rect;
@@ -759,15 +759,18 @@ fn show_controls(
 fn show_rows(
     ui: &mut Ui,
     rows: &[PropertyRowInfo<'_>],
-    (label, reveal): (&Label, Option<RowKey>),
-    list_width: f32,
+    label: &Label,
+    (list_width, divider_key): (f32, Option<&'static str>),
     (heights, needs): (&[Option<f32>], &[f32]),
     sizes: RowSizes,
 ) -> CollectionResponse<RowKey, RowEvent> {
-    let columns =
-        vec![ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen(), ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
-    let mut collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
-    collection.reveal = reveal;
+    let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen();
+    let list = match divider_key {
+        Some(key) => list.automation_part(key),
+        None => list,
+    };
+    let columns = vec![list, ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
+    let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
     let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
         let row = &rows[icx.at];
@@ -834,7 +837,6 @@ pub struct RowsCollection {
     /// The height of each row that is not the control height: a detail row's.
     heights: Vec<Option<f32>>,
     /// The row to scroll into view this pass.
-    reveal: Option<RowKey>,
 }
 
 impl RowsCollection {
@@ -844,7 +846,6 @@ impl RowsCollection {
             props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
             items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
             heights,
-            reveal: None,
         }
         .label(label)
     }
@@ -882,10 +883,6 @@ impl Collection for RowsCollection {
 
     fn items(&self) -> &CollectionProps {
         &self.items
-    }
-
-    fn reveal(&self) -> Option<&RowKey> {
-        self.reveal.as_ref()
     }
 
     /// The column widths come from the specs; a row is a control and the tight gap tall, so the fields of neighbouring

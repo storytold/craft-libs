@@ -10,7 +10,7 @@ use crate::contract::{NoValue, Outcome};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleRow};
+use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleAlign, TitleRow};
 use crate::style::Ink;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, Sense};
@@ -138,11 +138,28 @@ pub struct FooterHost<'s, 'a> {
     pub settle: &'s mut Option<ButtonState<'a>>,
 }
 
+/// Where every dialog's title stands in its title row. An app sets it once at its root (`RootEnv::values`); the default
+/// is the start edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogTitleAlign {
+    /// At the start edge, a title note running on after it.
+    #[default]
+    Start,
+    /// Centred over the dialog, with no title note: FilmCraft's.
+    Centre,
+}
+
 /// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
 /// close action.
 #[doc(hidden)]
 pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: Option<&Label>, icon: Option<&craft_behavior::IconId>) {
-    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL);
+    let align = match crate::runtime::env::Env::of(ui).get::<DialogTitleAlign>() {
+        DialogTitleAlign::Start => TitleAlign::Start,
+        DialogTitleAlign::Centre => TitleAlign::Centre,
+    };
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align);
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }
