@@ -140,3 +140,27 @@ fn the_digits_select_reports_the_picked_tag() {
     let picked: Vec<CharacterChange> = edits.borrow().iter().filter_map(|e| e.value().cloned()).collect();
     assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
 }
+
+#[trial]
+fn character_scale_menus_apply_the_selected_percentage() {
+    use craft_text::ui::character::CharacterChange;
+    use std::{cell::RefCell, rc::Rc};
+
+    for (label, expected) in
+        [("Vertical scale", CharacterChange::VerticalScale(125.0)), ("Horizontal scale", CharacterChange::HorizontalScale(125.0))]
+    {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let sink = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { vertical_scale: Some(121.0), horizontal_scale: Some(100.0), ..CharacterValues::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+        });
+        fixture.room(vec2(402.0, 800.0)).settle();
+        let field = fixture.by_label(label).expect("scale field").rect;
+        fixture.click_at(egui::pos2(field.right() - 8.0, field.center().y)).settle();
+        let row = fixture.texts().iter().find(|run| run.text == "125").expect("125 percent preset").rect;
+        fixture.click_at(row.center()).settle();
+        assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
+    }
+}
