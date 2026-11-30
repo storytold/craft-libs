@@ -529,7 +529,7 @@ impl Component for Dialog<'_> {
 impl Container for Dialog<'_> {
     /// Only side buttons can move from their column into a row.
     fn footer_reflow_labels(&self) -> Option<Vec<Label>> {
-        (self.place == ButtonPlace::Side).then(|| self.buttons.iter().map(|button| button.label().clone()).collect())
+        (self.place == ButtonPlace::Side && !self.buttons.is_empty()).then(|| self.buttons.iter().map(|button| button.label().clone()).collect())
     }
 
     fn open(&mut self) -> Option<BindMut<'_, bool>> {
