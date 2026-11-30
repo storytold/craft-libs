@@ -4,7 +4,7 @@ use craft_behavior::{Metrics, Mixed, PartKey, Sense};
 use craft_theme::Srgba;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Outcome, PaintUi, PartsCx, Props as _, Role};
 use craft_ui::display::{Shade, Text};
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, WellFill};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
@@ -83,6 +83,7 @@ pub struct CompareSwatch<'a> {
     new: Mixed<Srgba>,
     current: Mixed<Srgba>,
     warnings: &'a [ColorWarning],
+    no_current: bool,
     restore: bool,
     warning: Option<usize>,
 }
@@ -90,7 +91,23 @@ pub struct CompareSwatch<'a> {
 impl<'a> CompareSwatch<'a> {
     /// A block named `label` ("New color", the new half's name) showing `new` over `current`.
     pub fn new(label: impl Into<Label>, new: impl Into<Mixed<Srgba>>, current: impl Into<Mixed<Srgba>>) -> Self {
-        CompareSwatch { common: Common::new(), new: new.into(), current: current.into(), warnings: &[], restore: false, warning: None }.label(label)
+        CompareSwatch {
+            common: Common::new(),
+            new: new.into(),
+            current: current.into(),
+            warnings: &[],
+            no_current: false,
+            restore: false,
+            warning: None,
+        }
+        .label(label)
+    }
+
+    /// The current half has no colour to show or restore (the target is unset or Automatic): it draws the sunken
+    /// "no colour" diagonal, not a colour or the mixed mark, and is not a button.
+    pub fn no_current(mut self, on: bool) -> Self {
+        self.no_current = on;
+        self
     }
 
     /// The warnings in the column after the block, top to bottom.
@@ -157,18 +174,22 @@ impl Component for CompareSwatch<'_> {
         let restore = cx.env.words::<ColorPickerWords>().restore.as_str().to_owned();
         let flow = craft_behavior::Flow::new(rect, cx.flow.is_rtl());
         let (_, _, current) = halves(rect, cx.style, caption_of(rect.height(), cx.style));
-        cx.part(CURRENT, flow.to_physical(current)).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(restore);
+        if !self.no_current {
+            cx.part(CURRENT, flow.to_physical(current)).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(restore);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.restore = cx.part_activated(CURRENT).is_some();
+        self.restore = !self.no_current && cx.part_activated(CURRENT).is_some();
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(color) = self.new.same() {
             access.value(color.to_hex());
         }
-        access.node(CURRENT, Role::BUTTON).name = Name::Text(cx.env.words::<ColorPickerWords>().restore.as_str().to_owned());
+        if !self.no_current {
+            access.node(CURRENT, Role::BUTTON).name = Name::Text(cx.env.words::<ColorPickerWords>().restore.as_str().to_owned());
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -184,7 +205,8 @@ impl Component for CompareSwatch<'_> {
             (flow.to_physical(block), flow.to_physical(new), flow.to_physical(current), flow.to_physical(above), flow.to_physical(under));
         let _ = ui.child("new_caption", above, caption_text(words.new_caption.as_str()));
         ui.draw().swatch_well(new, CornerRadius::ZERO, self.new.same().copied());
-        ui.draw().swatch_well(current, CornerRadius::ZERO, self.current.same().copied());
+        let current_fill = if self.no_current { WellFill::None } else { self.current.same().copied().into() };
+        ui.draw().swatch_well(current, CornerRadius::ZERO, current_fill);
         let _ = ui.child("current_caption", under, caption_text(words.current_caption.as_str()));
         ui.draw().stroke(&PaintShape::Rect(block, CornerRadius::ZERO), StrokeWidth::Thin, style.edge);
         // The warnings column: each chip its icon over its swatch, the first level with the block's top.

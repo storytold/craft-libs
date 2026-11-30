@@ -539,6 +539,9 @@ fn check_extra_planes(img: &Image) -> Result<(), CodecError> {
 }
 
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
+    if !cfg!(feature = "tiff") {
+        return Err(CodecError::feature_missing(F, "tiff"));
+    }
     // Check the source planes before `converted`, which brings them to the plan's sample type
     // with the image but deliberately leaves a wrong-sized plane alone: past that point a bad
     // plane would be reinterpreted in the new width rather than rejected.

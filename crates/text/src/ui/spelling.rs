@@ -179,9 +179,10 @@ impl Outcome for SpellingOutput {
 /// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
 /// Change, Change All and Add, which are disabled when the list is empty.
 ///
-/// - A click on a suggestion puts it in Change To; a double click or Enter also changes.
-/// - Enter is Done unless Change To has focus; Escape and the close action are Done too (nothing to undo: every
-///   change was made as it was asked for). Tab walks Change To, the suggestions (one stop, arrows inside), the check
+/// - A click on a suggestion puts it in Change To; a double click or Enter on the list also changes.
+/// - Done is the default button: Enter runs it, also from Change To (where it does not change the word), and a
+///   focused button keeps its own Enter. Escape and the close action are Done too (nothing to undo: every change was
+///   made as it was asked for). Tab walks Change To, the suggestions (one stop, arrows inside), the check
 ///   box and the buttons.
 /// - Result: `()`; every close from inside (Done, Escape, the close action, automation's confirm) is
 ///   [`DialogResult::Ok`], and a close from outside is `Cancel`.
@@ -276,7 +277,7 @@ impl CheckSpellingDialog {
         ];
         let buttons = std::iter::once(FooterButton::new(words.done.clone(), DialogRole::Accept))
             .chain(actions.iter().map(|(label, _)| FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true).enabled(has_item)));
-        let dialog = Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).opened(Bind::bound(open));
+        let dialog = Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).close_on_enter(true).opened(Bind::bound(open));
         let shown = dialog.show(ui, |ui, _| {
             let word = item.as_ref().map_or_else(String::new, |i| i.word.clone());
             Field::new(words.not_in_dictionary.clone()).id_salt("word").show(ui, |ui, _| {
