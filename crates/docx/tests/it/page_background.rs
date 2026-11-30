@@ -307,6 +307,16 @@ fn vml_gradient_colors_keep_both_endpoints() {
         g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
         [(0.0, Rgb(0xFF, 0x00, 0x00)), (50.0, Rgb(0xFF, 0xFF, 0x00)), (100.0, Rgb(0x00, 0x00, 0xFF))]
     );
+
+    // The stop limit keeps room for both ends: nine intermediates lose the last one, not `color2`.
+    let colors: Vec<String> = (1..=9).map(|i| format!("{}% #00FF00", i * 10)).collect();
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
 }
 
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the

@@ -606,6 +606,8 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
         listed
     } else if from_colors {
         let mut stops = listed;
+        // The two ends take stops of their own: keep room for them within the model's limit.
+        stops.truncate(MAX_STOPS.saturating_sub(2));
         if stops.first().is_none_or(|s| s.pos > 0.0) {
             stops.insert(0, stop(0.0, ending[0]));
         }

@@ -232,16 +232,22 @@ impl Writer<'_> {
     }
 
     /// A name under `word/media/` for a picture the writer makes, unique (any case) among the
-    /// document's media files and those already made.
+    /// document's media files, those already made, and the parts kept for embedded objects, and
+    /// reserved for this save so an embedded part cannot take it too.
     pub(crate) fn extra_media_name(&mut self, stem: &str, ext: &str) -> String {
-        let taken = |name: &str| self.media_files.values().chain(self.extra_media.iter().map(|(f, _)| f)).any(|f| f.eq_ignore_ascii_case(name));
         let mut name = format!("{stem}.{ext}");
         let mut n = 1;
-        while taken(&name) {
+        loop {
+            let used = {
+                let mut names = self.media_files.values().chain(self.extra_media.iter().map(|(f, _)| f));
+                names.any(|f| f.eq_ignore_ascii_case(&name))
+            };
+            if !used && self.embeds.reserve_part(&format!("word/media/{name}")) {
+                return name;
+            }
             n += 1;
             name = format!("{stem}-{n}.{ext}");
         }
-        name
     }
 
     /// The drawing id of a shape: its own (once; a copy gets a fresh one), else a fresh one.

@@ -118,6 +118,13 @@ impl<'d> EmbedWriter<'d> {
         }
     }
 
+    /// Reserve a part name a writer outside this one provides (a made picture): false when it is
+    /// already taken. The same set serves [`Self::alloc`], so neither name can duplicate the
+    /// other.
+    pub fn reserve_part(&mut self, name: &str) -> bool {
+        self.taken.insert(name.to_ascii_lowercase())
+    }
+
     /// Names this writer may give its own parts later (headers, footers, package parts).
     fn reserved(lower: &str) -> bool {
         lower.ends_with(".rels")
@@ -963,6 +970,15 @@ mod tests {
         assert_eq!(s, "z-index:3;width:2pt;height:3pt;rotation:329.5;flip:x y");
         // Unturned: no rotation or flip left behind.
         assert_eq!(vml_style_with("rotation:90;flip:y;width:1pt", 2.0, 3.0, &Float::default()), "width:2pt;height:3pt");
+    }
+
+    #[test]
+    fn a_reserved_part_name_is_not_allocated_again() {
+        let doc = craft_wordmodel::Document::default();
+        let mut w = EmbedWriter::new(&doc);
+        assert!(w.reserve_part("word/media/page-pattern.bmp"), "a free name is taken");
+        assert!(!w.reserve_part("WORD/media/page-pattern.bmp"), "names compare in any case");
+        assert_eq!(w.alloc("word/media/page-pattern.bmp"), "word/media/page-pattern_2.bmp", "an allocated part steps past a reserved name");
     }
 
     #[test]
