@@ -1865,6 +1865,27 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_read_copy_rejects_out_of_memory_recorded_by_its_validity_probe() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+        let health = opened.health.clone();
+        let queue = opened.queue.clone();
+        opened.queue.on_submitted_work_done(move || {
+            queue.on_submitted_work_done(move || {
+                health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+            });
+        });
+        assert_eq!(opened.health.fault(), None);
+        let next_request = ctx.next_request;
+
+        assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+        assert_eq!(ctx.next_request, next_request);
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
     fn a_read_mapped_before_the_wait_validity_check_survives_loss_detected_in_that_check() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
