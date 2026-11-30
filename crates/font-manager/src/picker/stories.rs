@@ -235,7 +235,7 @@ fn font_picker_filter_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         FamilySet::new("document", "Document", &document),
         FamilySet::new("added", "Recently Added", &added).ordered().enabled(false).hint("No fonts were added recently"),
     ];
-    let scripts = [FontScript::Latin, FontScript::Japanese, FontScript::Thai];
+    let scripts = [FontScript::Latin, FontScript::Japanese, FontScript::Thai, FontScript::Devanagari, FontScript::Gujarati];
     let filters = FontFilters { sets: vec!["document".to_owned()], ..FontFilters::default() };
     let extras = Extras { sets: &sets, scripts: &scripts, layout: FilterLayout::Chips, ..Extras::default() };
     show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)

@@ -207,9 +207,10 @@ pub enum SpellingScope {
 /// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
 /// Change, Change All and Add, which are disabled when the list is empty.
 ///
-/// - A click on a suggestion puts it in Change To; a double click or Enter also changes.
-/// - Enter is Done unless Change To has focus; Escape and the close action are Done too (nothing to undo: every
-///   change was made as it was asked for). Tab walks Change To, the suggestions (one stop, arrows inside), the check
+/// - A click on a suggestion puts it in Change To; a double click or Enter on the list also changes.
+/// - Done is the default button: Enter runs it, also from Change To (where it does not change the word), and a
+///   focused button keeps its own Enter. Escape and the close action are Done too (nothing to undo: every change was
+///   made as it was asked for). Tab walks Change To, the suggestions (one stop, arrows inside), the check
 ///   box and the buttons.
 /// - Result: `()`; every close from inside (Done, Escape, the close action, automation's confirm) is
 ///   [`DialogResult::Ok`], and a close from outside is `Cancel`.
@@ -362,7 +363,8 @@ impl CheckSpellingDialog {
             let enabled = has_item && (!repeated || !matches!(press, Press::ChangeAll | Press::Add));
             FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true).enabled(enabled)
         }));
-        let mut dialog = Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).opened(Bind::bound(open));
+        let mut dialog =
+            Dialog::new(words.title.clone()).button_place(ButtonPlace::Side).buttons(buttons).close_on_enter(true).opened(Bind::bound(open));
         if *modeless {
             dialog = dialog.modeless();
         }

@@ -1,6 +1,6 @@
 //! Alt+numpad code entry, folded into the input events in the raw-input step.
 //!
-//! Keypad digits typed with Alt as the only modifier held collect into a decimal code; letting go of Alt types the character
+//! Digits typed with Alt as the only modifier held collect into a decimal code; letting go of Alt types the character
 //! the code names (`craft_codepage::alt_code_char`: `0233` is é in Windows-1252, `233` is Θ in OEM 437). The digits'
 //! presses and their own text (Linux sends it with Alt held) reach nothing. The step runs before the IME and key
 //! stages, so every field and the canvas read the result as typed text, and only the first pass of a frame gets the
@@ -18,6 +18,9 @@ const MAX_DIGITS: usize = 8;
 pub(crate) struct AltCodeEntry {
     /// The digits typed while Alt is held.
     code: String,
+    /// A digit of the code came from the top row (its physical key is `Num0`…`Num9`, a keypad digit's is
+    /// `Numpad0`…`Numpad9`). Windows composes keypad codes only, so it sends no character of its own for this code.
+    top_row: bool,
     /// A digit was typed in this Alt hold, also when the code was then dropped (a focus loss): the Alt release is no
     /// lone Alt, since the key stage never saw the digits.
     digits_typed: bool,
@@ -25,20 +28,44 @@ pub(crate) struct AltCodeEntry {
     swallow_text: bool,
     /// What the last code typed, for the character a platform composes itself and sends after it.
     echo: Option<Echo>,
+    /// The key of the press that carries the platform's composed character, whose release is left out with it.
+    carrier: Option<Key>,
 }
 
-/// The character an Alt code typed, kept until the next key or pointer press.
+/// The character an Alt code typed, kept until the next key or pointer press or a focus loss.
 struct Echo {
     typed: String,
     /// The code names a byte of the code pages (1–255): the platform's own character for it wins over ours, since it
     /// knows the system's code pages (double-byte ones too) better than the app's locale guess.
     byte_code: bool,
+    /// The platform composes this code itself and sends its character after it: Windows, for a code typed on the
+    /// keypad.
+    native: bool,
+    /// The keys egui names the platform's character by, for the press that can carry it on Windows: the key of our
+    /// character, and for a code above 255 the key of the character of the byte Windows reduces it to.
+    carriers: Vec<Key>,
 }
 
-/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. Only a digit whose physical key
-/// is on the keypad (`Key::Numpad0`…`Numpad9`) enters a code, so a main-row Alt+digit stays a shortcut, and a press
-/// with no physical key (injected input) is no keypad digit. `os` is the platform the events
-/// come from: on Windows (a browser on Windows too) the platform composes the code itself and sends its character
+impl Echo {
+    /// The echo of `typed`, the character `code` names in `pages`. `native` tells whether the platform composes the
+    /// code too.
+    fn new(typed: char, code: &str, pages: AltCodePages, native: bool) -> Self {
+        let value = code.trim_start_matches('0').parse::<u32>().ok();
+        let byte_code = value.is_some_and(|value| value <= 255);
+        let mut carriers: Vec<Key> = Key::from_name(&typed.to_string()).into_iter().collect();
+        if let Some(value) = value.filter(|value| *value > 255) {
+            let byte = value % 256;
+            let byte_digits = if code.starts_with('0') { format!("0{byte}") } else { byte.to_string() };
+            if let Some(key) = craft_codepage::alt_code_char(&byte_digits, pages.ansi, pages.oem).and_then(|c| Key::from_name(&c.to_string())) {
+                carriers.push(key);
+            }
+        }
+        Echo { typed: typed.to_string(), byte_code, native, carriers }
+    }
+}
+
+/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. `os` is the platform the events
+/// come from: on Windows (a browser on Windows too) the platform composes a keypad code itself and sends its character
 /// after the Alt release. Returns whether an Alt release in `events` ended a hold in which digits were typed (a code,
 /// or one a focus loss dropped), so the key stage does not take it for a lone Alt. The caller does not call it on macOS, where Option+digit types its own characters.
 ///
@@ -51,28 +78,44 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
     let mut out = Vec::with_capacity(events.len() + 1);
     for event in events.drain(..) {
         match &event {
-            Event::Key { key, physical_key, pressed: true, repeat, modifiers } => {
+            // On Windows the composed character can come on a press of its own after the Alt release, with no
+            // physical key and the key egui names the character by (`\` is `Key::Backslash`). It is no key the user
+            // pressed: the press and its release are left out, and the text that follows meets the echo. A press of
+            // another key with no physical key (one egui does not map, such as a JIS key) is the user's, and so is any
+            // such press after a top-row code, which Windows does not compose.
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, .. }
+                if entry.echo.as_ref().is_some_and(|echo| echo.native && echo.carriers.contains(key)) =>
+            {
+                entry.carrier = Some(*key);
+                continue;
+            }
+            Event::Key { key, physical_key: None, pressed: false, .. } if entry.carrier == Some(*key) => {
+                entry.carrier = None;
+                continue;
+            }
+            Event::Key { key, physical_key, pressed: true, repeat, modifiers, .. } => {
                 entry.swallow_text = false;
                 entry.echo = None;
+                // A carrier whose release never came (the platform dropped it with the held physical key's) does not
+                // take the release of a key pressed after it.
+                if !*repeat {
+                    entry.carrier = None;
+                }
                 match digit(*key).filter(|_| alt_only(modifiers) && !claimed(&event)) {
-                    Some(d) if physical_key.is_some_and(on_keypad) => {
+                    Some(d) => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {
                             entry.code.push(d);
                         }
+                        entry.top_row |= physical_key.is_some_and(|physical| digit(physical).is_some());
                         entry.digits_typed = true;
                         entry.swallow_text = true;
                         continue;
                     }
-                    // A main-row digit is the app's shortcut and ends the entry: its press goes on to the key stage,
-                    // and its own text (Linux and Windows send it with Alt held) is the chord's, typed nowhere.
-                    Some(_) => {
-                        entry.code.clear();
-                        entry.swallow_text = true;
-                    }
                     // Another key (Alt itself, a letter, a digit with Ctrl or Shift) ends the entry unfinished.
                     None => {
                         entry.code.clear();
+                        entry.top_row = false;
                         // A new Alt hold starts clean: a release that went to another window ended the last one.
                         if matches!(key, Key::AltLeft | Key::AltRight) && !*repeat {
                             entry.digits_typed = false;
@@ -87,8 +130,8 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
                         // The platform composed the same character: it is typed once.
                         continue;
                     }
-                    if composes {
-                        // On Windows the text after a code is the platform's character for it. For a code up to 255
+                    if echo.native {
+                        // On Windows the text after a keypad code is the platform's character for it. For a code up to 255
                         // it replaces ours, which was typed just before with no key or click since; above 255 ours
                         // stays (Windows reduces the code to a byte, Word types the Unicode character).
                         if echo.byte_code && text.chars().count() == 1 {
@@ -101,7 +144,8 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
                         }
                         continue;
                     }
-                    // Linux and the BSDs compose nothing: a different text is what was typed next.
+                    // Linux and the BSDs compose nothing, nor Windows a top-row code: a different text is what was
+                    // typed next.
                 }
             }
             Event::PointerButton { pressed: true, .. } => entry.echo = None,
@@ -110,23 +154,28 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
             // Focus in another window ends a code unfinished: Alt's release goes there.
             Event::WindowFocused(false) => {
                 entry.code.clear();
+                entry.top_row = false;
                 entry.swallow_text = false;
+                entry.echo = None;
+                entry.carrier = None;
             }
             _ => {}
         }
         let released = alt_released(&event);
         out.push(event);
+        let mut top_row = false;
         if released {
             ended |= std::mem::take(&mut entry.digits_typed);
+            top_row = std::mem::take(&mut entry.top_row);
         }
         if released && !entry.code.is_empty() {
             let code = std::mem::take(&mut entry.code);
+            let native = composes && !top_row;
             // A digit's own text comes with its press, before Alt is let go: text after this is the platform's
             // composed character or what is typed next. A digit that sent no text must not cost the next one.
             entry.swallow_text = false;
             if let Some(c) = craft_codepage::alt_code_char(&code, pages.ansi, pages.oem) {
-                let byte_code = code.trim_start_matches('0').parse::<u32>().is_ok_and(|value| value <= 255);
-                entry.echo = Some(Echo { typed: c.to_string(), byte_code });
+                entry.echo = Some(Echo::new(c, &code, pages, native));
                 out.push(Event::Text(c.to_string()));
             }
         }
@@ -135,25 +184,8 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
     ended
 }
 
-/// Whether `physical` is a digit key of the numeric keypad.
-fn on_keypad(physical: Key) -> bool {
-    matches!(
-        physical,
-        Key::Numpad0
-            | Key::Numpad1
-            | Key::Numpad2
-            | Key::Numpad3
-            | Key::Numpad4
-            | Key::Numpad5
-            | Key::Numpad6
-            | Key::Numpad7
-            | Key::Numpad8
-            | Key::Numpad9
-    )
-}
-
-/// The digit `key` adds to a code. egui names keypad and main-row digits alike as logical keys (`Key::Num0`…`Num9`);
-/// `fold` tells them apart by the physical key (`on_keypad`).
+/// The digit `key` adds to a code. egui's logical key is the same for keypad and top-row digits (`Key::Num0`…`Num9`),
+/// so the top-row digits compose codes too; with Alt alone held they type nothing else.
 fn digit(key: Key) -> Option<char> {
     let n = match key {
         Key::Num0 => 0,

@@ -1388,3 +1388,75 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
 }
+
+/// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of
+/// the window the user had to see could not be moved aside.
+#[trial]
+fn an_alert_moves_by_its_title_row() {
+    let dialog = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        seen.set(Alert::new("Could not open", "The file is damaged.").opened(Bind::bound(&mut open)).show(ui).response.rect);
+    });
+    fixture.idle(6);
+    let before = dialog.get();
+    // In the title row, past the title text and short of the row's end.
+    let at = Pos2::new(before.center().x + 40.0, before.top() + 20.0);
+    assert!(before.is_positive(), "the alert shows");
+    fixture.drag_at(at, vec2(40.0, 30.0)).idle(4);
+    assert_eq!(dialog.get().min - before.min, vec2(40.0, 30.0), "the alert moved with the drag");
+}
+
+/// A modal dialog with a name field that finishes in the pass after `finish` is set, as a held OK the app accepted does.
+struct Renaming {
+    name: String,
+    finish: Arc<AtomicBool>,
+}
+
+impl StackDialog for Renaming {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("renaming")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        Dialog::new("Rename").id_salt("renaming").show(ui, |ui, _| {
+            TextField::new("New name", Bind::bound(&mut self.name)).show(ui);
+        });
+        self.finish.load(Ordering::Relaxed).then_some(DialogResult::Ok(()))
+    }
+}
+
+/// A dialog the host removes in the pass its body ran gives up the keyboard in that pass: the next frame's typing goes
+/// to the field the dialog opened from, and that frame sees no modal layer.
+#[trial]
+fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let below = Rc::new(RefCell::new(String::new()));
+    let modal_seen = Rc::new(RefCell::new(Vec::new()));
+    let (shown, field, seen) = (Rc::clone(&host), Rc::clone(&below), Rc::clone(&modal_seen));
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().push(any_open(ui.ctx(), OpenFilter::Modal));
+        TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+        shown.borrow_mut().run(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layer name").expect("the window's field shows");
+    fixture.click(&opener).settle();
+    let finish = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(Renaming { name: String::new(), finish: Arc::clone(&finish) });
+    fixture.settle();
+    let in_dialog = fixture.by_label("New name").expect("the dialog's field shows");
+    assert_eq!(fixture.tree().focused_key(), in_dialog.node, "the dialog's field has the keyboard");
+    finish.store(true, Ordering::Relaxed);
+    fixture.frame(Vec::new());
+    assert!(!host.borrow().is_open::<Renaming>(), "the dialog finished");
+    assert_eq!(fixture.passes(), 1, "the frame the dialog finished in ran one pass");
+    modal_seen.borrow_mut().clear();
+    fixture.frame(vec![egui::Event::Text("x".to_owned())]);
+    assert_eq!(modal_seen.borrow().first(), Some(&false), "the frame after the close sees no modal layer");
+    fixture.idle(2);
+    assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
+}
