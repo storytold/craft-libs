@@ -6,6 +6,157 @@ use egui::{pos2, vec2};
 const EPS: f32 = 1e-3;
 
 #[trial]
+fn content_draw_preserves_clipping_and_dims_disabled_data() {
+    use craft_ui::primitives::{ContentPainterCx, PaintShape};
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::style::DataColor;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, CornerRadius, Rect, Shape};
+
+    let clip = Rect::from_min_size(pos2(20.0, 30.0), vec2(80.0, 40.0));
+    let data = Color32::from_rgb(30, 170, 210);
+    let mut painted = Vec::new();
+    for enabled in [true, false] {
+        let mut frames = Frames::new();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            with_env(
+                ui,
+                |scope| scope.enabled = Some(enabled),
+                |ui| {
+                    let env = Env::of(ui);
+                    let content = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                    content.clipped(clip, |cx| {
+                        cx.with_draw(|draw| {
+                            draw.data_fill(&PaintShape::Rect(clip.expand(30.0), CornerRadius::ZERO), DataColor::new(data));
+                        });
+                    });
+                },
+            );
+        });
+        let mut output = frames.take_paint().expect("the content painted");
+        let (actual_clip, fill) = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.rect.contains_rect(clip) => Some((clipped.clip_rect, rect.fill)),
+                _ => None,
+            })
+            .expect("the data rectangle");
+        assert!(clip.contains_rect(actual_clip), "the supported Draw entry keeps the content clip");
+        assert!(actual_clip.contains(clip.center()), "the clip keeps visible content");
+        painted.push(fill);
+        output.textures_delta.clear();
+    }
+    assert_eq!(painted[0], data, "enabled document colours retain their hue and opacity");
+    assert!(painted[1].a() < painted[0].a(), "disabled data dims through with_draw");
+}
+
+#[trial]
+fn selected_handles_keep_their_geometry_and_disabled_handles_keep_the_disabled_look() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::HandleShape;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::{Flags, Ink, State, StateMix, StateSet};
+    use craft_ui::testing::{Frames, style};
+    use egui::Shape;
+
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let mut frames = Frames::new();
+    let look = style::with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| cx.handle());
+    let rest = StateSet::default();
+    let selected = StateSet::new(State::Rest, Flags::SELECTED, StateMix::REST);
+    let disabled = StateSet::new(State::Disabled, Flags::SELECTED, StateMix::REST);
+    for shape in [HandleShape::Square, HandleShape::Circle, HandleShape::Diamond] {
+        let paint = |frames: &mut Frames, state: &StateSet| {
+            style::paint_frame(frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+                draw.handle(&look, shape, pos2(70.0, 80.0), state);
+            })
+            .0
+        };
+        let base = paint(&mut frames, &rest);
+        let on = paint(&mut frames, &selected);
+        let off = paint(&mut frames, &disabled);
+        assert_eq!(base.iter().map(Shape::visual_bounding_rect).collect::<Vec<_>>(), on.iter().map(Shape::visual_bounding_rect).collect::<Vec<_>>());
+        let fill = |shapes: &[Shape]| {
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(rect) => Some(rect.fill),
+                    Shape::Circle(circle) => Some(circle.fill),
+                    Shape::Path(path) => Some(path.fill),
+                    _ => None,
+                })
+                .expect("the handle has a fill")
+        };
+        assert_ne!(fill(&base), fill(&on), "selection is visible without altering geometry");
+        assert_ne!(fill(&off), fill(&on), "disabled takes priority over selection");
+        let disabled_plain = paint(&mut frames, &StateSet::new(State::Disabled, Flags::empty(), StateMix::REST));
+        assert_eq!(fill(&off), fill(&disabled_plain), "selection cannot replace the disabled look");
+        // A Draw fade must also reach delegated handle geometry.
+        let (faded, _) = style::paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.faded(0.5, |draw| draw.handle(&look, shape, pos2(70.0, 80.0), &selected));
+        });
+        assert!(fill(&faded).a() < fill(&on).a());
+    }
+}
+
+#[trial]
+fn delegated_handles_keep_content_clips_and_dim_disabled_data() {
+    use craft_ui::primitives::{ContentPainterCx, HandleShape};
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::style::StateSet;
+    use craft_ui::testing::Frames;
+    use egui::{Rect, Shape};
+
+    let clip = Rect::from_min_size(pos2(40.0, 50.0), vec2(30.0, 20.0));
+    for shape in [HandleShape::Square, HandleShape::Circle, HandleShape::Diamond] {
+        let mut fills = Vec::new();
+        for enabled in [true, false] {
+            let mut frames = Frames::new();
+            frames.record_paint();
+            frames.frame(Vec::new(), |ui| {
+                with_env(
+                    ui,
+                    |scope| scope.enabled = Some(enabled),
+                    |ui| {
+                        let env = Env::of(ui);
+                        let content = ContentPainterCx::new(ui.painter().clone(), &env, env.ink);
+                        let look = content.style_cx().handle();
+                        content.clipped(clip, |cx| {
+                            cx.with_draw(|draw| draw.handle(&look, shape, clip.left_center(), &StateSet::default()));
+                        });
+                    },
+                );
+            });
+            let mut output = frames.take_paint().expect("the handle painted");
+            let (actual_clip, bounds, fill) = output
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    let bounds = clipped.shape.visual_bounding_rect();
+                    if bounds.center().distance(clip.left_center()) > EPS {
+                        return None;
+                    }
+                    let fill = match &clipped.shape {
+                        Shape::Rect(rect) if rect.fill.a() > 0 => rect.fill,
+                        Shape::Circle(circle) if circle.fill.a() > 0 => circle.fill,
+                        Shape::Path(path) if path.fill.a() > 0 => path.fill,
+                        _ => return None,
+                    };
+                    Some((clipped.clip_rect, bounds, fill))
+                })
+                .expect("the handle has a visible fill");
+            assert!(bounds.left() < clip.left(), "the handle straddles the content clip");
+            assert!(clip.contains_rect(actual_clip) && actual_clip.contains(clip.center()), "delegated geometry keeps the content clip");
+            fills.push(fill);
+            output.textures_delta.clear();
+        }
+        assert!(fills[1].a() < fills[0].a(), "disabled content dims delegated handles through Draw's data path");
+    }
+}
+
+#[trial]
 fn ellipse_points_lie_on_the_ellipse_whatever_the_conjugate_axes() {
     let center = pos2(50.0, 40.0);
     // A circle of radius 30 turned by 30 degrees and squeezed to a skew: the axes are conjugate, not orthogonal.

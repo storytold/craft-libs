@@ -1081,6 +1081,28 @@ pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
 }
 
+/// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
+pub(crate) fn run_key_matches<K: Send + Sync + 'static>(ctx: &Context, id: Id, matches: impl FnOnce(&K) -> bool) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.kept.get(&id).and_then(|kept| kept.transcript.key.downcast_ref::<K>()).is_some_and(matches))
+}
+
+/// The individual measurements in the body's transcript and its nested bodies, ordered by component id.
+pub(crate) fn content_measurements(ctx: &Context, body: Id) -> Vec<(Id, Vec<Vec2>)> {
+    with(ctx, &Moment::of(ctx), |memory| {
+        let mut content = Vec::new();
+        let mut pending = memory.kept.get(&body).map(|kept| kept.transcript.clone()).into_iter().collect::<Vec<_>>();
+        while let Some(transcript) = pending.pop() {
+            content.extend(transcript.leaves.iter().map(|(id, leaf)| (*id, leaf.calls.iter().map(|call| call.took).collect())));
+            pending.extend(transcript.items.iter().filter_map(|item| match item {
+                Item::Body(_, transcript) => Some(transcript.clone()),
+                _ => None,
+            }));
+        }
+        content.sort_unstable_by_key(|(id, _)| id.value());
+        content
+    })
+}
+
 /// Opens the measuring run of `body`: what it hands forward until `end_measure` becomes its transcript.
 pub(crate) fn begin_measure(ctx: &Context, body: Id) {
     let moment = Moment::of(ctx);

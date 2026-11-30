@@ -62,9 +62,13 @@ impl PaintUi<'_> {
     /// The content-paint API: text, rules, surfaces and shapes, recorded for the later steps. While the component
     /// paints its Disabled state (`DisabledLook::States`), its data colours paint at `Opacity::DISABLED`.
     pub fn draw(&self) -> Draw<'_> {
-        Draw::new(self.ui.painter(), self.record, DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink })
-            .text_direction(self.env.text_direction)
-            .data(self.data)
+        Draw::new(
+            self.ui.painter(),
+            self.record,
+            DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink, mark: self.env.get::<crate::primitives::FlagMark>() },
+        )
+        .text_direction(self.env.text_direction)
+        .data(self.data)
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`
@@ -130,7 +134,8 @@ impl PaintUi<'_> {
             env.active,
             env.key,
             env.line_ratio,
-        );
+        )
+        .surface_ink(env.ink);
         f(&cx)
     }
 

@@ -30,11 +30,40 @@ const ARTBOARD_MARGIN: Vec2 = Vec2::new(30.0, 30.0);
 /// The room Fit Layers on Screen leaves around the layers' bounds, in points.
 const LAYERS_MARGIN: Vec2 = Vec2::new(20.0, 20.0);
 
-/// The room Fit on Screen leaves around the document on each side by default, in points.
+/// The room Fit on Screen leaves around the document on each side, in points, for a target no canvas fits; a canvas
+/// fits with the theme's `space.inset.fit`.
 const FIT_MARGIN: f64 = 20.0;
 
 /// Photoshop's default Screen Resolution (Preferences, Units & Rulers), in pixels per inch.
 const SCREEN_PPI: f64 = 72.0;
+
+/// The policy for initial fitting and Fit on Screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewFit {
+    /// Keeps the editor margin and fit ceiling.
+    #[default]
+    Editor,
+    /// Uses zero margin and may fill up to the scoped zoom ceiling.
+    EdgeToEdge,
+}
+
+/// How far a view with Overscroll off scrolls a document larger than it. A document smaller than the view is centred
+/// either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScrollBounds {
+    /// Up to the document's edges, as Photoshop's.
+    #[default]
+    Document,
+    /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
+    /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
+    /// [`ViewFit::EdgeToEdge`] leaves no room.
+    FitMargin,
+    /// Up to the room fitting the whole document edge to edge leaves past each edge (a slide show's letterbox), so a
+    /// zoomed-in document always covers the picture the fitted one filled and never leaves its edge inside it.
+    Fitted,
+}
 
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to
 /// [`Canvas::document`](super::Canvas::document); a command whose fact is absent is disabled
@@ -52,29 +81,73 @@ pub struct ViewTarget {
     /// The screen resolution Print Size shows the document at, in pixels per inch (Preferences, Units & Rulers).
     /// Default: 72.
     pub screen_ppi: f64,
-    /// The highest device zoom Fit on Screen reaches (1 = 100 %). Default: 1, so a document window never opens a small
-    /// document magnified; a full-window dialog magnifies a small image to fill its canvas.
+    /// The highest device zoom editor fitting reaches (1 = 100 %). Default: 1, so a document window never opens a small
+    /// document magnified; a full-window dialog can magnify a small image to fill its canvas. Edge-to-edge fitting uses
+    /// the scoped scheme's ceiling instead.
     pub fit_ceiling: f64,
-    /// The room Fit on Screen leaves around the document on each side, in points. Default: 20, so a document window
-    /// shows the pasteboard around the page; an image view fits its image edge to edge with 0.
+    /// The policy shared by initial fitting and Fit on Screen.
+    pub fit: ViewFit,
+    /// How far a view with Overscroll off scrolls past the document's edges. Default: [`ScrollBounds::Document`].
+    pub scroll: ScrollBounds,
+    /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
+    /// canvas.
     pub fit_margin: f64,
-    /// The rect Fit on Screen frames on a document with no edges; `None` for a document of [`document`](Self::document).
+    pub(crate) fit_margin_override: Option<f64>,
+    /// The rect fitted for a document with no edges.
     extent: Option<Rect>,
 }
 
 impl ViewTarget {
-    /// A document of `size` with no artboard and no resolution.
-    pub fn new(document: Size) -> Self {
-        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit_margin: FIT_MARGIN, extent: None }
+    /// Sets the single policy used by initial fitting and Fit on Screen.
+    #[must_use]
+    pub fn fit(mut self, fit: ViewFit) -> Self {
+        self.fit = fit;
+        self
     }
 
-    /// A document with no edges: Fit on Screen fits `extent`, a never-shown view opens fitted to it, and overscroll
-    /// never clamps. Fit Artboard and Print Size are unavailable.
+    /// A document of `size` with no artboard and no resolution.
+    pub fn new(document: Size) -> Self {
+        Self {
+            document,
+            artboard: None,
+            ppi: None,
+            screen_ppi: SCREEN_PPI,
+            fit_ceiling: 1.0,
+            fit: ViewFit::Editor,
+            scroll: ScrollBounds::Document,
+            fit_margin: FIT_MARGIN,
+            fit_margin_override: None,
+            extent: None,
+        }
+    }
+
+    /// How far a view with Overscroll off scrolls past the document's edges.
+    #[must_use]
+    pub fn scroll(mut self, scroll: ScrollBounds) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
+    /// The room, in points across and down, a view of `room` points with Overscroll off scrolls past each edge of a
+    /// document larger than it.
+    pub(crate) fn scroll_margin(&self, room: (f64, f64)) -> (f64, f64) {
+        let (w, h) = (self.document.width, self.document.height);
+        match (self.scroll, self.fit) {
+            (ScrollBounds::FitMargin, ViewFit::Editor) => (self.fit_margin, self.fit_margin),
+            (ScrollBounds::Fitted, _) if w > 0.0 && h > 0.0 && room.0 > 0.0 && room.1 > 0.0 => {
+                let fit = (room.0 / w).min(room.1 / h);
+                (((room.0 - w * fit) / 2.0).max(0.0), ((room.1 - h * fit) / 2.0).max(0.0))
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// A document with no edges: fitting frames the extent, with no overscroll clamp.
     pub fn unbounded(extent: Rect) -> ViewTarget {
         ViewTarget { extent: Some(extent), ..Self::new(Size::ZERO) }
     }
 
-    /// Whether the document has no edges ([`unbounded`](Self::unbounded)).
+    /// Whether the document has no edges.
     pub(crate) fn is_unbounded(&self) -> bool {
         self.extent.is_some()
     }
@@ -100,7 +173,7 @@ impl ViewTarget {
         self
     }
 
-    /// The highest device zoom Fit on Screen reaches.
+    /// The highest device zoom editor fitting reaches.
     #[must_use]
     pub fn fit_ceiling(mut self, device: f64) -> Self {
         self.fit_ceiling = device;
@@ -111,6 +184,7 @@ impl ViewTarget {
     #[must_use]
     pub fn fit_margin(mut self, margin: f64) -> Self {
         self.fit_margin = margin;
+        self.fit_margin_override = Some(margin);
         self
     }
 
@@ -226,15 +300,19 @@ impl ViewCommands {
             ViewCommands::ZoomOut => {
                 zoom::step(view, -1, size, pixels_per_point, scheme);
             }
-            ViewCommands::FitOnScreen => match target.extent {
-                Some(extent) => {
-                    if let Some(extent) = with_area(Some(extent)) {
-                        let margin = Vec2::new(target.fit_margin, target.fit_margin);
-                        zoom::fit_rect_up_to(view, extent, size, pixels_per_point, target.fit_ceiling, margin, scheme);
+            ViewCommands::FitOnScreen => {
+                let (ceiling, margin) = match target.fit {
+                    ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
+                    ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
+                };
+                if target.is_unbounded() {
+                    if let Some(extent) = with_area(target.extent) {
+                        zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
                     }
+                } else {
+                    zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
                 }
-                None => zoom::fit_up_to(view, size, pixels_per_point, target.fit_ceiling, target.fit_margin, scheme),
-            },
+            }
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),

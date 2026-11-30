@@ -174,6 +174,8 @@ pub struct OpenEntry {
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
     pub(crate) closes_on_commands: bool,
+    /// A modal opened above it closes it (`Dismiss::modal`).
+    pub(crate) closes_under_modal: bool,
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
     /// layer is shown for it.
     pub(crate) window: bool,
@@ -235,6 +237,7 @@ impl OpenEntry {
             scoped: false,
             absorbs: false,
             closes_on_commands: true,
+            closes_under_modal: true,
             window: false,
             popup: false,
             region: None,
@@ -404,6 +407,16 @@ pub fn close_popups(ctx: &Context) {
 
 /// `close_popups`, keeping the layers `inside` and the layers each was opened from.
 pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
+    close_popups_except(ctx, inside, false);
+}
+
+/// The popups a modal layer `modal` closes in the pass it first shows: those `close_popups_outside` closes, except the
+/// ones that stay open under a modal (`Dismiss::modal` off).
+pub(crate) fn close_popups_under_modal(ctx: &Context, modal: Id) {
+    close_popups_except(ctx, &[modal], true);
+}
+
+fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
     if !crate::runtime::measure::effect(ctx, "overlay::close_popups") {
         return;
     }
@@ -419,6 +432,7 @@ pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
         pass.last
             .iter()
             .filter(|entry| entry.rank == Rank::Popup && entry.closes_on_commands && !entry.exiting && !kept.contains(&entry.id))
+            .filter(|entry| !for_modal || entry.closes_under_modal)
             .map(|entry| entry.id)
             .collect()
     });
@@ -1164,6 +1178,19 @@ pub(crate) fn beneath(ctx: &Context, layer: Id) -> (bool, Option<Id>) {
             .map(|(_, id)| id)
     });
     (root.is_some() || modal_elsewhere(ctx, viewport), root)
+}
+
+/// Whether a modal layer stands above the layer `layer` in the running viewport, as of the last pass: a dialog or alert
+/// opened over a popup that stays open under it (`Dismiss::modal` off), whose press and focus move are not the popup's
+/// to close on.
+pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let Some(floor) = at(layer) else { return false };
+    with_pass(ctx, |pass| {
+        pass.last.iter().any(|entry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown > floor))
+    })
 }
 
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last

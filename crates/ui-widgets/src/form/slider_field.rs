@@ -174,6 +174,10 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
+    /// in a whole-number field is 2. A slider drag or a step is unchanged.
+    #[prop(flag)]
+    truncate_typed: bool,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -242,6 +246,7 @@ impl<'a> SliderField<'a> {
             typed_range: None,
             select_on_focus: false,
             explicit_plus: false,
+            truncate_typed: false,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -289,6 +294,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            truncate_typed: self.truncate_typed,
         }
     }
 }
@@ -330,6 +336,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    truncate_typed: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -481,6 +488,7 @@ impl Look {
         };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = if self.truncate_typed { field.truncate_typed() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,

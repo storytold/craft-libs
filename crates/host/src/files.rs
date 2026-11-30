@@ -309,6 +309,20 @@ pub trait Files: Send + Sync {
     /// The oldest pick not yet answered (the one on screen), including one waiting on the service's
     /// Replace question; `None` when none.
     fn pending_pick(&self) -> Option<PendingPick>;
+    /// Returns whether the path is a regular file and its byte length before reading.
+    /// Native metadata failures are preserved; browser file systems report unsupported.
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len())).map_err(|error| with_path(error, path))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            Err(FileError::Unsupported)
+        }
+    }
+
     /// Reads the whole file at `path`.
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError>;
     /// Writes atomically where the platform allows (temp file and rename). `Ok(true)` when a host page took the bytes
@@ -331,6 +345,11 @@ pub trait Files: Send + Sync {
     fn can_pick(&self) -> bool;
     /// Whether [`save`](Files::save) hands the bytes to the browser instead of writing a path.
     fn browser_saves(&self) -> bool;
+    /// Whether [`save`](Files::save) and [`write`](Files::write) hand the bytes to a page that hosts the app and keeps
+    /// its file. [`browser_saves`](Files::browser_saves) keeps its own meaning: the browser takes the save, not a page.
+    fn saves_to_page(&self) -> bool {
+        false
+    }
     /// Answers the next pick, or the oldest pick still open, with `picked` instead of showing a
     /// picker; the answer arrives through [`take_answer`](Files::take_answer) on a later pass.
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
@@ -460,15 +479,18 @@ struct ScriptState {
     saves: HashMap<PickId, Vec<u8>>,
     /// Stands in for a browser host.
     browser: bool,
+    /// Stands in for a page that hosts the app ([`ScriptedFiles::hosted`]).
+    hosted: bool,
 }
 
 impl ScriptState {
-    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose.
+    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
     fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
         if let Some(bytes) = self.saves.remove(&id)
             && let Picked::Saved { path, .. } = &picked
         {
             self.files.insert(path.clone(), bytes);
+            self.written.push(path.clone());
         }
         self.answered.push(PickAnswer { id, request, picked });
     }
@@ -514,6 +536,13 @@ impl ScriptedFiles {
     /// [`Files::browser_saves`] true.
     pub fn in_browser(self) -> Self {
         self.state().browser = true;
+        self
+    }
+
+    /// A service that stands in for a page that hosts the app and keeps its file: [`Files::saves_to_page`] answers true.
+    /// Combines with [`in_browser`](ScriptedFiles::in_browser) and [`saving_suggested`](ScriptedFiles::saving_suggested).
+    pub fn hosted(self) -> Self {
+        self.state().hosted = true;
         self
     }
 
@@ -605,6 +634,10 @@ impl ScriptedFiles {
 }
 
 impl Files for ScriptedFiles {
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        self.state().files.get(path).map(|bytes| (true, bytes.len() as u64)).ok_or_else(|| FileError::NotFound(path.to_owned()))
+    }
+
     fn pick(&self, request: PickRequest) -> PickId {
         self.ask(request, None)
     }
@@ -674,6 +707,10 @@ impl Files for ScriptedFiles {
 
     fn browser_saves(&self) -> bool {
         self.state().browser
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.state().hosted
     }
 }
 
