@@ -569,7 +569,7 @@ fn unmatched_close_issue(ch: char, idx: usize, group: LangGroup, lang: ProofLang
 
 fn check_balanced_straight_double_quotes(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut in_backticks = false;
-    let mut positions = Vec::new();
+    let mut raw_quotes = Vec::new();
     for (idx, ch) in text.char_indices() {
         if ch == '`' {
             in_backticks = !in_backticks;
@@ -580,8 +580,20 @@ fn check_balanced_straight_double_quotes(text: &str, url_spans: &[Range<usize>],
         }
         let prev = text.get(..idx).and_then(|s| s.chars().next_back());
         let next = text.get(idx + 1..).and_then(|s| s.chars().next());
-        let is_inch_mark = positions.len().is_multiple_of(2) && prev.is_some_and(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_alphabetic);
-        if !is_inch_mark {
+        let is_inch_candidate = prev.is_some_and(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_alphabetic);
+        raw_quotes.push((idx, is_inch_candidate));
+    }
+
+    let mut remaining_non_inch = raw_quotes.iter().filter(|&&(_, is_inch)| !is_inch).count();
+    let mut positions = Vec::with_capacity(raw_quotes.len());
+    for (idx, is_inch_candidate) in raw_quotes {
+        if !is_inch_candidate {
+            remaining_non_inch -= 1;
+            positions.push(idx);
+            continue;
+        }
+        let in_open_quote = !positions.len().is_multiple_of(2);
+        if in_open_quote && remaining_non_inch.is_multiple_of(2) {
             positions.push(idx);
         }
     }
@@ -671,10 +683,30 @@ fn push_url_span(text: &str, start: usize, mut end: usize, spans: &mut Vec<Range
     if !(token.contains("://") || token.starts_with("www.")) {
         return;
     }
+    let mut open_parens = 0usize;
+    let mut close_parens = 0usize;
+    let mut open_brackets = 0usize;
+    let mut close_brackets = 0usize;
+    for ch in token.chars() {
+        match ch {
+            '(' => open_parens += 1,
+            ')' => close_parens += 1,
+            '[' => open_brackets += 1,
+            ']' => close_brackets += 1,
+            _ => {}
+        }
+    }
     while let Some(last) = token.chars().next_back() {
         let trim = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '”' | '’' | '»' | ']' => true,
-            ')' => token.chars().filter(|&c| c == ')').count() > token.chars().filter(|&c| c == '(').count(),
+            '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '”' | '’' | '»' => true,
+            ')' if close_parens > open_parens => {
+                close_parens -= 1;
+                true
+            }
+            ']' if close_brackets > open_brackets => {
+                close_brackets -= 1;
+                true
+            }
             _ => false,
         };
         if !trim {
@@ -1007,5 +1039,20 @@ mod tests {
         let got = check(code_then_prose, ProofLang::En);
         assert_eq!(spans(code_then_prose, &got), [(",", vec![", ".into()])]);
         assert_eq!(got[0].start, 12);
+
+        // Measurement inside a balanced quotation must not be mistaken for the closing quote.
+        assert!(check(r#"She said "The screen is 27" wide.""#, ProofLang::En).is_empty());
+
+        // IPv6 URL closing bracket stays in the URL span; outer prose bracket is still checked.
+        assert!(check("https://[::1]", ProofLang::En).is_empty());
+        assert!(check("[see https://[::1]]", ProofLang::En).is_empty());
+        let unmatched_ipv6 = check("https://[::1]]", ProofLang::En);
+        assert_eq!(unmatched_ipv6.len(), 1, "{unmatched_ipv6:?}");
+        assert_eq!(unmatched_ipv6[0].start, 13);
+
+        // Overlapping writing issues (unclosed `(` at 0..1 and spacing `( ` at 0..2) keep only the first.
+        let overlap = check_grammar_in("( Word", ProofLang::En);
+        assert_eq!(overlap.iter().filter(|i| i.start == 0).count(), 1, "{overlap:?}");
+        assert_eq!(overlap[0].end, 1);
     }
 }

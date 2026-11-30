@@ -707,7 +707,11 @@ fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
     if !extra.is_empty() {
         let existing_count = issues.len();
         let mut cursor = 0usize;
+        let mut last_writing_end: Option<usize> = None;
         for issue in extra {
+            if last_writing_end.is_some_and(|end| issue.start < end) {
+                continue;
+            }
             while cursor < existing_count && issues[cursor].end <= issue.start {
                 cursor += 1;
             }
@@ -716,6 +720,7 @@ fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
                 .take_while(|existing| existing.start < issue.end)
                 .any(|existing| existing.start < issue.end && issue.start < existing.end);
             if !overlaps {
+                last_writing_end = Some(issue.end);
                 issues.push(issue);
             }
         }
