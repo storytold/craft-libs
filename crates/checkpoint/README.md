@@ -7,17 +7,25 @@ with it.
 
 - `read_state_dict(path)` and `read_state_dict_from(reader)`: every contiguous float32 tensor of
   the state dict, by name, with its shape (outermost first) and its numbers in row-major order.
+  Entries that are not tensors (numbers, strings, objects of other classes) are left out, and a
+  successful load says nothing about which names a model needs: a caller that needs a complete
+  model checks the names it expects.
 
 The pickle in `data.pkl` is read by a data-only stack machine: it knows the opcodes of pickle
 protocols 2 to 5, and the only calls it understands are `collections.OrderedDict()`,
-`torch._utils._rebuild_tensor_v2` (and `_rebuild_tensor`) and `_rebuild_parameter`. Every other
+`torch._utils._rebuild_tensor_v2` (and `_rebuild_tensor`), `_rebuild_parameter` and
+`_rebuild_parameter_with_state`. Every other
 name it meets is an opaque value nothing reads, and an opcode outside that set refuses the file.
 Storages are named by their persistent ids and read from exactly `<root>/data/<key>`. The archive
 is read through `craft-zip`.
 
 Refused: half, double and integer tensors; tensors that are not contiguous or reach past their
-storage; big-endian checkpoints; archives with no `data.pkl`, more than one, or a file listed
-twice.
+storage, or that carry flags such as negation; a tensor or parameter rebuild with arguments it
+cannot use; strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
+archives with no `data.pkl`, more than one, or a file listed twice.
+
+A checkpoint without a `byteorder` record is read as little-endian: the reader cannot tell the
+byte order of such a file itself. A key set twice in a dictionary keeps its last value, as in Python.
 
 Format sources: CPython's `Lib/pickletools.py` protocol descriptions, PEP 307 and PEP 3154 for the
 pickle opcodes; PyTorch's documentation of the `torch.save` zip format for the layout.

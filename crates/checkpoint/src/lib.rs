@@ -3,7 +3,7 @@
 //!
 //! The file is a zip: `<name>/data.pkl` is a Python pickle that describes the objects, and `<name>/data/<key>` holds the
 //! raw numbers of each tensor's storage. A pickle is a little program for a stack machine that can call any Python
-//! function it names, so it is never *run* here: [`Machine`] understands the opcodes of the pickle protocols `torch.save`
+//! function it names, so it is never *run* here: a `Machine` understands the opcodes of the pickle protocols `torch.save`
 //! writes (2 to 5) and builds plain data from them. The only "calls" it understands are the three that make a
 //! `state_dict` (`collections.OrderedDict()`, `torch._utils._rebuild_tensor_v2(...)` and `_rebuild_parameter`); every
 //! other name becomes an opaque value that nothing reads. Storages are only ever named (a persistent id), never
@@ -108,6 +108,8 @@ struct Machine<'a> {
     stack: Vec<Value>,
     memo: HashMap<u32, Value>,
     dicts: Vec<Vec<(Value, Value)>>,
+    /// Where each text key of each dictionary is, so that setting it again replaces its value.
+    keys: Vec<HashMap<String, usize>>,
     lists: Vec<Vec<Value>>,
     items: usize,
     /// Bytes copied by memo references and `DUP` so far.
@@ -130,7 +132,7 @@ fn cost(v: &Value) -> usize {
 
 impl<'a> Machine<'a> {
     fn new(code: &'a [u8]) -> Self {
-        Machine { code, at: 0, stack: Vec::new(), memo: HashMap::new(), dicts: Vec::new(), lists: Vec::new(), items: 0, copied: 0 }
+        Machine { code, at: 0, stack: Vec::new(), memo: HashMap::new(), dicts: Vec::new(), keys: Vec::new(), lists: Vec::new(), items: 0, copied: 0 }
     }
 
     /// A tuple of `items`, refused when tuples are nested too deeply.
@@ -182,9 +184,11 @@ impl<'a> Machine<'a> {
         Ok(String::from_utf8_lossy(s.get(..n).unwrap_or_default()).into_owned())
     }
 
+    /// A string, refused when it is not UTF-8 (Python keeps lone surrogates): replacing its bytes could make two names
+    /// one.
     fn text(&mut self, n: usize) -> Result<String, Error> {
         let s = self.take(n)?;
-        Ok(String::from_utf8_lossy(s).into_owned())
+        String::from_utf8(s.to_vec()).map_err(|_| Error::Format("a string is not UTF-8 text".into()))
     }
 
     fn push(&mut self, v: Value) -> Result<(), Error> {
@@ -239,9 +243,17 @@ impl<'a> Machine<'a> {
         }
         self.count(items.len())?;
         if let Value::Dict(d) = *self.top()? {
-            let dict = self.dicts.get_mut(d).ok_or_else(|| Error::Format("a dictionary is missing".into()))?;
+            let (Some(dict), Some(keys)) = (self.dicts.get_mut(d), self.keys.get_mut(d)) else { return format("a dictionary is missing") };
             let mut it = items.into_iter();
             while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                // a key set again replaces its value, as Python's SETITEM does
+                if let Value::Str(name) = &k {
+                    if let Some(slot) = keys.get(name).and_then(|&i| dict.get_mut(i)) {
+                        slot.1 = v;
+                        continue;
+                    }
+                    keys.insert(name.clone(), dict.len());
+                }
                 dict.push((k, v));
             }
         }
@@ -265,38 +277,50 @@ impl<'a> Machine<'a> {
         };
         Ok(match (module.as_str(), name.as_str()) {
             ("collections", "OrderedDict") if args.is_empty() => self.new_dict()?,
-            ("torch._utils", "_rebuild_tensor_v2") | ("torch._utils", "_rebuild_tensor") => {
-                let mut a = args.into_iter();
-                let (storage, offset, size, stride) = (a.next(), a.next(), a.next(), a.next());
-                match (storage, offset, size, stride) {
-                    (Some(s @ Value::Storage { .. }), Some(Value::Int(o)), Some(Value::Tuple(size, _)), Some(Value::Tuple(stride, _))) => {
-                        let dims = |t: Vec<Value>| -> Option<Vec<usize>> {
-                            if t.len() > MAX_DIMS {
-                                return None;
-                            }
-                            t.into_iter().map(|v| if let Value::Int(n) = v { usize::try_from(n).ok() } else { None }).collect()
-                        };
-                        match (usize::try_from(o).ok(), dims(size), dims(stride)) {
-                            (Some(offset), Some(size), Some(stride)) if size.len() == stride.len() => {
-                                Value::TensorRef { storage: Box::new(s), offset, size, stride }
-                            }
-                            _ => return format("a tensor's offset, size or stride is not a list of whole numbers"),
-                        }
-                    }
-                    _ => Value::Opaque,
-                }
-            }
-            ("torch._utils", "_rebuild_parameter") => match args.into_iter().next() {
+            ("torch._utils", "_rebuild_tensor_v2") | ("torch._utils", "_rebuild_tensor") => self.tensor(args)?,
+            // the state a parameter may carry (`keep_vars`) is Python attributes: its numbers are the tensor's
+            ("torch._utils", "_rebuild_parameter") | ("torch._utils", "_rebuild_parameter_with_state") => match args.into_iter().next() {
                 Some(t @ Value::TensorRef { .. }) => t,
-                _ => Value::Opaque,
+                _ => return format("a parameter is not made from a tensor"),
             },
             _ => Value::Opaque,
         })
     }
 
+    /// `_rebuild_tensor_v2(storage, offset, size, stride, requires_grad, hooks, metadata?)`, or the older
+    /// `_rebuild_tensor(storage, offset, size, stride)`.
+    fn tensor(&self, args: Vec<Value>) -> Result<Value, Error> {
+        let mut a = args.into_iter();
+        let (storage, offset, size, stride) = (a.next(), a.next(), a.next(), a.next());
+        // a non-empty seventh argument holds flags such as `neg` or `conj`: the stored numbers are then not the tensor's
+        match a.nth(2) {
+            None | Some(Value::None) => {}
+            Some(Value::Dict(d)) if self.dicts.get(d).is_some_and(Vec::is_empty) => {}
+            Some(_) => return format("a tensor carries flags (such as negation) this reader does not apply"),
+        }
+        let dims = |t: Vec<Value>| -> Option<Vec<usize>> {
+            if t.len() > MAX_DIMS {
+                return None;
+            }
+            t.into_iter().map(|v| if let Value::Int(n) = v { usize::try_from(n).ok() } else { None }).collect()
+        };
+        let (Some(s @ Value::Storage { .. }), Some(Value::Int(o)), Some(Value::Tuple(size, _)), Some(Value::Tuple(stride, _))) =
+            (storage, offset, size, stride)
+        else {
+            return format("a tensor is not made from a storage, an offset, a size and a stride");
+        };
+        match (usize::try_from(o).ok(), dims(size), dims(stride)) {
+            (Some(offset), Some(size), Some(stride)) if size.len() == stride.len() => {
+                Ok(Value::TensorRef { storage: Box::new(s), offset, size, stride })
+            }
+            _ => format("a tensor's offset, size or stride is not a list of whole numbers"),
+        }
+    }
+
     fn new_dict(&mut self) -> Result<Value, Error> {
         self.count(1)?;
         self.dicts.push(Vec::new());
+        self.keys.push(HashMap::new());
         Ok(Value::Dict(self.dicts.len() - 1))
     }
 
@@ -515,8 +539,10 @@ fn describe(code: &[u8]) -> Result<Vec<Wanted>, Error> {
     let Some(entries) = m.dict(&top) else { return format("the checkpoint is not a dictionary") };
     let inner = entries.iter().find(|(k, _)| *k == Value::Str("state_dict".into())).map(|(_, v)| v);
     let entries = match inner {
-        Some(v) => m.dict(v).ok_or_else(|| Error::Format("its state_dict is not a dictionary".into()))?,
-        None => entries,
+        Some(v @ Value::Dict(_)) => m.dict(v).ok_or_else(|| Error::Format("its state_dict is not a dictionary".into()))?,
+        // a tensor of a bare state dict may be called `state_dict`
+        Some(Value::TensorRef { .. }) | None => entries,
+        Some(_) => return format("its state_dict is not a dictionary"),
     };
     let mut out = Vec::new();
     for (k, v) in entries {
@@ -527,8 +553,9 @@ fn describe(code: &[u8]) -> Result<Vec<Wanted>, Error> {
         }
         let numel = size.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or_else(|| Error::Format(format!("`{name}` is too large")))?;
         // contiguous, row-major: each stride is the product of the sizes after it (dimensions of size 1 may have any)
+        // (a tensor with no elements is contiguous whatever its strides)
         let mut want = 1usize;
-        for (&d, &s) in size.iter().zip(stride).rev() {
+        for (&d, &s) in size.iter().zip(stride).rev().filter(|_| numel > 0) {
             if d != 1 && s != want {
                 return format(format!("`{name}` is not stored contiguously"));
             }
@@ -610,54 +637,92 @@ pub fn read_state_dict_from<R: Read + Seek>(reader: R) -> Result<StateDict, Erro
 mod tests {
     use super::*;
 
+    fn s(p: &mut Vec<u8>, t: &[u8]) {
+        p.push(b'X');
+        p.extend_from_slice(&(t.len() as u32).to_le_bytes());
+        p.extend_from_slice(t);
+    }
+
+    fn int(p: &mut Vec<u8>, v: usize) {
+        p.push(b'J');
+        p.extend_from_slice(&(v as i32).to_le_bytes());
+    }
+
+    fn contiguous(shape: &[usize]) -> Vec<usize> {
+        let mut stride = vec![1usize; shape.len()];
+        for i in (0..shape.len().saturating_sub(1)).rev() {
+            stride[i] = stride[i + 1] * shape[i + 1];
+        }
+        stride
+    }
+
+    /// `_rebuild_tensor_v2((storage, FloatStorage, key, cpu, numel), offset, shape, stride, False, OrderedDict()[, {flag:
+    /// True}])`; `None` for the offset writes `None` there.
+    fn rebuild(p: &mut Vec<u8>, key: &str, offset: Option<usize>, shape: &[usize], stride: &[usize], flag: Option<&str>) {
+        p.extend_from_slice(b"ctorch._utils\n_rebuild_tensor_v2\n((");
+        s(p, b"storage");
+        p.extend_from_slice(b"ctorch\nFloatStorage\n");
+        s(p, key.as_bytes());
+        s(p, b"cpu");
+        int(p, offset.unwrap_or(0) + shape.iter().product::<usize>());
+        p.extend_from_slice(b"tQ");
+        match offset {
+            Some(o) => int(p, o),
+            None => p.push(b'N'),
+        }
+        p.push(b'(');
+        for &d in shape {
+            int(p, d);
+        }
+        p.extend_from_slice(b"t(");
+        for &d in stride {
+            int(p, d);
+        }
+        p.push(b't');
+        p.push(0x89);
+        p.extend_from_slice(b"ccollections\nOrderedDict\n)R");
+        if let Some(flag) = flag {
+            p.extend_from_slice(b"}(");
+            s(p, flag.as_bytes());
+            p.extend_from_slice(&[0x88, b'u']);
+        }
+        p.extend_from_slice(b"tr");
+        p.extend_from_slice(&7u32.to_le_bytes());
+        p.push(b'R');
+    }
+
     /// A pickle (protocol 2) of `{"state_dict": OrderedDict(name: tensor)}` in the shape `torch.save` writes, for float
     /// tensors stored in `data/<key>`.
     fn pickle(tensors: &[(&str, &str, usize, &[usize])]) -> Vec<u8> {
         let mut p = vec![0x80, 2, b'}', b'q', 0];
-        let s = |p: &mut Vec<u8>, t: &str| {
-            p.push(b'X');
-            p.extend_from_slice(&(t.len() as u32).to_le_bytes());
-            p.extend_from_slice(t.as_bytes());
-        };
-        let int = |p: &mut Vec<u8>, v: usize| {
-            p.push(b'J');
-            p.extend_from_slice(&(v as i32).to_le_bytes());
-        };
         p.push(b'(');
-        s(&mut p, "epoch");
+        s(&mut p, b"epoch");
         int(&mut p, 3);
-        s(&mut p, "state_dict");
+        s(&mut p, b"state_dict");
         p.extend_from_slice(b"ccollections\nOrderedDict\n)R");
         p.push(b'(');
         for (name, key, offset, shape) in tensors {
-            s(&mut p, name);
-            p.extend_from_slice(b"ctorch._utils\n_rebuild_tensor_v2\n((");
-            s(&mut p, "storage");
-            p.extend_from_slice(b"ctorch\nFloatStorage\n");
-            s(&mut p, key);
-            s(&mut p, "cpu");
-            int(&mut p, offset + shape.iter().product::<usize>());
-            p.extend_from_slice(b"tQ");
-            int(&mut p, *offset);
-            p.push(b'(');
-            for &d in *shape {
-                int(&mut p, d);
-            }
-            p.extend_from_slice(b"t(");
-            let mut stride = vec![1usize; shape.len()];
-            for i in (0..shape.len().saturating_sub(1)).rev() {
-                stride[i] = stride[i + 1] * shape[i + 1];
-            }
-            for d in stride {
-                int(&mut p, d);
-            }
-            p.push(b't');
-            p.push(0x89);
-            p.extend_from_slice(b"ccollections\nOrderedDict\n)Rtr");
-            p.extend_from_slice(&7u32.to_le_bytes());
-            p.push(b'R');
+            s(&mut p, name.as_bytes());
+            rebuild(&mut p, key, Some(*offset), shape, &contiguous(shape), None);
         }
         p.extend_from_slice(b"uu.");
+        p
+    }
+
+    /// A bare state dict (no wrapper) of `(name, the pickle that makes its value)`, set in that order.
+    fn bare(entries: &[(&[u8], Vec<u8>)]) -> Vec<u8> {
+        let mut p = vec![0x80, 2, b'}', b'('];
+        for (name, value) in entries {
+            s(&mut p, name);
+            p.extend_from_slice(value);
+        }
+        p.extend_from_slice(b"u.");
+        p
+    }
+
+    fn tensor(key: &str, offset: Option<usize>, shape: &[usize], stride: &[usize], flag: Option<&str>) -> Vec<u8> {
+        let mut p = Vec::new();
+        rebuild(&mut p, key, offset, shape, stride, flag);
         p
     }
 
@@ -730,6 +795,35 @@ mod tests {
         assert!(matches!(read_state_dict_from(std::io::Cursor::new(twice)), Err(Error::Format(m)) if m.contains("twice")));
     }
 
+    /// What `torch.save` and Python allow that a careless reader gets wrong: each loads as Python would load it, or is
+    /// refused, never read as something else.
+    #[test]
+    fn state_dicts_load_as_python_would_or_are_refused() {
+        let names = |code: &[u8]| describe(code).map(|w| w.into_iter().map(|w| (w.name, w.shape)).collect::<Vec<_>>());
+        // a key set twice keeps its last value
+        let twice = bare(&[(b"w", tensor("0", Some(0), &[4], &[1], None)), (b"w", tensor("0", Some(0), &[2], &[1], None))]);
+        assert_eq!(names(&twice).unwrap(), vec![("w".to_string(), vec![2])]);
+        // a tensor of a bare state dict may be called `state_dict`
+        let called = bare(&[(b"state_dict", tensor("0", Some(0), &[3], &[1], None))]);
+        assert_eq!(names(&called).unwrap(), vec![("state_dict".to_string(), vec![3])]);
+        // a tensor with no elements is contiguous whatever its strides
+        let empty = bare(&[(b"w", tensor("0", Some(0), &[2, 0, 3], &[3, 3, 1], None))]);
+        assert_eq!(names(&empty).unwrap(), vec![("w".to_string(), vec![2, 0, 3])]);
+        // a parameter saved with its state (`keep_vars`) gives its tensor
+        let mut with_state = b"ctorch._utils\n_rebuild_parameter_with_state\n(".to_vec();
+        with_state.extend(tensor("0", Some(0), &[2], &[1], None));
+        with_state.extend_from_slice(b"\x89ccollections\nOrderedDict\n)R}tR");
+        assert_eq!(names(&bare(&[(b"w", with_state)])).unwrap(), vec![("w".to_string(), vec![2])]);
+        // refused, where a weight would otherwise be dropped or misread while the others load
+        let negated = bare(&[(b"w", tensor("0", Some(0), &[2], &[1], Some("neg")))]);
+        assert!(matches!(describe(&negated), Err(Error::Format(m)) if m.contains("flags")));
+        let no_offset = bare(&[(b"v", tensor("0", Some(0), &[2], &[1], None)), (b"w", tensor("1", None, &[2], &[1], None))]);
+        assert!(matches!(describe(&no_offset), Err(Error::Format(m)) if m.contains("storage, an offset")));
+        let surrogates =
+            bare(&[(b"w\xed\xa0\x80", tensor("0", Some(0), &[2], &[1], None)), (b"w\xed\xa0\x81", tensor("1", Some(0), &[2], &[1], None))]);
+        assert!(matches!(describe(&surrogates), Err(Error::Format(m)) if m.contains("UTF-8")), "two names are never made one");
+    }
+
     #[test]
     fn hostile_pickles_are_errors_never_panics() {
         let good = pickle(&[("w", "0", 0, &[4])]);
@@ -748,8 +842,9 @@ mod tests {
         let at = past.windows(5).position(|w| w == [b'J', 4, 0, 0, 0]).unwrap();
         past[at + 1] = 3; // storage of 3 numbers for a tensor of 4
         assert!(describe(&past).is_err());
-        let half = String::from_utf8_lossy(&good).replace("FloatStorage", "HalfStorage!").into_bytes();
-        assert!(describe(&half).is_err(), "half floats are refused, not misread");
+        let at = good.windows(12).position(|w| w == b"FloatStorage").unwrap();
+        let half = [&good[..at], b"HalfStorage".as_slice(), &good[at + 12..]].concat();
+        assert!(matches!(describe(&half), Err(Error::Format(m)) if m.contains("32-bit floats")), "half floats are refused, not misread");
         let call = b"\x80\x02cos\nsystem\nX\x02\x00\x00\x00lsR.";
         assert!(matches!(describe(call), Err(Error::Format(_))), "a call is never made, and is not a checkpoint");
         // endless and deep descriptions stop
