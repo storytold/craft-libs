@@ -278,13 +278,37 @@ impl<'a> Machine<'a> {
         Ok(match (module.as_str(), name.as_str()) {
             ("collections", "OrderedDict") if args.is_empty() => self.new_dict()?,
             ("torch._utils", "_rebuild_tensor_v2") | ("torch._utils", "_rebuild_tensor") => self.tensor(args)?,
-            // the state a parameter may carry (`keep_vars`) is Python attributes: its numbers are the tensor's
-            ("torch._utils", "_rebuild_parameter") | ("torch._utils", "_rebuild_parameter_with_state") => match args.into_iter().next() {
+            ("torch._utils", "_rebuild_parameter") => match args.into_iter().next() {
                 Some(t @ Value::TensorRef { .. }) => t,
                 _ => return format("a parameter is not made from a tensor"),
             },
+            // the state a parameter may carry (`keep_vars`) is Python attributes, set on it after it is made
+            ("torch._utils", "_rebuild_parameter_with_state") => {
+                if !self.harmless_state(args.get(3)) {
+                    return format("a parameter's saved state replaces its numbers, which this reader does not apply");
+                }
+                match args.into_iter().next() {
+                    Some(t @ Value::TensorRef { .. }) => t,
+                    _ => return format("a parameter is not made from a tensor"),
+                }
+            }
             _ => Value::Opaque,
         })
+    }
+
+    /// Whether a parameter's saved state (none, a dictionary of attributes, or that and a dictionary of slots) leaves
+    /// its numbers alone: an attribute called `data` would replace them.
+    fn harmless_state(&self, state: Option<&Value>) -> bool {
+        let plain = |v: &Value| match v {
+            Value::None => true,
+            Value::Dict(d) => self.dicts.get(*d).is_some_and(|e| !e.iter().any(|(k, _)| matches!(k, Value::Str(n) if n == "data"))),
+            _ => false,
+        };
+        match state {
+            None => true,
+            Some(Value::Tuple(t, _)) => t.len() == 2 && t.iter().all(plain),
+            Some(v) => plain(v),
+        }
     }
 
     /// `_rebuild_tensor_v2(storage, offset, size, stride, requires_grad, hooks, metadata?)`, or the older
@@ -561,7 +585,8 @@ fn describe(code: &[u8]) -> Result<Vec<Wanted>, Error> {
             }
             want = want.saturating_mul(d);
         }
-        if offset.checked_add(numel).is_none_or(|end| end > *storage_len) {
+        // (a tensor with no elements reads nothing, wherever its offset is)
+        if numel > 0 && offset.checked_add(numel).is_none_or(|end| end > *storage_len) {
             return format(format!("`{name}` reaches past its storage"));
         }
         if !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || key.is_empty() || key.len() > 64 {
@@ -625,7 +650,10 @@ pub fn read_state_dict_from<R: Read + Seek>(reader: R) -> Result<StateDict, Erro
     let mut out = StateDict::new();
     for w in wanted {
         let bytes = files.get(&w.key).ok_or_else(|| Error::Format("a storage is missing".into()))?;
-        let span = w.offset.checked_mul(4).zip(w.numel.checked_mul(4)).and_then(|(a, n)| bytes.get(a..a.checked_add(n)?));
+        let span = match w.numel {
+            0 => Some(&[][..]),
+            n => w.offset.checked_mul(4).zip(n.checked_mul(4)).and_then(|(a, n)| bytes.get(a..a.checked_add(n)?)),
+        };
         let Some(span) = span else { return format(format!("`{}`'s storage is shorter than it says", w.name)) };
         let data: Vec<f32> = span.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         out.insert(w.name, Tensor { shape: w.shape, data });
@@ -793,6 +821,15 @@ mod tests {
         let twice =
             zip(&[("ck/data.pkl", &pkl), ("ck/data/0", &floats(&[1.; 6])), ("ck/data/0", &floats(&[2.; 6])), ("ck/data/1", &floats(&[0.; 4]))]);
         assert!(matches!(read_state_dict_from(std::io::Cursor::new(twice)), Err(Error::Format(m)) if m.contains("twice")));
+        // a tensor with no elements reads nothing, even with its offset past the end of an empty storage
+        let mut empty = tensor("0", Some(5), &[0], &[1], None);
+        let at = empty.windows(5).position(|w| w == [b'J', 5, 0, 0, 0]).unwrap();
+        empty[at + 1] = 0; // the storage holds no numbers
+        let pkl = bare(&[(b"e", empty), (b"w", tensor("1", Some(0), &[2], &[1], None))]);
+        let archive = zip(&[("ck/data.pkl", &pkl), ("ck/data/0", b""), ("ck/data/1", &floats(&[3., 4.]))]);
+        let sd = read_state_dict_from(std::io::Cursor::new(archive)).unwrap();
+        assert_eq!(sd["e"], Tensor { shape: vec![0], data: vec![] });
+        assert_eq!(sd["w"].data, vec![3., 4.]);
     }
 
     /// What `torch.save` and Python allow that a careless reader gets wrong: each loads as Python would load it, or is
@@ -814,6 +851,14 @@ mod tests {
         with_state.extend(tensor("0", Some(0), &[2], &[1], None));
         with_state.extend_from_slice(b"\x89ccollections\nOrderedDict\n)R}tR");
         assert_eq!(names(&bare(&[(b"w", with_state)])).unwrap(), vec![("w".to_string(), vec![2])]);
+        // ... unless that state sets `data`, which would replace the numbers read
+        let mut replaced = b"ctorch._utils\n_rebuild_parameter_with_state\n(".to_vec();
+        replaced.extend(tensor("0", Some(0), &[2], &[1], None));
+        replaced.extend_from_slice(b"\x89ccollections\nOrderedDict\n)R}(");
+        s(&mut replaced, b"data");
+        replaced.extend(tensor("1", Some(0), &[2], &[1], None));
+        replaced.extend_from_slice(b"utR");
+        assert!(matches!(describe(&bare(&[(b"w", replaced)])), Err(Error::Format(m)) if m.contains("saved state")));
         // refused, where a weight would otherwise be dropped or misread while the others load
         let negated = bare(&[(b"w", tensor("0", Some(0), &[2], &[1], Some("neg")))]);
         assert!(matches!(describe(&negated), Err(Error::Format(m)) if m.contains("flags")));

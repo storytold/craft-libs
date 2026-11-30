@@ -20,12 +20,12 @@ Storages are named by their persistent ids and read from exactly `<root>/data/<k
 is read through `craft-zip`.
 
 Refused: half, double and integer tensors; tensors that are not contiguous or reach past their
-storage, or that carry flags such as negation; a tensor or parameter rebuild with arguments it
-cannot use; strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
+storage, or that carry flags such as negation; a parameter whose saved state sets `data`; a
+tensor or parameter rebuild with arguments it cannot use; strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
 archives with no `data.pkl`, more than one, or a file listed twice.
 
 A checkpoint without a `byteorder` record is read as little-endian: the reader cannot tell the
-byte order of such a file itself. A key set twice in a dictionary keeps its last value, as in Python.
+byte order of such a file itself. A tensor with no elements reads nothing, wherever its offset is. A key set twice in a dictionary keeps its last value, as in Python.
 
 Format sources: CPython's `Lib/pickletools.py` protocol descriptions, PEP 307 and PEP 3154 for the
 pickle opcodes; PyTorch's documentation of the `torch.save` zip format for the layout.
