@@ -26,6 +26,8 @@ pub(super) struct MeasureKey {
     /// Whether the body is laid out across its room (`wide`): a transcript measured content-sized never serves a
     /// measure across the same room.
     wide: bool,
+    /// Whether an end-region footer stood its buttons in a row (`BodyCx::footer_across`).
+    squeezed: bool,
     width: Option<f32>,
     /// Whether the body shows, and how much of it an animated collapse shows.
     shows: (bool, f32),
@@ -33,6 +35,13 @@ pub(super) struct MeasureKey {
     /// Where its parent flow showed the container: as a row of a vertical flow (`label::in_column`), and with a rule
     /// just before it (a rule above its header is not drawn).
     flow: (bool, bool),
+}
+
+impl MeasureKey {
+    /// Whether `other` was measured under the same props and with the footer in the same orientation.
+    pub(super) fn same_layout(&self, other: &Self) -> bool {
+        self.props == other.props && self.squeezed == other.squeezed
+    }
 }
 
 /// The props a body was measured under, compared on the fields its measure reads.
@@ -100,6 +109,7 @@ impl<'b> BodyHooks<'b> {
             room: self.keyed_room(),
             given: self.given,
             wide: self.wide(),
+            squeezed: self.squeezed,
             width,
             shows: (self.open, self.presence.t),
             env: EnvFacts::of(env),
@@ -265,6 +275,27 @@ impl<'b> BodyHooks<'b> {
     /// What a header, footer or end region took: what its content allocated.
     pub(super) fn region_size(&self, ui: &Ui) -> Vec2 {
         ui.min_rect().size()
+    }
+
+    /// Decides from this pass's measures whether a footer placed in the end region lays its buttons out in a row
+    /// (`BodyCx::footer_across`): the header and the end region's column with the footer in it, inside the container's
+    /// frame `frame`, are taller than the room, so the column's last buttons would lie outside it. In a row the buttons
+    /// stay in the room, and the body beside them scrolls.
+    ///
+    /// `column` is the footer as this pass measured it in a column, and `row` the footer as it measured in a row, when
+    /// a measuring run of the row has run; without one, a row is tried and then measured.
+    pub(super) fn decide_squeezed(&mut self, ctx: &Context, props: &ContainerProps, frame: Vec2, column: Vec2, row: Option<Vec2>) {
+        self.squeezed = false;
+        if !footer_in_end(props) || !self.room.y.is_finite() {
+            return;
+        }
+        let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
+        let height = self.regions_size(props, Vec2::ZERO, header, column, end).y;
+        let body = self.measured_body.unwrap_or(Vec2::ZERO);
+        let across = self.room.x.min(ctx.content_rect().width());
+        self.squeezed = column.y > 0.0
+            && height + frame.y > self.room.y
+            && row.is_none_or(|row| self.regions_size(props, body, header, row, end).x + frame.x <= across + 0.5);
     }
 
     /// The size the regions take together, from what the body, header, footer and end region took (zero for a region
