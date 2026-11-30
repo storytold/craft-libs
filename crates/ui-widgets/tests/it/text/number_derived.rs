@@ -107,7 +107,10 @@ fn a_blank_derived_automatic_field_reads_auto_in_parentheses() {
 
     let field = fixture.by_label("Leading").expect("the Leading number field");
     fixture.click(&field).settle();
-    fixture.type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    fixture.type_text("12").settle();
+    // The field draws no unit while its value is (Auto), so a screen reader is given none either.
+    assert_eq!(fixture.tree().value(id.get()), Some("12"), "the typed text is read without a unit the field does not draw");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(12.0), "a number typed over (Auto) is the field's value");
 }
 

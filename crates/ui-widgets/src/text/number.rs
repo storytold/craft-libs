@@ -432,9 +432,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
-    /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
+    /// it (the inline look), for a derived value, whose unit is in its parenthesised text, and for a derived automatic
+    /// blank, which reads "(Auto)" and has no number for a unit to follow.
     fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look == NumberLook::Inline || self.derives(value) { None } else { self.unit_label(units) }
+        if self.look == NumberLook::Inline || self.derives(value) || self.derived_auto(value) { None } else { self.unit_label(units) }
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
@@ -621,9 +622,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// content-sized field's unit is as wide as the widest of its column group's.
     fn after_text(&self, cx: &MeasureCx<'_, Self>, chevrons: &[(PartKey, Label)]) -> Vec<Adornment> {
         let shared = content_sized(cx);
-        // A mixed field that reads "Mixed", or a derived automatic one that reads "(Auto)", has no number for a unit to
-        // follow: the word takes the room.
-        let worded = (self.mixed_word && cx.value().is_none()) || self.derived_auto(cx.value());
+        // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
+        let worded = self.mixed_word && cx.value().is_none();
         let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
