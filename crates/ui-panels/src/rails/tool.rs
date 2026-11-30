@@ -170,6 +170,9 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// The toolbar is being edited: the buttons are dragged and take drops, and show no flyouts.
     #[prop(flag)]
     editing: bool,
+    /// Whether holding a grouped tool also selects its shown tool. When false, holding only opens its flyout.
+    #[prop]
+    hold_selects: bool,
     /// The tools the user's toolbar settings hide.
     #[prop(into)]
     hidden: Option<&'a Tracked<Vec<T>>>,
@@ -229,6 +232,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             edit_toolbar: None,
             edit_icon: None,
             editing: false,
+            hold_selects: true,
             hidden: None,
             tear_off: false,
             captions: false,
@@ -300,6 +304,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             last_used: self.last_used,
             hidden: self.hidden,
             editing: self.editing,
+            hold_selects: self.hold_selects,
             edit_label: self.edit_toolbar.clone(),
             edit_icon: self.edit_icon.clone(),
             opens: self.opens,
@@ -328,6 +333,7 @@ struct GridProps<'a, T: PlainData> {
     last_used: &'a Tracked<LastUsed<T>>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
+    hold_selects: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
     opens: Side,
@@ -369,6 +375,7 @@ struct Draw<'a, T: PlainData> {
     last_used: &'a Tracked<LastUsed<T>>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
+    hold_selects: bool,
     edit_label: Option<Label>,
     edit_icon: Option<IconId>,
     opens: Side,
@@ -408,6 +415,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             last_used: self.last_used,
             hidden: self.hidden,
             editing: self.editing,
+            hold_selects: self.hold_selects,
             edit_label: self.edit_label.clone(),
             edit_icon: self.edit_icon.clone(),
             opens: self.opens,
@@ -427,7 +435,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
 /// is the Edit Toolbar button's id, which the rail's output turns into its response, and the host's index and rect of
 /// each slot button, around which the rail takes drops.
 fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut Ui) -> (Option<Id>, Vec<(usize, Rect)>) {
-    let GridProps { slots, current, last_used, hidden, editing, columns, opens, captions, tear_off, tips, mark, reveal, .. } = *props;
+    let GridProps { slots, current, last_used, hidden, editing, hold_selects, columns, opens, captions, tear_off, tips, mark, reveal, .. } = *props;
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
     let cells = visible.len() + usize::from(props.edit_label.is_some());
@@ -465,6 +473,7 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             last_used,
                                             hidden,
                                             editing,
+                                            hold_selects,
                                             opens,
                                             columns,
                                             tear_off,
@@ -513,6 +522,7 @@ struct SlotProps<'a, T: PlainData> {
     last_used: &'a Tracked<LastUsed<T>>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
+    hold_selects: bool,
     opens: Side,
     columns: usize,
     tear_off: bool,
@@ -525,7 +535,7 @@ struct SlotProps<'a, T: PlainData> {
 /// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
 /// slot whose tools are all hidden.
 fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
-    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, .. } = *props;
+    let SlotProps { slots, index, current, last_used, hidden, editing, hold_selects, opens, columns, tear_off, tips, marked, reveal, .. } = *props;
     let tips = tips.map(|tips| tips.tips);
     let slot = slots.get(index)?;
     let hidden = hidden_in(hidden);
@@ -548,6 +558,7 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         .selected(selected)
         .enabled((0..tools.len()).any(on))
         .resolved(&states)
+        .hold_selects(hold_selects)
         .opens(opens);
     if editing {
         button = button.edit(SlotEdit::new(slot.id, index, slot.tools.len(), columns == 1));

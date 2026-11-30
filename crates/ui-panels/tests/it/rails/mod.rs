@@ -7,9 +7,9 @@ pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
-use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::docking::{FloatingGroup, GroupDrag};
-use craft_ui::rails::{FlyoutButton, RailTool};
+use craft_ui::rails::{FlyoutButton, LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame::take_output;
@@ -95,6 +95,43 @@ fn a_click_selects_the_shown_tool_and_holding_opens_the_flyout() {
     held.fixture.advance(HELD);
     held.fixture.idle(3);
     assert!(!held.fixture.by_role(Role::MENU).is_empty(), "a held press opens the flyout");
+}
+
+/// Some editor rails use a hold solely to expose the alternatives. The ordinary click still selects
+/// the shown tool, and a later click on a flyout row selects that alternative.
+#[trial]
+fn a_rail_hold_can_open_a_group_without_selecting_its_shown_tool() {
+    let rig = || {
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&selected);
+        let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]);
+        let last = Tracked::new(LastUsed::default());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = ToolRail::new("Tools", &slots, &CUT, &last).hold_selects(false).show_rail(ui, |_, _| {});
+            seen.borrow_mut().extend(out.select);
+        });
+        fixture.settle();
+        (fixture, selected)
+    };
+    let (mut clicked, selected) = rig();
+    let target = clicked.by_label("Undo").expect("Undo is the shown tool");
+    clicked.click(&target).idle(3);
+    assert_eq!(*selected.borrow(), [UNDO], "a short click still selects Undo");
+    assert!(clicked.by_role(Role::MENU).is_empty(), "a short click opens no flyout");
+    assert_eq!(take_output(clicked.ctx()).fired.len(), 1, "the click ran its command");
+
+    let (mut held, selected) = rig();
+    let target = held.by_label("Undo").expect("Undo is the shown tool");
+    held.press(&target).advance(HELD).idle(3);
+    assert!(!held.by_role(Role::MENU).is_empty(), "a hold opens the alternatives");
+    assert!(selected.borrow().is_empty(), "the hold does not select Undo");
+    held.release(&target).idle(3);
+    assert!(selected.borrow().is_empty(), "the release does not select Undo either");
+    assert!(take_output(held.ctx()).fired.is_empty(), "the hold and release ran no command");
+    let redo = held.by_label("Redo").expect("the opened flyout still lists Redo");
+    held.click(&redo).idle(3);
+    assert_eq!(*selected.borrow(), [REDO], "the explicit row click selects Redo");
+    assert_eq!(take_output(held.ctx()).fired.len(), 1, "the chosen row ran its command");
 }
 
 /// Dragging a press away from the button opens the flyout, and releasing that press over a row picks the row's tool.
