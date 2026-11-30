@@ -10,7 +10,7 @@ use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{named_id, widget};
-use craft_ui::testing::input::{key_press, key_repeat, text};
+use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
@@ -129,24 +129,13 @@ impl Session {
         self.frames.idle(1, &mut show);
     }
 
-    /// Plays `frames` of input with their digits on the keypad, each frame running two passes, then a frame with none;
-    /// returns what they typed.
+    /// Plays `frames` of input, each frame running two passes, then a frame with none; returns what they typed.
     fn send(&mut self, frames: Vec<Vec<Event>>) -> Typed {
-        self.play(frames, true)
-    }
-
-    /// `send` with the digits on the main row.
-    fn send_main_row(&mut self, frames: Vec<Vec<Event>>) -> Typed {
-        self.play(frames, false)
-    }
-
-    fn play(&mut self, frames: Vec<Vec<Event>>, keypad: bool) -> Typed {
         let mut show = self.show();
         take_output(&self.frames.ctx);
         self.typed.borrow_mut().clear();
         self.rerun.set(true);
         for events in frames {
-            let events = if keypad { on_keypad(events) } else { events };
             let passes = self.frames.frame(events, &mut show);
             assert_eq!(passes, 2, "each input frame runs a second pass, which gets none of the frame's events");
         }
@@ -158,30 +147,18 @@ impl Session {
 
 const ALT: Modifiers = Modifiers::ALT;
 
-const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-
-/// The digit key of `digit`; egui names keypad and main-row digits alike as logical keys, and the physical key tells
-/// them apart (`on_keypad`).
+/// The logical key of `digit`; egui names keypad and top-row digits alike.
 fn digit_key(digit: char) -> Key {
+    const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
     DIGITS[digit.to_digit(10).expect("a decimal digit") as usize]
 }
 
-const KEYPAD: [Key; 10] =
-    [Key::Numpad0, Key::Numpad1, Key::Numpad2, Key::Numpad3, Key::Numpad4, Key::Numpad5, Key::Numpad6, Key::Numpad7, Key::Numpad8, Key::Numpad9];
-
-/// `events` with each digit key on the numeric keypad: its physical key is the keypad's, as egui-winit and the web
-/// backend report a keypad digit.
-fn on_keypad(events: Vec<Event>) -> Vec<Event> {
-    events
-        .into_iter()
-        .map(|event| match event {
-            Event::Key { key, pressed, repeat, modifiers, .. } if DIGITS.contains(&key) => {
-                let at = DIGITS.iter().position(|d| *d == key).expect("a digit key");
-                Event::Key { key, physical_key: Some(KEYPAD[at]), pressed, repeat, modifiers }
-            }
-            other => other,
-        })
-        .collect()
+/// A keypad digit's press, auto-repeat or release with Alt held: its physical key is the keypad one.
+fn keypad(digit: char, pressed: bool, repeat: bool) -> Event {
+    const KEYPAD: [Key; 10] =
+        [Key::Numpad0, Key::Numpad1, Key::Numpad2, Key::Numpad3, Key::Numpad4, Key::Numpad5, Key::Numpad6, Key::Numpad7, Key::Numpad8, Key::Numpad9];
+    let physical = KEYPAD[digit.to_digit(10).expect("a decimal digit") as usize];
+    Event::Key { key: digit_key(digit), physical_key: Some(physical), pressed, repeat, modifiers: ALT }
 }
 
 fn key_release(key: Key, modifiers: Modifiers) -> Event {
@@ -193,15 +170,26 @@ fn alt(down: bool) -> Event {
     Event::ModifiersChanged(if down { ALT } else { Modifiers::NONE })
 }
 
-/// The frame of one digit typed with Alt held: its press with the digit's own text (Linux sends it), then its release.
+/// The frame of one keypad digit typed with Alt held: its press with the digit's own text (Linux sends it), then its
+/// release.
 fn digit(d: char) -> Vec<Event> {
+    vec![keypad(d, true, false), text(&d.to_string()), keypad(d, false, false)]
+}
+
+/// The frame of one top-row digit typed with Alt held.
+fn top_row_digit(d: char) -> Vec<Event> {
     let key = digit_key(d);
     vec![key_press(key, ALT), text(&d.to_string()), key_release(key, ALT)]
 }
 
-/// The frames of an Alt code: Alt down, each digit in a frame of its own, then Alt up.
+/// The frames of an Alt code: Alt down, each keypad digit in a frame of its own, then Alt up.
 fn code(digits: &str) -> Vec<Vec<Event>> {
     std::iter::once(vec![alt(true)]).chain(digits.chars().map(digit)).chain([vec![alt(false)]]).collect()
+}
+
+/// `code(digits)` typed on the top row, which Windows does not compose.
+fn top_row_code(digits: &str) -> Vec<Vec<Event>> {
+    std::iter::once(vec![alt(true)]).chain(digits.chars().map(top_row_digit)).chain([vec![alt(false)]]).collect()
 }
 
 /// `code(digits)`, then a frame in which the platform sends `composed`, the character it made of the code itself.
@@ -234,13 +222,10 @@ fn an_alt_numpad_code_types_its_character_once() {
         assert_eq!(lone, Typed { text: String::new(), lone_alt: true }, "{os:?}: a lone Alt in the field alerts");
 
         assert_eq!(session.send(code("0233")), typed("é"), "{os:?}: a leading 0 reads the ANSI page, the digits type nothing");
-        // Alt with main-row digits is a shortcut, never a code: egui names those digits as it names the keypad's.
-        let main_row = session.send_main_row(code("0233"));
-        assert!(main_row.text.is_empty(), "{os:?}: main-row digits enter no code and type nothing: {main_row:?}");
         assert_eq!(session.send(code("233")), typed("Θ"), "{os:?}: no leading 0 reads the OEM page");
         assert_eq!(session.send(code("8364")), typed("€"), "{os:?}: above 255 the code is the Unicode character");
         // With the repeat counted the code would be 02333, U+091D.
-        let held = vec![key_press(Key::Num3, ALT), text("3"), key_repeat(Key::Num3, ALT), text("3"), key_release(Key::Num3, ALT)];
+        let held = vec![keypad('3', true, false), text("3"), keypad('3', true, true), text("3"), keypad('3', false, false)];
         let held_digit = vec![vec![alt(true)], digit('0'), digit('2'), held, digit('3'), vec![alt(false)]];
         assert_eq!(session.send(held_digit), typed("é"), "{os:?}: a digit's auto-repeat adds nothing and types nothing");
         // Eight digits are kept: 00000233 is é, where all nine (2334) would be U+091E.
@@ -260,6 +245,10 @@ fn an_alt_numpad_code_types_its_character_once() {
                 assert_eq!(other_echo, typed("€¬"), "{os:?}: a different text after a code is typed as normal");
             }
         }
+        // Windows composes keypad codes only: after a top-row code, a different text is what was typed next.
+        let mut top_row_then = top_row_code("0233");
+        top_row_then.push(vec![text("й")]);
+        assert_eq!(session.send(top_row_then), typed("éй"), "{os:?}: the text after a top-row code is typed as normal");
 
         // Focus going to another window ends the code: its Alt release types nothing and is no lone Alt.
         let away = vec![vec![alt(true)], digit('0'), digit('2'), vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true), alt(false)]];
@@ -284,14 +273,140 @@ fn an_alt_numpad_code_types_its_character_once() {
     assert!(!option.lone_alt, "macOS has no lone Alt either");
 }
 
+/// The press, text and release that winit on Windows reports a composed Alt code's character with: the press has no
+/// physical key, and its key is the one egui names the character by.
+fn composed_on_key(key: Key, composed: &str) -> Vec<Event> {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    vec![event(true), text(composed), event(false)]
+}
+
+/// On Windows the platform's character for a code can come on a key press of its own, with no physical key, after
+/// the Alt release: in the release's frame or in the next one. For a character egui has a key for (`\` is
+/// `Key::Backslash`, `A` is `Key::A`), that press is the platform's carrier of the character, not a key the user
+/// pressed: the character is typed once and the press does not reach egui, where a single-key shortcut could take
+/// it. Above 255 the carried character is the one of the byte Windows reduces the code to, and ours stays. A key the
+/// user presses after a code still types as normal, also one with no physical key in egui.
+#[trial]
+fn a_composed_character_on_a_key_press_of_its_own_is_typed_once() {
+    let typed = Rc::new(RefCell::new(String::new()));
+    let reached = Rc::new(RefCell::new(Vec::<(Key, bool)>::new()));
+    let mut show = {
+        let (typed, reached) = (Rc::clone(&typed), Rc::clone(&reached));
+        move |ui: &mut egui::Ui| {
+            let keys: Vec<(Key, bool)> = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Key { key, pressed, .. } => Some((*key, *pressed)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            reached.borrow_mut().extend(keys);
+            Probe::new(&typed).label("Text").id_salt("alt_code_field").show_at(ui, AT);
+        }
+    };
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, Os::Windows);
+    frames.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
+    frames.idle(3, &mut show);
+    // Plays `sequence`, then a frame with none; returns the field's text and the key events that reached egui, each
+    // with whether it is a press.
+    let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+        reached.borrow_mut().clear();
+        typed.borrow_mut().clear();
+        for events in sequence {
+            frames.frame(events, &mut *show);
+        }
+        frames.frame(Vec::new(), &mut *show);
+        (typed.take(), reached.take())
+    };
+    let next_frame = || {
+        let mut frames = code("0092");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+    let same_frame = || {
+        let mut frames = code("65");
+        if let Some(release) = frames.last_mut() {
+            release.extend(composed_on_key(Key::A, "A"));
+        }
+        frames
+    };
+    let then_pressed = || {
+        let mut frames = code("0233");
+        frames.push(vec![key_press(Key::A, Modifiers::NONE), text("a"), key_release(Key::A, Modifiers::NONE)]);
+        frames
+    };
+    // Above 255 Windows reduces the code to a byte: 321 is 65, `A`, while ours is U+0141.
+    let reduced = || {
+        let mut frames = code("321");
+        frames.push(composed_on_key(Key::A, "A"));
+        frames
+    };
+    // A key egui has no physical key for (a JIS key typing `\`) pressed after a code whose character is `A`.
+    let unmapped = || {
+        let mut frames = code("65");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+
+    // With nothing focused, egui's input holds every key event no component took. The digits' releases reach it too.
+    let of = |keys: Vec<(Key, bool)>, key: Key| keys.into_iter().filter(|(k, _)| *k == key).collect::<Vec<_>>();
+    let (_, keys) = send(&mut frames, &mut show, next_frame());
+    assert_eq!(of(keys, Key::Backslash), [], "a carrier press and its release in the next frame do not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, same_frame());
+    assert_eq!(of(keys, Key::A), [], "a carrier press and its release in the release's frame do not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, then_pressed());
+    assert_eq!(of(keys, Key::A), [(Key::A, true), (Key::A, false)], "a key the user presses after a code reaches egui");
+    let (_, keys) = send(&mut frames, &mut show, reduced());
+    assert_eq!(of(keys, Key::A), [], "the carrier of the byte a code above 255 reduces to does not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, unmapped());
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "another key with no physical key reaches egui");
+    // The carrier's release never comes (the platform drops it with a held backslash key's), then the user presses
+    // that key with no physical key in egui: its release reaches egui with its press.
+    let mut lost_release = code("0092");
+    lost_release.push(composed_on_key(Key::Backslash, "\\")[..2].to_vec());
+    lost_release.push(composed_on_key(Key::Backslash, "\\"));
+    let (_, keys) = send(&mut frames, &mut show, lost_release);
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a carrier with no release keeps no later release");
+    // A code the platform sends nothing after, then focus leaves the window and comes back: a key with no physical key
+    // in egui that types the code's character is the user's.
+    let mut refocused = code("0092");
+    refocused.push(vec![Event::WindowFocused(false)]);
+    refocused.push(vec![Event::WindowFocused(true)]);
+    refocused.push(composed_on_key(Key::Backslash, "\\"));
+    let (_, keys) = send(&mut frames, &mut show, refocused);
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a focus loss ends the code's echo");
+    // Windows composes nothing for a top-row code: a key with no physical key in egui that types the code's character
+    // right after it, with no focus change, is the user's.
+    let top_row = || {
+        let mut frames = top_row_code("0092");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+    let (_, keys) = send(&mut frames, &mut show, top_row());
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a press after a top-row code reaches egui");
+
+    click(&mut frames, AT.center(), &mut show);
+    frames.idle(1, &mut show);
+    assert_eq!(send(&mut frames, &mut show, reduced()).0, "\u{141}", "above 255 ours stays and the carried byte is dropped");
+    assert_eq!(send(&mut frames, &mut show, unmapped()).0, "A\\", "another key with no physical key types as normal");
+    assert_eq!(send(&mut frames, &mut show, next_frame()).0, "\\", "a carrier press in the next frame types nothing more");
+    assert_eq!(send(&mut frames, &mut show, same_frame()).0, "A", "a carrier press in the release's frame types nothing more");
+    assert_eq!(send(&mut frames, &mut show, then_pressed()).0, "éa", "a key the user presses after a code types as normal");
+    assert_eq!(send(&mut frames, &mut show, top_row()).0, "\\\\", "a key pressed after a top-row code types as normal");
+}
+
 /// Alt with the digit 3, which the host canvas of the next trial claims.
 const ALT_3: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num3);
 
 /// An app's Alt+digit shortcut on Windows and Linux: the app's own egui canvas (`host_canvas`) claims Alt+3. With
 /// nothing focused the canvas is the window's key target, so Alt-code entry leaves the claimed press and egui's input
-/// keeps it for the app, while an unclaimed keypad Alt+5 still folds into a code; a main-row Alt+5 is never a code, so
-/// it reaches the app claimed or not (egui names both digits `Num5`). With the canvas focused, the claimed press
-/// still reaches egui. A focused text field types Alt codes again, with the claimed digit among them.
+/// keeps it for the app, on the keypad or the top row (egui names both digits `Num3`), while an unclaimed Alt+5 still
+/// folds into a code. With the canvas focused, the claimed press still reaches egui. A focused text field types Alt
+/// codes again, with the claimed digit among them.
 #[trial]
 fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_codes() {
     for os in [Os::Windows, Os::Linux] {
@@ -321,33 +436,31 @@ fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_cod
         craft_ui::testing::windows::set_os(&frames.ctx, os);
         frames.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
         frames.idle(3, &mut show);
-        // Plays `sequence` with its digits on the keypad, or on the main row, then a frame with none; returns the Alt
-        // presses that reached egui and the field's text.
-        let play = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>, keypad: bool| {
+        // Plays `sequence`, then a frame with none; returns the Alt presses that reached egui and the field's text.
+        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
             reached.borrow_mut().clear();
             typed.borrow_mut().clear();
             for events in sequence {
-                let events = if keypad { on_keypad(events) } else { events };
                 frames.frame(events, &mut *show);
             }
             frames.frame(Vec::new(), &mut *show);
             (reached.take(), typed.take())
         };
 
-        let (keys, _) = play(&mut frames, &mut show, code("3"), true);
+        let (keys, _) = send(&mut frames, &mut show, code("3"));
         assert!(keys.contains(&Key::Num3), "{os:?}: with nothing focused, the canvas's claimed Alt+3 reaches egui: {keys:?}");
-        let (keys, _) = play(&mut frames, &mut show, code("5"), true);
-        assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed keypad Alt+5 folds into an Alt code: {keys:?}");
-        let (keys, _) = play(&mut frames, &mut show, code("5"), false);
-        assert!(keys.contains(&Key::Num5), "{os:?}: an unclaimed main-row Alt+5 is no code and reaches egui: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, top_row_code("3"));
+        assert!(keys.contains(&Key::Num3), "{os:?}: the canvas's claimed top-row Alt+3 reaches egui too: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, code("5"));
+        assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed Alt+5 folds into an Alt code: {keys:?}");
 
         request(&frames.ctx, FocusTarget::Id(canvas));
-        let (keys, _) = play(&mut frames, &mut show, code("3"), true);
+        let (keys, _) = send(&mut frames, &mut show, code("3"));
         assert!(keys.contains(&Key::Num3), "{os:?}: the focused canvas's claimed Alt+3 reaches egui: {keys:?}");
 
         click(&mut frames, AT.center(), &mut show);
         frames.idle(1, &mut show);
-        let (keys, text) = play(&mut frames, &mut show, code("0233"), true);
+        let (keys, text) = send(&mut frames, &mut show, code("0233"));
         assert_eq!(text, "é", "{os:?}: the focused field types the code, its 3 included");
         assert!(keys.is_empty(), "{os:?}: no digit of the code reaches egui: {keys:?}");
     }

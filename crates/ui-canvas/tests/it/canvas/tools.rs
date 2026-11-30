@@ -7,7 +7,7 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
-    ToolHost, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
+    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
@@ -29,6 +29,8 @@ struct Rig {
     fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     pans: Rc<RefCell<Vec<(DocVec, bool)>>>,
+    /// The readout the host reported in the last frame.
+    readout: Rc<RefCell<Option<ToolReadout>>>,
 }
 
 impl Rig {
@@ -42,7 +44,8 @@ impl Rig {
         let tool = Rc::new(RefCell::new(tool));
         let view = Rc::new(Cell::new(None::<CanvasView>));
         let pans = Rc::new(RefCell::new(Vec::<(DocVec, bool)>::new()));
-        let (shown_tool, shown_view, shown_pans) = (Rc::clone(&tool), Rc::clone(&view), Rc::clone(&pans));
+        let readout = Rc::new(RefCell::new(None::<ToolReadout>));
+        let (shown_tool, shown_view, shown_pans, shown_readout) = (Rc::clone(&tool), Rc::clone(&view), Rc::clone(&pans), Rc::clone(&readout));
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
             let current = shown_view.get().unwrap_or_else(|| start(room));
@@ -53,6 +56,7 @@ impl Rig {
                 }
             });
             let reply = reply.unwrap_or_default();
+            shown_readout.replace(reply.readout.clone());
             if let Some(pan) = reply.pan {
                 shown_pans.borrow_mut().push((pan.delta, pan.scroll_all));
             }
@@ -60,11 +64,16 @@ impl Rig {
         });
         fixture.ctx().set_pixels_per_point(ppp);
         fixture.settle();
-        Rig { fixture, view, pans }
+        Rig { fixture, view, pans, readout }
     }
 
     fn view(&self) -> CanvasView {
         self.view.get().expect("the rig has shown a frame")
+    }
+
+    /// The values of the readout the host reported in the last frame.
+    fn readout(&self) -> Option<Vec<String>> {
+        self.readout.borrow().as_ref().map(|readout| readout.rows.iter().map(|(_, value)| value.clone()).collect())
     }
 
     fn ppp(&self) -> f32 {
@@ -336,6 +345,29 @@ fn zoom_drag_keeps_the_press_point_and_fits_the_rectangle() {
             }
         }
     }
+}
+
+#[trial]
+fn a_zoom_rectangle_shows_its_size_in_document_pixels() {
+    // The plain view shows 2 points per document pixel, the turned one half a point, a quarter turn round.
+    type Start = fn(egui::Rect) -> CanvasView;
+    let views: [(Start, [&str; 2]); 2] = [(plain, ["150 px", "60 px"]), (|room| turned(room, 90.0, false), ["600 px", "240 px"])];
+    for (start, size) in views {
+        let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (false, false))), start);
+        let a = rig.centre() + egui::vec2(-150.0, -60.0);
+        let b = a + egui::vec2(300.0, 120.0);
+        rig.press(a);
+        rig.drag_to(a, b, 6, FRAME);
+        assert_eq!(rig.readout(), Some(size.map(str::to_owned).to_vec()), "the rectangle shows its width and height while drawn");
+        rig.release(b, FRAME);
+        assert_eq!(rig.readout(), None, "the readout ends with the drag");
+    }
+    // A scrub draws no rectangle, so it has no size to show.
+    let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (false, true))), plain);
+    let at = rig.centre();
+    rig.press(at);
+    rig.drag_to(at, at + egui::vec2(100.0, 0.0), 5, FRAME);
+    assert_eq!(rig.readout(), None, "a scrub shows no size");
 }
 
 #[trial]

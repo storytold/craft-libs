@@ -133,10 +133,10 @@ impl<'a> Dialog<'a> {
         Dialog::on(title, overlay, HEADER.band(DragBand::Move))
     }
 
-    /// A prompt titled `title`: a dialog centred with its content capped, fixed in place and
-    /// not remembered.
+    /// A prompt titled `title`: a dialog centred with its content capped and not remembered. It moves by its title band,
+    /// as every dialog does, so it can be moved off what the user needs to see while answering it.
     pub fn prompt(title: impl Into<Label>) -> Self {
-        Dialog::on(title, Overlay::dialog().movable(false).resizable(false), HEADER)
+        Dialog::on(title, Overlay::dialog().resizable(false), HEADER.band(DragBand::Move))
     }
 
     fn on(title: impl Into<Label>, overlay: Overlay, header: HeaderRegion) -> Self {
