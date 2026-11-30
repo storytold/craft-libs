@@ -3,7 +3,7 @@
 
 use crate::layout::{flow_region, take_cell, take_in_flow};
 use crate::runtime::egui::alloc;
-use crate::runtime::env::{Env, Shrink};
+use crate::runtime::env::{Env, Flow, Shrink};
 use crate::runtime::focus;
 use crate::runtime::layout_memory;
 use crate::runtime::lazy::{self, Call, Decision, Key, Place};
@@ -130,7 +130,7 @@ impl Lazy {
             access: crate::runtime::egui::access::builds_nodes(&ctx),
             opacity: ui.opacity(),
             env: env.key,
-            flow: env.flow(),
+            flow: flow_around(&ctx, &env, memo),
         };
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
@@ -349,6 +349,12 @@ fn open_record(ctx: &egui::Context, audited: bool) {
     }
     let _ = audited;
     replay::open(ctx);
+}
+
+/// The flow facts of the body around a child shown under `env` (`Place::flow`). A memoized view's also hold where it
+/// stands in that body's flow, which its content goes on with (`layout::open_view_flow`).
+fn flow_around(ctx: &egui::Context, env: &Env, memo: bool) -> Flow {
+    if memo { env.flow().in_flow(crate::layout::flow_start(ctx, env), env.flow_gap()) } else { env.flow() }
 }
 
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.

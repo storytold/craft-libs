@@ -364,10 +364,29 @@ pub(crate) struct FlowStarts(IdMap<bool>);
 
 /// Where the next child placed in flow under `env` starts: `Some(edge)` while the body that places it has placed
 /// nothing yet in this sweep or run, with `after_rule` when a rule precedes that body's start (`Scoped::after_rule`);
-/// `None` once a child took room there, and outside a body.
+/// `None` once a child took room there, and outside a body. The children of a memoized view's content read the flow
+/// they go on with (`Scoped::flow_of`).
 pub(crate) fn flow_start(ctx: &egui::Context, env: &Env) -> Option<bool> {
-    let body = env.flow_body?;
+    let body = env.flow_of()?;
     pass_state::with::<FlowStarts, _>(ctx, |starts| starts.0.get(&body).copied())
+}
+
+/// Opens the flow of the content of the memoized view `view`, which is placed in flow under `env`, and returns its id
+/// (`Scoped::view_flow`); `None` when no flow places the view. The content's first child starts that flow when the
+/// view starts the flow it stands in, after a rule when the view is; otherwise something precedes it there.
+pub(crate) fn open_view_flow(ctx: &egui::Context, env: &Env, view: Id) -> Option<Id> {
+    env.flow_of()?;
+    let flow = sub(view, "flow");
+    let start = flow_start(ctx, env);
+    pass_state::with::<FlowStarts, _>(ctx, |starts| match start {
+        Some(after_rule) => {
+            starts.0.insert(flow, after_rule);
+        }
+        None => {
+            starts.0.remove(&flow);
+        }
+    });
+    Some(flow)
 }
 
 /// Whether the next child placed in flow under `env` starts its body's flow (`flow_start`).
@@ -377,7 +396,7 @@ pub(crate) fn at_flow_start(ctx: &egui::Context, env: &Env) -> bool {
 
 /// A child took room in the flow of the body that places the children under `env`: its flow start closes.
 pub(crate) fn close_flow_start(ctx: &egui::Context, env: &Env) {
-    if let Some(body) = env.flow_body {
+    if let Some(body) = env.flow_of() {
         pass_state::with::<FlowStarts, _>(ctx, |starts| starts.0.remove(&body));
     }
 }
@@ -1095,7 +1114,8 @@ fn settle_shrink(
 /// In a body that scrolls along `axis`, what its view shows along it from the start of the rest of `ui`'s layout: along
 /// x the width a row there shrinks to fit and a child that fills its width fills, along y the height the children that
 /// fill a `Stack` there share. `None` outside such a body.
-pub(crate) fn view_room(ui: &Ui, env: &Env, axis: Axis) -> Option<f32> {
+#[doc(hidden)]
+pub fn view_room(ui: &Ui, env: &Env, axis: Axis) -> Option<f32> {
     let scrolls = |view: &crate::runtime::lazy::View| if axis == Axis::X { env.unbounded.0 && view.axes.0 } else { env.unbounded.1 && view.axes.1 };
     env.lazy.filter(scrolls).map(|view| {
         let start = view.start_of(ui.available_rect_before_wrap());
@@ -1511,6 +1531,20 @@ fn one_line(first: Option<f32>, height: f32) -> Option<f32> {
 pub fn place_in_flow(ui: &mut Ui, size: Vec2) -> Rect {
     let env = Env::of(ui);
     place_in_cell(ui, &env, size, InFlow { fill: false, first: Some(size.y / 2.0), line: false })
+}
+
+/// Returns the flow room for child `id` with `sizing`: the next cell of the `Grid` or spread `Row` body that encloses
+/// `ui` directly, else the rest of `ui`'s layout. A shrinking row caps the width unless the child fills a finite width.
+#[doc(hidden)]
+pub fn room_in_flow(ui: &Ui, id: Id, sizing: crate::contract::Sizing) -> Vec2 {
+    let env = Env::of(ui);
+    let room = flow_room(ui, &env);
+    let fills = !sizing.content_width() && room.x.is_finite();
+    let cap = match env.shrink {
+        Some(Shrink::Apply(row)) if !fills => shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
+        _ => None,
+    };
+    Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), room.y)
 }
 
 /// `place_in_flow` for a child that is `child`. In a measuring run the child reports its line to the row around it
@@ -2214,9 +2248,11 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         // The size of the row's content, direct egui allocations included, which the children's lines (`close_wraps`)
         // do not count, and the gap egui leaves after each allocation.
         let mut content = (Vec2::ZERO, 0.0);
-        let inner = if wrap && align == RowAlign::SpaceBetween {
-            // In a child, as the spread row runs its children (`run_spread`): they take the same ids whether the real
-            // run spreads them on one line or wraps them, and keep their state when the row starts or stops wrapping.
+        let inner = if lines && align == RowAlign::Start && row.values.get::<InBar>().0 {
+            run_wrap_start(ui, &row, (id, sizing, rtl), &mut body)
+        } else if wrap {
+            // A wrapped row runs its body in a child, as `run_shrinking` and the spread row (`run_spread`) do: its
+            // children take the same ids on the frame the row starts or stops wrapping and keep their focus and state.
             let layout = *ui.layout();
             child::block(ui, None, layout, |ui| {
                 let top = ui.max_rect().top();
@@ -2226,10 +2262,6 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
                 inner
             })
             .0
-        } else if lines && align == RowAlign::Start && row.values.get::<InBar>().0 {
-            run_wrap_start(ui, &row, (id, sizing, rtl), &mut body)
-        } else if wrap {
-            body(ui)
         } else {
             run_shrinking(ui, &row, id, &mut body)
         };

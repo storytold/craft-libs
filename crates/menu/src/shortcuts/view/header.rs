@@ -80,10 +80,17 @@ fn area_tabs(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 
 fn area_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let label = env.text.words().show.clone();
-    let entries: Vec<Entry<AreaId>> = state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone())).collect();
+    let entries: Vec<Entry<AreaId>> =
+        state.areas.iter().map(|area| Entry::new(area.id.clone(), area.label.clone()).key(area.id.key_tail())).collect();
     let mut area = state.area.clone();
+    // `<dialog>.context` names the select and `<dialog>.context.<area>` its rows.
+    let key = env.part_key("context");
     Field::new(label.clone()).id_salt("shortcuts.area").sizing(Sizing::Content).show(ui, |ui, _| {
-        Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area").show(ui);
+        let select = Select::new(label.clone(), Bind::bound(&mut area), &entries).id_salt("area");
+        match &key {
+            Some(key) => select.automation_key(key.clone()).show(ui),
+            None => select.show(ui),
+        };
     });
     if area != state.area {
         state.set_area(area);
