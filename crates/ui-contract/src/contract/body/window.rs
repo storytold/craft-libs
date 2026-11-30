@@ -13,13 +13,13 @@ use crate::runtime::env::{EnvView, ShellEntry};
 use crate::runtime::memory::sub;
 use crate::runtime::windows::{self, ResizeEdge, WindowAction, WindowHit};
 use crate::runtime::{keys, pointer};
-use crate::style::{ComponentStyle as _, UiTokens};
+use crate::style::UiTokens;
 use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PressPhase};
 use craft_host::target::{Caps, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
-pub(crate) const MOVE_BAND: PartKey = PartKey::new("move_band");
+pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
 
@@ -58,7 +58,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +91,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }
@@ -213,7 +213,8 @@ fn resized_edge(before: Rect, after: Rect) -> Option<ResizeEdge> {
 }
 
 /// `rect` moved, at its size, the least distance that puts it inside `bounds`: the one keep rule for a layer's
-/// bounds, whether the user moves the layer or the host places it. On an axis where it is longer than the bounds, its
+/// bounds, whether the user moves the layer or the host places it, and the window's under the default
+/// [`DragBounds::Inside`](crate::contract::overlay::DragBounds::Inside). On an axis where it is longer than the bounds, its
 /// low edge sits on theirs.
 pub fn keep_inside(rect: Rect, bounds: Rect) -> Rect {
     let keep = |low: f32, high: f32, bounds_low: f32, bounds_high: f32| low.min(bounds_high - (high - low)).max(bounds_low) - low;
@@ -402,15 +403,15 @@ impl BodyHooks<'_> {
     /// resize by a step (Shift: four steps), Enter, the command again or a primary press keeps the placement, Escape
     /// restores it, and focus leaving the container ends the mode. The mode holds its chords through the key stage, so no
     /// component under focus sees them. Each step is reported as a `PlacementKind::Keyboard` change.
-    pub(super) fn window_keys<C: Container>(&mut self, props: &ContainerProps, cx: &mut Cx<'_, C>) {
-        let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
+    pub(super) fn window_keys(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
+        let (id, ctx) = (core.id, core.ctx.clone());
         let (Some(window), Some(overlay)) = (window_instance(props, id), overlay_of(props)) else { return };
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, cx.style.metrics().min_size));
-        let rect = cx.core.rect;
-        let rtl = cx.core.env.direction().is_rtl();
-        let mut slot = PlacementSlot::new(&mut *cx.core.memory, id, self.save.as_ref(), overlay);
+        let limits = Limits::new(overlay, window_min(props, style_min));
+        let rect = core.rect;
+        let rtl = core.env.direction().is_rtl();
+        let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
@@ -480,21 +481,21 @@ impl BodyHooks<'_> {
     /// A drag of the move band or a grip of a layer (not an OS window): the layer follows the pointer within the
     /// limits, and each step is reported. The drag runs from the rect the layer had when the press went down. Escape,
     /// which cancels the press, restores the placement from before.
-    pub(super) fn window_drag<C: Container>(&mut self, props: &ContainerProps, cx: &mut Cx<'_, C>) {
+    pub(super) fn window_drag(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let Some(overlay) = overlay_of(props) else { return };
         // A band that moves the window below starts the OS move of the window the layer is shown in.
         if overlay.moves_window {
-            let viewport = pass::current_viewport(&cx.core.ctx);
-            self.window_os(viewport, props, cx);
+            let viewport = pass::current_viewport(&core.ctx);
+            self.window_os(viewport, props, core, style_min);
             return;
         }
-        let id = cx.core.id;
-        let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&cx.core.ctx, id));
+        let id = core.id;
+        let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&core.ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, cx.style.metrics().min_size));
-        let rect = cx.core.rect;
+        let limits = Limits::new(overlay, window_min(props, style_min));
+        let rect = core.rect;
         // A part the container did not declare this pass (no band, no grips) has no result.
-        let phase = |key: (PartKey, Option<u64>)| cx.core.results.get(&key).map(|result| result.press.phase);
+        let phase = |key: (PartKey, Option<u64>)| core.results.get(&key).map(|result| result.press.phase);
         let mut pressed = vec![(None, phase((MOVE_BAND, None)))];
         pressed.extend((0..GRIPS.len()).map(|index| (Some(index), phase((GRIP, Some(index as u64))))));
         let Some((grip, phase)) = pressed.into_iter().find_map(|(grip, phase)| match phase? {
@@ -507,17 +508,20 @@ impl BodyHooks<'_> {
         }) else {
             return;
         };
-        let mut slot = PlacementSlot::new(&mut *cx.core.memory, id, self.save.as_ref(), overlay);
+        let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
+        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
+        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
+        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
-                self.mode.pressed = Some(current.rect_over(rect));
+                self.mode.pressed = Some(shown);
                 return;
             }
             PressPhase::DragStart { start, pos, .. } => {
                 // The layer host shows this pass at the step's rect already (`running_move`): the drag runs from where
                 // the layer stood at the press.
-                self.mode.began = Some(self.mode.pressed.unwrap_or_else(|| current.rect_over(rect)));
+                self.mode.began = Some(self.mode.pressed.unwrap_or(shown));
                 self.mode.restore = current.clone();
                 self.mode.held = grip;
                 (start, Some(pos), GesturePhase::Begin)
@@ -563,30 +567,30 @@ impl BodyHooks<'_> {
     /// caller sizes that resize ([`Self::window_resize`]). Where the platform answers the hit test
     /// (`answered_by_platform`), the parts it takes stand for its sink only; the grips of a window its caller sizes
     /// are never its.
-    pub(super) fn window_os<C: Container>(&mut self, viewport: ViewportId, props: &ContainerProps, cx: &mut Cx<'_, C>) {
+    pub(super) fn window_os(&mut self, viewport: ViewportId, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let by_caller = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         if by_caller {
-            let limits = overlay_of(props).map(|overlay| Limits::new(overlay, window_min(props, cx.style.metrics().min_size)));
+            let limits = overlay_of(props).map(|overlay| Limits::new(overlay, window_min(props, style_min)));
             if let Some(limits) = limits {
-                self.window_resize(viewport, &limits, cx.core);
+                self.window_resize(viewport, &limits, core);
             }
         }
-        if answered_by_platform(&cx.core.ctx, viewport) {
+        if answered_by_platform(&core.ctx, viewport) {
             return;
         }
-        let app_moves = windows::app_moves(&cx.core.ctx, viewport);
+        let app_moves = windows::app_moves(&core.ctx, viewport);
         if app_moves {
-            self.window_move(viewport, cx.core);
+            self.window_move(viewport, core);
         }
         // The parts stand only by `WindowParts`, and the results of a part not registered this pass are gone.
         let started =
-            |key: (PartKey, Option<u64>)| cx.core.results.get(&key).is_some_and(|result| matches!(result.press.phase, PressPhase::DragStart { .. }));
+            |key: (PartKey, Option<u64>)| core.results.get(&key).is_some_and(|result| matches!(result.press.phase, PressPhase::DragStart { .. }));
         if !app_moves && started((MOVE_BAND, None)) {
-            windows::act(&cx.core.ctx, viewport, WindowAction::StartMove);
+            windows::act(&core.ctx, viewport, WindowAction::StartMove);
         }
         for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate() {
             if !by_caller && started((GRIP, Some(index as u64))) {
-                windows::act(&cx.core.ctx, viewport, WindowAction::StartResize(edge_of(dx, dy)));
+                windows::act(&core.ctx, viewport, WindowAction::StartResize(edge_of(dx, dy)));
             }
         }
     }

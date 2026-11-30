@@ -56,6 +56,7 @@ pub(crate) struct Preedit {
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
+    pub edit_target: Option<egui::IdSalt>,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -168,6 +169,8 @@ pub(crate) struct AdapterIn<'a> {
     /// The part keeps the selection it had for the surface that holds the focus: its own edit menu, or a menu bar or
     /// menu the keyboard goes back to the part from, whose picks act on it.
     pub keeps_selection: bool,
+    /// This pass's primary press on the component, on its text or the room around it, while the text takes the pointer.
+    pub press: Option<Pos2>,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -192,6 +195,8 @@ pub(crate) struct AdapterOut {
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
     pub baseline: Option<f32>,
+    /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
+    pub origin: Pos2,
 }
 
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
@@ -365,6 +370,48 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                 replace_selection(ctx, widget, text, at, &typed);
                 changed = true;
             }
+            // The input method deletes around the caret, or around the marked text while it composes: the characters the
+            // reported range covers whole, before the selection's start and after its end. The selection and the
+            // marked text keep their place in what is left.
+            EditorInput::DeleteSurrounding { before, after, unit, .. } => {
+                let (caret, anchor) = selection(text);
+                let (lo, hi) = state.preedit.as_ref().map_or((caret.min(anchor), caret.max(anchor)), |p| (p.at, p.at));
+                let (lo_byte, hi_byte) = (byte_of(text, lo), byte_of(text, hi));
+                let gone_before = unit.chars_before(before, &text[..lo_byte]);
+                let gone_after = unit.chars_after(after, &text[hi_byte..]);
+                if gone_before + gone_after == 0 {
+                    continue;
+                }
+                // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
+                // `[hi, hi + gone_after)` after it. What lies between them is the selection itself, which the deletion
+                // leaves where it is.
+                let (before_from, after_to) = (lo - gone_before, hi + gone_after);
+                let end = byte_of(text, after_to);
+                text.replace_range(hi_byte..end, "");
+                let start = byte_of(text, before_from);
+                text.replace_range(start..lo_byte, "");
+                // A place in the text moves through both stretches: one before them stays, one in a stretch lands where
+                // that stretch began, and one beyond them loses the characters taken. Every place from `lo` to `hi`
+                // keeps its place, so the selection, and the marked text held at `lo`, still cover the same characters.
+                let shift = |at: usize| {
+                    if at <= before_from {
+                        at
+                    } else if at < lo {
+                        before_from
+                    } else if at <= hi {
+                        at - gone_before
+                    } else if at < after_to {
+                        hi - gone_before
+                    } else {
+                        at - (gone_before + gone_after)
+                    }
+                };
+                if let Some(preedit) = &mut state.preedit {
+                    preedit.at = shift(preedit.at);
+                }
+                text_edit::select(ctx, widget, shift(anchor), shift(caret));
+                changed = true;
+            }
             _ => {}
         }
     }
@@ -441,6 +488,11 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     text_edit::select(ctx, id, anchor, caret);
 }
 
+/// Forgets the Undo/Redo history of the text widget `id`.
+pub(crate) fn clear_history(ctx: &Context, id: Id) {
+    text_edit::clear_history(ctx, id);
+}
+
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
 /// collapses to its end.
 fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
@@ -458,6 +510,30 @@ fn held_mods(ctx: &Context) -> Mods {
 }
 
 /// Runs the text widget for one pass.
+/// After egui's text edit ran: a focused widget keeps the runtime's rule that egui never surrenders its focus (egui's
+/// text edit asks for the focus again on its own click, which hands its surrender back to the app's rule, so a click in
+/// the field's padding would take the focus the runtime keeps, 8.3), and a primary press in the room around the text (the
+/// field's padding) on a field that was focused (`placing`) places the caret at the nearest character, as a press on the
+/// text would: egui's widget takes only presses on itself.
+fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown, placing: bool) {
+    if !shown.focused {
+        return;
+    }
+    crate::runtime::egui::focus::hold(ctx, widget);
+    if let Some(at) = input.press.filter(|at| !input.rect.contains(*at))
+        && placing
+    {
+        let near = at.clamp(input.rect.min, input.rect.max);
+        let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
+        // Shift extends the selection from its anchor, as it does on the text: only a plain press moves the anchor too.
+        let anchor = match selection(ctx, widget).filter(|_| held_mods(ctx).shift) {
+            Some((_, anchor)) => anchor,
+            None => caret,
+        };
+        select(ctx, widget, anchor, caret);
+    }
+}
+
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
     let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
     let focused_before = input.focused;
@@ -579,9 +655,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         multiline: input.options.multiline(),
         password: input.options.mask,
         hint: input.placeholder,
-        muted_hint: input.options.look == crate::style::FieldLook::Quiet,
+        muted_hint: input.options.look != crate::style::FieldLook::Normal,
         mono: input.options.mono,
         role: input.options.role,
+        size: input.options.size,
+        top: input.options.top,
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
@@ -595,6 +673,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         baseline,
         scroll,
         line_break: line_break(input.options.submit_key),
+        colors: input.options.color_ranges.as_deref(),
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
@@ -602,6 +681,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
+    keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
     {
@@ -668,7 +748,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline }
+    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -720,6 +800,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             muted_hint: false,
             mono: false,
             role: run.role,
+            size: None,
+            top: false,
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
@@ -733,6 +815,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             baseline: None,
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
+            colors: None,
         },
     );
     crate::runtime::pointer::record_text_widget(&ctx, widget, owner);

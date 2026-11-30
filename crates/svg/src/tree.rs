@@ -169,6 +169,20 @@ pub fn root_unitless_size(svg: &str, limits: &Limits) -> Result<Option<(f64, f64
     Ok(Some((width, height)))
 }
 
+/// One element child of the root `<svg>`, as [`Preflight::top_level_parts`] reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TopLevelPart<'a> {
+    /// The element's `class` attribute.
+    pub class: Option<&'a str>,
+    /// The element's byte span in the source.
+    pub span: std::ops::Range<usize>,
+    /// Whether the element is shared by every part (`defs` and `style`).
+    pub shared: bool,
+    /// Descendant class attributes outside shared definitions and style subtrees.
+    pub descendant_classes: Vec<&'a str>,
+}
+
 /// SVG text after shared byte, entity, attribute, XML and expansion-depth checks.
 /// Keep it opaque so consumers use the same checked tree and don't reparse XML locally.
 pub struct Preflight<'s> {
@@ -182,6 +196,27 @@ pub struct Preflight<'s> {
 }
 
 impl Preflight<'_> {
+    /// The root `<svg>`'s element children in document order (text and comments skipped): `class` attribute, byte
+    /// span, and `shared` for `defs` and `style`.
+    pub fn top_level_parts(&self) -> Vec<TopLevelPart<'_>> {
+        self.xml
+            .root_element()
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .map(|part| TopLevelPart {
+                class: part.attribute("class"),
+                span: part.range(),
+                shared: matches!(part.tag_name().name(), "defs" | "style"),
+                descendant_classes: part
+                    .descendants()
+                    .filter(|node| *node != part && node.is_element())
+                    .filter(|node| !node.ancestors().any(|ancestor| ancestor.is_element() && matches!(ancestor.tag_name().name(), "defs" | "style")))
+                    .filter_map(|node| node.attribute("class"))
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// The deepest stack of open source elements, before references are followed; a
     /// self-closing leaf opens no level (`<svg><g><path/></g></svg>` is 2).
     pub fn depth(&self) -> usize {

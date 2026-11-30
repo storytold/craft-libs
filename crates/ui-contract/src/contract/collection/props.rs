@@ -10,6 +10,28 @@ use craft_behavior::{Axis, ColumnKey, CopyKeys, MiddleButton, ReorderKeys};
 use std::any::Any;
 use std::sync::Arc;
 
+/// Whether dragging an unselected row selects it at the initial drag start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragSelection {
+    /// Keeps the current selection.
+    #[default]
+    Preserve,
+    /// Selects an unselected grabbed row with a normal selection event.
+    SelectUnselected,
+}
+
+/// Which rows a drag carries, without changing Delete or stacking targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragScope {
+    /// Carries the selection.
+    #[default]
+    Selection,
+    /// Carries only the grabbed row.
+    Grabbed,
+}
+
 /// What a collection lets the user select.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
@@ -65,12 +87,21 @@ pub struct ReorderRule {
     pub into_groups: bool,
     /// The key scheme that reorders the collection's items; default `Stacking`.
     pub keys: ReorderKeys,
+    /// Pointer drops stay between complete subtrees of the grabbed row's actual parent.
+    pub siblings_only: bool,
 }
 
 impl ReorderRule {
+    /// Restricts drops to gaps between complete sibling subtrees of the grabbed row.
+    #[must_use]
+    pub const fn siblings_only(mut self) -> Self {
+        self.siblings_only = true;
+        self
+    }
+
     /// A rule that only moves.
     pub const fn new() -> Self {
-        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking }
+        ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking, siblings_only: false }
     }
 
     /// The key scheme that reorders the items.
@@ -116,6 +147,8 @@ pub enum SpaceAction {
     /// Picks the lead row in a collection that selects, else activates it.
     #[default]
     Activate,
+    /// Activates the lead like Enter, including when it is already selected.
+    ActivateLead,
     /// Flips the lead row's first enabled toggle cell; with several rows selected, the cell of every selected row.
     ToggleCell,
     /// Reports `CollectionEvent::Preview` for the lead row (Bridge's preview); Ctrl+Space still toggles the lead's pick.
@@ -205,6 +238,12 @@ pub struct CollectionProps {
     pub select: SelectMode,
     /// Whether and how items reorder.
     pub reorder: Option<ReorderRule>,
+    /// Whether an initial row drag selects an unselected grabbed row.
+    pub drag_selection: DragSelection,
+    /// Which rows the row drag carries; other selection actions are unaffected.
+    pub drag_scope: DragScope,
+    /// An optional host keyboard lead, containing an `Option<Key>`; absent, the collection retains its own lead.
+    pub keyboard_lead: Option<Arc<dyn Any + Send + Sync>>,
     /// The item step runs rename through `Collection::rename_editor`.
     pub rename: bool,
     /// A double click on this column of a renamable item opens its rename editor instead of activating it.
@@ -355,11 +394,35 @@ impl Default for CollectionProps {
 }
 
 impl CollectionProps {
+    /// Chooses whether an unselected grabbed row is selected on the initial drag start.
+    #[must_use]
+    pub const fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.drag_selection = selection;
+        self
+    }
+
+    /// Chooses whether a drag carries the selection or just the grabbed row.
+    #[must_use]
+    pub const fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.drag_scope = scope;
+        self
+    }
+
+    /// Supplies the host's keyboard lead for this pass; `None` explicitly clears it.
+    #[must_use]
+    pub fn keyboard_lead<K: Send + Sync + 'static>(mut self, lead: Option<K>) -> Self {
+        self.keyboard_lead = Some(Arc::new(lead));
+        self
+    }
+
     /// Collection props with every setting at its default.
     pub const fn new() -> Self {
         CollectionProps {
             select: SelectMode::None,
             reorder: None,
+            drag_selection: DragSelection::Preserve,
+            drag_scope: DragScope::Selection,
+            keyboard_lead: None,
             rename: false,
             rename_column: None,
             slow_click_rename: false,

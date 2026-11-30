@@ -330,12 +330,14 @@ pub(super) enum Unit {
 }
 
 /// Groups in transit, in a column that carries the state of the column they came from: a new column, docked or
-/// floating, keeps that state (an icon group taken out of a collapsed column stays icons), and a column they
-/// join keeps its own.
+/// floating, keeps that state, except that part of a collapsed column makes an expanded one (the last group of a
+/// collapsed column stays icons); a column they join keeps its own.
 pub(super) struct Moving<P> {
     pub column: Column<P>,
     /// The id of a floating window whose last group is in transit, which a new window keeps.
     pub id: Option<u64>,
+    /// Panels stay in the column the groups left, so a new column made of them is expanded.
+    pub part: bool,
 }
 
 impl<P> Moving<P> {
@@ -344,14 +346,26 @@ impl<P> Moving<P> {
         Self::taken(group, Column::new(Vec::new()))
     }
 
-    /// `group` taken out of a column whose state is `source` ([`Column::emptied`]).
+    /// `group` taken out of a column whose state is `source` ([`Column::emptied`]), as all of that column.
     pub(super) fn taken(group: Group<P>, source: Column<P>) -> Self {
-        Self { column: Column { groups: vec![group], ..source }, id: None }
+        Self { column: Column { groups: vec![group], ..source }, id: None, part: false }
     }
 
-    /// The column a new dock column gets: the moving column, `width` points wide unless it brings a width.
+    /// `panel` alone, taken out of a column whose state is `source`, with whether other panels stay in it.
+    pub(super) fn panel(panel: P, source: (Column<P>, bool)) -> Self {
+        let (column, part) = source;
+        Self { part, ..Self::taken(Group::new(vec![panel], 0), column) }
+    }
+
+    /// The column a new floating window gets: the moving column, expanded when it is part of a collapsed one.
+    pub(super) fn into_window_column(self) -> Column<P> {
+        Column { width: None, iconic: self.column.iconic && !self.part, ..self.column }
+    }
+
+    /// The column a new dock column gets: the moving column, `width` points wide unless it brings a width, and
+    /// expanded when it is part of a collapsed one.
     pub(super) fn into_column(self, width: Option<f32>) -> Column<P> {
-        Column { width: self.column.width.or(width), ..self.column }
+        Column { width: self.column.width.or(width), iconic: self.column.iconic && !self.part, ..self.column }
     }
 }
 

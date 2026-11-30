@@ -1,6 +1,7 @@
 //! [`PaintBar`]: the options bar members of the Brush, Pencil, Eraser and Mixer Brush tools after the preset picker.
 
 use std::cell::RefCell;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed, Value};
@@ -8,7 +9,8 @@ use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger, clicked,
+    Bind, BodyCx, Entry, FieldLayout, Gap, LabelKind, PopupKind, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger,
+    clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::Field;
@@ -16,6 +18,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
@@ -28,6 +31,9 @@ pub use words::PaintBarWords;
 
 /// The icon of the toggles that let pen pressure control the opacity or the size.
 const PRESSURE: &str = "target";
+
+/// The degrees the Pencil's Angle field holds.
+const ANGLE_RANGE: RangeInclusive<f64> = -180.0..=180.0;
 
 /// The painting tools the bar serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
@@ -65,6 +71,8 @@ pub struct PaintValues<M> {
     pub erase_to_history: bool,
     /// The pencil erases where it starts on the foreground colour.
     pub auto_erase: bool,
+    /// The brush tip's angle in degrees, -180 to 180; the Pencil's bar shows it.
+    pub angle: f64,
     /// The Mixer Brush's values.
     pub mixer: MixerValues,
 }
@@ -83,6 +91,7 @@ impl<M> PaintValues<M> {
             mode,
             erase_to_history: false,
             auto_erase: false,
+            angle: 0.0,
             mixer: MixerValues::default(),
         }
     }
@@ -201,14 +210,34 @@ pub const MIXER_COMBINATIONS: [Option<(f64, f64, f64)>; 13] = [
 /// The index of the first combination of each group (Dry, Moist, Wet, Very Wet); a separator goes above each.
 pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 
+/// The percents a field of the bar holds, and whether it takes input.
+struct Percents {
+    range: RangeInclusive<f64>,
+    enabled: bool,
+}
+
+impl Percents {
+    /// 0 to 100 %.
+    fn any(enabled: bool) -> Self {
+        Percents { range: 0.0..=100.0, enabled }
+    }
+
+    /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
+    /// the range alert names 1 %.
+    fn from_one(enabled: bool) -> Self {
+        Percents { range: 1.0..=100.0, enabled }
+    }
+}
+
 /// Whether the smoothing options popover is open.
 #[derive(Clone, Default)]
 struct SmoothingOpen(bool);
 
 /// The bar's members for one painting tool, after the preset picker that carries the size and the hardness: a rule,
 /// Mode, Opacity and the pressure-for-opacity toggle, Flow and the build-up toggle (not the Pencil), Smoothing and its
-/// options (the Pencil's Auto Erase in their place), Erase to History for the Eraser, a rule and the
-/// pressure-for-size toggle. The Mixer Brush shows its load, combinations and mix values instead.
+/// options, the Pencil's Angle, a rule and Auto Erase, Erase to History for the Eraser, a rule and the
+/// pressure-for-size toggle. Opacity and Flow hold 1 to 100 %, Smoothing 0 to 100 %, Angle whole degrees from
+/// -180 to 180. The Mixer Brush shows its load, combinations and mix values instead.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 #[pattern(probe(PaintBar<'static, u32>))]
@@ -269,10 +298,10 @@ impl<'a, M: Value> PaintBar<'a, M> {
                 pass.check(ui, &words.load_after_stroke, true, None, pass.values.mixer.load_after_stroke, |v, x| v.mixer.load_after_stroke = x);
                 pass.check(ui, &words.clean_after_stroke, true, None, pass.values.mixer.clean_after_stroke, |v, x| v.mixer.clean_after_stroke = x);
                 pass.combination(ui, &words);
-                pass.percent(ui, "mixer-wet", &words.wet, true, pass.values.mixer.wet, |v, x| v.mixer.wet = x);
-                pass.percent(ui, "mixer-load", &words.load, true, pass.values.mixer.load, |v, x| v.mixer.load = x);
-                pass.percent(ui, "mixer-mix", &words.mix, true, pass.values.mixer.mix, |v, x| v.mixer.mix = x);
-                pass.percent(ui, "mixer-flow", &words.flow, true, pass.values.mixer.flow, |v, x| v.mixer.flow = x);
+                pass.percent(ui, "mixer-wet", &words.wet, Percents::any(true), pass.values.mixer.wet, |v, x| v.mixer.wet = x);
+                pass.percent(ui, "mixer-load", &words.load, Percents::any(true), pass.values.mixer.load, |v, x| v.mixer.load = x);
+                pass.percent(ui, "mixer-mix", &words.mix, Percents::any(true), pass.values.mixer.mix, |v, x| v.mixer.mix = x);
+                pass.percent(ui, "mixer-flow", &words.flow, Percents::any(true), pass.values.mixer.flow, |v, x| v.mixer.flow = x);
                 pass.check(ui, &words.sample_all_layers, true, None, pass.values.mixer.sample_all_layers, |v, x| v.mixer.sample_all_layers = x);
                 return;
             }
@@ -283,18 +312,18 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            pass.percent(ui, "opacity", &words.opacity, sized, pass.values.opacity, |v, x| v.opacity = x);
+            pass.percent(ui, "opacity", &words.opacity, Percents::from_one(sized), pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                pass.percent(ui, "flow", &words.flow, sized && soft, pass.values.flow, |v, x| v.flow = x);
+                pass.percent(ui, "flow", &words.flow, Percents::from_one(sized && soft), pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            pass.percent(ui, "smoothing", &words.smoothing, true, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            pass.percent(ui, "smoothing", &words.smoothing, Percents::any(true), pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
+            pass.smoothing_options(ui, cx, &words);
             if tool == PaintTool::Pencil {
+                pass.angle(ui, &words);
                 Divider::vertical().show(ui);
                 pass.check(ui, &words.auto_erase, true, Some(&words.auto_erase_tip), pass.values.auto_erase, |v, x| v.auto_erase = x);
-            } else {
-                pass.smoothing_options(ui, cx, &words);
             }
             if tool == PaintTool::Eraser {
                 pass.check(ui, &words.erase_to_history, true, None, pass.values.erase_to_history, |v, x| v.erase_to_history = x);
@@ -361,15 +390,16 @@ impl<M: Value> Pass<'_, M> {
         }
     }
 
-    /// A percent field over a fraction 0..1.
-    fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, enabled: bool, current: f64, set: fn(&mut PaintValues<M>, f64)) {
+    /// A percent field over a fraction 0..1, holding `percents`.
+    fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
+        let Percents { range, enabled } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
         let _ = Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
             let field = NumberField::new(caption.clone(), Bind::given(Some(current * 100.0)))
                 .unit_kind(UnitKind::Percent)
-                .range(0.0..=100.0)
+                .range(range.clone())
                 .commit_decimals(0)
                 .scrub_by_label()
                 .show(ui);
@@ -388,6 +418,49 @@ impl<M: Value> Pass<'_, M> {
         self.emit(events, move |v, shown: Option<f64>| {
             if let Some(percent) = shown {
                 set(v, (percent / 100.0).clamp(0.0, 1.0));
+            }
+        });
+    }
+
+    /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.
+    fn angle(&mut self, ui: &mut Ui, words: &PaintBarWords) {
+        let current = self.values.angle;
+        let collected: RefCell<(EditEvents<Option<f64>>, Option<RangeAlert>)> = RefCell::new((EditEvents::new(), None));
+        let side = SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside);
+        let _ = Field::new(words.angle.clone()).side(side).id_salt("angle").show(ui, |ui, _| {
+            let field = NumberField::new(words.angle.clone(), Bind::given(Some(current)))
+                .unit_kind(UnitKind::Degrees)
+                .range(ANGLE_RANGE)
+                .commit_decimals(0)
+                .tooltip(words.angle_tip.clone())
+                .scrub_by_label()
+                .show(ui);
+            let mut sink = collected.borrow_mut();
+            for event in field.edit.events.clone() {
+                sink.0.push(event);
+            }
+            if field.out_of_range.is_some() {
+                sink.1 = field.out_of_range;
+            }
+        });
+        let (events, alert) = collected.into_inner();
+        if alert.is_some() {
+            self.out_of_range = alert;
+        }
+        // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
+        let whole = |shown: Option<f64>| shown.map(|degrees| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()));
+        let events: EditEvents<Option<f64>> = events
+            .into_iter()
+            .map(|event| match event {
+                EditEvent::Update { id, value, .. } => EditEvent::update(id, whole(value)),
+                EditEvent::Commit { id, before, after, .. } => EditEvent::commit(id, before, whole(after)),
+                EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(before, whole(after), label, doc_key),
+                other => other,
+            })
+            .collect();
+        self.emit(events, |v, shown: Option<f64>| {
+            if let Some(degrees) = shown {
+                v.angle = degrees;
             }
         });
     }

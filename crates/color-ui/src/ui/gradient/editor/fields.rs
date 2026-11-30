@@ -1,5 +1,5 @@
-//! The fields under the bar: the selected marker's Color well, Opacity, Location, Midpoint and Delete, each an
-//! edit of the editor's stops.
+//! The fields under the bar: the selected marker's Color well, Opacity (or Transparency), Location (or Position),
+//! Midpoint and Delete, each an edit of the editor's stops.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -7,14 +7,15 @@ use std::sync::Arc;
 use crate::ui::{ColorPicker, ColorPopover, PickedColor, ScreenPickGesture};
 use craft_behavior::{EditEvent, GestureId, IconId, Mixed};
 use craft_theme::Srgba;
-use craft_ui::buttons::IconButton;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, BodyCx, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::form::{Field, FieldGroup};
+use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::text::NumberField;
 use egui::{Id, Rect, Ui};
 
+use super::StopFields;
 use crate::gradient::stops::{self, StopRules, locations, midpoint};
 use crate::gradient::{GradientStops, StopRow, StopRows};
 use crate::ui::gradient::StopRef;
@@ -74,6 +75,7 @@ pub(super) struct Row<'r, 'a> {
     pub location_decimals: usize,
     pub enabled: bool,
     pub fields: bool,
+    pub stop_fields: StopFields,
     pub color_popover: bool,
     pub picker: &'r Option<PickerSetup<'a>>,
     pub sampled: Option<Srgba>,
@@ -225,18 +227,64 @@ impl Row<'_, '_> {
                         report.color_requested = Some((i, well.response.rect));
                     }
                 }
-                if rows == StopRows::Combined {
-                    self.number(ui, cx, now, At { field: Number::Opacity, row: StopRow::Color, i }, report);
-                }
-                self.number(ui, cx, now, At { field: Number::Location, row: StopRow::Color, i }, report);
-                self.delete(ui, now, StopRow::Color, i, report);
+                let opacity = (rows == StopRows::Combined).then_some(At { field: Number::Opacity, row: StopRow::Color, i });
+                self.stop(ui, cx, now, opacity, At { field: Number::Location, row: StopRow::Color, i }, report);
             }
             StopRef::Opacity(i) => {
-                self.number(ui, cx, now, At { field: Number::Opacity, row: StopRow::Opacity, i }, report);
-                self.number(ui, cx, now, At { field: Number::Location, row: StopRow::Opacity, i }, report);
-                self.delete(ui, now, StopRow::Opacity, i, report);
+                let opacity = At { field: Number::Opacity, row: StopRow::Opacity, i };
+                self.stop(ui, cx, now, Some(opacity), At { field: Number::Location, row: StopRow::Opacity, i }, report);
             }
             StopRef::Midpoint(row, i) => self.number(ui, cx, now, At { field: Number::Midpoint, row, i }, report),
+        }
+    }
+
+    /// A stop's fields after its colour well: its opacity (`opacity`, when the stop has one), its location
+    /// (`location`) and its remove button, in the order and words of the editor's `StopFields`.
+    fn stop(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, opacity: Option<At>, location: At, report: &mut Report) {
+        let At { row, i, .. } = location;
+        match self.stop_fields {
+            StopFields::Opacity => {
+                if let Some(opacity) = opacity {
+                    self.number(ui, cx, now, opacity, report);
+                }
+                self.number(ui, cx, now, location, report);
+                self.delete(ui, now, row, i, report);
+            }
+            StopFields::Transparency => {
+                self.number(ui, cx, now, location, report);
+                if let Some(opacity) = opacity {
+                    self.transparency(ui, cx, now, opacity, report);
+                }
+                self.delete(ui, now, row, i, report);
+            }
+        }
+    }
+
+    /// The transparency slider of `at`'s opacity: 100 % less the opacity, each edit mapped onto the stops.
+    fn transparency(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, now: &GradientStops, at: At, report: &mut Report) {
+        let At { field, row, i } = at;
+        let name = label(self.words.transparency.as_str());
+        let shown = 100.0 - field_value(field, now, row, i);
+        let first = (row == StopRow::Opacity).then(|| cx.key(FIRST_FIELD));
+        let enabled = self.enabled;
+        let edit = Field::new(name.clone())
+            .show(ui, |ui, _| {
+                let slider = SliderField::new(name.clone(), Bind::given(shown), 0.0..=100.0)
+                    .layout(SliderFieldLayout::Inline)
+                    .unit_kind(UnitKind::Percent)
+                    .step(1.0)
+                    .enabled(enabled);
+                match first {
+                    Some(id) => slider.id(id),
+                    None => slider,
+                }
+                .show(ui)
+                .edit
+            })
+            .inner;
+        let rules = self.rules.clone();
+        for event in edit.into_iter().flat_map(|edit| edit.events) {
+            report.events.push(event.map(|v| set_field(field, now, row, i, 100.0 - v, &rules).map_or_else(|| now.clone(), |(s, _)| s)));
         }
     }
 
@@ -254,7 +302,10 @@ impl Row<'_, '_> {
         let At { field, row, i } = at;
         let name = match field {
             Number::Opacity => self.words.opacity.as_str(),
-            Number::Location => self.words.location.as_str(),
+            Number::Location => match self.stop_fields {
+                StopFields::Opacity => self.words.location.as_str(),
+                StopFields::Transparency => self.words.position.as_str(),
+            },
             Number::Midpoint => self.words.midpoint_field.as_str(),
         };
         let (range, decimals) = self.range(field);
@@ -287,14 +338,15 @@ impl Row<'_, '_> {
         }
     }
 
-    /// The Delete button, disabled at the row's minimum.
+    /// The Delete button (a trash icon, or the "Remove stop" text under `StopFields::Transparency`), disabled at the
+    /// row's minimum.
     fn delete(&mut self, ui: &mut Ui, now: &GradientStops, row: StopRow, i: usize, report: &mut Report) {
         let enabled = self.enabled && now.len(row) > self.rules.min;
-        let name = label(self.words.delete.as_str());
-        let button = IconButton::new(IconId::new("trash")).label(name).enabled(enabled).show(ui);
-        if clicked(&button)
-            && let Some((out, j)) = stops::remove(now, row, i, self.rules)
-        {
+        let pressed = match self.stop_fields {
+            StopFields::Opacity => clicked(&IconButton::new(IconId::new("trash")).label(label(self.words.delete.as_str())).enabled(enabled).show(ui)),
+            StopFields::Transparency => clicked(&Button::new(label(self.words.remove_stop.as_str())).enabled(enabled).show(ui)),
+        };
+        if pressed && let Some((out, j)) = stops::remove(now, row, i, self.rules) {
             report.select = Some(Some(StopRef::stop(row, j)));
             report.events.push(set_event(now, out, self.words.delete.as_str()));
         }

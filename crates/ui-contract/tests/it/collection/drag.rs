@@ -1,11 +1,13 @@
 //! Drags in a collection: the marquee from empty space, the scroll at an edge while a drag is held, and which button
 //! drags rows.
 
-use super::kit::{Count, Dismissed, ROW_H, Row};
+use super::kit::{Count, Dismissed, ROW_H, Row, Words};
+use super::review::PolicyList;
 use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
-    CollectionEvent, CollectionProps, ContainerProps, Props as _, ReorderRule, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, pointer, trial};
@@ -221,4 +223,73 @@ fn a_row_held_beside_the_list_scrolls_nothing() {
     assert!(over > EDGE_STEP * HELD as f32 * 0.8, "held over the columns the rows scroll: {over}");
     let beside = held_below_at(ORIGIN.x + VIEW.x + 30.0);
     assert!(beside.abs() < 0.5, "held beside the columns the rows stay: {beside}");
+}
+
+/// Sibling clamping uses actual parents and whole subtrees for the mark, preview and release, including a pointer
+/// far above or below the sibling run. A plain click with no drag never reorders anything.
+#[trial]
+fn sibling_only_drops_clamp_to_complete_subtrees_and_preview_the_committed_gap() {
+    let mut words = Words::flat(&["front", "G", "g-child", "nested", "n-child", "n-last", "H", "h-child", "h-last", "back"]);
+    words.tree = vec![(0, false), (0, true), (1, false), (1, true), (2, false), (2, false), (0, true), (1, false), (1, false), (0, false)];
+    *words.open.borrow_mut() = vec![true; words.words.len()];
+    for (grabbed, target, below, parent) in [(8, 0, false, Some(6)), (2, 9, true, Some(1)), (9, 3, false, None), (0, 9, true, None)] {
+        let scene = Scene::default();
+        let pending = RefCell::new(None);
+        let selection = RefCell::new(Selection::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let props =
+                    CollectionProps::new().select(SelectMode::Multi).reorder(ReorderRule::new().siblings_only()).drag_scope(DragScope::Grabbed);
+                let mut selected = selection.borrow_mut();
+                let out = PolicyList::new(props, Bind::bound(&mut selected)).id_salt("siblings").show_items(ui, &words, &mut |key, cx| {
+                    let mut rows = scene.rows.borrow_mut();
+                    rows.retain(|(held, _)| held != key);
+                    rows.push((*key, cx.rect));
+                    Row::new()
+                });
+                *pending.borrow_mut() = out.pending_drop;
+                scene.events.borrow_mut().extend(out.events);
+            });
+        };
+        frames.idle(3, &mut show);
+        pointer::click(&mut frames, scene.row(grabbed).center(), &mut show);
+        assert_eq!(scene.reorders(), 0, "a click with no drag changes no order");
+        // Let the first click leave the multi-click interval before pressing the same row again.
+        frames.idle(40, &mut show);
+        let mut to = scene.row(target).center();
+        if parent.is_some() {
+            to.y = if below { scene.row(target).bottom() + ROW_H } else { scene.row(target).top() + 1.0 };
+        }
+        pull(&mut frames, scene.row(grabbed).center(), to, &mut show);
+        let preview = match pending.borrow().as_ref() {
+            Some(PendingDrop::Reorder(moved)) => moved.clone(),
+            _ => panic!("the clamped sibling gap previews a move"),
+        };
+        assert_eq!(preview.parent, parent);
+        let mark = craft_ui::runtime::drag::mark(&frames.ctx).unwrap();
+        let y = match mark {
+            craft_ui::runtime::drag::DropMark::Line { from, .. } => from.y,
+            _ => panic!("siblings use an insertion line"),
+        };
+        if grabbed == 8 {
+            assert!(y > scene.row(6).top() && y <= scene.row(7).top(), "a child cannot enter another parent's run");
+        } else if grabbed == 2 {
+            assert!(y >= scene.row(5).bottom() && y <= scene.row(6).top(), "a child group is one complete sibling block");
+        } else {
+            assert!(y <= scene.row(1).top() || y >= scene.row(5).bottom(), "a root never lands inside G's subtree");
+        }
+        let_go(&mut frames, to, &mut show);
+        let events = scene.events.borrow();
+        let committed = events
+            .iter()
+            .find_map(|event| match event {
+                CollectionEvent::Reorder(edit) => edit.value(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(committed, &preview, "the mark and pending target resolve the release's move");
+        assert_eq!(committed.keys, vec![grabbed]);
+        assert!(committed.to != grabbed, "the drop changes the grabbed row's position");
+    }
 }

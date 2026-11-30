@@ -113,7 +113,10 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
                     &RunNode { id, parent: owner, rect: line.rect, text, rtl: run.rtl, positions: &run.positions, widths: &run.widths },
                 );
                 let index = u64::try_from(entries.len()).ok();
-                keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false);
+                keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false, false);
+                if facts.disabled {
+                    keys::register_disabled(ctx, id);
+                }
                 entries.push(Entry { node: adapter::node_key(id), line: line_at, bytes: run.bytes.clone(), text: text.to_owned() });
             }
         }
@@ -133,7 +136,16 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
             facts.text.clone()
         }
     });
+    if let Some(value) = value.as_deref()
+        && crate::runtime::inspect::recording(ctx)
+    {
+        crate::runtime::inspect::note_text_value(ctx, owner, value);
+    }
     adapter::write_text(ctx, owner, &TextNode { value: value.as_deref(), editable: facts.editable, disabled: facts.disabled, selection });
+    // The owner's node, registered with its common facts, is disabled with the text part it stands for.
+    if facts.disabled {
+        keys::register_disabled(ctx, owner);
+    }
     Service::<Tables>::run(ctx, |tables| tables.0.insert(owner, entries));
 }
 

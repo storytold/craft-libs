@@ -111,7 +111,7 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
 }
 
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.
-fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
+pub(crate) fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
     let stack: Vec<LayerId> =
         ctx.memory(|memory| memory.layer_ids().filter(|layer| Some(*layer) != skipped && memory.areas().is_visible(layer)).collect());
     stack
@@ -157,6 +157,11 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// The modal layer that holds the input, if one is open.
+pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
+    ctx.memory(|memory| memory.top_modal_layer())
+}
+
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
 pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
     LayerId::new(parent.order, crate::runtime::memory::sub(root, "body_layer"))
@@ -188,6 +193,7 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
+    crate::runtime::overlay::note_sublayer(ctx, layer, parent);
     egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
@@ -225,7 +231,7 @@ pub type LayerKey = egui::LayerId;
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tier {
-    /// Floating windows and panels.
+    /// Floating windows and panels, and the popups that stand among them.
     Window,
     /// Toasts, popups, modals and their chrome.
     Foreground,
@@ -249,6 +255,9 @@ pub(crate) struct LayerSpec {
     pub tier: Tier,
     /// The physical left-top of the layer.
     pub at: Pos2,
+    /// The size the layer's content takes in this pass, when the host knows it before the layer shows (a container's
+    /// measured size). egui's `Area` otherwise starts the pass at the size it kept from the last pass.
+    pub size: Option<Vec2>,
     /// Whether the layer takes input; a tooltip and the ghost layer never do.
     pub interactable: bool,
     /// The accessibility node the layer's content hangs under, created before the layer shows: egui attaches the
@@ -265,8 +274,21 @@ pub(crate) struct LayerShown {
 }
 
 /// Shows an overlay layer: an `Area` with its left-top pivot at `spec.at`, never egui's default pivot. The motion
-/// service fades a layer in (`motion::layer_presence`), so egui's own fade-in of a new `Area` is off.
+/// service fades a layer in (`motion::layer_presence`), so egui's own fade-in of a new `Area` is off. A layer of known
+/// size (`spec.size`) starts its `Area` at that size, so egui senses the layer's background over the rect it shows in
+/// this pass, from its first pass on.
 pub(crate) fn show_layer(ctx: &Context, spec: &LayerSpec, body: impl FnOnce(&mut egui::Ui)) -> LayerShown {
+    if let Some(size) = spec.size {
+        let kept = egui::AreaState::load(ctx, spec.id);
+        let state = egui::AreaState {
+            pivot_pos: Some(spec.at),
+            pivot: egui::Align2::LEFT_TOP,
+            size: Some(size),
+            interactable: kept.is_some_and(|state| state.interactable),
+            last_became_visible_at: kept.and_then(|state| state.last_became_visible_at),
+        };
+        ctx.memory_mut(|memory| memory.areas_mut().set_state(layer_of(spec.tier, spec.id), state));
+    }
     let mut sizing = false;
     let mut area = egui::Area::new(spec.id)
         .fade_in(false)
@@ -292,7 +314,7 @@ pub(crate) fn show_layer(ctx: &Context, spec: &LayerSpec, body: impl FnOnce(&mut
 /// The rect the content of the layer `spec` shows takes in this pass, before the layer shows: its left-top and the size
 /// egui keeps for its `Area`. `None` when the layer shows in an egui sizing pass, which paints and reports nothing.
 pub(crate) fn content_rect(ctx: &Context, spec: &LayerSpec) -> Option<Rect> {
-    egui::AreaState::load(ctx, spec.id).and_then(|state| state.size).map(|size| Rect::from_min_size(spec.at, size))
+    spec.size.or_else(|| egui::AreaState::load(ctx, spec.id).and_then(|state| state.size)).map(|size| Rect::from_min_size(spec.at, size))
 }
 
 /// What an overlay layer's `Area` keeps in egui's memory for a pass it shows in: its egui layer, its left-top in
@@ -416,10 +438,22 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
-    ctx.input(|input| {
+    let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
-        craft_window::desktop::visible_part(content, viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
-    })
+        (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
+    });
+    if state != craft_window::desktop::WindowState::FullScreen
+        && let Some(window) = inner
+        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
+            content,
+            window,
+            ctx.pixels_per_point(),
+            &crate::runtime::windows::WindowHost::of(ctx).monitors(),
+        )
+    {
+        return visible;
+    }
+    craft_window::desktop::visible_part(content, size, inner, state)
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
@@ -430,6 +464,12 @@ pub(crate) fn set_layer_order(ctx: &Context, order: &[LayerId]) {
 /// Brings `layer` to the top of egui's own area order at the end of the running pass, as a press on it does.
 pub(crate) fn move_to_top(ctx: &Context, layer: LayerId) {
     ctx.move_to_top(layer);
+}
+
+/// egui's own area order as of the running pass, bottom first: the order of the last pass, with the layers that first
+/// showed in this one at the end.
+pub(crate) fn area_order(ctx: &Context) -> Vec<LayerId> {
+    ctx.memory(|memory| memory.layer_ids().collect())
 }
 
 /// Whether egui showed `layer` in the last pass.
