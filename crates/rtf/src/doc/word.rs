@@ -336,6 +336,11 @@ impl Reader {
     fn held_word(&mut self, w: &str, p: Option<i32>, on: bool, pv: i32) -> bool {
         match self.st.dest {
             Dest::Skip => true,
+            // A nested old-formatting group is skipped whole: its words would change this one's copy.
+            Dest::OldSect | Dest::OldRow if matches!(w, "oldsprops" | "oldtprops") => {
+                self.st.dest = Dest::Skip;
+                true
+            }
             Dest::OldSect | Dest::OldRow => self.destination_word(w, p, on, pv),
             _ => false,
         }
@@ -354,16 +359,14 @@ impl Reader {
             "oldpprops" => Some(Dest::OldProps(true)),
             // A section's and a row's formatting before a tracked change: read in the body only
             // (not in a header, footer, note or another old-formatting group); skipped elsewhere.
-            "oldsprops" | "oldtprops" => Some(if self.st.dest != Dest::Body || self.overflowed() {
+            "oldsprops" | "oldtprops" => Some(if self.st.dest != Dest::Body || self.overflowed() || self.hf.is_some() || self.sub.is_some() {
                 Dest::Skip
             } else if w == "oldtprops" {
                 self.start_old_row();
                 Dest::OldRow
-            } else if self.hf.is_none() && self.sub.is_none() {
+            } else {
                 self.start_old_section();
                 Dest::OldSect
-            } else {
-                Dest::Skip
             }),
             "listoverridetable" => Some(Dest::ListOverride),
             "fldinst" => Some(Dest::FldInst),

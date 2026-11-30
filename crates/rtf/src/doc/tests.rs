@@ -2296,6 +2296,20 @@ fn section_and_table_revisions_read_as_the_spec_writes_them() {
     assert_eq!(c, Some(Some("Alice".to_string())));
 }
 
+/// An old-formatting group nested in another is skipped whole, and a row's old formatting in a
+/// header is skipped like a section's.
+#[test]
+fn nested_and_header_old_formatting_is_skipped() {
+    let doc = import(br"{\rtf1\sectd\pgwsxn12240{\*\oldsprops \sectd\pgwsxn10000{\*\oldsprops \pgwsxn5000}}\srauth0 x\par}").unwrap();
+    let old = doc.last_section.fmt_change.as_deref().expect("the section's change");
+    assert!((old.old.page_w - 500.0).abs() < 0.1, "the outer group's width: {}", old.old.page_w);
+    let rtf = br"{\rtf1{\header \trowd\trqc{\*\oldtprops \trowd\trql\cellx2000}\trauth0\cellx2000\pard\intbl h\cell\row}\sectd b\par}";
+    let doc = import(rtf).unwrap();
+    let id = doc.last_section.headers.default.expect("the header");
+    let table = doc.parts[&id].blocks.iter().find_map(|b| b.as_table()).expect("the header's table");
+    assert!(table.props.fmt_change.is_none() && table.rows.iter().all(|r| r.props.fmt_change.is_none()), "no change in a header");
+}
+
 /// A file that ends inside an old-formatting group keeps the section's and the row's own
 /// formatting, not the incomplete old formatting the group was reading.
 #[test]
