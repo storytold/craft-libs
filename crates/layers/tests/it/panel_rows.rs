@@ -446,3 +446,42 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
 }
+
+/// The rects `shapes` fill with `color`, nested shapes included.
+fn filled_with(shapes: &[egui::Shape], color: egui::Color32) -> Vec<egui::Rect> {
+    let mut found = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill == color => found.push(rect.rect),
+            egui::Shape::Vec(inner) => found.extend(filled_with(inner, color)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// With a selection tint (PhotoCraft's Quick Mask overlay colour) the active layer's row is tinted with it and no
+/// other row is; without one no row is.
+#[trial]
+fn the_selection_tint_tints_the_active_layer_row_alone() {
+    use craft_ui::style::DataColor;
+    const TINT: egui::Color32 = egui::Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    let rig = |tint: Option<DataColor>| {
+        let mut tree = tree();
+        tree.selection = LayerSelection::new(vec![1, 3], Some(3), LayerPart::Pixels);
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).selection_tint(tint).show(ui);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        fixture
+    };
+    let mut fixture = rig(Some(DataColor::new(TINT)));
+    let (active, other) = (node(&fixture, "Background").rect, node(&fixture, "Title").rect);
+    let tints = filled_with(&fixture.frame_shapes(), TINT);
+    assert_eq!(tints.len(), 1, "only the active layer's row is tinted, not the other selected one: {tints:?}");
+    assert!(active.expand(1.0).contains_rect(tints[0]) && tints[0].height() > active.height() / 2.0, "the tint covers the active row");
+    assert!(!tints[0].intersects(other.shrink(1.0)), "the other selected row shows none of it");
+    assert!(filled_with(&rig(None).frame_shapes(), TINT).is_empty(), "without a tint no row is tinted");
+}

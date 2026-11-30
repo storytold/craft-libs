@@ -1,6 +1,6 @@
 //! Stories of `LayersPanel`: a tree with groups, masks and effects; no active layer; a filtered
-//! tree; extra columns; effects and Smart Filters open; filtered by Artboard and by Group, which keep each group open or
-//! closed.
+//! tree; extra columns; the active row tinted; effects and Smart Filters open; filtered by Artboard and by Group, which
+//! keep each group open or closed.
 
 use craft_ui::contract::{Entry, Show as _, Tracked};
 use craft_ui::menu::MenuRow;
@@ -80,6 +80,15 @@ fn layers_panel_extra_columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 fn layers_panel_color_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = FakeLayers::row_looks();
     let shown = LayersPanel::new(&Tracked::new(tree)).row_look(LayerRowLook::ColorBar).lock_column(true).show(ui);
+    with_readout(data, shown)
+}
+
+/// PhotoCraft in Quick Mask: the active layer's row tinted with the overlay colour (red at 50%).
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_selection_tint(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = selected();
+    let overlay = craft_ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+    let shown = LayersPanel::new(&Tracked::new(tree)).selection_tint(Some(overlay)).show(ui);
     with_readout(data, shown)
 }
 

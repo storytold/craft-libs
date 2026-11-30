@@ -97,6 +97,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) held: craft_keymap::Mods,
     /// How the rows are drawn.
     pub(super) look: LayerRowLook,
+    /// The colour laid over the active layer row's selected fill.
+    pub(super) selection_tint: Option<craft_ui::style::DataColor>,
     /// Delete and Backspace in the rows are reported.
     pub(super) deletable: bool,
     /// The host's payload type the rows take from outside.
