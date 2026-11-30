@@ -315,7 +315,8 @@ pub enum BinEvent<K> {
     Column(ColumnEvent),
     /// The Sort Icons menu: the sort, `None` for User Order.
     IconSort(Option<ColumnSort>),
-    /// A click on a host footer action, by its place in the actions given.
+    /// A click on a host footer action, by its place among the host's actions: the end actions
+    /// (`MediaBin::footer_end_actions`) first, then the footer actions (`MediaBin::footer_actions`).
     #[non_exhaustive]
     Footer {
         /// The action's index.
@@ -357,8 +358,8 @@ pub struct BinOutput<K> {
     /// host hangs its menu from [`BinMenu::opener`] and its rows read what they act on from [`BinMenu::on`]. `None`
     /// once that menu closes, and once the item is no longer shown.
     pub menu: Option<BinMenu<K>>,
-    /// The responses of the host's footer actions (`MediaBin::footer_actions`), by their place in the actions given,
-    /// every pass the footer shows: a host opens a menu from one with `Menu::opened_by`.
+    /// The responses of the host's footer actions, by their place among them as [`BinEvent::Footer`] counts it (the
+    /// end actions first), every pass the footer shows: a host opens a menu from one with `Menu::opened_by`.
     pub footer: Vec<Response>,
 }
 
@@ -551,7 +552,7 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 /// - **Keys.** [`MediaBinCommand`] holds the zoom and stacking keys; Enter or a double click opens a bin
 ///   or activates an item; F2 renames; Delete and Backspace remove.
 /// - **Footer** (`footer.rs`): the view switch, the zoom slider, Sort Icons (Icon and Freeform), the
-///   host's actions, New Bin.
+///   host's actions, New Bin, the host's end actions.
 #[must_use = "show the bin with `show`"]
 #[derive(Pattern)]
 #[pattern(probe(MediaBin<'static, u32, dyn BinModel<u32>>))]
@@ -565,6 +566,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     hover_scrub: bool,
     header: Option<Slot<'a>>,
     actions: Vec<FooterAction>,
+    end_actions: Vec<FooterAction>,
     freeform: &'a [FreeformCard<K>],
     snap: Option<f32>,
     zoom_range: (f64, f64),
@@ -599,6 +601,7 @@ where
             hover_scrub: false,
             header: None,
             actions: Vec::new(),
+            end_actions: Vec::new(),
             freeform: &[],
             snap: None,
             zoom_range: (ZOOM_MIN, ZOOM_MAX),
@@ -653,6 +656,14 @@ where
     /// Hosts key their actions as `button.<id>`.
     pub fn footer_actions(mut self, actions: impl IntoIterator<Item = FooterAction>) -> Self {
         self.actions = actions.into_iter().collect();
+        self
+    }
+
+    /// The host's footer buttons between New Bin and the end edge, placed from the end edge as `FooterBar::actions`
+    /// places them: the first given sits at the end edge and New Bin follows the last. Without them New Bin sits at the
+    /// end edge. They report events and responses as the footer actions do, counted before them.
+    pub fn footer_end_actions(mut self, actions: impl IntoIterator<Item = FooterAction>) -> Self {
+        self.end_actions = actions.into_iter().collect();
         self
     }
 
@@ -817,6 +828,7 @@ where
             hover_scrub,
             header,
             actions,
+            end_actions,
             freeform,
             snap,
             zoom_range,
@@ -1033,7 +1045,8 @@ where
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let (events, responses) = footer::footer(ui, &local, &columns, &actions, &words, (zoom, list_thumb_zoom), prefix.as_deref());
+            let (events, responses) =
+                footer::footer(ui, &local, &columns, (&end_actions, &actions), &words, (zoom, list_thumb_zoom), prefix.as_deref());
             for event in &events {
                 local.apply(event);
             }

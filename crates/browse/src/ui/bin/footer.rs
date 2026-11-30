@@ -12,9 +12,6 @@ use egui::{Response, Ui};
 use super::list::NAME;
 use super::{BinEvent, BinState, BinView, BinWords};
 
-/// New Bin's place among the footer's actions: the first, at the end edge.
-const NEW_BIN: usize = 0;
-
 /// A pick in the Sort Icons menu.
 #[derive(Clone, Debug, PartialEq)]
 enum SortPick {
@@ -28,13 +25,14 @@ fn sortable(columns: &[ColumnSpec], words: &BinWords) -> Vec<ColumnSpec> {
 }
 
 /// Draws the footer: the view `Segmented` (List, Icon, Freeform), a `ThumbnailSlider`, then the actions, from the end
-/// edge: New Bin, the host's, Sort Icons (Icon and Freeform views). Returns the footer's events and the responses of
-/// the host's actions, by their place in `actions` (none when the footer row did not show).
+/// edge: the host's end actions, New Bin, the host's actions, Sort Icons (Icon and Freeform views). Returns the
+/// footer's events and the responses of the host's actions, by their place among the end actions and then the actions
+/// (none when the footer row did not show).
 pub(super) fn footer<K: TextureKey>(
     ui: &mut Ui,
     state: &BinState<K>,
     columns: &[ColumnSpec],
-    actions: &[FooterAction],
+    (end_actions, actions): (&[FooterAction], &[FooterAction]),
     words: &BinWords,
     zoom: (TileZoom, bool),
     prefix: Option<&str>,
@@ -42,13 +40,22 @@ pub(super) fn footer<K: TextureKey>(
     let (zoom, list_thumb_zoom) = zoom;
     let mut events = Vec::new();
     let mut view = state.settings.view;
-    let mut all = vec![FooterAction::new(IconId::new("new_folder"), words.new_bin.clone()).key("button.file.newBin")];
+    // New Bin's place among the footer's actions: after the end actions, which stand between it and the end edge.
+    let new_bin = end_actions.len();
+    let hosts = end_actions.len() + actions.len();
+    let mut all = end_actions.to_vec();
+    all.push(FooterAction::new(IconId::new("new_folder"), words.new_bin.clone()).key("button.file.newBin"));
     all.extend_from_slice(actions);
     let sort_at = (view != BinView::List).then(|| {
         all.push(FooterAction::new(IconId::new("more"), words.sort_icons.clone()).key("sortIcons").popup(PopupKind::Menu));
         all.len() - 1
     });
-    let host = |at: usize| at.checked_sub(NEW_BIN + 1).filter(|action| *action < actions.len());
+    // A footer place to its host action's index: New Bin is not one, and the places after it count one less.
+    let host = |at: usize| match at {
+        at if at < new_bin => Some(at),
+        at if at == new_bin => None,
+        at => Some(at - 1).filter(|action| *action < hosts),
+    };
 
     let modes = [
         Entry::new(BinView::List, words.list_view.clone()).icon(IconId::new("list")).key("List"),
@@ -71,7 +78,7 @@ pub(super) fn footer<K: TextureKey>(
         slider.show(ui)
     });
     let Some(edit) = edit else { return (events, Vec::new()) };
-    let hosted = bar.responses.iter().skip(NEW_BIN + 1).take(actions.len()).cloned().collect();
+    let hosted = bar.responses.iter().enumerate().filter(|(at, _)| host(*at).is_some()).map(|(_, response)| response.clone()).collect();
     if view != state.settings.view {
         events.push(BinEvent::View(view));
     }
@@ -83,7 +90,7 @@ pub(super) fn footer<K: TextureKey>(
             events.push(BinEvent::FooterDrop { action, keys: drag.keys.clone() });
         }
     } else if let Some(at) = bar.picked {
-        if at == NEW_BIN {
+        if at == new_bin {
             events.push(BinEvent::NewBin);
         } else if let Some(action) = host(at) {
             events.push(BinEvent::Footer { action });

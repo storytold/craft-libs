@@ -136,12 +136,21 @@ pub struct TileBadge {
     pub tip: Option<Label>,
     /// The part the badge is keyed as under the tile's key (`<tile>.<part>`), for automation.
     pub part: Option<Arc<str>>,
+    /// The outline of a text badge.
+    pub shape: crate::display::BadgeShape,
 }
 
 impl TileBadge {
     /// A badge of `kind` in `slot`, in `tone`, with the tooltip `tip`.
     pub fn new(slot: BadgeSlot, kind: BadgeKind, tone: Tone, tip: Option<Label>) -> Self {
-        TileBadge { slot, kind, tone, tip, part: None }
+        TileBadge { slot, kind, tone, tip, part: None, shape: crate::display::BadgeShape::Pill }
+    }
+
+    /// The outline of a text badge: a pill unless set.
+    #[must_use]
+    pub fn shape(mut self, shape: crate::display::BadgeShape) -> Self {
+        self.shape = shape;
+        self
     }
 
     /// Keys the badge `<tile>.<part>` under its tile's key, for automation.

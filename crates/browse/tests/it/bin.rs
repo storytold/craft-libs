@@ -406,3 +406,43 @@ fn a_bin_menu_holds_its_target_while_the_menu_is_open_and_a_footer_action_opens_
     fixture.click(&new_item).settle();
     assert!(fixture.by_label("Sequence").is_some(), "the footer action's response opens the host's menu");
 }
+
+/// The host's end actions stand between New Bin and the end edge, its other actions on New Bin's start side, and each
+/// reports by its place among the host's actions, the end actions counted first; New Bin reports itself.
+#[trial]
+fn end_actions_sit_between_new_bin_and_the_end_edge_and_report_first() {
+    use craft_ui::sections::FooterAction;
+
+    let picked: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::new(RefCell::new(Vec::new()));
+    let answered = Rc::new(RefCell::new(0));
+    let (seen, count) = (picked.clone(), answered.clone());
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Project)
+            .footer_end_actions([FooterAction::new(craft_behavior::IconId::new("trash"), "Clear")])
+            .footer_actions([FooterAction::new(craft_behavior::IconId::new("search"), "Find")])
+            .show(ui);
+        *count.borrow_mut() = out.footer.len();
+        seen.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::Footer { .. } | BinEvent::NewBin)));
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    assert_eq!(*answered.borrow(), 2, "one response per host action, end actions included");
+
+    let clear = fixture.by_label("Clear").expect("the end action");
+    let new_bin = fixture.by_label("New Bin").expect("New Bin");
+    let find = fixture.by_label("Find").expect("the host action");
+    assert!(clear.rect.left() >= new_bin.rect.right(), "the end action sits past New Bin, at the end edge");
+    assert!(find.rect.right() <= new_bin.rect.left(), "the other host action sits on New Bin's start side");
+
+    for (button, want) in [(clear, Some(0)), (find, Some(1)), (new_bin, None)] {
+        picked.borrow_mut().clear();
+        fixture.click(&button).settle();
+        let got = picked.borrow().iter().find_map(|event| match event {
+            BinEvent::Footer { action, .. } => Some(Some(*action)),
+            BinEvent::NewBin => Some(None),
+            _ => None,
+        });
+        assert_eq!(got, Some(want), "a click reports the button's own place");
+    }
+}
