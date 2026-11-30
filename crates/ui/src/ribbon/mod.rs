@@ -256,7 +256,7 @@ impl<'a> RibbonGroup<'a> {
             index
         });
         let level = ui.data(|d| d.get_temp::<Vec<Level>>(levels_id())).and_then(|levels| levels.get(index).copied()).unwrap_or_default();
-        let ribbon_id = ui.data(|d| d.get_temp::<egui::Id>(ribbon_id_key())).unwrap_or_else(|| ui.id());
+        let ribbon_id = ui.data(|d| d.get_temp::<egui::Id>(ribbon_id_key())).unwrap_or_else(|| ui.scope_id());
         let group_id = ribbon_id.with(("group", index));
         if level == Level::Compact { self.show_folded(ui, add, group_id) } else { self.show_rows(ui, add, level, group_id) }
     }
