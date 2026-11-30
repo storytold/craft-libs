@@ -127,6 +127,12 @@ pub trait DockPanels<P> {
         None
     }
 
+    /// The key the rows of that group's panel menu are keyed under (`<key>.<row part>`), for a host whose panel keys
+    /// its menu's rows apart from the button; the default is the button's [`menu_key`](Self::menu_key).
+    fn menu_rows_key(&self, panel: &P) -> Option<std::sync::Arc<str>> {
+        self.menu_key(panel)
+    }
+
     /// The script name the host gives the access node of the group whose shown panel is `panel` (a docked group or
     /// a floating window's), so a script finds the panel while it is in front; the default has none.
     fn panel_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {
