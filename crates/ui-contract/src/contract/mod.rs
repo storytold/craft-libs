@@ -57,7 +57,7 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub use body::pad_of;
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
-pub use body::scroll::scroll_position;
+pub use body::scroll::{scroll_extent, scroll_position};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use collection::{
