@@ -63,13 +63,12 @@ jobs:
         with:
           key: wasm-checks-stable
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check crates (default features)
-        run: >-
-          cargo check --target wasm32-unknown-unknown --locked
-          -p craft-ai-core
-          -p craft-ecproj-format
-          -p craft-font-store
-          -p craft-jpeg
+      - name: Check crates individually (default features, avoid cross-crate unification)
+        run: |
+          cargo check --target wasm32-unknown-unknown --locked -p craft-ai-core
+          cargo check --target wasm32-unknown-unknown --locked -p craft-ecproj-format
+          cargo check --target wasm32-unknown-unknown --locked -p craft-font-store
+          cargo check --target wasm32-unknown-unknown --locked -p craft-jpeg
       - name: Check craft-doc (all features)
         run: cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
 
@@ -93,8 +92,7 @@ jobs:
         with:
           key: wasm-checks-msrv
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check format crates (1.95)
-        run: >-
-          cargo check --target wasm32-unknown-unknown --locked
-          -p craft-pcraft-format
-          -p craft-vectorcraft-format
+      - name: Check format crates individually (1.95, preserve per-crate flate2 features)
+        run: |
+          cargo check --target wasm32-unknown-unknown --locked -p craft-pcraft-format
+          cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
