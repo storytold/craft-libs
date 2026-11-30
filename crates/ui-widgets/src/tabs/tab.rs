@@ -75,7 +75,7 @@ const TEXT: PartKey = PartKey::new("text");
 const CLOSE: PartKey = PartKey::new("close");
 const PROGRESS: PartKey = PartKey::new("progress");
 
-/// How many of a title's first letters a shrunk tab still shows.
+/// How many of a title's first letters a shrunk tab still shows, where its panel look sets none.
 const MIN_LETTERS: usize = 3;
 
 /// The modified mark of a tab whose look shows no marker dot for it.
@@ -149,6 +149,8 @@ pub struct TabStyle {
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
     /// ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
     clips: bool,
+    /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
+    least_letters: usize,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
     /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
     strong: bool,
@@ -508,6 +510,7 @@ impl Component for Tab<'_> {
             sizes,
             shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
+            least_letters: if key.kind == TabKind::Panel { key.panel_look.least_letters() } else { MIN_LETTERS },
             strong,
             marker: marker.side,
             marker_color: marker.color,
@@ -530,8 +533,9 @@ impl Component for Tab<'_> {
         // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where a shrunk
         // panel tab's label ends in one.
         let letters = || {
-            let mut first: String = label.chars().take(MIN_LETTERS).collect();
-            if self.kind == TabKind::Panel && !cx.style.clips && label.chars().nth(MIN_LETTERS).is_some() {
+            let least = cx.style.least_letters;
+            let mut first: String = label.chars().take(least).collect();
+            if self.kind == TabKind::Panel && !cx.style.clips && label.chars().nth(least).is_some() {
                 first.push('…');
             }
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x

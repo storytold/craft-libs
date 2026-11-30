@@ -72,6 +72,13 @@ impl PanelTabLook {
     pub fn keeps_shown_width(self) -> bool {
         self != Self::Underline
     }
+
+    /// How many of a title's first letters a tab shrunk to its least still shows: two under
+    /// [`Underline`](Self::Underline), whose crowded tabs share the strip down to about two letters and the ellipsis
+    /// ("Me…") as FilmCraft's did, three under every other look.
+    pub fn least_letters(self) -> usize {
+        if self == Self::Underline { 2 } else { 3 }
+    }
 }
 
 /// The kind of a strip. It sets the defaults below; the host picks one per strip.

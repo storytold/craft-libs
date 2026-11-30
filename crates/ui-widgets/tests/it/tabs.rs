@@ -1525,6 +1525,32 @@ fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
     assert!(shown.width() < plain_shown.width(), "the shown underlined tab {shown:?} shrinks where a plain one keeps its title {plain_shown:?}");
 }
 
+/// Underlined panel tabs share a narrowing strip down to two letters and the ellipsis before one of them goes to the
+/// overflow, as FilmCraft's crowded groups did ("Me…").
+#[trial]
+fn underlined_panel_tabs_shrink_to_two_letters_before_they_overflow() {
+    use craft_ui::tabs::PanelTabLook;
+    const LONG: [&str; 6] = ["Project", "Media Browser", "Libraries", "Info", "Effects", "Markers"];
+    // Whether every tab is shown in a room `width` wide, and whether a label shows two letters and the ellipsis.
+    let at = |width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2, 3, 4, 5];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(PanelTabLook::Underline).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(LONG[*key]));
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let all = LONG.iter().all(|title| !tab_rects(fixture.tree(), title).is_empty());
+        let two = fixture.frame_shapes().iter().any(|shape| {
+            matches!(shape, egui::Shape::Text(text) if text.galley.job.text.ends_with('\u{2026}') && text.galley.job.text.chars().count() == 3)
+        });
+        (all, two)
+    };
+    let narrowest = (100..=600).step_by(4).map(|width| width as f32).find(|&width| at(width).0).expect("a wide strip shows every tab");
+    let (all, two) = at(narrowest);
+    assert!(all && two, "at the narrowest room that shows every tab ({narrowest}) a label is down to two letters and the ellipsis");
+}
+
 /// Document tabs in the underline look (FilmCraft's sequence tabs) mark the shown tab as underlined panel tabs do:
 /// whole-title document tabs fill the shown tab, underlined ones fill neither tab and line the shown tab's label alone.
 #[trial]
