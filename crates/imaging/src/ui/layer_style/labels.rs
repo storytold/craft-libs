@@ -90,6 +90,7 @@ craft_ui::words! {
         outer_bevel: "layerStyle.choiceOuter" = "Outer Bevel";
         emboss: "layerStyle.choiceEmboss" = "Emboss";
         pillow_emboss: "layerStyle.choicePillow" = "Pillow Emboss";
+        stroke_emboss: "layerStyle.choiceStrokeEmboss" = "Stroke Emboss";
         smooth: "layerStyle.choiceSmooth" = "Smooth";
         chisel_hard: "layerStyle.choiceChiselHard" = "Chisel Hard";
         chisel_soft: "layerStyle.choiceChiselSoft" = "Chisel Soft";
@@ -202,6 +203,7 @@ impl LayerStyleWords {
             "outer" => &self.outer_bevel,
             "emboss" => &self.emboss,
             "pillow" => &self.pillow_emboss,
+            "stroke" => &self.stroke_emboss,
             "smooth" => &self.smooth,
             "chiselHard" => &self.chisel_hard,
             "chiselSoft" => &self.chisel_soft,

@@ -25,10 +25,10 @@ config=(--config .config/cargo-dev.toml --config .config/cargo-ci.toml)
 all_features=(--workspace --all-features --locked --profile ci "${config[@]}")
 targets=(--lib --bins --tests)
 examples=(-p craft-aep -p craft-video --example stubicc --example h264_h264enc_bench)
-# The crate whose tests check behaviour with a feature off, which an all-features build cannot reach.
-# craft-text is not here: its tests all need features, and its craft-ui dev-dependency would build
-# the whole UI stack a second time with default features.
-default_features=(-p craft-image-codecs --locked --profile ci "${config[@]}")
+# The crates whose tests check behavior with a feature off, which an all-features build cannot reach.
+# craft-raster3d's default build is serial. craft-text is not here: its tests all need features, and
+# its craft-ui dev-dependency would build the whole UI stack a second time with default features.
+default_features=(-p craft-image-codecs -p craft-raster3d --locked --profile ci "${config[@]}")
 # The replay audit (craft-libs#2336): these crates' tests again, with every memoized view that would
 # replay also run for real and compared with its replay.
 audit_packages=(craft-ui-contract craft-ui-widgets craft-ui-panels craft-ui-patterns craft-ui-shell craft-ui-gallery craft-menu)
