@@ -369,10 +369,11 @@ impl<W: TransformWarp> TransformSession<W> {
         }
     }
 
-    /// What a commit applies; `None` when [untouched](Self::is_untouched).
+    /// What a commit applies; `None` when [untouched](Self::is_untouched), and for a concave box in the Box phase (a
+    /// Distort corner dragged past the diagonal): the reference application ends such a transform with nothing applied.
     pub fn result(&self) -> Option<TransformResult<W>> {
-        // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:63.
-        if self.is_untouched() {
+        // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:63, :48 (a concave box ends unapplied).
+        if self.is_untouched() || (self.draft.warp.is_none() && concave(&self.draft.state.quad)) {
             return None;
         }
         Some(TransformResult { rect: self.draft.frame, state: self.draft.state, interpolation: self.interpolation, warp: self.draft.warp.clone() })
@@ -451,7 +452,8 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// Enter, a click outside, a double click inside or the bar's ✓: ends any running gesture and
     /// answers [`TransformRequest::Apply`] with [`result`](Self::result), or
-    /// [`TransformRequest::CloseUntouched`] when the session is [untouched](Self::is_untouched).
+    /// [`TransformRequest::CloseUntouched`] when there is none: the session is [untouched](Self::is_untouched), or its
+    /// box is concave, which the document never takes.
     /// The app closes the session.
     pub fn commit(&mut self) -> TransformRequest<W> {
         // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:13 (`commit`).
@@ -628,4 +630,12 @@ impl<W: TransformWarp> TransformSession<W> {
         self.revision += u64::from(moved);
         moved
     }
+}
+
+/// Whether `quad` is concave: its corners turn one way at one or three of them (a box crossed over itself turns each
+/// way twice, and is no concave box).
+fn concave(quad: &[Point; 4]) -> bool {
+    let turns: [f64; 4] = std::array::from_fn(|k| (quad[(k + 1) % 4] - quad[k]).cross(quad[(k + 2) % 4] - quad[(k + 1) % 4]));
+    let positive = turns.iter().filter(|t| **t > 0.0).count();
+    turns.iter().all(|t| t.is_finite() && t.abs() > 1e-9) && (positive == 1 || positive == 3)
 }

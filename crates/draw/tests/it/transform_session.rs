@@ -3,7 +3,7 @@
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{EditEvent, GestureId, Mixed};
-use craft_draw::ui::transform::{TransformEdit, TransformSession, TransformWarp};
+use craft_draw::ui::transform::{TransformEdit, TransformRequest, TransformSession, TransformWarp};
 use craft_ui::testing::trial;
 use std::sync::Arc;
 
@@ -229,4 +229,23 @@ fn the_revision_follows_the_undo_steps_and_the_warp_phase() {
     assert_eq!(s.revision(), warped, "a warp edit inside the phase opens no phase");
     s.apply(TransformEdit::LeaveWarp, 0.0);
     assert!(s.revision() != warped && s.warp().is_none());
+}
+
+/// Enter on a concave box (a Distort corner dragged past the diagonal) applies nothing, as the reference application
+/// ends such a transform; a box crossed over itself, and a convex distorted one, still apply.
+#[trial]
+fn a_concave_box_commits_nothing_and_a_crossed_one_applies() {
+    let with = |quad: [Point; 4]| {
+        let mut s = session();
+        drag(&mut s, BoxState::new(quad, Point::new(100.0, 50.0)), 0.0);
+        let result = s.result().is_some();
+        (result, matches!(s.commit(), TransformRequest::Apply(_)))
+    };
+    // FRAME is 200 x 100: the top-left corner at (120, 60) lies past the diagonal from (200, 0) to (0, 100).
+    let concave = [Point::new(120.0, 60.0), Point::new(200.0, 0.0), Point::new(200.0, 100.0), Point::new(0.0, 100.0)];
+    assert_eq!(with(concave), (false, false), "a concave box gives no result and closes untouched");
+    let crossed = [Point::new(0.0, 0.0), Point::new(200.0, 0.0), Point::new(0.0, 100.0), Point::new(200.0, 100.0)];
+    assert_eq!(with(crossed), (true, true), "a crossed box applies");
+    let distorted = [Point::new(30.0, 20.0), Point::new(200.0, 0.0), Point::new(200.0, 100.0), Point::new(0.0, 100.0)];
+    assert_eq!(with(distorted), (true, true), "a convex distorted box applies");
 }
