@@ -403,7 +403,7 @@ fn contact_dates_convert_only_the_extended_syntax() {
         ("1995-10-31T22:27:10+01:00Z", "1995-10-31T22:27:10+01:00Z"),
         ("1995-10-31T22:27:10-05000", "1995-10-31T22:27:10-05000"),
         ("1995-10-31Z", "1995-10-31Z"),
-        ("--01-02", "--01-02"),
+        ("--01-02", "--0102"),
         ("2000-0x-02", "2000-0x-02"),
         ("1995-10-31T22:27:10.5Z", "19951031T222710Z"),
         ("1995-10-31T22:27:10,5Z", "19951031T222710Z"),
@@ -422,6 +422,63 @@ fn contact_dates_convert_only_the_extended_syntax() {
             &read(Some(b"QRCA"), vec![(b"bday", s(stored))]),
             &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nBDAY:{expected}\r\nEND:VCARD\r\n"),
         );
+    }
+}
+
+#[test]
+fn event_text_removes_controls_and_keeps_escaped_line_breaks() {
+    let controls: String = (0u8..=31).filter(|&c| !matches!(c, b'\t' | b'\r' | b'\n')).chain(std::iter::once(127)).map(char::from).collect();
+    let value = format!("one{controls}\u{85}two\tthree\r\nfour\rfive\nsix\\;, ");
+    let document = read(Some(b"QREV"), vec![(b"name", s(&value)), (b"loca", s(&value)), (b"desc", s(&value)), (b"stim", s("20300102"))]);
+    carries(
+        &document,
+        "BEGIN:VEVENT\r\nSUMMARY:one\u{85}two\tthree\\nfour\\nfive\\nsix\\\\\\;\\,\r\n\
+         LOCATION:one\u{85}two\tthree\\nfour\\nfive\\nsix\\\\\\;\\,\r\n\
+         DESCRIPTION:one\u{85}two\tthree\\nfour\\nfive\\nsix\\\\\\;\\, \r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n",
+    );
+    for (field, property) in [(b"name", "SUMMARY"), (b"loca", "LOCATION"), (b"desc", "DESCRIPTION")] {
+        carries(
+            &read(Some(b"QREV"), vec![(field, s("one\r\0\ntwo")), (b"stim", s("20300102"))]),
+            &format!("BEGIN:VEVENT\r\n{property}:one\\n\\ntwo\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n"),
+        );
+    }
+}
+
+#[test]
+fn event_text_limits_apply_before_removing_controls() {
+    for (field, property) in [(b"name", "SUMMARY"), (b"loca", "LOCATION"), (b"desc", "DESCRIPTION")] {
+        for control in ["\0", "\x7f"] {
+            let within_limit = format!("a{}b", control.repeat((7089 - 2) / control.len()));
+            carries(
+                &read(Some(b"QREV"), vec![(field, s(&within_limit)), (b"stim", s("20300102"))]),
+                &format!("BEGIN:VEVENT\r\n{property}:ab\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n"),
+            );
+            let oversized = control.repeat(7090 / control.len());
+            unreadable(&read(Some(b"QREV"), vec![(field, s(&oversized)), (b"stim", s("20300102"))]));
+        }
+    }
+}
+
+#[test]
+fn contact_birthdays_without_a_year_use_basic_dates() {
+    for (stored, expected) in [("--01-02", "--0102"), ("--0102", "--0102"), ("--02-29", "--0229"), ("--0229", "--0229")] {
+        carries(
+            &read(Some(b"QRCA"), vec![(b"bday", s(stored))]),
+            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nBDAY:{expected}\r\nEND:VCARD\r\n"),
+        );
+    }
+}
+
+#[test]
+fn exponent_coordinates_use_the_existing_warning_paths() {
+    for (latitude, longitude, altitude) in [("1e-5", "0", ""), ("0", "4.5E1", ""), ("0", "0", "+1e2")] {
+        unreadable(&read(Some(b"QRLO"), vec![(b"lat ", s(latitude)), (b"long", s(longitude)), (b"hite", s(altitude))]));
+        let stored = if altitude.is_empty() { format!("{latitude};{longitude}") } else { format!("{latitude};{longitude};{altitude}") };
+        for value in [stored.clone(), format!("geo:{};u=1", stored.replace(';', ","))] {
+            let mut document = read(Some(b"QRCA"), vec![(b"geo0", s(&value))]);
+            omitted_contact_properties(&mut document);
+            carries(&document, "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nEND:VCARD\r\n");
+        }
     }
 }
 

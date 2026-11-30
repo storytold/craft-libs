@@ -142,9 +142,7 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     pub(crate) qr_loops: std::collections::HashMap<ObjId, Option<crate::qr::Traced>>,
     /// Outline points held in [`Reader::qr_loops`] ([`crate::qr::MAX_CACHED_POINTS`] in all).
     pub(crate) qr_cached_points: usize,
-    /// While [`Reader::attached_masks`] outlines one attached shape: the QR outline points
-    /// charged to [`Budget::work`] before their path was built. Built paths stay charged even
-    /// when the mask is omitted.
+    /// The current outline's QR charges and operand slot accounting.
     pub(crate) mask_charge: Option<MaskCharge>,
     /// QR outline paths built so far.
     #[cfg(test)]
@@ -154,7 +152,7 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     pub(crate) compound_slots_scanned: usize,
 }
 
-/// Mask accounting records charged and refused QR points, slot starvation from prepaid points,
+/// Outline accounting records charged and refused QR points, slot starvation from prepaid points,
 /// and independent outline failures.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MaskCharge {
@@ -386,11 +384,13 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                 if s.bool(id, b"ABEn") == Some(true) || s.obj(id, b"phrp").is_some_and(|p| s.is(p, b"aprp")) {
                     return self.artboard(id, world);
                 }
-                let Some((local, even_odd)) = crate::geometry::outline(self, id, class, world) else {
+                let (outlined, paid) = self.charged_outline(id, class, world)?;
+                let Some((local, even_odd)) = outlined else {
                     self.warn(format!("a {} that could not be read", describe(class)));
                     return Ok(Kind::Unsupported);
                 };
-                self.budget.spend(local.subpaths.iter().map(|sp| sp.segments.len() + 1).sum())?;
+                let points: usize = local.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+                self.budget.spend(points.saturating_sub(paid))?;
                 let (fills, strokes) = paint::node_paint(self, id, world);
                 Kind::Shape { path: local.transformed(world), fills, strokes, even_odd }
             }
@@ -715,6 +715,17 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         Some(nodes)
     }
 
+    fn charged_outline(&mut self, id: ObjId, class: Tag, world: Affine) -> Result<(Option<(Path, bool)>, usize), Error> {
+        self.mask_charge = Some(MaskCharge::default());
+        let outlined = crate::geometry::outline(self, id, class, world);
+        let charge = self.mask_charge.take().unwrap_or_default();
+        if (charge.starved && !charge.invalid) || (outlined.is_some() && charge.refused) {
+            return Err(Error::Limit("too much shared geometry or page data"));
+        }
+        let paid = if outlined.is_some() { charge.paid } else { 0 };
+        Ok((outlined, paid))
+    }
+
     fn artboard(&mut self, id: ObjId, world: Affine) -> Result<Kind, Error> {
         let s = self.s;
         let Some(b) = s.floats::<4>(id, b"ShpB").map(rect).filter(|b| b.x1 > b.x0 && b.y1 > b.y0) else {
@@ -740,7 +751,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             return Ok(Kind::Unsupported);
         }
         let class = s.class(id).unwrap_or(Tag::of(b"ShpN"));
-        let (path, even_odd) = crate::geometry::outline(self, id, class, world).unwrap_or_else(|| {
+        let (outlined, paid) = self.charged_outline(id, class, world)?;
+        let (path, even_odd) = outlined.unwrap_or_else(|| {
             if class == Tag::of(b"PCrv") {
                 self.warn("a converted artboard outline could not be read (clipped to its rectangle)");
             } else {
@@ -748,7 +760,8 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             }
             (Path { subpaths: vec![crate::shapes::rectangle(b.x0, b.y0, b.x1, b.y1)] }, false)
         });
-        self.budget.spend(path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum())?;
+        let points: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        self.budget.spend(points.saturating_sub(paid))?;
         let (background, strokes) = paint::node_paint(self, id, world);
         Ok(Kind::Artboard { rect, path: path.transformed(world), even_odd, background, strokes })
     }
@@ -765,6 +778,77 @@ mod budget_tests {
         let mut b = Budget::FULL;
         assert!(b.spend(MAX_DOCUMENT_WORK).is_ok());
         assert_eq!(b.spend(1), Err(Error::Limit("too much shared geometry or page data")));
+    }
+
+    #[test]
+    fn shared_failing_regular_compounds_keep_qr_work_charged() -> Result<(), Error> {
+        let qr = F::Def(
+            100,
+            vec![tag(b"ShpN")],
+            vec![
+                (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("HELLO".to_owned()))])),
+            ],
+        );
+        let cycle = F::Def(105, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![F::Ref(105)]))]);
+        let compound = F::Def(104, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![qr, cycle]))]);
+        let layers = std::iter::once(compound).chain((0..199).map(|_| F::Ref(104))).collect();
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"Chld"), F::Shared(layers))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let layers = s.objs(group, b"Chld");
+        let qr = s.objs(layers[0], b"Chld")[0];
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let Kind::Shape { path, .. } = r.kind(qr, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test QR outline"));
+        };
+        let points: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        let starting_work = 2 * points + 4 * layers.len();
+        r.budget.work = starting_work;
+        r.qr_paths_built = 0;
+        for layer in layers {
+            assert!(matches!(r.kind(layer, tag(b"Comp"), Affine::IDENTITY, Affine::IDENTITY)?, Kind::Unsupported));
+            let charged = r.qr_paths_built * points + r.compound_slots_scanned;
+            assert!(charged <= starting_work);
+            assert_eq!(starting_work - r.budget.work, charged);
+        }
+        assert!(r.qr_paths_built > 0);
+        assert!(r.qr_paths_built < 200);
+        assert!(r.budget.work < points);
+        Ok(())
+    }
+
+    #[test]
+    fn overflowing_qr_boxes_do_not_build_module_paths() -> Result<(), Error> {
+        let data = synth::stream(&[(
+            tag(b"DocR"),
+            F::Def(
+                100,
+                vec![tag(b"ShpN")],
+                vec![
+                    (tag(b"ShpB"), F::F64s(vec![-f64::MAX, -f64::MAX, f64::MAX, f64::MAX])),
+                    (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("HELLO".to_owned()))])),
+                ],
+            ),
+        )]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let shape = s.objects.iter().position(|o| o.class == tag(b"ShpN")).ok_or(Error::Malformed("test QR shape"))?;
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let starting_work = 4;
+        r.budget.work = starting_work;
+        let Kind::Shape { path, .. } = r.kind(shape, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test QR box"));
+        };
+        assert_eq!(r.qr_paths_built, 0);
+        assert_eq!(path.subpaths.len(), 1);
+        let finite = |p: &crate::model::Point| p.x.is_finite() && p.y.is_finite();
+        assert!(path.subpaths.iter().all(|sp| finite(&sp.start) && sp.segments.iter().flatten().all(finite)));
+        assert_eq!(starting_work - r.budget.work, path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum::<usize>());
+        Ok(())
     }
 
     #[test]
@@ -920,7 +1004,7 @@ mod budget_tests {
                 _ => return Err(Error::Malformed("test QR outline")),
             };
             let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
-            assert!(vertices > 0);
+            assert!(vertices > 5);
             assert_eq!(Budget::FULL.work - r.budget.work, vertices);
             r.budget.work = 2 * vertices;
             for &shape in &shapes[..2] {
@@ -932,6 +1016,117 @@ mod budget_tests {
                 Err(Error::Limit("too much shared geometry or page data"))
             ));
             assert_eq!(r.qr_loops.len(), 1);
+            for cached in [true, false] {
+                for remaining in [0, 5, vertices - 1] {
+                    if !cached {
+                        r.qr_loops.clear();
+                        r.qr_cached_points = 0;
+                    }
+                    r.budget.work = remaining;
+                    let built_before = r.qr_paths_built;
+                    assert!(matches!(
+                        r.kind(shapes[2], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY),
+                        Err(Error::Limit("too much shared geometry or page data"))
+                    ));
+                    assert_eq!(r.qr_paths_built, built_before);
+                    assert_eq!(r.budget.work, remaining);
+                    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+                }
+            }
+            r.budget.work = vertices;
+            let built_before = r.qr_paths_built;
+            r.kind(shapes[2], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)?;
+            assert_eq!(r.qr_paths_built, built_before + 1);
+            assert_eq!(r.budget.work, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn regular_qr_outlines_preserve_document_limits_when_nested_slots_starve() -> Result<(), Error> {
+        check_regular_qr_compound_budget(1, true)
+    }
+
+    #[test]
+    fn regular_refused_qr_points_still_exceed_the_outline_work_limit() -> Result<(), Error> {
+        check_regular_qr_compound_budget(20_000, false)
+    }
+
+    fn check_regular_qr_compound_budget(qr_repeats: usize, starve_slots: bool) -> Result<(), Error> {
+        for artboard in [false, true] {
+            let qr = F::Def(
+                100,
+                vec![tag(b"ShpN")],
+                vec![
+                    (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                    (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("HELLO".to_owned()))])),
+                ],
+            );
+            let ellipse = F::Def(
+                102,
+                vec![tag(b"ShpN")],
+                vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), F::Def(103, vec![tag(b"ShpE"), tag(b"Shpe")], vec![]))],
+            );
+            let inner = F::Def(104, vec![tag(b"Comp")], vec![(tag(b"Chld"), F::Shared(vec![ellipse, F::Ref(102), F::Ref(102)]))]);
+            let mut operands = vec![qr];
+            operands.extend((1..qr_repeats).map(|_| F::Ref(100)));
+            operands.push(inner);
+            let outer = F::Def(
+                105,
+                vec![tag(b"Comp")],
+                vec![(tag(b"Chld"), F::Shared(operands)), (tag(b"ABEn"), F::Bool(artboard)), (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0]))],
+            );
+            let data = synth::stream(&[(tag(b"DocR"), outer)]);
+            let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+            let mut archive = Archive::open(&bytes, Limits::default())?;
+            let s = stream::parse(&data)?;
+            let outer = s.objects.iter().position(|o| o.class == tag(b"Comp")).ok_or(Error::Malformed("test compound"))?;
+            let qr = s.objs(outer, b"Chld")[0];
+            let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+            let Kind::Shape { path, .. } = r.kind(qr, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+                return Err(Error::Malformed("test QR outline"));
+            };
+            let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+            assert!(vertices > 100);
+            for cached in [true, false] {
+                for prepay in [true, false] {
+                    if starve_slots && !prepay {
+                        continue;
+                    }
+                    if !cached {
+                        r.qr_loops.clear();
+                        r.qr_cached_points = 0;
+                    }
+                    r.warnings.clear();
+                    r.qr_paths_built = 0;
+                    r.compound_slots_scanned = 0;
+                    let remaining = if starve_slots { 2 } else { 100 };
+                    let slots = s.array_len(outer, b"Chld").unwrap_or(0);
+                    r.budget.work = slots + remaining + if prepay { vertices } else { 0 };
+                    let result = r.kind(outer, tag(b"Comp"), Affine::IDENTITY, Affine::IDENTITY);
+                    assert!(r.mask_charge.is_none());
+                    assert_eq!(r.qr_paths_built, usize::from(prepay));
+                    if starve_slots {
+                        assert!(matches!(result, Err(Error::Limit("too much shared geometry or page data"))));
+                        assert_eq!(r.compound_slots_scanned, slots + 3);
+                        assert_eq!(r.budget.work, 0);
+                    } else {
+                        let kind = result?;
+                        if artboard {
+                            let Kind::Artboard { path, .. } = kind else {
+                                return Err(Error::Malformed("test artboard fallback"));
+                            };
+                            assert_eq!(path.subpaths.len(), 1);
+                            let points: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+                            assert_eq!(r.budget.work, remaining - points);
+                        } else {
+                            assert!(matches!(kind, Kind::Unsupported));
+                            assert_eq!(r.budget.work, remaining);
+                        }
+                        assert!(r.warnings.contains_key("compound outlines exceeding the geometry work limit"), "{:?}", r.warnings);
+                    }
+                }
+            }
         }
         Ok(())
     }

@@ -89,16 +89,19 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
     };
     let (sx, sy) = ((x1 - x0) / f64::from(size), (y1 - y0) / f64::from(size));
     let at = |(x, y): (u32, u32)| Point { x: x0 + sx * f64::from(x), y: y0 + sy * f64::from(y) };
-    // Inside an attached mask the points are charged to the document's work before the path is
-    // built; one past the work left builds nothing. A box too large to compute is imported as a
-    // rectangle, which the mask charges at its own size.
     let far = at((size, size));
-    if let Some(charge) = r.mask_charge.as_mut().filter(|_| far.x.is_finite() && far.y.is_finite()) {
-        if r.budget.spend(points).is_err() {
+    if !far.x.is_finite() || !far.y.is_finite() {
+        r.warn("a parametric shape too large to compute (imported as its box)");
+        return Ok(Path { subpaths: vec![crate::shapes::rectangle(x0, y0, x1, y1)] });
+    }
+    if r.budget.spend(points).is_err() {
+        if let Some(charge) = r.mask_charge.as_mut() {
             charge.refused = true;
             charge.refused_points += points;
-            return Ok(Path::default());
         }
+        return Ok(Path::default());
+    }
+    if let Some(charge) = r.mask_charge.as_mut() {
         charge.paid += points;
     }
     if let Some(warning) = warning {
@@ -322,13 +325,17 @@ fn event(r: &Reader, p: ObjId, warning: &mut Option<&'static str>) -> Option<Str
         let value = trim(f(tag));
         if !value.is_empty() {
             out.push_str(key)?;
-            out.push_str(&if key == "URL:" { escape_url(value)? } else { text(value)? })?;
+            if key == "URL:" {
+                out.push_str(&escape_url(value)?)?;
+            } else {
+                event_text_into(&mut out, value)?;
+            }
             out.push_str("\r\n")?;
         }
     }
     if !f(b"desc").is_empty() {
         out.push_str("DESCRIPTION:")?;
-        text_into(&mut out, f(b"desc"))?;
+        event_text_into(&mut out, f(b"desc"))?;
         out.push_str("\r\n")?;
     }
     // RFC 5545, section 3.8.2.2 requires the same value type and a later end. The crate
@@ -511,7 +518,7 @@ fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<bool> {
 
 fn coordinates(latitude: &str, longitude: &str, altitude: Option<&str>) -> Option<()> {
     let (latitude, longitude, altitude) = (trim(latitude), trim(longitude), altitude.map(trim));
-    if [Some(latitude), Some(longitude), altitude].into_iter().flatten().any(|value| value.len() > MAX_TEXT_BYTES) {
+    if [Some(latitude), Some(longitude), altitude].into_iter().flatten().any(|value| value.len() > MAX_TEXT_BYTES || value.contains(['e', 'E'])) {
         return None;
     }
     let latitude: f64 = latitude.parse().ok()?;
@@ -530,9 +537,15 @@ fn coordinates(latitude: &str, longitude: &str, altitude: Option<&str>) -> Optio
 
 /// A vCard 4.0 date or timestamp in basic form (RFC 6350, sections 4.3.1, 4.3.4 and 4.3.5): a
 /// stored `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` with no zone, `Z` or a numeric offset, without
-/// its `-` and `:` separators and any fractional seconds. Any other value is written as stored.
+/// its `-` and `:` separators and any fractional seconds. The `--MM-DD` form becomes `--MMDD`.
+/// Any other value is written as stored.
 fn vcard_time(value: &str) -> String {
     let b = value.as_bytes();
+    if let [b'-', b'-', m1, m2, b'-', d1, d2] = b
+        && [m1, m2, d1, d2].iter().all(|c| c.is_ascii_digit())
+    {
+        return format!("--{}{}", &value[2..4], &value[5..7]);
+    }
     let date = b.get(..10).is_some_and(|date| {
         date.iter().enumerate().all(|(i, c)| match i {
             4 | 7 => *c == b'-',
@@ -590,7 +603,18 @@ fn text(v: &str) -> Option<String> {
 }
 
 fn text_into(out: &mut Bounded, v: &str) -> Option<()> {
-    let mut chars = v.chars().peekable();
+    text_chars_into(out, v.chars(), false)
+}
+
+fn event_text_into(out: &mut Bounded, v: &str) -> Option<()> {
+    if v.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    text_chars_into(out, v.chars(), true)
+}
+
+fn text_chars_into(out: &mut Bounded, chars: impl Iterator<Item = char>, remove_controls: bool) -> Option<()> {
+    let mut chars = chars.peekable();
     while let Some(c) = chars.next() {
         match c {
             '\\' | ';' | ',' => {
@@ -599,6 +623,7 @@ fn text_into(out: &mut Bounded, v: &str) -> Option<()> {
             }
             '\r' if chars.peek() == Some(&'\n') => {}
             '\r' | '\n' => out.push_str("\\n")?,
+            c if remove_controls && c.is_ascii_control() && c != '\t' => {}
             _ => out.push(c)?,
         }
     }
