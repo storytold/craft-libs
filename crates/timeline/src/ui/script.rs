@@ -7,6 +7,7 @@ pub(crate) mod stories;
 
 pub use layout::{ScriptGeometry, ScriptHit};
 
+use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
@@ -606,8 +607,8 @@ pub struct ScriptMenu {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct LinedScriptOutput {
-    /// The script's response.
-    pub response: Response,
+    /// The rows' scroll the wheel, the bar and `reveal` asked for, with the script's response.
+    pub rows_scroll: EditResponse<f32>,
     /// What the user did, in order.
     pub events: Vec<ScriptEvent>,
     /// The open editor's response.
@@ -618,12 +619,25 @@ pub struct LinedScriptOutput {
     pub geometry: ScriptGeometry,
 }
 
+impl Deref for LinedScriptOutput {
+    type Target = EditResponse<f32>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows_scroll
+    }
+}
+
 impl Outcome for LinedScriptOutput {
-    /// The rows' scroll: the view the script keeps, no value the user edits.
+    /// The rows' scroll: the view's place down the rows, no document value.
     type Value = f32;
 
     fn response(&self) -> &Response {
-        &self.response
+        &self.rows_scroll.response
+    }
+
+    #[cfg(feature = "screen-testing")]
+    fn story_facts(&self) -> craft_ui::testing::StoryOutput {
+        self.rows_scroll.story_facts()
     }
 }
 
@@ -808,9 +822,10 @@ fn measure_rows<C: Component>(cx: &MeasureCx<'_, C>, rows: &[ScriptRowInfo<'_>],
 /// takes too. The body is the canvas's one focus stop: with it focused, Alt with Up or Down moves the selected take's
 /// top end, with Shift its bottom end.
 ///
-/// The rows scroll in the component's own view, kept under its id: the rows are measured again only when the
-/// caller's `revision`, the room, the text size, the thumbnail width or the margins change, and only the rows in view
-/// are declared and painted. The take columns scroll across through `take_scroll`, which the caller binds.
+/// The rows scroll through `rows_scroll`, which the caller may bind; unbound, the script keeps it under its id. The rows
+/// are measured again only when the caller's `revision`, the room, the text size, the thumbnail width or the margins
+/// change, and only the rows in view are declared and painted. The take columns scroll across through `take_scroll`,
+/// which the caller binds.
 ///
 /// A document view: its horizontal axis keeps its left-to-right order under a right-to-left interface, since the
 /// margins and the setups' places are the document's, measured from its left edge.
@@ -823,8 +838,8 @@ pub struct LinedScript<'a> {
     setups: &'a [ScriptSetupInfo<'a>],
     selection: &'a ScriptSelection<'a>,
     take_scroll: Bind<'a, f32>,
-    // PLAN: the sheet names no home for the rows' scroll; a leaf's parts read only its bound value and its press slot,
-    // so the rows' scroll is the component's own kept view binding, as a canvas view is bound.
+    /// The rows' scroll, the points of rows above the view: a value the caller keeps, or checks to refuse a scroll.
+    #[prop]
     rows_scroll: Bind<'a, f32>,
     /// The user's view settings.
     #[prop]
@@ -876,7 +891,11 @@ impl<'a> LinedScript<'a> {
 
     /// The pass's geometry, from the press the parts follow (`held`).
     fn layout(&self, rect: Rect, cx: &PartsCx<'_, Self>, held: Option<&Held>) -> ScriptGeometry {
-        let sizes = cx.style.sizes;
+        let mut sizes = cx.style.sizes;
+        // A take number's box and a caption chin hold a caption line, which grows with the text.
+        let caption = cx.layout(&TextRun::new("0").role(TypeRole::Caption)).size().y;
+        sizes.number = sizes.number.max(caption);
+        sizes.chin = sizes.chin.max(caption);
         let (mut preview, mut margins) = (Preview::default(), self.view.margins);
         match held.map(|held| &held.grab) {
             Some(Grab::Edge { take, top, row }) => preview.edge = Some((*take, *top, *row)),
@@ -887,7 +906,7 @@ impl<'a> LinedScript<'a> {
         }
         let margins = Margins::of(rect.width(), &sizes, margins);
         let (size, thumbnail, width) = (self.view.shown_text_size(), self.view.shown_thumbnail_width(), margins.text_width());
-        let key = (self.revision, [width, size, thumbnail, sizes.row_least, sizes.row_pad], self.rows.len() as u64);
+        let key = (self.revision, [width, size, thumbnail, sizes.row_least, sizes.row_pad, sizes.number, sizes.chin], self.rows.len() as u64);
         let measure: &MeasureCx<'_, Self> = cx;
         let rows = self.rows;
         let measured = craft_ui::runtime::derived::derived(measure.ui.ctx(), measure.id.with("script rows"), &key, || {
@@ -1582,6 +1601,7 @@ impl Component for LinedScript<'_> {
         let body = geometry.body;
         let mut parts = Vec::new();
         if body.is_positive() {
+            cx.scroll_view(body, geometry.content_rect());
             cx.part(BODY, body).sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS).priority(HitPriority::new(HitLevel::Body, 0)).focusable();
             parts.push((PartRef::from(BODY), Kind::Body));
             self.row_parts(cx, &geometry, &words, &mut parts);
@@ -1748,6 +1768,6 @@ impl Component for LinedScript<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> LinedScriptOutput {
         let Pass { geometry, events, editor, menu, .. } = self.pass;
-        LinedScriptOutput { response: cx.response.clone(), events, editor, menu, geometry }
+        LinedScriptOutput { rows_scroll: cx.edit_response(), events, editor, menu, geometry }
     }
 }
