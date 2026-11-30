@@ -13,13 +13,13 @@ use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Sense};
+use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
-use super::level::{MenuLevel, Row};
+use super::level::MenuLevel;
 
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
@@ -75,7 +75,8 @@ impl RowInput {
     /// Only the focus the menu gave as it opened is withheld from: a row or part that a request focused (an AccessKit
     /// `Focus`, the app) was aimed at, and the key runs it.
     pub(crate) fn of<C: Component>(cx: &mut Cx<'_, C>, level: &MenuLevel) -> RowInput {
-        let moving = cx.core.ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
+        // The rest restarts at each move: a tracked read.
+        let moving = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
         let hovered = cx.response.hovered();
         let focused = cx.is_focused();
         let keyboard = level.keyboard();
@@ -141,7 +142,7 @@ pub struct MenuItemStyle {
     /// The detail line under the label, in `text.muted`.
     #[style(text)]
     detail: TextLook,
-    /// The least space between the label and the shortcut: `space.gap.section`.
+    /// The least space between the label and the shortcut, and between the label and a sample: `space.gap.section`.
     shortcut_gap: f32,
     /// The gap between a submenu and its parent menu: `space.gap.tight`.
     submenu_gap: f32,
@@ -453,7 +454,7 @@ impl<'a> MenuItem<'a> {
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: self.mnemonic, enabled });
+        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
     }
 
     /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
@@ -477,8 +478,15 @@ impl<'a> MenuItem<'a> {
         let side = cx.icon();
         let command = cx.command();
         let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
-        let sample = self.sample_column(cx.ui.ctx(), line, cx.gap());
-        let trail = if self.submenu { side } else { self.keys(command).map_or(0.0, |keys| cx.face(keys).x) };
+        let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
+        let trail = if self.submenu {
+            side
+        } else {
+            self.keys(command).map_or(0.0, |keys| {
+                let least = cx.proposal == Proposal::Min;
+                level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
+            })
+        };
         Columns { mark, icon, sample, trail }
     }
 
@@ -704,7 +712,8 @@ impl Component for MenuItem<'_> {
         let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
         let trail = if self.submenu { side } else { cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()) };
         let line = label_line(cx.content_rect, detail_height);
-        let sample_column = self.sample_column(&cx.core.ctx, line.height(), gap);
+        let sample_gap = cx.style.shortcut_gap.max(gap);
+        let sample_column = self.sample_column(&cx.core.ctx, line.height(), sample_gap);
         let columns = Columns { mark: mark_column, icon: icon_column, sample: sample_column, trail };
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(gap));
         let ink = cx.resolve(&cx.style.icon.color);
@@ -746,8 +755,11 @@ impl Component for MenuItem<'_> {
         // Samples start at one edge of the shared column, after its gap, so a level's samples line up; a sample-only
         // row's sample takes the label's room and the column.
         if let Some((aspect, face)) = &self.sample {
-            let rect =
-                if self.sample_only { placed.label.union(placed.sample) } else { Flow::new(placed.sample, rtl).span(gap, aspect.of(line.height())) };
+            let rect = if self.sample_only {
+                placed.label.union(placed.sample)
+            } else {
+                Flow::new(placed.sample, rtl).span(sample_gap, aspect.of(line.height()))
+            };
             face.paint(&ui.content_painter(cx), rect);
         }
         if self.submenu {
