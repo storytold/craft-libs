@@ -137,17 +137,7 @@ mod native {
     /// The device's own caps, and a backing that reads the loss from `health`.
     pub(crate) fn backing_with(device: wgpu::Device, queue: wgpu::Queue, health: DeviceHealth) -> (DeviceCaps, Backing) {
         let caps = craft_gpu_device::device_caps(&device);
-        (
-            caps,
-            Backing::Device(DeviceBacking {
-                device,
-                queue,
-                buffers: Vec::new(),
-                health,
-                pending: Vec::new(),
-                map_callbacks: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            }),
-        )
+        (caps, Backing::Device(DeviceBacking { device, queue, buffers: Vec::new(), health, pending: Vec::new() }))
     }
 
     /// The adapter `craft-gpu-device` would open for `Preference::Auto`, with its advertised
@@ -191,8 +181,6 @@ struct DeviceBacking {
     /// loss is checked before every call that would otherwise touch the (now invalid) device.
     health: craft_gpu_device::DeviceHealth,
     pending: Vec<PendingRead>,
-    /// Counts map callbacks that ran, incremented after each one stores its result.
-    map_callbacks: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
@@ -716,12 +704,10 @@ impl GpuContext for WgpuContext {
                 let state = std::sync::Arc::new(std::sync::Mutex::new(None));
                 {
                     let state = std::sync::Arc::clone(&state);
-                    let map_callbacks = std::sync::Arc::clone(&d.map_callbacks);
                     staging.map_async(wgpu::MapMode::Read, 0..copy_len, move |result| {
                         if let Ok(mut slot) = state.lock() {
                             *slot = Some(result.map_err(|e| e.to_string()));
                         }
-                        map_callbacks.fetch_add(1, std::sync::atomic::Ordering::Release);
                     });
                 }
                 let id = self.next_request;
@@ -787,6 +773,9 @@ impl GpuContext for WgpuContext {
                 let fault = polling_fault.map(GpuFault::from).or_else(|| validity.err());
                 if let Some(fault) = fault {
                     let fault = d.prefer_device_loss(fault);
+                    // A validation error recorded after the first read and before the loss is
+                    // hidden by `polling_fault`, so the flag is read again before any copy.
+                    disqualified |= d.health.has_non_oom_error();
                     for pending in d.pending.drain(..) {
                         let completed = !lost_at_entry
                             && !disqualified
@@ -805,9 +794,6 @@ impl GpuContext for WgpuContext {
                 loop {
                     let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
                     let outcomes_start = outcomes.len();
-                    // Read before each scan: a callback that runs during the scan changes the count
-                    // after storing its result, so the next check scans again.
-                    let mut scanned_at = d.map_callbacks.load(std::sync::atomic::Ordering::Acquire);
                     for pending in std::mem::take(&mut d.pending) {
                         let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
                         if is_ready {
@@ -825,11 +811,9 @@ impl GpuContext for WgpuContext {
                             *fault = d.prefer_device_loss(fault.clone());
                             let loss = matches!(fault, GpuFault::DeviceLost(_)).then(|| fault.clone());
                             disqualified |= d.health.has_non_oom_error();
-                            // Pending reads change state only in map callbacks, so the scan is
-                            // skipped when no callback ran since the last one.
-                            let callbacks = d.map_callbacks.load(std::sync::atomic::Ordering::Acquire);
-                            if !disqualified && callbacks != scanned_at {
-                                scanned_at = callbacks;
+                            // The probe can run a map callback, so reads that mapped are collected
+                            // before a loss fails the rest.
+                            if !disqualified {
                                 d.collect_mapped_reads(&mut outcomes);
                             }
                             if let Some(fault) = loss {
