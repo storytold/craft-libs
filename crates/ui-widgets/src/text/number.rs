@@ -886,7 +886,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
         // moves by a share of it.
-        let decimals = self.decimals().max(decimals_for_step(step));
+        let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
         // The rounded value is kept in the range after the rounding: a drag that runs into a range end finer than the
         // decimals it rounds to carries the value past it (0.005 to 0.01), and the range holds the write at its end,
