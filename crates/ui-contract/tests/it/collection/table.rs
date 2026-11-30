@@ -341,6 +341,8 @@ fn a_headless_column_keeps_its_full_height_grip() {
     fixture.settle();
     let grips = fixture.tree().find_key("host.divider");
     assert_eq!(grips.len(), 1, "the grip carries the host's key");
+    let name = grips.first().and_then(|grip| fixture.tree().name_of(*grip)).unwrap_or_default();
+    assert!(!name.is_empty(), "the grip of a column with no header text still has a name");
 }
 
 /// A host that keeps only the settled widths, and rebuilds its columns from them every pass, gets the width the drag

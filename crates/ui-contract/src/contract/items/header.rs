@@ -988,7 +988,11 @@ impl Header {
             let spec = &self.specs[cell.spec];
             if let Some(grip) = cell.grip {
                 let mut node = SubNode::new(GRIP.at(cell.hash), Role::SPLITTER);
-                let name = cx.core.env.resolve(&spec.header).as_str().to_owned();
+                let mut name = cx.core.env.resolve(&spec.header).as_str().to_owned();
+                // A column with no header text, a list/lane divider's, still names its grip.
+                if name.is_empty() {
+                    name = cx.core.env.resolve(&cx.words::<HeaderWords>().divider).as_str().to_owned();
+                }
                 node.name = Name::Text(name.clone());
                 // A keyed collection keys the grip `<key>.resize.<part>`; an unkeyed one by the column's host-named
                 // `automation_part` alone, a host's own key for it.
