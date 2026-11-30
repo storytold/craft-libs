@@ -170,10 +170,16 @@ pub(crate) fn area_key(id: &AreaId) -> String {
     }
 }
 
-/// "press keys", or the chord waiting for a second press.
+/// "press keys", the chord waiting for a second press, or the chord waiting in a shortcut cell.
 pub(super) fn recording_text(env: &Env<'_>, state: &DialogState) -> String {
     let words = env.text.words();
-    match state.recording.as_ref().and_then(|recording| recording.waiting.as_ref()) {
+    let waiting = state.recording.as_ref().and_then(|recording| recording.waiting.as_ref());
+    if waiting.is_none()
+        && let Some(pending) = &state.pending
+    {
+        return pending.chord.clone();
+    }
+    match waiting {
         Some((trigger, _)) => {
             let platform: Platform = env.keymap.platform();
             let chord = env.text.trigger(trigger, platform);
