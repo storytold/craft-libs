@@ -85,6 +85,7 @@
         "line.border": "#303030",
         "line.control_edge": "#505050",
         "line.divider": "#303030",
+        "line.focus": "#5794ec",
         "state.hover": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",

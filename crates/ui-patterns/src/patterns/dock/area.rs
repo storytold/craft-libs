@@ -228,6 +228,11 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// nothing.
     #[prop]
     raise: Option<P>,
+    /// The panel the host's commands act on, where it keeps one of its own (a press in an app's egui body is the app's,
+    /// so key focus does not follow it): with `DockConfig::current_outline`, the group showing it is outlined. None: the
+    /// group that last held key focus (`DockAreaOutput::focused`) is the current one.
+    #[prop]
+    current_panel: Option<P>,
     /// Adds the host's fixed trailing controls to the docked rail containing `panel`. The panel identifies the
     /// column as it moves between dock sides. The host draws the controls through [`DockPanels::rail_footer`]; its
     /// icons scroll above them when the rail is short. Has no effect in flyout mode or on floating columns.
@@ -262,6 +267,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             continue_move: None,
             focus: None,
             raise: None,
+            current_panel: None,
             rail_footer: None,
             top_inset: 0.0,
         }
@@ -300,6 +306,8 @@ struct AreaMemory<P> {
     /// The least window id above every id the workspaces this area showed held: an undo that brings back an older
     /// workspace keeps its new windows above it ([`Workspace::raise_window_floor`]).
     window_floor: u64,
+    /// The group that last held key focus, by the panel it showed: the current group when the host names none.
+    focused: Option<P>,
 }
 
 /// A floating window's move or resize as one workspace edit: its gesture and the workspace when it began.
@@ -311,7 +319,7 @@ struct Moving<P> {
 
 impl<P> Default for AreaMemory<P> {
     fn default() -> Self {
-        AreaMemory { open: None, moving: None, window_floor: 0 }
+        AreaMemory { open: None, moving: None, window_floor: 0, focused: None }
     }
 }
 
@@ -481,6 +489,8 @@ struct Scene<'s, P> {
     focus: Option<&'s P>,
     /// The panel whose window comes to the front (`DockArea::raise`).
     raise: Option<&'s P>,
+    /// The panel whose group is the current one: `DockArea::current_panel`, else the group that last held key focus.
+    current_panel: Option<&'s P>,
     /// The panel whose frame is maximized (`DockArea::maximized`).
     maximized: Option<&'s P>,
     rtl: bool,
@@ -808,6 +818,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             continue_move,
             focus,
             raise,
+            current_panel,
             rail_footer,
             top_inset,
         } = self;
@@ -872,6 +883,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 continue_move: continue_move.as_ref().map(|(panel, grab)| (panel, *grab)),
                 focus: focus.as_ref(),
                 raise: raise.as_ref(),
+                current_panel: current_panel.as_ref(),
                 sizes,
                 rtl,
                 rail_footer: rail_footer.as_ref(),
@@ -991,6 +1003,7 @@ struct Input<'i, P> {
     continue_move: Option<(&'i P, Vec2)>,
     focus: Option<&'i P>,
     raise: Option<&'i P>,
+    current_panel: Option<&'i P>,
     sizes: DockSizes,
     rtl: bool,
     rail_footer: Option<&'i P>,
@@ -1041,6 +1054,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        current_panel,
         sizes,
         rtl,
         rail_footer,
@@ -1055,6 +1069,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let layout: &Layout<P> = &view.layout;
     let bounds = inset_top(shell.as_ref().map_or(body.rect, ShellCx::float_bounds), top_inset);
     let space = float_space(ctx, bounds, &sizes, config, specs);
+    let last_focused = memory.focused.clone();
     let scene = Scene {
         dock: id,
         view: MemoKey::of(&prune),
@@ -1071,6 +1086,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        current_panel: current_panel.or(last_focused.as_ref()),
         maximized,
         rtl,
         floated: current.floated(),
@@ -1163,7 +1179,6 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             shown = value.clone();
         }
     }
-    *body.memory::<AreaMemory<P>>() = memory;
     // The group holding key focus, by the panel it shows, or the one it picked in this pass: a replayed group reports
     // focus as a run does.
     let focused = report
@@ -1174,6 +1189,11 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             Some(report.picks.iter().find(|(picked, _)| *picked == id).map_or(&group.panel, |(_, panel)| panel).clone())
         })
         .last();
+    // Key focus that leaves every group (a dialog, the menu bar) leaves the last group current.
+    if focused.is_some() {
+        memory.focused = focused.clone();
+    }
+    *body.memory::<AreaMemory<P>>() = memory;
     Passed {
         geometry,
         actions: report.actions,
@@ -1526,6 +1546,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if look.in_window {
                 group = group.in_window();
             }
+            if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
+                group = group.current();
+            }
             if let Some(key) = panel_key {
                 group = group.automation_key(key);
             }
@@ -1844,6 +1867,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         scene.auto_collapse.key(&mut key);
         key.feed_hash(scene.config);
         scene.focus.map(PanelKey::of).key(&mut key);
+        scene.current_panel.filter(|_| scene.config.current_outline).map(PanelKey::of).key(&mut key);
         scene.rail_footer.map(PanelKey::of).key(&mut key);
         open.map(PanelKey::of).key(&mut key);
         key
