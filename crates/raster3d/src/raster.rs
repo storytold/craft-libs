@@ -471,6 +471,9 @@ struct Band<'a> {
     w: usize,
     spent: &'a AtomicU64,
     limit: u64,
+    /// The coverage tests [`Band::fallback`] has run in this render.
+    #[cfg(test)]
+    fallback_tests: &'a AtomicU64,
 }
 
 /// The screen triangles of one pass and the indices of those in the current band.
@@ -593,7 +596,7 @@ impl Band<'_> {
                     return Err(over());
                 }
                 #[cfg(test)]
-                tests::FALLBACK_TESTS.fetch_add(tests, Ordering::Relaxed);
+                self.fallback_tests.fetch_add(tests, Ordering::Relaxed);
                 for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
@@ -656,7 +659,15 @@ impl Band<'_> {
 }
 
 /// Rasterize and shade set-up screen triangles into a target of `pixels` pixels.
-fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, limit: u64) -> Result<Target, RenderError> {
+fn raster(
+    s: &Scene,
+    opaque: &[STri],
+    trans: &[STri],
+    pixels: usize,
+    work: u64,
+    limit: u64,
+    #[cfg(test)] fallback_tests: &AtomicU64,
+) -> Result<Target, RenderError> {
     let (w, h) = (s.width as usize, s.height as usize);
     let bands = (h as i32 + BAND - 1) / BAND;
     let ob = bin(opaque, bands)?;
@@ -665,7 +676,16 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, 
     let mut depth = filled(pixels, f32::INFINITY)?;
     let spent = AtomicU64::new(work);
     for_each_chunk_pair(&mut color, &mut depth, w * BAND as usize, |band, crow, drow| {
-        let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit };
+        let b = Band {
+            s,
+            y0: band as i32 * BAND,
+            rows: crow.len() / w,
+            w,
+            spent: &spent,
+            limit,
+            #[cfg(test)]
+            fallback_tests,
+        };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
         let mut vis = b.visibility(op)?;
         b.shade_opaque(op, &mut vis, crow, drow)?;
@@ -680,6 +700,17 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, 
 /// The scene is checked first (see [`Limits`]); an empty scene gives a transparent target with
 /// infinite depth. A triangle whose clipped polygon has zero area draws nothing.
 pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
+    render(
+        s,
+        limits,
+        #[cfg(test)]
+        &AtomicU64::new(0),
+    )
+}
+
+/// [`try_render`], adding the coverage tests of the search under discarded pixels to
+/// `fallback_tests` in test builds.
+fn render(s: &Scene, limits: &Limits, #[cfg(test)] fallback_tests: &AtomicU64) -> Result<Target, RenderError> {
     let pixels = validate(s, limits)?;
     validate_passes(s)?;
     validate_shadow_refs(s)?;
@@ -687,7 +718,16 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
     let mut work = 0;
     let opaque = setup(s, &clip, 0..s.opaque_count as usize, &mut work, limits.max_work)?;
     let trans = setup(s, &clip, s.opaque_count as usize..s.indices.len(), &mut work, limits.max_work)?;
-    let t = raster(s, &opaque, &trans, pixels, work, limits.max_work)?;
+    let t = raster(
+        s,
+        &opaque,
+        &trans,
+        pixels,
+        work,
+        limits.max_work,
+        #[cfg(test)]
+        fallback_tests,
+    )?;
     // Finite inputs near the top of the f32 range can still overflow in shading.
     if let Some(i) = t.color.iter().zip(&t.depth).position(|(c, d)| !c.iter().all(|v| v.is_finite()) || d.is_nan()) {
         return Err(RenderError::BadPixel(i));
@@ -699,12 +739,9 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{cover, f32_crossing, fan, project, try_render};
+    use super::{cover, f32_crossing, fan, project, render, try_render};
     use crate::scene::{Material, Scene, Vertex};
     use crate::{Limits, RenderError};
-
-    /// The coverage tests the search under discarded pixels has run.
-    pub(super) static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn the_search_under_discarded_pixels_runs_no_batch_past_the_work_limit() {
@@ -730,9 +767,9 @@ mod tests {
         let full = 4 * (32 * 16 + 1) + 3 * 32 * 16;
         let limit = |max_work| Limits { max_work, ..Limits::default() };
         assert!(try_render(&s, &limit(full)).is_ok());
-        FALLBACK_TESTS.store(0, Ordering::Relaxed);
-        assert!(matches!(try_render(&s, &limit(full - 1)), Err(RenderError::TooMuchWork { .. })));
-        let ran = FALLBACK_TESTS.load(Ordering::Relaxed);
+        let fallback_tests = AtomicU64::new(0);
+        assert!(matches!(render(&s, &limit(full - 1), &fallback_tests), Err(RenderError::TooMuchWork { .. })));
+        let ran = fallback_tests.load(Ordering::Relaxed);
         assert!(ran < 3 * 32 * 16, "{ran}");
     }
 
