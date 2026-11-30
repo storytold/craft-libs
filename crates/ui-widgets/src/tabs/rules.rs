@@ -56,8 +56,22 @@ pub enum PanelTabLook {
     Block,
     /// FilmCraft's tabs: labels on the panel surface with no fill, the shown tab's label in the text colour and
     /// underlined, as a text tab's is. A dock group's strip lies on `surface.panel`, and its panel menu button stands
-    /// in the strip's middle.
+    /// in the strip's middle. Short of room, every tab shrinks, the shown one too, and a cut label ends in an ellipsis.
     Underline,
+}
+
+impl PanelTabLook {
+    /// Whether a label too long for its tab is clipped at the tab's edge, where the tab shrinks to its first letters,
+    /// instead of ending in an ellipsis: every look but [`Underline`](Self::Underline).
+    pub fn clips_label(self) -> bool {
+        self != Self::Underline
+    }
+
+    /// Whether the shown tab keeps its whole title while the other tabs shrink: every look but
+    /// [`Underline`](Self::Underline), whose shown tab shrinks with the rest.
+    pub fn keeps_shown_width(self) -> bool {
+        self != Self::Underline
+    }
 }
 
 /// The kind of a strip. It sets the defaults below; the host picks one per strip.
@@ -141,6 +155,16 @@ impl TabKind {
         if self.shrinks_in(look) { FitMode::Shrink { keep_selected: self.keeps_active_width() } } else { self.fit_mode() }
     }
 
+    /// How tab widths are fitted under the app's document tab look and the strip's panel tab look: panel tabs in a
+    /// look that does not keep the shown tab's width ([`PanelTabLook::keeps_shown_width`]) shrink it with the rest;
+    /// every other kind and look is [`TabKind::fit_mode_in`].
+    pub fn fit_mode_for(self, look: DocumentTabLook, panel: PanelTabLook) -> FitMode {
+        match self.fit_mode_in(look) {
+            FitMode::Shrink { keep_selected } if self == Self::Panel => FitMode::Shrink { keep_selected: keep_selected && panel.keeps_shown_width() },
+            mode => mode,
+        }
+    }
+
     /// Whether these are document tabs under [`DocumentTabLook::Shrinking`].
     pub fn shrinks_in(self, look: DocumentTabLook) -> bool {
         self == Self::Document && look == DocumentTabLook::Shrinking
@@ -148,12 +172,6 @@ impl TabKind {
 
     /// Whether the shown tab keeps its whole title while the other tabs shrink: panel tabs.
     pub fn keeps_active_width(self) -> bool {
-        self == Self::Panel
-    }
-
-    /// Whether a label too long for its tab is clipped at the tab's edge (panel tabs, which shrink to their first
-    /// letters) instead of ending in an ellipsis.
-    pub fn clips_label(self) -> bool {
         self == Self::Panel
     }
 
