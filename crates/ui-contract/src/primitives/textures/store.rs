@@ -746,7 +746,9 @@ impl<K: TextureKey> TextureStore<K> {
     pub(super) fn purge(&self, ctx: &Context) {
         self.clear(ctx);
         self.with(ctx, |inner| {
-            inner.pages.clear();
+            while !inner.pages.is_empty() {
+                inner.drop_page(inner.pages.len() - 1);
+            }
         });
     }
 
@@ -836,13 +838,15 @@ impl<K: TextureKey> Inner<K> {
             shared.seen = frame;
         }
         let same = entry.revision == revision;
-        match (&entry.picture, shown(&self.pages, &entry.picture)) {
+        let state = match (&entry.picture, shown(&self.pages, &entry.picture)) {
             (_, Some(texture)) if same => TextureState::Ready(texture),
             (_, Some(texture)) => TextureState::Loading { stand_in: Some(texture), waited: None },
             (Picture::Empty, _) if same => TextureState::Empty,
             (Picture::Failed(failure), _) if same => TextureState::Failed { failure: failure.clone() },
             _ => TextureState::Missing,
-        }
+        };
+        self.evict(frame);
+        state
     }
 
     /// How many pages a packed store keeps: `PAGE_COUNT`, fewer when the byte budget holds fewer pages of `side`,

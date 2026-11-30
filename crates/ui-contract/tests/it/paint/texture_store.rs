@@ -355,3 +355,50 @@ fn packed_small_and_icon_stores_use_compact_pages() {
     craft_ui::primitives::TextureCache::clear(&ctx);
     assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
 }
+
+#[trial]
+fn packed_if_evicts_unused_entries_past_capacity_and_reloads_evicted_keys() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let unit = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+    // Insert key 0 in frame 0, then 512 more entries (1..513) in frame 1 so the store holds 513 entries.
+    frame(&mut frames, || {
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || Some(square(16, shade(100)))).unwrap();
+        assert_eq!(tex.size, PixelSize::new(16, 16));
+    });
+    next_frame(&mut frames);
+    frame(&mut frames, || {
+        for key in 1u32..513 {
+            let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, key, || Some(square(16, shade(100)))).unwrap();
+            assert_eq!(tex.size, PixelSize::new(16, 16));
+        }
+    });
+
+    // Advance one frame so key 0 is older than the 1-frame grace period while keys 1..513 are still protected,
+    // then perform a cache-hit-only lookup on key 1. Key 0 must be evicted.
+    next_frame(&mut frames);
+    frame(&mut frames, || {
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 1u32, || panic!("expected cache hit for key 1"));
+        assert!(tex.is_some());
+    });
+
+    let mut reloaded = false;
+    let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, 0u32, || {
+        reloaded = true;
+        Some(square(16, shade(200)))
+    })
+    .expect("re-requesting an evicted key should reload a valid texture");
+    assert!(reloaded, "key 0 should have been evicted on the cache-hit-only frame");
+    assert_eq!(tex.size, PixelSize::new(16, 16));
+    assert!(tex.uv().width() > 0.0 && tex.uv().height() > 0.0);
+    assert!(unit.contains_rect(tex.uv()));
+
+    // Repeated clear + repopulate cycles must subtract purged page bytes so new pages stay within budget.
+    for cycle in 0..10u32 {
+        craft_ui::primitives::TextureCache::clear(&ctx);
+        assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
+        let tex = craft_ui::primitives::TextureCache::packed_if(&ctx, ("cycle", cycle), || Some(square(32, shade(120)))).unwrap();
+        assert_eq!(tex.page, PixelSize::new(512, 512));
+    }
+}
