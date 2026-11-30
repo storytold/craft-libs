@@ -582,7 +582,7 @@ impl<'a> Canvas<'a> {
         }
         // Under Autoscroll the middle button's press on the background (no tool region holds it) is the autoscroll's;
         // elsewhere a middle drag pans the view 1:1.
-        let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region);
+        let (middle_pan, held_pan) = self.middle_pan(cx, &press, on_region, &mut motion);
         if let Some(delta) = middle_pan {
             pan(&mut view, delta);
             jumped = true;
@@ -869,14 +869,14 @@ impl<'a> Canvas<'a> {
     /// The pan of this pass's middle drag, and its grabbing cursor: a drag of the background's own middle press
     /// ([`background_press`](Self::background_press)), else one that began over what the canvas draws. The second
     /// value: the background's own middle press is a held pan.
-    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool) -> (Option<Vec2>, bool) {
+    fn middle_pan(&self, cx: &mut Cx<'_, Self>, press: &PressState, on_region: bool, motion: &mut ViewMotion) -> (Option<Vec2>, bool) {
         let middle = press.phase.start().is_some_and(|start| start.button == PointerButton::Middle);
         let held_pan = middle && self.middle_pans(on_region) && press.phase.is_drag();
         if held_pan {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let (_, drag) = self.background_press(cx);
-        let over_content = if drag.is_none() && !middle { self.middle_drag_over_content(cx) } else { None };
+        let over_content = if drag.is_none() && !middle { self.middle_drag_over_content(cx, motion) } else { None };
         if over_content.is_some() {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
@@ -886,11 +886,22 @@ impl<'a> Canvas<'a> {
     /// The pan of a middle drag that began over what the canvas draws (a node graph's nodes, which take the press for
     /// their own clicks and drags), as a node editor's middle drag pans over its nodes: the press never reached the
     /// background, so the pan follows the held middle button's movement over the canvas, from the pointer frame.
-    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>) -> Option<Vec2> {
+    fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> Option<Vec2> {
         if self.view.is_none() || !self.middle_pans(false) || measure::active(&cx.response.ctx) {
             return None;
         }
-        let input = crate::runtime::pointer::frame(&cx.response.ctx);
+        let ctx = &cx.response.ctx;
+        if let Some(start) = crate::runtime::pointer::press_state(ctx).press.filter(|start| start.button == PointerButton::Middle) {
+            motion.middle_on_bar =
+                crate::runtime::pointer::shapes_at(ctx, start.origin).iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
+        }
+        let input = crate::runtime::pointer::frame(ctx);
+        if !input.buttons.contains(Buttons::MIDDLE) {
+            motion.middle_on_bar = false;
+        }
+        if motion.middle_on_bar {
+            return None;
+        }
         let over = input.pos.is_some_and(|pos| cx.response.rect.contains(pos));
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
         (input.buttons.contains(Buttons::MIDDLE) && over && input.delta != Vec2::ZERO).then_some(input.delta * sign)
