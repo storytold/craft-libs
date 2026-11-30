@@ -91,6 +91,11 @@ impl<'a> BrightnessContrastEditor<'a> {
         let mut edit = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
+            // Clip to SDR starts on each time the editor is shown anew, though its memory outlives a
+            // brief absence.
+            if cx.appeared() {
+                cx.memory::<BrightnessMemory>().unclipped = false;
+            }
             let unclipped = clip_to_sdr && cx.memory::<BrightnessMemory>().unclipped;
             let (reach, lowest) = if now.legacy { (LEGACY_BRIGHTNESS_REACH, LEGACY_CONTRAST_MIN) } else { (BRIGHTNESS_REACH, CONTRAST_MIN) };
             let brightness_min = if unclipped && !now.legacy { UNCLIPPED_BRIGHTNESS_MIN } else { -reach };

@@ -1,7 +1,7 @@
 //! `BrightnessContrastEditor::clip_to_sdr`: the Clip to SDR check box of a 32-bit document, on each time the editor is
 //! shown, and Brightness −100..150 while it is off.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
@@ -60,6 +60,26 @@ fn only_a_32_bit_editor_shows_clip_to_sdr_and_it_starts_ticked() {
     assert!(clip_box(&fixture).is_none(), "no Clip to SDR without the option");
     let (fixture, _) = editor(BrightnessContrast::default(), true);
     assert!(ticked(&fixture), "Clip to SDR starts ticked");
+}
+
+#[trial]
+fn unticked_clip_to_sdr_is_ticked_again_when_the_editor_is_shown_anew() {
+    let shown = Rc::new(Cell::new(true));
+    let showing = shown.clone();
+    let mut value = BrightnessContrast::default();
+    let mut fixture = Fixture::new(move |ui| {
+        if showing.get() {
+            BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut value)).clip_to_sdr(true).show(ui);
+        }
+    });
+    fixture.settle();
+    untick(&mut fixture);
+    shown.set(false);
+    fixture.settle();
+    assert!(clip_box(&fixture).is_none(), "the editor is hidden");
+    shown.set(true);
+    fixture.settle();
+    assert!(ticked(&fixture), "Clip to SDR is ticked again");
 }
 
 #[trial]
