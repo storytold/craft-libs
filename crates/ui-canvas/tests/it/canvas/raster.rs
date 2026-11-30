@@ -676,6 +676,32 @@ fn a_detail_texture_is_filtered_between_whole_zooms_below_2x() {
     }
 }
 
+/// A mapped display's frame scales the document before the view does, so the view's zoom does not say how a texel
+/// lands on screen: its full-resolution texture stays sharp, as before photocraft#13505. A frame that doubles the
+/// document at a 150 % view shows it at 300 %, where a filtered texture would blur it.
+#[trial]
+fn a_mapped_full_resolution_texture_stays_sharp_at_any_zoom() {
+    let document = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [1.083, 1.5, 1.0, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&document);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let magnified = magnification(&mut fixture);
+            assert!(!magnified.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(magnified.iter().all(|m| *m == TextureFilter::Nearest), "{device_zoom}×, flipped {flip}: sharp, not {magnified:?}");
+        }
+    }
+}
+
 /// The sampling follows the zoom: a texture is read again once when the zoom moves it into the other sampling, and
 /// not at all while the zoom stays in one.
 #[trial]
