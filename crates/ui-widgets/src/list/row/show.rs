@@ -508,7 +508,9 @@ impl Component for ListRow<'_> {
             if !self.disclosure_by_host {
                 let pattern = if open { &words.collapse } else { &words.expand };
                 // the triangle names the row as a screen reader hears it
-                access.node(DISCLOSURE, Role::BUTTON).name = Name::Text(named(pattern, self.accessible_name.as_deref().unwrap_or(label)));
+                let node = access.node(DISCLOSURE, Role::BUTTON);
+                node.name = Name::Text(named(pattern, self.accessible_name.as_deref().unwrap_or(label)));
+                node.automation_key("toggle");
             }
         }
         let selected =
