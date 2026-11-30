@@ -213,19 +213,28 @@ impl Engine {
 
     /// Notes an answer to one of the app's own reset requests. A completion answers that request and every older one,
     /// as completions arrive in request order, and ends the fence when it waits for one of them; a retirement answers
-    /// only its own request and, when the fence waits for it, leaves the end hook to ask again.
-    fn host_answered(&mut self, event: &Event) {
+    /// only its own request and, when the fence waits for it, leaves the end hook to ask again. While a framework editor
+    /// owns the IME, a completion that ends the fence goes into the queue at its place among the events this hook
+    /// queued from `start` on, so the begin hook still drops the interrupted composition's events that arrived before
+    /// it. `place` counts the events left in egui's input before the completion. With no framework editor, the fence
+    /// ends here, before the hook follows the app's editor.
+    fn host_answered(&mut self, event: &Event, start: usize, place: usize) {
         let (Event::ImeResetCompleted { request_id: id } | Event::ImeResetRetired { request_id: id }) = event else { return };
         let Some(at) = self.host_resets.iter().position(|own| own == id) else { return };
         let answered: Vec<_> = match event {
             Event::ImeResetCompleted { .. } => self.host_resets.drain(..=at).collect(),
             _ => vec![self.host_resets.remove(at)],
         };
-        if self.reset.is_some_and(|reset| answered.contains(&reset)) {
+        let Some(reset) = self.reset.filter(|reset| answered.contains(reset)) else { return };
+        if !matches!(event, Event::ImeResetCompleted { .. }) {
             self.reset = None;
-            if matches!(event, Event::ImeResetCompleted { .. }) {
-                self.stale = false;
-            }
+        } else if self.owner.is_none() {
+            self.reset = None;
+            self.stale = false;
+        } else {
+            let start = start.min(self.queue.len());
+            let at = start + self.queue[start..].partition_point(|(_, queued)| *queued <= place);
+            self.queue.insert(at, (os::Raw::ResetCompleted(reset), place));
         }
     }
 
@@ -288,10 +297,11 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
         };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
+        let start = engine.queue.len();
         engine.queue.extend(taken);
         engine.guard = engine.guard.saturating_sub(1);
-        for arrived in events.iter().chain(after.iter().flatten()) {
-            engine.host_answered(&arrived.event);
+        for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
+            engine.host_answered(&arrived.event, start, place);
         }
         if engine.owner.is_none() {
             match &mut after {
