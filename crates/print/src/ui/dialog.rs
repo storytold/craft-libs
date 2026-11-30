@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{ColumnWidth, CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -12,8 +12,8 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout::{CellAlign, RowAlign};
-use craft_ui::layout_components::{Grid, Row, Stack};
+use craft_ui::layout::RowAlign;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, set_color_field,
@@ -59,8 +59,6 @@ const MESSAGE: PartKey = PartKey::new("message");
 /// How far a crop or registration mark stands from the image box, and how long it is, in screen points.
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
-
-const DOCUMENT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
 
 /// Which marks the preview draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -460,7 +458,7 @@ impl Component for PrintPreview<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = cx.tokens.size.plot.width;
+        let width = cx.room.unwrap_or(cx.tokens.size.plot.width).min(cx.tokens.size.plot.width).max(1.0);
         let paper = self.sheet.paper;
         let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
         // A message takes the lines it wraps to at this width, so a larger text size grows the part instead of
@@ -932,11 +930,11 @@ impl<'a> PrintDialog<'a> {
                     });
                 }
                 PrintLayout::Document => {
-                    // Measure the paper alongside the printer controls. When both cannot fit,
-                    // the grid reflows its cells instead of clipping the preview at the right edge.
-                    Grid::new(&DOCUMENT_COLUMNS).cells(CellAlign::Top).show(ui, |ui, _| {
-                        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| setup(ui, values, form.requests()));
-                        Stack::new().show(ui, |ui, _| preview_step = sheet_column(ui));
+                    // Keep the preview beside the options, even when a long localized label
+                    // or a tall settings panel would otherwise push the paper out of sight.
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Stack::new().fill_width().scroll(Scroll::both()).show(ui, |ui, _| setup(ui, values, form.requests()));
+                        Stack::new().fill_width().show(ui, |ui, _| preview_step = sheet_column(ui));
                     });
                 }
             }
