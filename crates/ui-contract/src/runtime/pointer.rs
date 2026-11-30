@@ -816,7 +816,7 @@ pub fn gate_pointer_moves(ctx: &Context) {
 /// memory reads only the main window's areas.
 pub(crate) fn end_pass(ctx: &Context) {
     let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
-    let modal = ctx.memory(|memory| memory.top_modal_layer());
+    let modal = areas::top_modal_layer(ctx);
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
 }
 
