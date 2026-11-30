@@ -110,6 +110,24 @@ fn select_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Blend mode", bind, &entries).show(ui).into()
 }
 
+/// The select of an app that sets `ChosenOption::Accent` at its root: its open list marks the chosen entry with the
+/// accent fill, apart from a list's selected rows.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Custom(open_listbox), group = "Looks", title = "Accent chosen option")]
+fn select_chosen_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes();
+    let mut output = StoryOutput::default();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::list::ChosenOption::Accent);
+        },
+        |ui| {
+            output = Select::new("Blend mode", data.bind("chosen", 1u8), &entries).show(ui).into();
+        },
+    );
+    output
+}
+
 fn open_listbox(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_role(Role::COMBO_BOX).first().copied() {
         fixture.click(&field);

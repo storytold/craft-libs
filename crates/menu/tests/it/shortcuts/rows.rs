@@ -160,6 +160,24 @@ fn scope_areas_list_application_then_the_panels() {
     assert_eq!(area(&rig), "application", "the dialog opens on Application");
 }
 
+/// With `scope_areas`, a panel's entry lists every command, the application's too, as its own panel's: it names a
+/// context, as production's Commands list did, so a panel with no commands of its own does not show an empty table.
+#[trial]
+fn scope_areas_list_every_command_under_a_panel() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.scope_areas = true;
+    });
+    let rows = |rig: &Rig| rig.names_with(Role::ROW, "");
+    let application = rows(&rig);
+    rig.click("Timeline Panel");
+    assert_eq!(area(&rig), "panel.Timeline", "the Timeline entry is picked");
+    let timeline = rows(&rig);
+    assert!(timeline.iter().any(|row| row.starts_with("Save")), "an application command is listed under the panel: {timeline:?}");
+    assert!(timeline.iter().any(|row| row.starts_with("Loop")), "the panel's own command is listed: {timeline:?}");
+    assert!(application.iter().all(|row| timeline.contains(row)), "the panel lists what Application lists: {application:?} {timeline:?}");
+}
+
 /// Show as tabs is a tab list named like the Show select it replaces.
 #[trial]
 fn area_tabs_are_named_show() {

@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme};
+use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme, UncaptionedRows};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -51,10 +51,11 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
 }
 
 /// The rect a hidden label leaves for its control. In a body whose labelled rows share a label column the label
-/// still takes the column, so the control starts in the control column; elsewhere, or where the row is too narrow
-/// for the column, the control takes the row.
-pub(super) fn hidden_control(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32) -> Rect {
-    if input.side.layout != FieldLayout::Beside {
+/// still takes the column, so the control starts in the control column, unless the app starts such rows at the row's
+/// start ([`UncaptionedRows::Start`]); elsewhere, or where the row is too narrow for the column, the control takes the
+/// row.
+pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, flow: Flow, gap: f32) -> Rect {
+    if input.side.layout != FieldLayout::Beside || env.values.get::<UncaptionedRows>() == UncaptionedRows::Start {
         return input.row;
     }
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
@@ -82,9 +83,14 @@ pub(super) fn hidden_control(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flo
 /// follows its control) starts past. Under a form whose labelled rows share a label column, a row of the column's flow
 /// starts past the column and the gap, so its control lines up with theirs, when the row has room for the column, the
 /// gap and the control: that column, or 0 while the form has none. `None` where the row stays at its start whatever
-/// the column: an inspector's check rows, a row outside the column's flow, and a row too narrow for the column.
+/// the column: an inspector's check rows, a row outside the column's flow, a row too narrow for the column, and every
+/// row under [`UncaptionedRows::Start`].
 fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32) -> Option<f32> {
-    if input.side.layout != FieldLayout::After || !input.in_column || env.values.get::<LabelScheme>() != LabelScheme::Form {
+    if input.side.layout != FieldLayout::After
+        || !input.in_column
+        || env.values.get::<LabelScheme>() != LabelScheme::Form
+        || env.values.get::<UncaptionedRows>() == UncaptionedRows::Start
+    {
         return None;
     }
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
@@ -280,7 +286,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
     let flow = Flow::new(input.row, env.direction.is_rtl());
     let content = input.trailing.x > 0.0;
     if input.side.shows_no_leaf(content) {
-        return Placed { label: Rect::NOTHING, control: hidden_control(&ctx, input, flow, label_gap(env)), trailing: Rect::NOTHING, caption: 0.0 };
+        return Placed { label: Rect::NOTHING, control: hidden_control(&ctx, env, input, flow, label_gap(env)), trailing: Rect::NOTHING, caption: 0.0 };
     }
     let reset = scope::last_reset(&ctx, input.scope);
     let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };

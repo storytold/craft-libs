@@ -304,6 +304,9 @@ fn panel_label(text: &Say, panel: &str) -> String {
 fn in_area(area: &AreaId, b: &CommandDef, options: &Options) -> bool {
     match area {
         AreaId::All => true,
+        // Scope areas pick the context, as production's Commands list did: each lists every command, whose shortcut
+        // cells name the scope of each binding outside the command's own.
+        AreaId::Application | AreaId::Panel(_) if options.scope_areas => true,
         AreaId::Application => b.scope.is_app(),
         AreaId::Menu(m) => top_menu(b) == Some(m.as_str()),
         AreaId::Tools => is_tool(b),
