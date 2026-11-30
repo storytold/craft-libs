@@ -93,6 +93,17 @@ fn the_page_steps_are_keyed_under_the_window_and_step_the_pages() {
     assert_eq!(state.borrow().selected, "general", "the keyed Previous shows the page before");
 }
 
+/// A row's control is keyed `<window key>.<row key>`, and a script edits the row through it.
+#[trial]
+fn a_rows_control_is_keyed_under_the_window_and_edits_the_row() {
+    let (mut fixture, model, _) = classic("general");
+    let keyed = fixture.tree().find_key("prefs.snap");
+    let [node] = keyed.as_slice() else { panic!("prefs.snap names one node, not {}", keyed.len()) };
+    let control = fixture.target(*node).expect("the Snap row's control is on screen");
+    fixture.click(&control).settle();
+    assert!(model.borrow().draft, "the keyed control edits its row");
+}
+
 #[trial]
 fn the_buttons_stand_in_a_column_beside_the_page_with_no_apply() {
     let (fixture, _, _) = classic("tools");
