@@ -176,11 +176,13 @@ impl<'b> BodyHooks<'b> {
         matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline)) && self.sizing(props).content_width() && env.given_column
     }
 
-    /// Whether a content-sized container is shown inline at a rect its parent laid out (`show_at`): it is given that
-    /// rect (`given_axes`), and its body spans it, so a scroll region in it scrolls, and takes the wheel, across the
-    /// whole frame and not only across its content.
+    /// Whether a content-sized scrolling container is shown inline at a rect its parent laid out (`show_at`): it is
+    /// given that rect (`given_axes`), and its body spans it, so it scrolls, and takes the wheel, across the whole frame
+    /// and not only across its content. A content-sized container that does not scroll follows its content there.
     pub(super) fn framed(&self, props: &ContainerProps, at: ShowAt) -> bool {
-        matches!((at, &props.mount), (ShowAt::Rect(_), Mount::Inline)) && self.sizing(props).content_width()
+        matches!((at, &props.mount), (ShowAt::Rect(_), Mount::Inline))
+            && self.sizing(props).content_width()
+            && super::scroll::scroll_of(props).is_some()
     }
 
     /// Whether the height the container is given (`given_axes`) is a fixed extent: a rect it is shown at, a pane's, or
