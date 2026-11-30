@@ -1,11 +1,9 @@
 //! The box resolve of a supersampled target and the sRGB encoding of its pixels.
 
-use rayon::prelude::*;
-
 use crate::raster::{Target, try_render};
 use crate::scene::Scene;
 use crate::shade::linear_to_srgb;
-use crate::{Limits, RenderError};
+use crate::{Limits, RenderError, filled, for_each_chunk_pair, map_collect};
 
 /// An image of premultiplied RGBA pixels, row-major from the top row.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +16,9 @@ pub struct Image {
 /// Alpha above 1 that [`try_encode`] accepts as rounding from blending.
 const ALPHA_SLACK: f32 = 1e-4;
 
+/// The largest block [`try_resolve`] sums in `f32`.
+const F32_SAMPLES: u64 = 256;
+
 /// `w × h` as a length, when it fits `usize`.
 fn area(w: u32, h: u32) -> Option<usize> {
     usize::try_from(u64::from(w) * u64::from(h)).ok()
@@ -26,7 +27,7 @@ fn area(w: u32, h: u32) -> Option<usize> {
 /// Box-filter a supersampled target down by `k` per side: each output pixel is the mean of its
 /// `k × k` premultiplied colors, and its depth is the mean of the covered subsamples' depths
 /// (infinity where none is covered). A pixel whose `f32` sums overflow, and every pixel when a
-/// block holds more than 2^24 subsamples, is averaged in `f64`.
+/// block holds more than 256 subsamples (`k` over 16), is averaged in `f64`.
 ///
 /// Returns [`RenderError::BadFactor`] when `k` is zero or does not divide both sides, and
 /// [`RenderError::BadDataLength`] when the color or depth buffer does not hold width × height
@@ -44,15 +45,16 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
     let (w, h) = (t.width / k, t.height / k);
     // Fits: at most `expected`.
     let out = area(w, h).unwrap_or(0);
-    let mut img = Image { width: w, height: h, data: vec![[0.0; 4]; out] };
-    let mut depth = vec![f32::INFINITY; out];
+    let mut img = Image { width: w, height: h, data: filled(out, [0.0; 4])? };
+    let mut depth = filled(out, f32::INFINITY)?;
     if out == 0 {
         return Ok((img, depth));
     }
     let n = (u64::from(k) * u64::from(k)) as f32;
-    // An f32 count stops at 2^24, so a larger block is averaged in f64.
-    let wide = u64::from(k) * u64::from(k) > 1 << 24;
-    img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
+    // An f32 sum drops the low bits of each sample as it grows, so a block of more than
+    // `F32_SAMPLES` subsamples is averaged in f64.
+    let wide = u64::from(k) * u64::from(k) > F32_SAMPLES;
+    for_each_chunk_pair(&mut img.data, &mut depth, w as usize, |y, row, drow| {
         for x in 0..w as usize {
             if wide {
                 (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
@@ -82,7 +84,8 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
                 (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
             }
         }
-    });
+        Ok(())
+    })?;
     Ok((img, depth))
 }
 
@@ -124,23 +127,19 @@ pub fn try_encode(img: &mut Image) -> Result<(), RenderError> {
     };
     // A pixel that fails the checks above is written as NaN, so the first invalid pixel is
     // reported.
-    let encoded: Vec<[f32; 4]> = img
-        .data
-        .par_iter()
-        .map(|&p| {
-            if bad(&p) {
-                return [f32::NAN; 4];
+    let encoded: Vec<[f32; 4]> = map_collect(&img.data, |&p| {
+        if bad(&p) {
+            return [f32::NAN; 4];
+        }
+        let mut p = p;
+        let a = p[3];
+        if a > 1e-6 {
+            for c in &mut p[..3] {
+                *c = linear_to_srgb(*c / a) * a;
             }
-            let mut p = p;
-            let a = p[3];
-            if a > 1e-6 {
-                for c in &mut p[..3] {
-                    *c = linear_to_srgb(*c / a) * a;
-                }
-            }
-            p
-        })
-        .collect();
+        }
+        p
+    })?;
     if let Some(i) = encoded.iter().position(|p| !p.iter().all(|c| c.is_finite())) {
         return Err(RenderError::BadPixel(i));
     }
@@ -157,4 +156,21 @@ pub fn try_render_cpu(s: &Scene, limits: &Limits) -> Result<(Image, Vec<f32>), R
         return Err(RenderError::BadFactor { k, width: s.width, height: s.height });
     }
     try_resolve(&try_render(s, limits)?, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Target, try_resolve};
+
+    #[test]
+    fn a_large_block_of_one_color_resolves_to_that_color() {
+        // An f32 sum of 17 × 17 samples of 0.7 drifts past the tolerance; 17 is the first factor
+        // averaged in f64.
+        let n = 17u32;
+        let len = (n * n) as usize;
+        let t = Target { width: n, height: n, color: vec![[0.7; 4]; len], depth: vec![0.5; len] };
+        let (img, depth) = try_resolve(&t, n).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(img.data[0].iter().all(|&c| (c - 0.7).abs() < 1e-6), "{:?}", img.data[0]);
+        assert!((depth[0] - 0.5).abs() < 1e-6, "{}", depth[0]);
+    }
 }
