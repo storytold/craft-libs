@@ -22,7 +22,8 @@ impl ContentInset {
         Self { left: amount(left), right: 0.0 }
     }
 
-    /// Set the physical right inset in logical points.
+    /// Sets the physical right inset in logical points. Negative and non-finite values become
+    /// zero, as in `new`; at show time the inset is limited to the width the child is given.
     pub fn right(mut self, right: f32) -> Self {
         self.right = amount(right);
         self
