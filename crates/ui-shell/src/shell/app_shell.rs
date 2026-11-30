@@ -76,8 +76,10 @@ struct SlotPlace {
     extent: f32,
     /// The pane's rect, or for a slot sized by its content the room it can grow into.
     room: Rect,
-    /// The slot is as large as its content ([`SlotSize::Content`]).
+    /// The slot is as large as its content ([`SlotSize::Content`]) without an explicit [`Slot::fixed_extent`].
     by_content: bool,
+    /// Stack content from the slot's outer edge ([`SlotSize::Content`], even when [`Slot::fixed_extent`] is set).
+    stack: bool,
     /// The title slot mirrors with the traffic lights at the right end.
     mirrored: bool,
     /// The floating options bar's top-left corner: the bar is a movable layer over the body, bounded by `room`.
@@ -113,7 +115,7 @@ fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
 /// Shows one slot at `place`: its chrome pane with `add` in it, or the floating options bar's layer. Returns the pane's
 /// or the layer's rect, and whether it came from a real run (a sizing pass's run is not what shows).
 fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
-    let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, label, popups } = place.clone();
+    let SlotPlace { key, edge, extent, room, by_content, stack, mirrored, floating, label, popups } = place.clone();
     if let Some(corner) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
         let layer = FloatingBar::new(overlay, label).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
@@ -127,7 +129,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let mut region = ShellRegion::chrome(pane).id_salt(("slot", key));
     // A slot sized by its content stacks it from the slot's outer edge: a top pane's own layout centres one line in its
     // height, which would lay a strip and the row under it side by side.
-    if by_content {
+    if stack {
         region.props = region.props.layout(BodyLayout::stack());
     }
     if let Some(label) = label {
@@ -369,9 +371,9 @@ impl<S> Placed<'_, S> {
         }
     }
 
-    /// Whether the slot is as large as its content ([`SlotSize::Content`]).
+    /// Whether the slot is as large as its content ([`SlotSize::Content`]) without an explicit [`Slot::fixed_extent`].
     fn sized_by_content(&self) -> bool {
-        self.slot.slot_size() == Some(SlotSize::Content)
+        self.slot.slot_size() == Some(SlotSize::Content) && self.slot.fixed_extent_px().is_none()
     }
 
     /// Whether the slot's extent runs along x: a start or end slot.
@@ -382,6 +384,9 @@ impl<S> Placed<'_, S> {
     /// The slot's extent along its edge: its size, or the default of its edge. A slot sized by its content takes the
     /// extent `measured` holds for it, the default of its edge until it has one.
     fn extent(&self, tokens: &UiTokens, measured: &[(SlotKey, f32)]) -> f32 {
+        if let Some(extent) = self.slot.fixed_extent_px() {
+            return extent;
+        }
         match self.slot.slot_size() {
             Some(SlotSize::Content) => measured
                 .iter()
@@ -1032,6 +1037,7 @@ impl<'a, S> AppShell<'a, S> {
                                 rect_of(key)
                             },
                             by_content,
+                            stack: placed.slot.slot_size() == Some(SlotSize::Content),
                             mirrored: placed.title && mirror_title,
                             floating: floats.then(|| held.corner(regions.body, tokens.space.gap.section)),
                             label: placed.slot.name().cloned().or_else(|| placed.named.map(|name| name(&words))),

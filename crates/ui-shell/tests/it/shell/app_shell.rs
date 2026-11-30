@@ -150,6 +150,62 @@ fn a_top_slot_sized_by_its_content_stacks_it_and_takes_its_height() {
     assert!(body.min.y >= row.max.y - SLACK, "the body {body:?} starts under the row {row:?}");
 }
 
+#[trial]
+fn a_content_slot_with_fixed_extent_stacks_at_the_given_height() {
+    const FIXED_HEIGHT: f32 = 96.0;
+    let seen = Rc::new(Cell::new(None::<(Rect, Rect, Rect, Rect)>));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut strip, mut row) = (Rect::NOTHING, Rect::NOTHING);
+        let shown = AppShell::new(WindowKey::main())
+            .top(
+                Slot::new("ribbon").size(SlotSize::Content).fixed_extent(FIXED_HEIGHT),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let top = ui.cursor().min.y;
+                    let strip_x = Row::new()
+                        .show(ui, |ui, _| {
+                            Button::new("Home").show(ui);
+                            Button::new("Insert").show(ui);
+                        })
+                        .output
+                        .rect
+                        .x_range();
+                    let strip_bottom = ui.min_rect().max.y;
+                    let row_top = ui.cursor().min.y;
+                    let row_x = Row::new()
+                        .scroll(Scroll::horizontal())
+                        .fill_width()
+                        .show(ui, |ui, _| {
+                            Stack::new().show(ui, |ui, _| {
+                                for line in ["Paste", "Cut", "Copy"] {
+                                    Button::new(line).show(ui);
+                                }
+                            });
+                        })
+                        .output
+                        .rect
+                        .x_range();
+                    let bottom = ui.min_rect().max.y;
+                    strip = Rect::from_x_y_ranges(strip_x, top..=strip_bottom);
+                    row = Rect::from_x_y_ranges(row_x, row_top..=bottom);
+                },
+            )
+            .body(|_, _, _| {})
+            .show(ui, &mut ());
+        if let Some(slot) = shown.regions.slots.iter().find(|(key, _)| *key == "ribbon").map(|(_, rect)| *rect) {
+            out.set(Some((slot, strip, row, shown.regions.body)));
+        }
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let (slot, strip, row, body) = seen.get().expect("the ribbon slot shows");
+    const SLACK: f32 = 1.0;
+    assert!((slot.height() - FIXED_HEIGHT).abs() <= SLACK, "the slot {slot:?} takes the fixed extent {FIXED_HEIGHT}");
+    assert!(row.min.y >= strip.max.y - SLACK, "the row {row:?} stacks under the strip {strip:?}, not beside it");
+    assert!((row.width() - slot.width()).abs() <= SLACK, "the row {row:?} takes the slot's width {slot:?}");
+    assert!(body.min.y >= slot.max.y - SLACK, "the body {body:?} starts under the fixed slot {slot:?}");
+}
+
 /// The labels of a column of buttons taller than a slot's default extent.
 const TALL: [&str; 6] = ["Paste", "Cut", "Copy", "Format Painter", "Clipboard", "Styles"];
 

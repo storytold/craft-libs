@@ -69,19 +69,32 @@ pub struct Slot {
     label: Option<Label>,
     screen_bar: bool,
     drops: bool,
+    fixed_extent: Option<f32>,
 }
 
 impl Slot {
     /// A slot with a key that is stable and unique in the window. It is visible and does not show in a reveal. Without a
     /// [`size`](Self::size) it takes the default of its edge: the title bar, options bar, status bar or rail width.
     pub fn new(key: SlotKey) -> Self {
-        Self { key, size: None, visible: true, reveal: false, label: None, screen_bar: false, drops: false }
+        Self { key, size: None, visible: true, reveal: false, label: None, screen_bar: false, drops: false, fixed_extent: None }
     }
 
     /// The size along the slot's edge, in place of the default of the edge.
     pub fn size(mut self, size: SlotSize) -> Self {
         self.size = Some(size);
         self
+    }
+
+    /// Fixes the slot's extent along its edge in logical pixels instead of measuring its content
+    /// on every pass, while keeping any [`SlotSize::Content`] stack layout.
+    pub fn fixed_extent(mut self, extent: f32) -> Self {
+        self.fixed_extent = (extent.is_finite() && extent > 0.0).then_some(extent);
+        self
+    }
+
+    /// The explicit extent set by [`fixed_extent`](Self::fixed_extent), if any.
+    pub fn fixed_extent_px(&self) -> Option<f32> {
+        self.fixed_extent
     }
 
     /// Whether the slot shows in normal mode: the host's flag, passed every frame. A slot that is not visible is not
