@@ -3,7 +3,7 @@
 /// The egui fork the library is built and tested with. Apps patch egui to exactly this.
 pub const GIT: &str = "https://github.com/storytold/egui.git";
 /// The commit of [`GIT`].
-pub const REV: &str = "53b0a18ce145e6fb934c4a457da6511b4141a259";
+pub const REV: &str = "1d6a3a7425a557c08bc09bf387f05caa70c0f50a";
 
 /// The winit fork that egui-winit at [`REV`] is built with. Apps patch winit to exactly this.
 pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";

@@ -5,7 +5,9 @@
 mod bounds;
 mod differential;
 mod moved;
+mod near_plane;
 mod opacity;
+mod work;
 
 /// A verbatim copy of the app's previous code, run by `differential`.
 mod reference {
