@@ -179,9 +179,14 @@ mod tests {
         let mut points = vec![[50.0, 50.0]; 6_399];
         points.push([5.0, 5.0]);
         assert!(!lasso.contains_stroke(&points, [0.0, 0.0]), "one sample of 64 is below 60 %");
-        let mut inside = vec![[5.0, 5.0]; 6_400];
-        assert!(lasso.contains_stroke(&inside, [0.0, 0.0]));
-        inside[0] = [50.0, 50.0];
-        assert!(lasso.contains_stroke(&inside, [0.0, 0.0]));
+        // 39 inside points on stride-100 sample positions spread across the stroke: 39 of 64
+        // samples is 60.9 %, which only a sampler covering the whole stroke can see.
+        let mut spread = vec![[50.0, 50.0]; 6_400];
+        for k in 0..39 {
+            spread[k * 100] = [5.0, 5.0];
+        }
+        assert!(lasso.contains_stroke(&spread, [0.0, 0.0]), "39 of 64 samples");
+        spread[0] = [50.0, 50.0];
+        assert!(!lasso.contains_stroke(&spread, [0.0, 0.0]), "38 of 64 samples");
     }
 }

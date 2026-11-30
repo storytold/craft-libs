@@ -211,13 +211,15 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Ink, Error> {
         return Err(Error::BadValue { what: "timestamp", value: text.chars().take(32).collect() });
     }
     let has_traces = root.child("inkml:trace").is_some() || root.child("inkml:traceGroup").is_some();
-    let Some(definitions) = root.child("inkml:definitions") else {
+    if root.child("inkml:definitions").is_none() {
         if has_traces {
             return Err(Error::Missing("inkml:definitions"));
         }
         return Ok(Ink { strokes: Vec::new(), timestamp });
-    };
-    let definitions = Definitions::read(definitions)?;
+    }
+    // InkML allows several top-level definitions blocks; they are indexed in document order, and
+    // the first definition of an id still wins.
+    let definitions = Definitions::read(&root)?;
     let mut traces = Vec::new();
     collect_traces(&root, None, None, 0, limits, &mut traces)?;
     let mut strokes = Vec::with_capacity(traces.len());
@@ -386,25 +388,26 @@ struct TraceRef<'a> {
 }
 
 impl Definitions {
-    fn read(el: &El) -> Result<Definitions, Error> {
-        only_children(&["inkml:context", "inkml:brush"], el)?;
-        let mut contexts = Vec::new();
-        let mut context_ids = HashMap::new();
-        for child in el.children("inkml:context") {
-            if let Some(id) = element_id(child) {
-                context_ids.entry(id).or_insert(contexts.len());
+    /// Every top-level `inkml:definitions` block of `root`, in document order. An id keeps its
+    /// first definition across blocks, and every block's children are validated.
+    fn read(root: &El) -> Result<Definitions, Error> {
+        let mut definitions = Definitions { contexts: Vec::new(), brushes: Vec::new(), context_ids: HashMap::new(), brush_ids: HashMap::new() };
+        for block in root.children("inkml:definitions") {
+            only_children(&["inkml:context", "inkml:brush"], block)?;
+            for child in block.children("inkml:context") {
+                if let Some(id) = element_id(child) {
+                    definitions.context_ids.entry(id).or_insert(definitions.contexts.len());
+                }
+                definitions.contexts.push(read_context(child)?);
             }
-            contexts.push(read_context(child)?);
-        }
-        let mut brushes = Vec::new();
-        let mut brush_ids = HashMap::new();
-        for child in el.children("inkml:brush") {
-            if let Some(id) = element_id(child) {
-                brush_ids.entry(id).or_insert(brushes.len());
+            for child in block.children("inkml:brush") {
+                if let Some(id) = element_id(child) {
+                    definitions.brush_ids.entry(id).or_insert(definitions.brushes.len());
+                }
+                definitions.brushes.push(read_brush(child)?);
             }
-            brushes.push(read_brush(child)?);
         }
-        Ok(Definitions { contexts, brushes, context_ids, brush_ids })
+        Ok(definitions)
     }
 
     fn context(&self, reference: Option<&str>) -> Result<&Context, Error> {
@@ -486,15 +489,13 @@ fn read_context(el: &El) -> Result<Context, Error> {
         if channels.len() == MAX_CHANNELS {
             return Err(Error::BadValue { what: "channel count", value: (MAX_CHANNELS + 1).to_string() });
         }
-        let resolution = properties
-            .and_then(|p| {
-                p.children("inkml:channelProperty")
-                    .find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution"))
-                    .and_then(|c| c.attr("value"))
-            })
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9)
-            .unwrap_or(DEFAULT_RESOLUTION);
+        // A resolution the part supplies must be usable; only an absent one takes the default.
+        let resolution = match properties
+            .and_then(|p| p.children("inkml:channelProperty").find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution")))
+        {
+            Some(property) => channel_resolution(property, name)?,
+            None => DEFAULT_RESOLUTION,
+        };
         channels.push(ChannelDef { name: name.to_owned(), resolution });
     }
     if channels.is_empty() {
@@ -504,6 +505,32 @@ fn read_context(el: &El) -> Result<Context, Error> {
     let (x, y) = (position("X").ok_or(Error::Missing("X channel"))?, position("Y").ok_or(Error::Missing("Y channel"))?);
     let f = position("F");
     Ok(Context { channels, x, y, f })
+}
+
+/// A channel's resolution in values per centimetre. `units` names the length the values count:
+/// `1/cm` (the default), `1/mm`, `1/in` or `1/pt`. A device unit is only meaningful for a
+/// channel whose values are not coordinates, so it is accepted there and the resolution is
+/// unused; any other unit is refused rather than assumed to be `1/cm`.
+fn channel_resolution(property: &El, channel: &str) -> Result<f64, Error> {
+    let units = property.attr("units").unwrap_or("1/cm");
+    if units.trim() == "1/dev" && channel != "X" && channel != "Y" {
+        return Ok(DEFAULT_RESOLUTION);
+    }
+    let per_cm = match units.trim() {
+        "" | "1/cm" => 1.0,
+        "1/mm" => 10.0,
+        "1/in" => 1.0 / 2.54,
+        "1/pt" => 72.0 / 2.54,
+        other => return Err(Error::BadValue { what: "channel units", value: other.to_owned() }),
+    };
+    let value = property.attr("value").ok_or(Error::BadValue { what: "channel resolution", value: String::new() })?;
+    let number = value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9)
+        .ok_or_else(|| Error::BadValue { what: "channel resolution", value: value.to_owned() })?;
+    Ok(number * per_cm)
 }
 
 fn read_brush(el: &El) -> Result<BrushDef, Error> {
@@ -525,8 +552,8 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
         }
         let value = property.attr("value").ok_or(Error::BadValue { what: "brush property value", value: name.to_owned() })?;
         match name {
-            "width" => brush.width_cm = brush_cm(value)?,
-            "height" => height = Some(brush_cm(value)?),
+            "width" => brush.width_cm = brush_cm(value, property.attr("units"))?,
+            "height" => height = Some(brush_cm(value, property.attr("units"))?),
             "color" => color = Color::from_hex(value).ok_or_else(|| Error::BadValue { what: "brush colour", value: value.to_owned() })?,
             "tip" => mask_pen |= value.trim() == "rectangle",
             "rasterOp" => mask_pen |= value.trim() == "maskPen",
@@ -572,19 +599,33 @@ fn phase(value: &str) -> Result<f32, Error> {
     finite(value).map(|v| v.clamp(-MAX_ANCHOR, MAX_ANCHOR)).ok_or_else(|| Error::BadValue { what: "texture phase", value: value.to_owned() })
 }
 
-/// A texture scale: finite and clamped to the range the format stores. A finite non-positive
-/// value is meaningless and reads as the default; a non-finite one is refused, not defaulted.
+/// A texture scale: finite and at most the largest the format stores. A positive value keeps its
+/// exact value (subnormals included); a finite non-positive one is meaningless and reads as the
+/// default; a non-finite one is refused, not defaulted.
 fn scale_factor(value: &str) -> Result<f32, Error> {
     match finite(value) {
-        Some(v) if v > 0.0 => Ok(v.clamp(f32::MIN_POSITIVE, MAX_SCALE)),
+        Some(v) if v > 0.0 => Ok(v.min(MAX_SCALE)),
         Some(_) => Ok(1.0),
         None => Err(Error::BadValue { what: "texture scale", value: value.to_owned() }),
     }
 }
 
-/// A brush dimension in cm, clamped to the range the format stores.
-fn brush_cm(value: &str) -> Result<f32, Error> {
-    finite(value).map(|v| v.clamp(MIN_BRUSH_CM, MAX_BRUSH_CM)).ok_or_else(|| Error::BadValue { what: "brush size", value: value.to_owned() })
+/// A brush dimension in centimetres, clamped to the range the format stores. `units` names the
+/// length the value is in: `cm` (the default), `mm`, `in` or `pt`. A unit that cannot be
+/// converted (including a device-relative one) is refused rather than stored as centimetres.
+fn brush_cm(value: &str, units: Option<&str>) -> Result<f32, Error> {
+    let per_unit = match units {
+        None => 1.0,
+        Some(units) => match units.trim() {
+            "" | "cm" => 1.0,
+            "mm" => 0.1,
+            "in" => 2.54,
+            "pt" => 2.54 / 72.0,
+            other => return Err(Error::BadValue { what: "brush units", value: other.to_owned() }),
+        },
+    };
+    let cm = finite(value).map(|v| f64::from(v) * per_unit).ok_or_else(|| Error::BadValue { what: "brush size", value: value.to_owned() })?;
+    Ok((cm as f32).clamp(MIN_BRUSH_CM, MAX_BRUSH_CM))
 }
 
 /// The first finite `f32` in `value`, ignoring surrounding whitespace.

@@ -83,6 +83,14 @@ fn sampling_spreads_at_most_sixty_four_points_over_the_stroke() {
     assert!(!lasso.contains_stroke(&points, [0.0, 0.0]), "1 sample of 64");
     let inside = vec![[5.0, 5.0]; LASSO_SAMPLES * 9];
     assert!(lasso.contains_stroke(&inside, [0.0, 0.0]));
+    // 39 inside points on stride-100 sample positions spread across 6,400: 60.9 % of the samples.
+    let mut spread = vec![[50.0, 50.0]; 6_400];
+    for k in 0..39 {
+        spread[k * 100] = [5.0, 5.0];
+    }
+    assert!(lasso.contains_stroke(&spread, [0.0, 0.0]), "39 of 64 samples");
+    spread[0] = [50.0, 50.0];
+    assert!(!lasso.contains_stroke(&spread, [0.0, 0.0]), "38 of 64 samples");
     // Non-finite points are never inside and never count as samples.
     let hostile = vec![[f64::NAN, 5.0], [f64::INFINITY, 5.0], [5.0, 5.0], [5.0, 5.0], [5.0, 5.0]];
     assert!(lasso.contains_stroke(&hostile, [0.0, 0.0]));

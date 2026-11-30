@@ -376,3 +376,38 @@ fn every_changed_texture_scale_is_written() {
     let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
     assert_eq!(back.strokes[0].brush.scale, 1.0 + f32::EPSILON);
 }
+
+#[test]
+fn channel_and_brush_lengths_honour_their_units() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="1000" units="1/in"/><inkml:channelProperty channel="Y" name="resolution" value="1000" units="1/in"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="1" units="in"/><inkml:brushProperty name="height" value="0.5" units="in"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!1000 0</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert!((ink.strokes[0].points[0].x - 2.54).abs() < 1e-9, "{}", ink.strokes[0].points[0].x);
+    assert!((ink.strokes[0].brush.width_cm - 2.54).abs() < 1e-6);
+    assert!((ink.strokes[0].brush.height_cm - 1.27).abs() < 1e-6);
+    // The writer stores centimetres, and the values survive the save.
+    let text = craft_ink::inkml::write(&ink, &Limits::default()).expect("writes");
+    assert!(text.contains(r#"name="width" value="2.54" units="cm""#), "{text}");
+    let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
+    assert!((back.strokes[0].brush.width_cm - 2.54).abs() < 1e-6);
+}
+
+#[test]
+fn a_subnormal_texture_scale_round_trips() {
+    let mut brush = Brush::new(Tool::Pen);
+    brush.scale = f32::MIN_POSITIVE / 2.0;
+    let scale = brush.scale;
+    let text = craft_ink::inkml::write(&ink(vec![Stroke::new(vec![point(0.0, 0.0)], brush, Color::BLACK)]), &Limits::default()).expect("writes");
+    assert!(text.contains("scaleFactor"), "{text}");
+    let back = craft_ink::inkml::read(text.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(back.strokes[0].brush.scale, scale);
+}
+
+#[test]
+fn definitions_may_come_in_several_blocks() {
+    let part = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context></inkml:definitions><inkml:definitions><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="0.2"/></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    let ink = craft_ink::inkml::read(part.as_bytes(), &Limits::default()).expect("reads");
+    assert_eq!(ink.strokes[0].brush.width_cm, 0.2);
+    // A later block is validated too.
+    let bad = part.replace(r#"<inkml:brush xml:id="b">"#, r#"<inkml:brush xml:id="b"><payload/>"#);
+    assert!(matches!(craft_ink::inkml::read(bad.as_bytes(), &Limits::default()), Err(craft_ink::InkmlError::Unsupported(_))));
+}

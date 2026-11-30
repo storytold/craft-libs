@@ -253,3 +253,14 @@ fn malformed_private_brush_properties_are_refused() {
         assert!(matches!(error, Err(InkmlError::BadValue { .. })), "{property}: {error:?}");
     }
 }
+
+#[test]
+fn an_unusable_supplied_resolution_or_brush_unit_is_refused() {
+    let bad_resolution = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="NaN"/><inkml:channelProperty channel="Y" name="resolution" value="1000"/></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(matches!(read(bad_resolution.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { .. })));
+    let bad_units = brush_part(
+        r##"<inkml:brushProperty name="width" value="1" units="furlong"/>"##,
+        r##"<inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace>"##,
+    );
+    assert!(matches!(read(bad_units.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "brush units", .. })));
+}
