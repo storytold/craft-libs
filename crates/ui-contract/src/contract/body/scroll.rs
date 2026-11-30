@@ -96,6 +96,12 @@ pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
     })
 }
 
+/// The extent of the scrolling body `owner`'s content as its measuring run took it, which its real run scrolls over:
+/// read from inside the body, it is the content of this pass. A body that has not measured reads zero.
+pub fn scroll_extent(ctx: &Context, owner: Id) -> Vec2 {
+    crate::runtime::layout_memory::measured(ctx, crate::runtime::memory::sub(owner, "extent")).map_or(Vec2::ZERO, |measured| measured.took)
+}
+
 /// Queues `offset` for step 4 of the body `id`'s next pass, in place of one queued before, and repeats the pass to show
 /// it.
 pub(super) fn queue_jump(ctx: &Context, id: Id, offset: ScrollPos) {

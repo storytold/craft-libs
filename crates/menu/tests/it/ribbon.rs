@@ -189,6 +189,51 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
     }
 }
 
+/// Five three-button groups in a scrolling row.
+const FIVE: [(&str, [&str; 3]); 5] = [
+    ("one", ["One1", "One2", "One3"]),
+    ("two", ["Two1", "Two2", "Two3"]),
+    ("three", ["Three1", "Three2", "Three3"]),
+    ("four", ["Four1", "Four2", "Four3"]),
+    ("five", ["Five1", "Five2", "Five3"]),
+];
+
+fn five_groups() -> Fixture {
+    Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &FIVE {
+                group(row, key, key, labels);
+            }
+        });
+    })
+}
+
+/// Whether the label `text` paints inside its clip.
+fn painted(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|run| run.text == text && run.rect.intersect(run.clip).width() > 0.0)
+}
+
+/// Steps the row with its end chevron until the chevron goes, at most ten steps.
+fn scroll_to_end(fixture: &mut Fixture) {
+    for _ in 0..10 {
+        let Some(chevron) = fixture.by_label("Scroll ribbon right") else { return };
+        fixture.click(&chevron).settle();
+    }
+}
+
+/// Scrolled to its end, the row shows its last group: no end chevron is left, so none keeps its slot.
+#[trial]
+fn a_scrolling_row_scrolled_to_its_end_shows_its_last_group() {
+    let mut fixture = five_groups();
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    scroll_to_end(&mut fixture);
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the end chevron goes at the row's end");
+    assert!(painted(&fixture, "Five3"), "the last group shows at the row's end");
+}
+
 /// A gallery's More list hangs from its More button, below the ribbon row, clear of a taller control beside the
 /// gallery, not from the gallery's own shorter rect.
 #[trial]
