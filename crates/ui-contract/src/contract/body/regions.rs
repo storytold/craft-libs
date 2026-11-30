@@ -101,7 +101,7 @@ impl RuleBands {
         let above = on(start != Some(true) && props.header.is_some_and(|header| header.rule_above));
         let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
         let gaps = &tokens.tokens().space.gap;
-        let stack_gap = env.stack_gap.filter(|(body, _)| env.flow_body == Some(*body)).map_or(0.0, |(_, gap)| gap);
+        let stack_gap = env.flow_gap().unwrap_or(0.0);
         RuleBands {
             lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
             above,
@@ -553,7 +553,7 @@ impl<'b> BodyHooks<'b> {
         } else {
             header
         };
-        let footer_rule = (self.rules.footer > 0.0).then(|| {
+        let footer_rule = (self.rules.footer > 0.0 && (sizes.footer.y > 0.0 || footer_in_body(props))).then(|| {
             // A footer across the container rules the whole width; one beside or in the end region rules its own.
             let x = if full { footer.x_range() } else { inner.x_range() };
             let w = self.rules.footer;

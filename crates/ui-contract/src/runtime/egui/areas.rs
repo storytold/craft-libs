@@ -188,6 +188,7 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
+    crate::runtime::overlay::note_sublayer(ctx, layer, parent);
     egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
@@ -225,7 +226,7 @@ pub type LayerKey = egui::LayerId;
 /// How an overlay layer ranks among egui's orders, bottom to top: the one place the runtime chooses an `Order`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tier {
-    /// Floating windows and panels.
+    /// Floating windows and panels, and the popups that stand among them.
     Window,
     /// Toasts, popups, modals and their chrome.
     Foreground,
@@ -446,6 +447,12 @@ pub(crate) fn set_layer_order(ctx: &Context, order: &[LayerId]) {
 /// Brings `layer` to the top of egui's own area order at the end of the running pass, as a press on it does.
 pub(crate) fn move_to_top(ctx: &Context, layer: LayerId) {
     ctx.move_to_top(layer);
+}
+
+/// egui's own area order as of the running pass, bottom first: the order of the last pass, with the layers that first
+/// showed in this one at the end.
+pub(crate) fn area_order(ctx: &Context) -> Vec<LayerId> {
+    ctx.memory(|memory| memory.layer_ids().collect())
 }
 
 /// Whether egui showed `layer` in the last pass.
