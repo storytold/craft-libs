@@ -59,6 +59,9 @@ struct Engine {
     host_resets: Vec<egui::ImeResetId>,
     /// Those requests answered in the current input hook, or held back with their answers from an earlier one.
     host_answered_now: Vec<egui::ImeResetId>,
+    /// The fence that a completion in the current input hook ended with no framework editor owning the IME: its reset
+    /// and whether it was stale. When the key stage holds that completion back, the fence stands again until it replays.
+    host_fence_ended: Option<(egui::ImeResetId, bool)>,
     /// Those requests whose answers the key stage held back for the next frame (`defer_after`): the next input hook
     /// still leaves the answers in egui's input for the app.
     host_answers: Vec<egui::ImeResetId>,
@@ -240,6 +243,7 @@ impl Engine {
         if !matches!(event, Event::ImeResetCompleted { .. }) {
             self.reset = None;
         } else if self.owner.is_none() {
+            self.host_fence_ended = Some((reset, self.stale));
             self.reset = None;
             self.stale = false;
         } else {
@@ -298,6 +302,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         });
         let host_answers = engine.host_answers.clone();
         engine.host_answered_now.clear();
+        engine.host_fence_ended = None;
         let host_answer = |event: &Event| match event {
             Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => {
                 host_resets.contains(request_id) || host_answers.contains(request_id)
@@ -376,6 +381,16 @@ pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, tak
         for id in answers {
             if !engine.host_answers.contains(&id) {
                 engine.host_answers.push(id);
+            }
+            // A held completion that ended the fence ends it when it replays: until then the late events before it
+            // stay fenced, and its request is the fence's again so that the replayed completion ends it.
+            if let Some((reset, stale)) = engine.host_fence_ended.filter(|(reset, _)| *reset == id) {
+                engine.host_fence_ended = None;
+                engine.reset = Some(reset);
+                engine.stale = stale;
+                if !engine.host_resets.contains(&reset) {
+                    engine.host_resets.insert(0, reset);
+                }
             }
         }
     });

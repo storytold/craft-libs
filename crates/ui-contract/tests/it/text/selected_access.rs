@@ -1124,6 +1124,94 @@ fn a_removed_run_request_is_rejected_when_the_binding_changes_before_delivery() 
 }
 
 #[trial]
+fn a_masked_fields_request_is_dropped_when_its_edit_target_changes() {
+    for mask in [false, true] {
+        let values = [Rc::new(RefCell::new(String::from("Old"))), Rc::new(RefCell::new(String::from("New")))];
+        let target = Rc::new(Cell::new(0));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (held, active, seen) = (values.clone(), target.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let at = active.get();
+            let mut value = held[at].borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *value),
+                options: TextOptions { mask, edit_target: Some(egui::IdSalt::new(at)), ..TextOptions::default() },
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label("Name")
+            .show(ui);
+            seen.set(out.response.id);
+        });
+        fixture.settle();
+        let id = id.get();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        target.set(1);
+        fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text("Wrong"))).settle();
+        assert_eq!(&*values[1].borrow(), "New", "the request for the old target does not reach the new binding (mask {mask})");
+        assert_eq!(&*values[0].borrow(), "Old", "mask {mask}");
+    }
+}
+
+#[trial]
+fn typing_after_a_replacement_that_moves_the_focus_reaches_the_new_field() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("R"));
+    events.push(Event::Text("x".into()));
+    fixture.frame(events).settle();
+    assert_eq!(&*values[0].borrow(), "Before", "the typing does not reach the field that had the focus");
+    assert_eq!(&*values[1].borrow(), "Rx", "the typing after the replacement reaches the field it focused");
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0);
+}
+
+#[trial]
+fn typing_after_a_replacement_that_moves_the_focus_reaches_the_new_editor() {
+    let inputs = [Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (kept, seen) = (inputs.clone(), ids.clone());
+    let values = [Rc::new(RefCell::new(String::from("A"))), Rc::new(RefCell::new(String::from("B")))];
+    let mut fixture = Fixture::new(move |ui| {
+        for (((inputs, id), value), label) in kept.iter().zip(&seen).zip(&values).zip(["First", "Second"]) {
+            let out = Editor { common: Common::new(), inputs: inputs.clone(), value: Some(value.clone()), mask: false }.label(label).show(ui);
+            id.set(out.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    inputs.iter().for_each(|inputs| inputs.borrow_mut().clear());
+    let mut events = request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("R"));
+    events.push(Event::Text("x".into()));
+    fixture.frame(events).settle();
+    let typed = |inputs: &RefCell<Vec<EditorInput>>| -> Vec<String> {
+        inputs.borrow().iter().filter_map(|input| if let EditorInput::Text(text) = input { Some(text.to_string()) } else { None }).collect()
+    };
+    assert!(typed(&inputs[0]).is_empty(), "the typing does not reach the editor that had the focus: {:?}", typed(&inputs[0]));
+    assert_eq!(typed(&inputs[1]), ["R", "x"], "the typing after the replacement reaches the editor it focused");
+}
+
+#[trial]
 fn an_editor_selection_after_a_replacement_applies_before_a_later_focus_request() {
     let value = Rc::new(RefCell::new(String::from("AB")));
     let inputs = Rc::new(RefCell::new(Vec::new()));

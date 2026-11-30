@@ -871,6 +871,9 @@ pub(crate) fn run<C: Component>(
         let _ = crate::runtime::ime::take(&ctx, widget, false);
         // A focus change may already have handed the old composition to this adapter.
         let _ = crate::runtime::ime::take_leaving(&ctx, widget);
+        // Text requests queued this pass were issued for the old target, a masked field's included, which keeps no
+        // report to check them against.
+        while cx.core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
         state = TextState::default();
     }
     state.edit_target = part.options.edit_target;
