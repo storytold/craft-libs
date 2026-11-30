@@ -186,6 +186,36 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
     assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
+/// A host that keeps its own zoom and applies only the Thumbnail Size drag's Commit (it saves the zoom once, on release)
+/// keeps the drag: the bin does not take the zoom it is given back each pass as the host changing it under the drag.
+#[trial]
+fn a_zoom_drag_survives_a_host_that_applies_only_its_commit() {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut saved = 1.0;
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::Icon;
+    let mut fixture = Fixture::new(move |ui| {
+        state.settings.zoom = saved;
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Project).show(ui);
+        for event in out.events {
+            if let BinEvent::Zoom(edit) = &event
+                && let (Some(craft_behavior::GesturePhase::Commit), Some(zoom)) = (edit.phase(), edit.value())
+            {
+                saved = *zoom;
+            }
+            events.borrow_mut().push(event);
+        }
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let slider = fixture.by_label("Thumbnail Size").expect("the zoom slider").rect;
+    let from = egui::pos2(slider.left() + slider.width() * 0.3, slider.center().y);
+    fixture.drag_at(from, vec2(slider.width() * 0.6, 0.0)).settle();
+    let phases: Vec<_> = seen.borrow().iter().filter_map(|event| if let BinEvent::Zoom(edit) = event { edit.phase() } else { None }).collect();
+    assert!(!phases.contains(&craft_behavior::GesturePhase::Cancel), "nothing cancels the drag: {phases:?}");
+    assert_eq!(phases.last(), Some(&craft_behavior::GesturePhase::Commit), "the drag commits on release: {phases:?}");
+}
+
 /// With hover scrub on, the pointer over an item's tile in the Icon view scrubs it, further along the tile reading
 /// further along, while the Icon view also takes marquees, drops and reorders over its tiles.
 #[trial]

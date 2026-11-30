@@ -43,7 +43,6 @@ pub(super) fn footer<K: TextureKey>(
     let (zoom, list_thumb_zoom) = zoom;
     let mut events = Vec::new();
     let mut view = state.settings.view;
-    let mut zoom_value = state.settings.zoom;
     let mut all = vec![FooterAction::new(IconId::new("new_folder"), words.new_bin.clone()).key("button.file.newBin")];
     all.extend_from_slice(actions);
     let sort_at = (view != BinView::List).then(|| {
@@ -61,8 +60,10 @@ pub(super) fn footer<K: TextureKey>(
         let segmented = Segmented::new(words.views.clone(), Bind::bound(&mut view), &modes);
         let segmented = if let Some(key) = super::key(prefix, "view") { segmented.automation_key(key) } else { segmented };
         segmented.show(ui);
-        let slider =
-            ThumbnailSlider::new(words.thumb_size.clone(), Bind::bound(&mut zoom_value), zoom).enabled(view != BinView::List || list_thumb_zoom);
+        // The zoom reaches the bin's state only through the slider's events, so the slider is given it: a host that
+        // keeps its own zoom until the drag commits does not change it under the drag.
+        let slider = ThumbnailSlider::new(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom)
+            .enabled(view != BinView::List || list_thumb_zoom);
         let slider = if let Some(key) = super::key(prefix, "iconSize") { slider.automation_key(key) } else { slider };
         let edit = slider.show(ui);
         let bar = FooterBar::actions(all.clone());
