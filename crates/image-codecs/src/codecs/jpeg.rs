@@ -673,6 +673,18 @@ const GROUP_BYTES: usize = 64 << 20;
 /// halo stretches stay a band each, which balances the workers best.
 const RUN: usize = 4;
 
+/// Threads decoding a [`JpegBands`] group: Rayon's on native targets, one on wasm32, where this
+/// crate has no Rayon.
+#[cfg(not(target_arch = "wasm32"))]
+fn workers() -> usize {
+    rayon::current_num_threads()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn workers() -> usize {
+    1
+}
+
 /// A baseline JPEG decoded a group of rows at a time, for a caller that writes them into its own
 /// storage and never needs the whole decoded image (see [`craft_jpeg::Bands`]). The samples,
 /// metadata and warnings match the full-image decoder, except that the samples come
@@ -769,11 +781,7 @@ impl<'a> JpegBands<'a> {
     /// Lines of MCUs (bands) decoded at once: about [`GROUP_BYTES`], and at least a run for
     /// every worker (see [`RUN`]).
     fn bands_per_group(&self) -> usize {
-        #[cfg(not(target_arch = "wasm32"))]
-        let workers = rayon::current_num_threads();
-        #[cfg(target_arch = "wasm32")]
-        let workers: usize = 1;
-        (self.group_bytes / self.bands.band_bytes().max(1)).max(workers.saturating_mul(self.run)).max(1)
+        (self.group_bytes / self.bands.band_bytes().max(1)).max(workers().saturating_mul(self.run)).max(1)
     }
 
     /// What decoding holds beside the caller's storage: two of the largest groups (one being
@@ -781,11 +789,8 @@ impl<'a> JpegBands<'a> {
     /// sampling maps the readers share.
     pub fn working_bytes(&self) -> u64 {
         let group = (self.bands_per_group() * self.bands.band_bytes()) as u64;
-        #[cfg(not(target_arch = "wasm32"))]
-        let workers = rayon::current_num_threads() as u64;
-        #[cfg(target_arch = "wasm32")]
-        let workers = 1;
-        group.saturating_mul(2).saturating_add(self.bands.reader_bytes().saturating_mul(workers + 1)).saturating_add(self.bands.map_bytes())
+        let readers = workers() as u64 + 1;
+        group.saturating_mul(2).saturating_add(self.bands.reader_bytes().saturating_mul(readers)).saturating_add(self.bands.map_bytes())
     }
 
     /// The groups [`JpegBands::decode`] hands over, in order: whole stretches between seek points
@@ -1559,8 +1564,8 @@ mod tests {
             enc.set_sampling_factor(sampling);
             enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
             let bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
-            let groups_and_readers = 2 * (bands.bands_per_group() * bands.bands.band_bytes()) as u64
-                + bands.bands.reader_bytes() * (rayon::current_num_threads() as u64 + 1);
+            let groups_and_readers =
+                2 * (bands.bands_per_group() * bands.bands.band_bytes()) as u64 + bands.bands.reader_bytes() * (workers() as u64 + 1);
             assert_eq!(bands.working_bytes(), groups_and_readers + maps, "{sampling:?}");
         }
     }
