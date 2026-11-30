@@ -329,6 +329,53 @@ mod tests {
     }
 
     #[test]
+    fn run_effect_lists_preserve_explicit_shadow_off_and_other_effects() {
+        use crate::text::RunProps;
+
+        let read = |effects: &str| {
+            let xml = format!(r#"<a:rPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{effects}</a:rPr>"#);
+            crate::read::rpr(&mut NoSource, &parse(xml.as_bytes()).unwrap())
+        };
+        let shadow =
+            read(r#"<a:effectLst><a:outerShdw blurRad="25400" dist="38100" dir="2700000"><a:srgbClr val="112233"/></a:outerShdw></a:effectLst>"#);
+        let absent = read("");
+        assert!(!absent.no_shadow);
+        let mut inherited = absent.clone();
+        inherited.inherit(&shadow);
+        assert_eq!(inherited.shadow, shadow.shadow);
+
+        for effects in [
+            "<a:effectLst/>",
+            r#"<a:effectLst><a:glow rad="76200"><a:srgbClr val="FF0000"/></a:glow><a:innerShdw blurRad="12700"><a:srgbClr val="112233"/></a:innerShdw><a:reflection blurRad="12700"/><a:softEdge rad="25400"/></a:effectLst>"#,
+        ] {
+            let off = read(effects);
+            assert!(off.no_shadow && off.shadow.is_none());
+            let mut resolved = off.clone();
+            resolved.inherit(&shadow);
+            assert!(resolved.shadow.is_none(), "explicit off must block an inherited shadow");
+            let mut child = RunProps::default();
+            child.inherit(&off);
+            child.inherit(&shadow);
+            assert!(child.no_shadow && child.shadow.is_none(), "inherited off must block more distant shadows");
+            let mut local = shadow.clone();
+            local.inherit(&off);
+            assert!(!local.no_shadow && local.shadow.is_some(), "a local shadow takes precedence over inherited off");
+
+            for props in [&absent, &off, &shadow] {
+                for tag in ["a:rPr", "a:defRPr", "a:endParaRPr"] {
+                    let mut w = craft_xml::Writer::new();
+                    crate::write::rpr(&mut w, &mut Part::new(), tag, props);
+                    let xml = format!(r#"<r xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{}</r>"#, w.finish());
+                    let root = parse(xml.as_bytes()).unwrap();
+                    let el = root.child(craft_xml::Local(&tag[2..])).unwrap();
+                    assert_eq!(el.child(craft_xml::Local("effectLst")).is_some(), props.no_shadow || props.shadow.is_some());
+                    assert_eq!(crate::read::rpr(&mut NoSource, el), *props, "{tag}: {xml}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn list_styles_keep_def_ppr_in_every_place_they_are_written() {
         use crate::text::{ListStyle, TextBody};
         let src = r#"<p:x xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><a:defPPr marL="457200" algn="ctr"><a:defRPr lang="de-DE" sz="1800"/></a:defPPr><a:lvl1pPr marL="0"><a:defRPr sz="4400"/></a:lvl1pPr></p:x>"#;

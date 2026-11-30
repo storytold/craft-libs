@@ -31,6 +31,13 @@ These modules hold types only; their readers and writers are not here yet.
 
 A picture or sound is a `MediaId`; whoever owns the package keeps the bytes. Themes are not here yet.
 
+`RunProps::no_shadow` distinguishes an explicit outer-shadow off override from an unset,
+inherited shadow. The text reader preserves it from a run effect list without an outer shadow;
+the writer emits an effect list even when the override has no other effects. An explicit local
+shadow still takes precedence over an inherited off state. Because a run effect list replaces
+the inherited list, callers turning off only the shadow must also retain any inherited glow,
+inner shadow, reflection or soft edge they want to keep.
+
 ## Preset shapes and text warps
 
 Preset names are the file's (`roundRect`, `rightArrow`, `textArchUp`) so files round-trip. The
