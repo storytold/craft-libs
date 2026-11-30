@@ -40,9 +40,14 @@ fn a_header_ending_with_a_table_gets_a_hidden_closing_paragraph() {
 fn an_empty_story_keeps_a_plain_closing_paragraph() {
     let hdr = part(&craft_docx::write(&with_header(Vec::new())).unwrap(), "word/header1.xml");
     assert!(hdr.ends_with("</w:p></w:hdr>") && !hdr.contains("w:vanish"), "{hdr}");
-    // An empty table cell too: its paragraph is the cell's content, not hidden.
-    let doc = part(&craft_docx::write(&with_header(vec![Arc::new(Block::Table(Table::new(1, 1, 300.0)))])).unwrap(), "word/document.xml");
-    assert!(!doc.contains("w:vanish"), "{doc}");
+    // A cell with no blocks at all, in a header that ends with its table: the cell's own paragraph
+    // is its content and stays visible, while the closing paragraph after the table is hidden.
+    let mut t = Table::new(1, 1, 300.0);
+    t.rows[0].cells[0].blocks.clear();
+    let hdr = part(&craft_docx::write(&with_header(vec![Arc::new(Block::Table(t))])).unwrap(), "word/header1.xml");
+    let cell = hdr.split("<w:tc>").nth(1).and_then(|c| c.split("</w:tc>").next()).unwrap_or_else(|| panic!("{hdr}"));
+    assert!(cell.contains("<w:p/>") && !cell.contains("w:vanish"), "the cell: {cell}");
+    assert!(hdr.ends_with("</w:tbl><w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p></w:hdr>"), "{hdr}");
 }
 
 /// A header as SAS writes for its tables (lines of text, then a table and nothing after it), saved
