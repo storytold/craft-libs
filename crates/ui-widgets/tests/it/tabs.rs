@@ -1468,3 +1468,40 @@ fn a_long_document_title_stops_at_the_theme_length_and_keeps_its_name() {
         fixture.texts().iter().map(|run| (run.elided, run.rect, run.text.chars().take(24).collect::<String>())).collect::<Vec<_>>()
     );
 }
+
+/// A shrinking document tab, squeezed beside another long title, stays at least as wide as a twelve-character title
+/// and no wider than `size.length.tab`. The token already caps the natural width, and the floor is that prefix.
+#[trial]
+fn a_shrinking_document_tab_keeps_twelve_characters_within_the_theme_length() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let prefix = "0".repeat(12);
+    let mut reference = Fixture::new({
+        let prefix = prefix.clone();
+        move |ui| {
+            let tabs = [DocumentTab::new(0_usize, prefix.clone())];
+            let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        }
+    });
+    reference.root_value(DocumentTabLook::Shrinking);
+    reference.room(egui::Vec2::new(2400.0, 160.0)).settle();
+    let prefix_width = reference.by_role(Role::TAB).first().expect("the twelve-character tab").rect.width();
+    let cap = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.tab;
+    assert!(prefix_width <= cap + 0.5, "twelve characters fit inside the theme length: {prefix_width} vs {cap}");
+    // Narrow enough that both long tabs cannot keep twelve characters, so a floor below that prefix shows both
+    // squeezed under it. A floor at the prefix leaves a tab at least that wide.
+    let room = prefix_width * 2.0 - 8.0;
+    let long = "0".repeat(80);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, long.clone()), DocumentTab::new(1_usize, long.clone())];
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::Vec2::new(room, 160.0)).settle();
+    let shown: Vec<f32> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect.width()).collect();
+    assert!(!shown.is_empty(), "a shrinking document tab stays on the strip");
+    assert!(
+        shown.iter().all(|width| *width + 0.5 >= prefix_width),
+        "a squeezed document tab keeps its first twelve characters: {shown:?}, prefix {prefix_width}"
+    );
+    assert!(shown.iter().all(|width| *width <= cap + 0.5), "a document tab stays within the theme length: {shown:?}, length {cap}");
+}

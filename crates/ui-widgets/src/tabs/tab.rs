@@ -525,20 +525,21 @@ impl Component for Tab<'_> {
         // A document tab never takes more than a name of `MAX_NAME_DIGITS` digits' width, as production's tabs cut a long
         // name short so the other tabs and the Open control keep their room; the label is cut with an ellipsis.
         let capped = if cx.style.shrinking { label_width.min(width(&self.label_run(cx.style, &"0".repeat(MAX_NAME_DIGITS)))) } else { label_width };
-        let mut natural = parts + capped;
+        let mut full = parts + capped;
         if let Some(detail) = self.detail_text() {
-            natural += sizes.gap + width(&TextRun::new(detail).role(cx.style.detail.role));
+            full += sizes.gap + width(&TextRun::new(detail).role(cx.style.detail.role));
         }
         if self.starred(cx.style, label) {
-            natural += width(&self.mark_run(cx.style));
+            full += width(&self.mark_run(cx.style));
         }
         if self.dotted(cx.style) {
-            natural += sizes.gap + cx.style.marker;
+            full += sizes.gap + cx.style.marker;
         }
         // `measure` returns the content width. Step 5 adds the horizontal padding, and that sum is the outer width
         // the strip fits. `size.length.tab` is that outer width, so the content stops short of the token by the
         // padding. A narrower rect cuts the label and shows the full title as a tooltip; the accessible name stays
         // the full title.
+        let mut natural = full;
         if self.kind == TabKind::Document {
             let padding = cx.style.metrics.padding;
             let cap = (cx.tokens.size.length.tab - padding.start - padding.end).max(0.0);
@@ -547,7 +548,9 @@ impl Component for Tab<'_> {
         let measured = if cx.proposal == Proposal::Min {
             let end = label.char_indices().nth(12).map_or(label.len(), |(index, _)| index);
             let prefix = label.get(..end).unwrap_or(label);
-            let readable = natural - capped + width(&self.label_run(cx.style, prefix));
+            // The token cap can cut `natural` into the label. The twelve-character floor is the width before that
+            // cap, then limited by the capped width, so a squeezed tab keeps the prefix when it fits in the token.
+            let readable = full - capped + width(&self.label_run(cx.style, prefix));
             readable.max(parts + letters()).min(natural)
         } else {
             natural
