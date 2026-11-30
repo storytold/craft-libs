@@ -334,11 +334,14 @@ pub(crate) mod trials {
     use crate::testing::trial;
     use egui::Vec2;
 
+    /// One sample of a touchpad swipe upward, in points: the glide's input, not a size of anything drawn.
+    const SWIPE: Vec2 = Vec2::new(0.0, -30.0);
+
     #[trial]
     fn stopping_a_touchpad_glide_clears_its_lift_samples() {
         let mut glide = TouchpadGlide::default();
-        glide.push(0.0, Vec2::new(0.0, -30.0));
-        glide.push(0.01, Vec2::new(0.0, -30.0));
+        glide.push(0.0, SWIPE);
+        glide.push(0.01, SWIPE);
         assert_ne!(glide.lift_velocity(0.02), Vec2::ZERO);
         glide.velocity = glide.lift_velocity(0.02);
 
