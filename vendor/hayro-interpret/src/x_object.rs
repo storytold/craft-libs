@@ -159,7 +159,8 @@ fn draw_form_xobject_once<'a, 'b>(
 
     // Disjoint inherited clips leave no painted area. Illustrator can reuse a complete
     // artboard in such a clip before drawing the visible copy, including all its nested forms.
-    if context.bbox().is_empty() {
+    let clip = context.bbox();
+    if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
         context.end_nested_interpretation();
         return;
     }
