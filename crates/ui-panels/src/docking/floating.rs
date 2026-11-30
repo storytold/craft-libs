@@ -371,10 +371,6 @@ impl<'a> FloatingGroup<'a> {
             Some(word) => props.resize_name(Label::from(word)),
             None => props,
         };
-        let props = match <DockWords as craft_i18n::WordSet>::word("floatingGroup.move") {
-            Some(word) => props.move_name(Label::from(word)),
-            None => props,
-        };
         FloatingGroup {
             common: Common::new(),
             props,
@@ -417,8 +413,15 @@ impl<'a> FloatingGroup<'a> {
 
     /// The script names of the window's move band and resize grips, which a dock area resolves from its host
     /// (`DockPanels::source_key`): the body step keys the nodes of the parts it stands; without them they carry none.
+    /// The move band reports its named node only with a key to carry: a window without keys (a `PaneArea` pane) keeps
+    /// its band a bare drag part, so its title row's only buttons are its actions.
     #[must_use]
     pub fn keys(mut self, keys: WindowKeys) -> Self {
+        if keys.band.is_some()
+            && let Some(word) = <DockWords as craft_i18n::WordSet>::word("floatingGroup.move")
+        {
+            self.props = self.props.move_name(Label::from(word));
+        }
         self.props = self.props.window_keys(keys);
         self
     }
