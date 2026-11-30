@@ -296,8 +296,9 @@ impl<'a> Machine<'a> {
         })
     }
 
-    /// Whether a parameter's saved state (none, a dictionary of attributes, or that and a dictionary of slots) leaves
-    /// its numbers alone: an attribute called `data` would replace them.
+    /// Whether the saved state of a parameter or tensor (none, a dictionary of attributes, or that and a dictionary of
+    /// slots) leaves its numbers alone: an attribute called `data` would replace them, and any other form (a tensor's
+    /// legacy `(storage, offset, size, stride)`) may.
     fn harmless_state(&self, state: Option<&Value>) -> bool {
         let plain = |v: &Value| match v {
             Value::None => true,
@@ -482,7 +483,12 @@ impl<'a> Machine<'a> {
                     self.push(Value::Opaque)?
                 }
                 b'b' => {
-                    self.pop()?; // the state of an object we do not build
+                    // the state of an object we do not build, dropped; a tensor's state may replace its numbers
+                    // (`set_` from a legacy tuple, or a `data` attribute), and is refused then
+                    let state = self.pop()?;
+                    if matches!(self.top()?, Value::TensorRef { .. }) && !self.harmless_state(Some(&state)) {
+                        return format("a tensor's saved state replaces its numbers, which this reader does not apply");
+                    }
                 }
                 b'Q' => {
                     let pid = self.pop()?;
@@ -859,6 +865,11 @@ mod tests {
         replaced.extend(tensor("1", Some(0), &[2], &[1], None));
         replaced.extend_from_slice(b"utR");
         assert!(matches!(describe(&bare(&[(b"w", replaced)])), Err(Error::Format(m)) if m.contains("saved state")));
+        // a tensor given a state (BUILD) keeps its numbers only when that state cannot replace them
+        let built = |state: &[u8]| [tensor("0", Some(0), &[2], &[1], None), state.to_vec(), b"b".to_vec()].concat();
+        assert_eq!(names(&bare(&[(b"w", built(b"}"))])).unwrap(), vec![("w".to_string(), vec![2])]);
+        let legacy = built(b"(J\x00\x00\x00\x00J\x00\x00\x00\x00J\x02\x00\x00\x00J\x01\x00\x00\x00t");
+        assert!(matches!(describe(&bare(&[(b"w", legacy)])), Err(Error::Format(m)) if m.contains("tensor's saved state")));
         // refused, where a weight would otherwise be dropped or misread while the others load
         let negated = bare(&[(b"w", tensor("0", Some(0), &[2], &[1], Some("neg")))]);
         assert!(matches!(describe(&negated), Err(Error::Format(m)) if m.contains("flags")));
