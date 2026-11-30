@@ -2,7 +2,6 @@ use glam::DVec2;
 
 use super::Chart;
 use crate::Mesh;
-use crate::gbuffer::{orientation, triangles_intersect as intersects};
 
 #[cfg(test)]
 thread_local! {
@@ -196,8 +195,77 @@ fn line_side(p: DVec2, center: DVec2, ray: DVec2, bound: f64) -> f64 {
     } else if value.abs() > line_margin(p, center, ray, bound) {
         value.signum()
     } else {
-        crate::gbuffer::exact_sign(&[(ray.x, p.y), (-ray.x, center.y), (-ray.y, p.x), (ray.y, center.x)], -bound)
+        exact_sign(&[(ray.x, p.y), (-ray.x, center.y), (-ray.y, p.x), (ray.y, center.x)], -bound)
     }
+}
+
+/// The exact sign of the cross product `(b - a) × (p - a)`: 1.0 when `p` is left of `a → b`,
+/// -1.0 when it is right, 0.0 when the three points are collinear, NaN for non-finite input. The
+/// products and sums are carried exactly, so the result does not depend on rounding. Correct while
+/// no product of two coordinates overflows `f64`.
+fn orientation(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let fast = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let magnitude = ((b.x - a.x) * (p.y - a.y)).abs() + ((b.y - a.y) * (p.x - a.x)).abs();
+    if fast.is_nan() || !magnitude.is_finite() {
+        return f64::NAN;
+    }
+    if fast.abs() > 1e-15 * magnitude {
+        return fast.signum();
+    }
+    // cross = bx·py − bx·ay − ax·py − by·px + by·ax + ay·px
+    exact_sign(&[(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)], 0.0)
+}
+
+/// Returns whether the triangles intersect with positive area, using exact orientation signs.
+fn intersects(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
+    let area = |t: &[DVec2; 3]| orientation(t[0], t[1], t[2]);
+    let (area_a, area_b) = (area(a), area(b));
+    if area_a == 0.0 || area_b == 0.0 {
+        return false;
+    }
+    for (triangle, other, sign) in [(a, b, area_a), (b, a, area_b)] {
+        for edge in 0..3 {
+            let (e0, e1) = (triangle[edge], triangle[(edge + 1) % 3]);
+            if other.iter().all(|p| orientation(e0, e1, *p) * sign <= 0.0) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The exact sign of `constant` plus the sum of the products of up to six pairs: 1.0, -1.0 or
+/// 0.0. Each product is split into its rounded value and its exact error, and the terms are summed
+/// as a nonoverlapping expansion. Correct while no product overflows or underflows `f64`.
+fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
+    // Thirteen terms never need more than thirteen components.
+    let mut expansion = [0.0f64; 13];
+    let mut len = 0;
+    let terms = products.iter().take(6).flat_map(|&(x, y)| {
+        let product = x * y;
+        [x.mul_add(y, -product), product]
+    });
+    for term in terms.chain([constant]) {
+        let mut q = term;
+        let mut kept = 0;
+        for k in 0..len {
+            let e = expansion[k];
+            let sum = q + e;
+            let virtual_e = sum - q;
+            let h = (q - (sum - virtual_e)) + (e - virtual_e);
+            if h != 0.0 {
+                expansion[kept] = h;
+                kept += 1;
+            }
+            q = sum;
+        }
+        if q != 0.0 && kept < expansion.len() {
+            expansion[kept] = q;
+            kept += 1;
+        }
+        len = kept;
+    }
+    expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
 /// `bound` moved outward (down for `side` -1.0, up for 1.0) by the rounding allowance when a

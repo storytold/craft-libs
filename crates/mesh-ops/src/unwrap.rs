@@ -110,60 +110,19 @@ impl Chart {
 
 /// Area-weighted smooth normals over the index buffer, as [`Mesh::compute_normals`] computes
 /// them, returned instead of stored.
-pub(crate) fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
-    fn root(groups: &mut [usize], mut v: usize) -> usize {
-        while groups[v] != v {
-            groups[v] = groups[groups[v]];
-            v = groups[v];
-        }
-        v
-    }
-    let mut groups: Vec<usize> = (0..mesh.positions.len()).collect();
-    for &(a, b) in &mesh.tangent_splits {
-        let (a, b) = (a as usize, b as usize);
-        if a < groups.len() && b < groups.len() && mesh.positions[a] == mesh.positions[b] {
-            let a = root(&mut groups, a);
-            let b = root(&mut groups, b);
-            groups[b] = a;
-        }
-    }
-    for v in 0..groups.len() {
-        groups[v] = root(&mut groups, v);
-    }
+fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
     let mut normals = vec![DVec3::ZERO; mesh.positions.len()];
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
         let (a, b, c) = (a as usize, b as usize, c as usize);
         let (Some(pa), Some(pb), Some(pc)) = (mesh.positions.get(a), mesh.positions.get(b), mesh.positions.get(c)) else { continue };
         let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
         for v in [a, b, c] {
-            if let Some(x) = normals.get_mut(groups[v]) {
+            if let Some(x) = normals.get_mut(v) {
                 *x += face;
             }
         }
     }
-    groups.into_iter().map(|v| normals[v].try_normalize().map(|normal| normal.as_vec3()).unwrap_or(Vec3::Y)).collect()
-}
-
-/// The tangent-split pairs in the unwrapped index space: per chart, the new vertices of an
-/// original and its copy. `remap` maps (old vertex, chart) to the new vertex.
-fn remap_tangent_splits<'a>(splits: &[(u32, u32)], remap: impl IntoIterator<Item = (&'a (u32, u32), &'a u32)>) -> Vec<(u32, u32)> {
-    if splits.is_empty() {
-        return Vec::new();
-    }
-    let groups = crate::mesh::tangent_split_groups(splits);
-    let mut representatives = HashMap::new();
-    let mut out = Vec::new();
-    let mut vertices: Vec<_> = remap.into_iter().filter(|((old, _), _)| groups.contains_key(old)).collect();
-    vertices.sort_unstable_by_key(|(key, _)| **key);
-    for (&(old, chart), &vertex) in vertices {
-        if let Some(&group) = groups.get(&old) {
-            let representative = *representatives.entry((group, chart)).or_insert(vertex);
-            if vertex != representative {
-                out.push((representative, vertex));
-            }
-        }
-    }
-    out
+    normals.into_iter().map(|v| v.try_normalize().map(|normal| normal.as_vec3()).unwrap_or(Vec3::Y)).collect()
 }
 
 /// The checks [`auto_unwrap`] makes before it changes anything. The size limits come first.
@@ -425,7 +384,6 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             return Err(GeomError::Invalid(format!("unwrapping would produce more than {MAX_UNWRAP_VERTICES} vertices")));
         }
     }
-    let tangent_splits = remap_tangent_splits(&mesh.tangent_splits, &remap);
     let charts = charts.len();
     // The new arrays replace the mesh's only once the tangents and the final check have passed.
     let old = (
@@ -435,11 +393,10 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         std::mem::replace(&mut mesh.colors, colors),
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
-        std::mem::replace(&mut mesh.tangent_splits, tangent_splits),
     );
     mesh.compute_tangents();
     if let Err(e) = mesh.validate() {
-        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents, mesh.tangent_splits) = old;
+        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
         return Err(e);
     }
     Ok(charts)
@@ -659,7 +616,7 @@ fn pack(sizes: &[DVec2], res: f32, pad: f32) -> Result<(f64, f32, Vec<DVec2>)> {
 
 impl Mesh {
     /// Index-range checks only (attribute arrays may be incomplete before unwrapping).
-    pub(crate) fn validate_indices(&self) -> Result<()> {
+    fn validate_indices(&self) -> Result<()> {
         let n = self.positions.len();
         if !self.indices.len().is_multiple_of(3) || self.indices.iter().any(|i| *i as usize >= n) {
             return Err(GeomError::Invalid("mesh indices are out of range".into()));
@@ -673,26 +630,6 @@ impl Mesh {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn empty_tangent_splits_do_not_visit_remap_entries() {
-        let remap = HashMap::from([((0, 0), 10)]);
-        let entries = remap.iter().inspect(|_| panic!("empty splits must return before reading remap entries"));
-        assert!(remap_tangent_splits(&[], entries).is_empty());
-    }
-
-    #[test]
-    fn chart_remap_keeps_split_copies_without_the_original() {
-        let remap = HashMap::from([((0, 0), 10), ((1, 1), 11), ((2, 1), 12), ((2, 2), 13), ((3, 2), 14), ((9, 1), 15)]);
-        let splits = remap_tangent_splits(&[(0, 1), (0, 2), (2, 3)], &remap);
-        let groups = crate::mesh::tangent_split_groups(&splits);
-        assert_eq!(groups.get(&11), groups.get(&12));
-        assert!(groups.contains_key(&11));
-        assert_eq!(groups.get(&13), groups.get(&14));
-        assert_ne!(groups.get(&11), groups.get(&13));
-        assert!(!groups.contains_key(&10));
-        assert!(!groups.contains_key(&15));
-    }
-
     #[test]
     fn tiny_quads_keep_their_shared_chart_edge() {
         let mut mesh = quad();
@@ -842,21 +779,6 @@ mod tests {
             let g = UvGBuffer::new(&ball, m, 512, 512).unwrap();
             assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "material {m}: {} overlaps", g.overlaps);
         }
-    }
-
-    #[test]
-    fn triangles_in_two_materials_are_rejected_unchanged() {
-        // Two congruent triangles in material 0; material 1 also lists the first.
-        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z * 5.0, Vec3::Z * 5.0 + Vec3::X, Vec3::Z * 5.0 + Vec3::Y];
-        let mut m = Mesh::from_parts(p, None, Vec::new(), vec![0, 1, 2, 3, 4, 5], "a").unwrap();
-        m.materials.push("b".into());
-        m.submeshes.push(crate::SubMesh { name: "b".into(), material: 1, start: 0, count: 3 });
-        let before = m.clone();
-        assert!(auto_unwrap(&mut m, 2.0, 64).is_err());
-        assert_eq!(m, before);
-        // The same material listed twice is not a conflict.
-        m.submeshes[1].material = 0;
-        assert_eq!(auto_unwrap(&mut m, 2.0, 64).unwrap(), 2);
     }
 
     #[test]

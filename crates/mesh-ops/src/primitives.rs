@@ -84,15 +84,8 @@ impl Builder {
             submeshes: vec![SubMesh { name: material.into(), material: 0, start: 0, count }],
             materials: vec![material.into()],
             diagonals: self.diag,
-            tangent_splits: Vec::new(),
         }
     }
-}
-
-/// The angle around Y of grid column `j` of `segs`. The closing column (`j == segs`) takes the
-/// first column's angle, so its vertices sit exactly on the first column's while its U is 1.
-fn around(j: usize, segs: usize) -> f32 {
-    (j % segs.max(1)) as f32 / segs.max(1) as f32 * TAU + PI * 1.5
 }
 
 /// A UV sphere of `radius` centered at the origin. The seam endpoints have identical positions
@@ -106,7 +99,7 @@ pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
 fn sphere_into(b: &mut Builder, center: Vec3, radius: f32, segs: usize, rings: usize, r: UvRect) {
     b.grid(rings, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
-        let (theta, phi) = (v * PI, around(j, segs));
+        let (theta, phi) = (v * PI, if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 });
         let n = if i == 0 {
             Vec3::Y
         } else if i == rings {
@@ -250,7 +243,7 @@ pub fn preview_orb() -> Mesh {
     let mut b = Builder::default();
     b.grid(ROWS, ROWS * 2, |i, j| {
         let (u, v) = (j as f32 / (ROWS * 2) as f32, i as f32 / ROWS as f32);
-        let (theta, phi) = (v * PI, around(j, ROWS * 2));
+        let (theta, phi) = (v * PI, u * TAU + PI * 1.5);
         let dir = Vec3::new(theta.sin() * phi.cos(), theta.cos(), -theta.sin() * phi.sin());
         (dir * preview_orb_radius(dir), dir, Vec2::new(u, v * BODY_UV_HEIGHT))
     });
@@ -265,21 +258,8 @@ pub fn preview_orb() -> Mesh {
     lathe_into(&mut b, Vec3::Y * BASE_Y, &profile, BASE_SEGMENTS, BASE_UV);
 
     let mut m = b.into_mesh("Preview");
-    // Normals from the triangles: the panel walls are too steep for the sphere's directions.
-    // Vertices at one position (the U seams' two columns, the poles) sum the faces of all of
-    // them, so the shading has no seam.
-    let key = |p: Vec3| p.to_array().map(|c| if c == 0.0 { 0 } else { c.to_bits() });
-    let mut sums: std::collections::HashMap<[u32; 3], Vec3> = std::collections::HashMap::with_capacity(m.positions.len());
-    for &[a, b, c] in m.indices.as_chunks::<3>().0 {
-        let (Some(&pa), Some(&pb), Some(&pc)) = (m.positions.get(a as usize), m.positions.get(b as usize), m.positions.get(c as usize)) else {
-            continue;
-        };
-        let face = (pb - pa).cross(pc - pa);
-        for p in [pa, pb, pc] {
-            *sums.entry(key(p)).or_default() += face;
-        }
-    }
-    m.normals = m.positions.iter().map(|p| sums.get(&key(*p)).copied().unwrap_or_default().try_normalize().unwrap_or(Vec3::Y)).collect();
+    // Normals from the triangles: the panel walls are too steep for the sphere's directions
+    m.compute_normals();
     // Body and base both run U around the vertical axis, so the tangent is that direction (a
     // fraction of the cost of the general tangent pass on this many triangles)
     m.tangents = m
@@ -407,9 +387,8 @@ pub fn torus(major: f32, minor: f32, segs: usize, sides: usize) -> Mesh {
     let (segs, sides) = (segs.max(3), sides.max(3));
     b.grid(sides, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / sides as f32);
-        let phi = around(j, segs);
-        // The closing row takes the first row's angle as well.
-        let theta = (i % sides) as f32 / sides as f32 * TAU;
+        let phi = if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 };
+        let theta = if i == sides { 0.0 } else { v * TAU };
         let dir = Vec3::new(phi.cos(), 0.0, -phi.sin());
         let n = dir * theta.cos() - Vec3::Y * theta.sin();
         (dir * major + n * minor, n, Vec2::new(u, v))
@@ -818,30 +797,6 @@ mod tests {
         let rim = (1.0 - ORB_CUT * ORB_CUT).sqrt() / ORB_CUT;
         let (dome, valley) = (front_depth(0.2), front_depth(rim * ORB_PANEL_VALLEY));
         assert!(dome > ORB_CUT && valley < ORB_CUT - 0.05, "dome {dome}, valley {valley}");
-    }
-
-    /// Vertices of a grid's closing column (and closing row, when `wrap_rows`) sit exactly on the
-    /// first column's (row's) positions and normals.
-    fn closes_exactly(m: &Mesh, rows: usize, cols: usize, wrap_rows: bool) {
-        let at = |i: usize, j: usize| i * (cols + 1) + j;
-        for i in 0..=rows {
-            let (a, b) = (at(i, 0), at(i, cols));
-            assert_eq!((m.positions[a], m.normals[a]), (m.positions[b], m.normals[b]), "row {i}");
-            assert!(m.uvs[a].x < m.uvs[b].x, "row {i}");
-        }
-        if wrap_rows {
-            for j in 0..=cols {
-                assert_eq!(m.positions[at(0, j)], m.positions[at(rows, j)], "column {j}");
-            }
-        }
-    }
-
-    #[test]
-    fn closing_columns_match_the_first_column() {
-        closes_exactly(&sphere(1.0, 7, 5), 5, 7, false);
-        closes_exactly(&torus(1.0, 0.3, 7, 5), 5, 7, true);
-        closes_exactly(&cylinder(1.0, 2.0, 7), 1, 7, false);
-        closes_exactly(&preview_orb(), 300, 600, false);
     }
 
     #[test]
