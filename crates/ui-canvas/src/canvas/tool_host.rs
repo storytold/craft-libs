@@ -1549,7 +1549,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
 }
 
 /// The tap of the Hand's key a canvas's host reported this pass ([`ToolHostResponse::hand_tap`]), kept under the canvas's
-/// id until its body takes it ([`CanvasSpace::take_hand_tap`]).
+/// id for its body to take in that pass ([`CanvasSpace::take_hand_tap`]).
 pub(crate) mod hand_tap {
     use super::{HandTap, Momentary, PointerFrame, ToolPass, with_session};
 
@@ -1568,8 +1568,9 @@ pub(crate) mod hand_tap {
         Some(tap)
     }
 
+    /// The tap and the pass that reported it (`Context::cumulative_pass_nr`).
     #[derive(Clone, Default)]
-    struct Slot(Option<HandTap>);
+    struct Slot(Option<(u64, HandTap)>);
 
     fn key(canvas: egui::Id) -> egui::Id {
         canvas.with("hand tap")
@@ -1577,11 +1578,14 @@ pub(crate) mod hand_tap {
 
     /// Keeps `tap` for the canvas `canvas`.
     pub(crate) fn put(ctx: &egui::Context, canvas: egui::Id, tap: HandTap) {
-        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0 = Some(tap));
+        let pass = ctx.cumulative_pass_nr();
+        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0 = Some((pass, tap)));
     }
 
-    /// Takes the tap kept for the canvas `canvas`.
+    /// Takes the tap kept for the canvas `canvas` if this pass reported it: one an earlier pass left untaken is
+    /// dropped, so a later pass never moves the view for it.
     pub(crate) fn take(ctx: &egui::Context, canvas: egui::Id) -> Option<HandTap> {
-        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0.take())
+        let pass = ctx.cumulative_pass_nr();
+        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0.take()).and_then(|(at, tap)| (at == pass).then_some(tap))
     }
 }
