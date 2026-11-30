@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{ColumnWidth, CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed};
+use craft_behavior::{
+    ColumnWidth, CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
