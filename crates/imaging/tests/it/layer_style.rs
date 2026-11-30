@@ -88,6 +88,32 @@ fn focus(fixture: &mut Fixture, target: &Target) {
     assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == target.node), "{target:?} took the focus");
 }
 
+#[trial]
+fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
+    let mut style = LayerStyle::default();
+    let mut blue = instance(1, EffectKind::Stroke, true);
+    blue.params.set("size", StyleValue::Number(5.0));
+    let mut red = instance(2, EffectKind::Stroke, true);
+    red.params.set("size", StyleValue::Number(10.0));
+    style.effects.extend([blue.clone(), red.clone()]);
+    let mut draft = LayerStyleDraft::new(style);
+    draft.page = LayerStylePage::Effect(blue.id);
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(EffectKind::Stroke)]));
+    let add = one(&fixture, Role::BUTTON, "Add another Stroke");
+    fixture.click(&add);
+    fixture.idle(2);
+    let mut host = host.borrow_mut();
+    let [copy, original, sibling] = host.draft.style.effects.as_slice() else { panic!("two originals and one copy") };
+    assert_eq!(original, &blue);
+    assert_eq!(sibling, &red);
+    assert_ne!(copy.id, blue.id);
+    assert_eq!(copy.params, blue.params);
+    let copy_id = copy.id;
+    assert_eq!(host.draft.page, LayerStylePage::Effect(copy_id));
+    host.draft.set_param(copy_id, "size", StyleValue::Number(7.0));
+    assert_eq!(host.draft.style.effect(blue.id), Some(&blue));
+}
+
 fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();

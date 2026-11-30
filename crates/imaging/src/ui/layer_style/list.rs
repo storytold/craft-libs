@@ -37,6 +37,8 @@ pub(super) enum ListAction {
     CheckAbsent(EffectKind, bool),
     /// A click on an absent effect's row, or `+`: [`LayerStyleDraft::add_instance`].
     Add(EffectKind),
+    /// The selected Stroke row’s plus button or key command.
+    Copy(EffectId),
     /// `−`: [`LayerStyleDraft::remove_instance`].
     Remove(EffectId),
 }
@@ -200,6 +202,14 @@ pub(super) fn effect_list(
     }
     let lead = cx.keep::<Lead>().0.clone().filter(|row| rows.contains(row)).or(shown);
 
+    let add = |row: &EffectRow| {
+        let kind = kind_of(row)?;
+        match row {
+            EffectRow::Instance(id) if kind == EffectKind::Stroke && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::Copy(*id)),
+            _ => Some(ListAction::Add(kind)),
+        }
+    };
+
     let mut actions = Vec::new();
     for event in &out.events {
         let action = match event {
@@ -212,7 +222,7 @@ pub(super) fn effect_list(
                 _ => None,
             },
             CollectionEvent::Item(row, RowEvent::Trailing { part, .. }) => match (row, *part) {
-                (EffectRow::Instance(_), ADD) => kind_of(row).map(ListAction::Add),
+                (EffectRow::Instance(_), ADD) => add(row),
                 (EffectRow::Instance(id), REMOVE) => Some(ListAction::Remove(*id)),
                 _ => None,
             },
@@ -237,7 +247,7 @@ pub(super) fn effect_list(
         }
         let kind = lead.as_ref().and_then(kind_of).filter(|kind| kind.allows_several());
         let action = match (command, &lead) {
-            (LayerStyleCommand::AddInstance, _) => kind.map(ListAction::Add),
+            (LayerStyleCommand::AddInstance, Some(row)) if kind.is_some() => add(row),
             (LayerStyleCommand::RemoveInstance, Some(EffectRow::Instance(id))) => {
                 kind.filter(|kind| draft.style.instances(*kind).count() > 1).map(|_| ListAction::Remove(*id))
             }

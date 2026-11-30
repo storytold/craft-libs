@@ -387,6 +387,7 @@ impl Work {
                 ListAction::Add(kind) => {
                     self.next.add_instance(kind, &defaults(kind));
                 }
+                ListAction::Copy(id) => self.next.copy_instance(id),
                 ListAction::Remove(id) => self.next.remove_instance(id),
             }
         }
