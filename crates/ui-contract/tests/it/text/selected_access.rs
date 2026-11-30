@@ -271,11 +271,18 @@ fn editor(read_only: bool) -> (Fixture, Rc<RefCell<Vec<EditorInput>>>, Id) {
 
 #[trial]
 fn a_masked_fields_text_is_absent_from_intents_debug() {
+    let mut unmasked = None;
     for masked in [false, true] {
-        let (mut fixture, _, id, debug) = inspected_field(TextOptions { mask: masked, ..TextOptions::default() }, false, false);
+        let (mut fixture, value, id, debug) = inspected_field(TextOptions { mask: masked, ..TextOptions::default() }, false, false);
         fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
         debug.borrow_mut().clear();
         fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        let replaced = value.borrow().clone();
+        assert!(replaced.contains('X'), "masked {masked}: the replacement reaches the field, which holds {replaced:?}");
+        match &unmasked {
+            None => unmasked = Some(replaced),
+            Some(expected) => assert_eq!(&replaced, expected, "the masked field takes the replacement as the unmasked one does"),
+        }
         let debug = debug.borrow();
         if masked {
             assert!(!debug.contains("Before"), "masked: {debug}");
@@ -1002,15 +1009,20 @@ fn an_app_reset_completion_clears_the_fence_in_replay_order() {
         events.push(completion.clone());
         events.push(Event::Ime(egui::ImeEvent::Commit("fresh".into())));
         fixture.frame(events);
-        assert!(!inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "late")));
-        assert!(!inputs.borrow().iter().any(|input| matches!(input, EditorInput::Preedit { text, .. } if &**text == "stale")));
-        if deferred {
-            assert!(!answers.borrow().contains(&completion));
-            assert!(!inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "fresh")));
-        }
+        let stale = || {
+            inputs.borrow().iter().any(|input| {
+                matches!(input, EditorInput::Text(text) if &**text == "late")
+                    || matches!(input, EditorInput::Preedit { text, .. } if &**text == "stale")
+            })
+        };
+        let fresh = || inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "fresh"));
+        assert!(!stale(), "deferred {deferred}: the input from before the reset is dropped: {:?}", inputs.borrow());
+        assert_eq!(answers.borrow().contains(&completion), !deferred, "deferred {deferred}: the completion reaches the app in the first pass");
+        assert_eq!(fresh(), !deferred, "deferred {deferred}: the commit after the completion arrives in the first pass");
         fixture.settle();
+        assert!(!stale(), "deferred {deferred}: the replay does not deliver the input from before the reset: {:?}", inputs.borrow());
         assert!(answers.borrow().contains(&completion));
-        assert!(inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "fresh")));
+        assert!(fresh());
     }
 }
 
@@ -1274,6 +1286,41 @@ fn typing_after_a_replacement_that_moves_the_focus_reaches_the_new_editor() {
     };
     assert!(typed(&inputs[0]).is_empty(), "the typing does not reach the editor that had the focus: {:?}", typed(&inputs[0]));
     assert_eq!(typed(&inputs[1]), ["R", "x"], "the typing after the replacement reaches the editor it focused");
+}
+
+#[trial]
+fn key_input_after_a_selection_that_moves_the_focus_reaches_the_new_editor() {
+    let mut wrong = Vec::new();
+    for (what, typed, expected) in [
+        ("text", Event::Text("x".into()), EditorInput::Text("x".into())),
+        ("a key", key_press(egui::Key::ArrowLeft, egui::Modifiers::NONE), EditorInput::Move(NavMove::Back, MoveMods::PLAIN)),
+    ] {
+        let inputs = [Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new()))];
+        let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+        let (kept, seen) = (inputs.clone(), ids.clone());
+        let values = [Rc::new(RefCell::new(String::from("Alpha"))), Rc::new(RefCell::new(String::from("Beta")))];
+        let mut fixture = Fixture::new(move |ui| {
+            for (((inputs, id), value), label) in kept.iter().zip(&seen).zip(&values).zip(["First", "Second"]) {
+                let out = Editor { common: Common::new(), inputs: inputs.clone(), value: Some(value.clone()), mask: false }.label(label).show(ui);
+                id.set(out.id);
+            }
+        });
+        fixture.settle();
+        let (first, second) = (ids[0].get(), ids[1].get());
+        fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+        inputs.iter().for_each(|inputs| inputs.borrow_mut().clear());
+        let mut events = select(&fixture, second, 1, 3);
+        events.push(typed);
+        fixture.frame(events).settle();
+        let keyed = |inputs: &RefCell<Vec<EditorInput>>| -> Vec<EditorInput> {
+            inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Text(_) | EditorInput::Move(..))).cloned().collect()
+        };
+        let (old, new) = (keyed(&inputs[0]), keyed(&inputs[1]));
+        if !old.is_empty() || new != [expected.clone()] {
+            wrong.push(format!("{what}: the editor that had the focus took {old:?}, the selected one {new:?}, not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "key input after a selection that moves the focus reaches the selected editor: {wrong:#?}");
 }
 
 #[trial]
@@ -2255,8 +2302,10 @@ fn replace_selected_text_reaches_a_focused_editor_as_typed_text() {
         assert_eq!(fixture.tree().focused_key().raw(), id.accesskit_id().0, "the editor has the focus");
         inputs.borrow_mut().clear();
         fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("After"))).settle();
-        let typed = inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(typed) if &**typed == "After"));
-        assert_eq!(typed, !read_only, "read-only {read_only}: the editor's inputs are {:?}", inputs.borrow());
+        let typed: Vec<String> =
+            inputs.borrow().iter().filter_map(|input| if let EditorInput::Text(text) = input { Some(text.to_string()) } else { None }).collect();
+        let expected: &[&str] = if read_only { &[] } else { &["After"] };
+        assert_eq!(typed, expected, "read-only {read_only}: the editor's inputs are {:?}", inputs.borrow());
     }
 }
 
