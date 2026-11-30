@@ -60,6 +60,8 @@ const MESSAGE: PartKey = PartKey::new("message");
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
 
+const DOCUMENT_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
 /// Which marks the preview draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -932,7 +934,7 @@ impl<'a> PrintDialog<'a> {
                 PrintLayout::Document => {
                     // Measure the paper alongside the printer controls. When both cannot fit,
                     // the grid reflows its cells instead of clipping the preview at the right edge.
-                    Grid::new(&[ColumnWidth::Content, ColumnWidth::fill(1.0)]).cells(CellAlign::Top).show(ui, |ui, _| {
+                    Grid::new(&DOCUMENT_COLUMNS).cells(CellAlign::Top).show(ui, |ui, _| {
                         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| setup(ui, values, form.requests()));
                         Stack::new().show(ui, |ui, _| preview_step = sheet_column(ui));
                     });
