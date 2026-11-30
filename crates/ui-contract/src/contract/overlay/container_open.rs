@@ -69,6 +69,14 @@ pub fn opened_from(ctx: &egui::Context, opener: Id) -> bool {
     MemoryStage::peek_session::<OpenerOpen>(ctx, sub(opener, "opens")).open
 }
 
+/// Whether the opener `opener` shows the container hung from it as open (`Flags::OPEN`, drawn pressed): the container
+/// is open and a click, press or held press of this opener opened it. A context menu, a hover card and a container
+/// only its binding opens leave the control they hang from unmarked.
+pub(crate) fn shows_open(ctx: &egui::Context, opener: Id) -> bool {
+    let slot = MemoryStage::peek_session::<OpenerOpen>(ctx, sub(opener, "opens"));
+    slot.open && slot.by.is_some_and(|(by, trigger, _)| by == opener && matches!(trigger, Trigger::Click | Trigger::Press | Trigger::Hold))
+}
+
 /// Writes the opener's slot: the container closed itself (Escape, a press outside, a row ran).
 pub(crate) fn set_opener_open(stage: &mut MemoryStage, opener: &Opener, open: bool) {
     stage.session::<OpenerOpen>(sub(opener.id, "opens")).open = open;

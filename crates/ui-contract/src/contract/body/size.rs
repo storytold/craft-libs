@@ -2,7 +2,7 @@
 
 use super::BodyHooks;
 use super::placement::overlay_of;
-use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end};
+use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
 use super::scroll::scroll_of;
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
@@ -323,6 +323,22 @@ impl<'b> BodyHooks<'b> {
         } else {
             Vec2::new(width.max(header.x), above + header.y + self.header_space(header.y) + height)
         }
+    }
+
+    /// The least width of the regions: `ContainerProps::least_width`, and on a layer whose body is a collection the
+    /// width its overlay asks for (`anchor_floor`) less the padding, within the layer's room, so a list layer is as wide
+    /// whether a run measures it or places it, whatever its rows took (an empty result too). A layer of other content
+    /// (a popover) takes its content's width once placed, its padding all round.
+    pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
+        let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
+        least_of(&env.tokens, props.least_width).max(floor)
+    }
+
+    /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;
+    /// 0 outside a layer.
+    pub(super) fn layer_floor(&self, props: &ContainerProps, tokens: &UiTokens) -> f32 {
+        let floor = overlay_of(props).map_or(0.0, crate::contract::overlay::anchor_floor);
+        (floor - 2.0 * self.pads(props, tokens).x).max(0.0)
     }
 
     /// The width the regions ask for in a content-sized container: what they took together in this pass's measuring run.

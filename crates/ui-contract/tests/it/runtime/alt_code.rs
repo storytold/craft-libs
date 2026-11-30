@@ -411,8 +411,9 @@ const ALT_3: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::
 
 /// An app's Alt+digit shortcut on Windows and Linux: the app's own egui canvas (`host_canvas`) claims Alt+3. With
 /// nothing focused the canvas is the window's key target, so Alt-code entry leaves the claimed press and egui's input
-/// keeps it for the app, while an unclaimed Alt+5 still folds into a code. With the canvas focused, the claimed press
-/// still reaches egui. A focused text field types Alt codes again, with the claimed digit among them.
+/// keeps it for the app, on the keypad or the top row (egui names both digits `Num3`), while an unclaimed Alt+5 still
+/// folds into a code. With the canvas focused, the claimed press still reaches egui. A focused text field types Alt
+/// codes again, with the claimed digit among them.
 #[trial]
 fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_codes() {
     for os in [Os::Windows, Os::Linux] {
@@ -455,6 +456,8 @@ fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_cod
 
         let (keys, _) = send(&mut frames, &mut show, code("3"));
         assert!(keys.contains(&Key::Num3), "{os:?}: with nothing focused, the canvas's claimed Alt+3 reaches egui: {keys:?}");
+        let (keys, _) = send(&mut frames, &mut show, top_row_code("3"));
+        assert!(keys.contains(&Key::Num3), "{os:?}: the canvas's claimed top-row Alt+3 reaches egui too: {keys:?}");
         let (keys, _) = send(&mut frames, &mut show, code("5"));
         assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed Alt+5 folds into an Alt code: {keys:?}");
 

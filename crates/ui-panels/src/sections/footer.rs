@@ -585,7 +585,7 @@ impl FooterButton {
     }
 
     /// Whether a click on the button closes its dialog.
-    pub(crate) fn closes(&self) -> bool {
+    pub fn closes(&self) -> bool {
         self.role == DialogRole::Cancel || !self.stays_open
     }
 

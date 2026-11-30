@@ -2,16 +2,17 @@
 //! a bound zoom that keeps the tile under the pointer in place; a drag whose tiles leave; insert gaps by display
 //! position.
 
-use craft_behavior::keyed;
+use craft_behavior::{Selection, keyed};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CollectionEvent, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{ThumbAspect, ToggleState};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, Target, pointer};
 use craft_ui::tile_grid::{
-    Around, ArrangeSpacing, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling, ZoomStep, arrange,
+    Around, ArrangeSpacing, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling,
+    ZoomStep, arrange,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -24,6 +25,394 @@ const GAP: f32 = 8.0;
 const INSET: f32 = 4.0;
 const HEADER: f32 = 30.0;
 const EPS: f32 = 0.01;
+
+/// The cap counts complete visual rows, including their measured captions, and keeps the remaining tiles reachable
+/// through the collection's scroll owner. Counting item indices instead clips the second row in multiple columns.
+#[craft_ui::testing::trial]
+fn a_tile_grid_caps_visual_rows_and_scrolls_to_later_tiles() {
+    use craft_ui::contract::Sizing;
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..12).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Library").sizing(Sizing::Content).column_rule(ColumnRule::Exactly(2)).zoom(GridZoom::Fixed(0.25)).max_rows(2);
+        let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        Button::new("After grid").show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 900.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first row").rect;
+    let second = fixture.by_label("Tile 3").expect("second row").rect;
+    let after = fixture.by_label("After grid").expect("following control").rect;
+    assert!(second.top() > first.top() && second.bottom() <= after.top(), "two whole rows precede the next control");
+    assert!(fixture.by_label("Tile 11").is_none(), "later rows are outside the capped viewport");
+    reveal.set(Some(11));
+    fixture.settle();
+    let last = fixture.by_label("Tile 11").expect("revealed last row").rect;
+    assert!(last.bottom() <= after.top(), "the grid scrolls the revealed row into its capped viewport");
+}
+
+/// Pointer and keyboard requests for a group share the collection's held request, so a host can keep building the
+/// menu after the triggering event has gone, and forget its group when the menu closes.
+#[craft_ui::testing::trial]
+fn a_group_menu_keeps_its_key_until_the_menu_closes() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    let request = Rc::new(Cell::new(None));
+    let held = request.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1];
+        let source = keyed(&keys, |key| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Album")];
+        let out = TileGrid::new("Library").groups(&groups).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        held.set(out.response.menu.as_ref().map(|request| request.key));
+        if out.response.menu.is_some() {
+            Menu::context("Group", &out.response.response).pick(ui, &[Entry::new("inspect".to_owned(), "Inspect group")]);
+        }
+    });
+    fixture.room(Vec2::new(500.0, 500.0)).settle();
+    let header = fixture.by_label("Album").expect("group header");
+    fixture.frame(vec![pointer::moved(header.center()), pointer::secondary(header.center(), true)]);
+    fixture.frame(vec![pointer::secondary(header.center(), false)]).settle();
+    assert_eq!(request.get(), Some(100), "the held request names the group key");
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "the request opens the real context menu");
+    fixture.idle(3);
+    assert_eq!(request.get(), Some(100), "later passes retain the group while the menu is open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::MENU).is_empty() && request.get().is_none(), "closing the menu clears the held group");
+    fixture.click(&header).key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(request.get(), Some(100), "keyboard requests use the same lifecycle");
+}
+
+/// The grid reports where each header in view lies, so a menu the app opens for a group without a gesture can hang from
+/// it: each header sits above its group's first tile and below the tiles of the group before it.
+#[craft_ui::testing::trial]
+fn the_output_names_each_shown_header_and_its_rect() {
+    let headers = Rc::new(RefCell::new(Vec::new()));
+    let held = headers.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Morning"), TileGroup::new(101, 2, 2, "Evening")];
+        let out = TileGrid::new("Library")
+            .column_rule(ColumnRule::Exactly(1))
+            .groups(&groups)
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        *held.borrow_mut() = out.headers;
+    });
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let tile = |key: usize| fixture.by_label(&format!("Tile {key}")).expect("tile shown").rect;
+    let headers = headers.borrow().clone();
+    assert_eq!(headers.iter().map(|(group, _)| *group).collect::<Vec<_>>(), vec![0, 1], "both headers are in view");
+    let evening = headers[1].1;
+    assert!(evening.bottom() <= tile(2).top() + EPS && evening.top() >= tile(1).bottom() - EPS, "{evening:?} lies between its groups");
+    assert!(headers[0].1.bottom() <= tile(0).top() + EPS, "the first header lies above the first tile");
+}
+
+/// Scrolled to the end of a long group, its header stays pinned at the top of the view, unless the headers scroll with
+/// their tiles, when it has left the view with the first tiles.
+#[craft_ui::testing::trial]
+fn a_header_that_scrolls_with_its_tiles_leaves_the_view() {
+    let shown = |scroll: HeaderScroll| {
+        let headers = Rc::new(RefCell::new(Vec::new()));
+        let held = headers.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..12).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100, 0, 12, "Morning")];
+            let out = TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)).groups(&groups).header_scroll(scroll).reveal(11).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("Tile {key}")),
+            );
+            *held.borrow_mut() = out.headers;
+        });
+        fixture.room(Vec2::new(200.0, 300.0)).settle();
+        assert!(fixture.by_label("Tile 0").is_none_or(|tile| tile.rect.bottom() <= 0.0), "the grid scrolled past the first tile");
+        let groups: Vec<usize> = headers.borrow().iter().map(|(group, _)| *group).collect();
+        groups
+    };
+    assert_eq!(shown(HeaderScroll::Pinned), vec![0], "a pinned header stays in view");
+    assert!(shown(HeaderScroll::WithTiles).is_empty(), "a header that scrolls with its tiles leaves the view");
+}
+
+/// The title edit goes through the section's F2 path and the real text field; rejected drafts never reach the host.
+#[craft_ui::testing::trial]
+fn a_renamed_group_header_reports_its_title_once() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let held = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Album")];
+        let out =
+            TileGrid::new("Library").groups(&groups).can_rename_groups().show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        if !out.events.is_empty() {
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show the host after a group edit");
+        }
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0));
+    fixture.settle();
+    let header = fixture.by_label("Album").expect("titled heading");
+    fixture.click(&header).key(Key::F2, Modifiers::NONE).settle();
+    let title = "Edited album";
+    fixture.type_text(&format!("  {title}  ")).key(Key::Enter, Modifiers::NONE).settle();
+    let committed = || {
+        events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                GridEvent::GroupRenamed { group, title, .. } => Some((*group, title.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(committed(), vec![(0, title.to_owned())], "trimmed commit reports once across the frame's passes");
+    for (draft, end) in [("Cancelled", Key::Escape), ("   ", Key::Enter), ("Album", Key::Enter)] {
+        fixture.key(Key::F2, Modifiers::NONE).settle();
+        fixture.type_text(draft).key(end, Modifiers::NONE).settle();
+        assert_eq!(committed().len(), 1, "a cancelled, empty or unchanged draft reports nothing");
+    }
+    fixture.idle(40);
+    fixture.click(&header).click(&header).settle();
+    fixture.type_text("Double click title");
+    let tile = fixture.by_label("Tile 0").expect("tile beside the editor");
+    fixture.click(&tile).settle();
+    assert_eq!(committed().len(), 2, "double click uses the same lifecycle and blur commits once");
+}
+
+/// Only this grid's header drag may land in its group gaps; clicks, a return to the original gap and Escape are quiet.
+#[craft_ui::testing::trial]
+fn a_dragged_group_header_reports_its_move_once() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let held = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        for name in ["Library", "Other library"] {
+            let keys = [0usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [
+                TileGroup::new(100, 0, 1, format!("{name} first")),
+                TileGroup::new(101, 1, 1, format!("{name} second")),
+                TileGroup::new(102, 2, 1, format!("{name} third")),
+            ];
+            let out = TileGrid::new(name).id_salt(name).groups(&groups).can_move_groups().zoom(GridZoom::Fixed(0.25)).max_rows(20).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("{name} tile {key}")),
+            );
+            if !out.events.is_empty() {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "show a group move");
+            }
+            held.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, GridEvent::GroupMoved { .. })));
+        }
+    });
+    fixture.room(Vec2::new(600.0, 1000.0));
+    fixture.settle();
+    let first = fixture.by_label("Library first").expect("first header").rect;
+    let third = fixture.by_label("Library third").expect("third header").rect;
+    fixture.click_at(first.center()).settle();
+    assert!(events.borrow().is_empty(), "a click never starts a move");
+    fixture.drag_at(first.center(), third.center_top() - first.center()).settle();
+    assert!(matches!(&events.borrow()[..], [GridEvent::GroupMoved { group: 0, to: 1, .. }]), "destination excludes the moved group");
+    fixture.drag_at(first.center(), Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(events.borrow().len(), 1, "a drop back in place reports nothing");
+    fixture
+        .drag_at_pausing(first.center(), third.center_top() - first.center(), |fixture| {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        })
+        .settle();
+    assert_eq!(events.borrow().len(), 1, "Escape cancels before release");
+    let other = fixture.by_label("Other library second").expect("other grid header").rect;
+    fixture.drag_at(first.center(), other.center() - first.center()).settle();
+    assert_eq!(events.borrow().len(), 1, "another grid refuses the payload");
+}
+
+/// The collection suppresses an unchanged tile order before any host receives a reorder or creates an undo step.
+#[craft_ui::testing::trial]
+fn a_drop_where_the_tiles_are_reports_no_reorder() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let selected = Rc::new(RefCell::new(Selection::new(vec![1usize, 2], Some(1), Some(1))));
+    let (held, picks) = (events.clone(), selected.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, keys.len(), "Slides")];
+        let tails = [TailRow::new(101, "Add slide")];
+        let mut picked = picks.borrow_mut();
+        let grid = TileGrid::new("Library")
+            .groups(&groups)
+            .tail(&tails)
+            .reorder(ReorderRule::new().copy_with(craft_behavior::CopyKeys::Alt))
+            .selection(Bind::bound(&mut *picked));
+        let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        for event in out.response.events {
+            if let CollectionEvent::Reorder(edit) = event
+                && let Some(movement) = edit.value()
+            {
+                // The real pointer path supplies full-outline indices, including the leading header and tail.
+                let converter = TileGrid::new("Library").groups(&groups).tail(&tails);
+                held.borrow_mut().push((movement.clone(), converter.tile_reorder(&source, movement).expect("tile payload")));
+            }
+        }
+    });
+    fixture.room(Vec2::new(800.0, 500.0));
+    fixture.settle();
+    let first = fixture.by_label("Tile 1").expect("selected tile").rect;
+    let second = fixture.by_label("Tile 2").expect("selected tile").rect;
+    let last = fixture.by_label("Tile 3").expect("last tile").rect;
+    let after = |rect: Rect| Pos2::new(rect.right() - rect.width() / 8.0, rect.center().y);
+    fixture.drag_at(first.center(), after(second) - first.center()).settle();
+    assert!(events.borrow().is_empty(), "the selected run stays in place");
+    fixture.drag_at(first.center(), after(last) - first.center()).settle();
+    let moved = {
+        let events = events.borrow();
+        let (outline, tiles) = events.last().expect("a later drop moves the selected run");
+        assert!(outline.to > tiles.to, "the projection removes the header from the destination");
+        assert_eq!(tiles.to, [0usize, 3].len(), "the unselected first and last tiles precede the moved run");
+        assert_eq!(outline.keys, tiles.keys);
+        assert_eq!(outline.key, tiles.key);
+        assert_eq!(outline.copy, tiles.copy);
+        tiles.clone()
+    };
+    fixture.hold(Modifiers::ALT).drag_at(first.center(), after(last) - first.center()).settle();
+    let events = events.borrow();
+    let (outline, tiles) = events.last().expect("copy drop");
+    assert!(outline.copy && tiles.copy, "copy intent survives projection");
+    assert_eq!(tiles.to, moved.to, "copy destinations also count without every dragged key");
+    assert_eq!(tiles.keys, moved.keys);
+}
+
+/// Column rules use the offered width consistently across zoom and room changes, including zero's one-column normalization.
+#[craft_ui::testing::trial]
+fn a_column_rule_shares_the_width_between_its_columns() {
+    let rule = Rc::new(Cell::new(ColumnRule::Exactly(1)));
+    let zoom = Rc::new(Cell::new(0.5));
+    let shown = Shown::shared();
+    let (policy, factor, held) = (rule.clone(), zoom.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<_> = (0usize..48).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        held.borrow_mut().tiles.clear();
+        let out = TileGrid::new("Library").rows_stamp(1).column_rule(policy.get()).zoom(GridZoom::Fixed(factor.get())).show_items(
+            ui,
+            &source,
+            &mut |key, cx| {
+                held.borrow_mut().tiles.insert(*key, cx.rect);
+                Tile::new(format!("Tile {key}"))
+            },
+        );
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    for width in [480.0, 840.0] {
+        fixture.room(Vec2::new(width, 700.0));
+        for factor in [0.5, 0.8] {
+            zoom.set(factor);
+            for columns in [0, 1, 2] {
+                rule.set(ColumnRule::Exactly(columns));
+                fixture.settle();
+                let seen = shown.borrow();
+                let first = seen.tile(0);
+                assert!(seen.tiles.values().all(|rect| rect.left() >= seen.view.left() - EPS && rect.right() <= seen.view.right() + EPS));
+                if columns <= 1 {
+                    assert!(seen.tiles.values().all(|rect| (rect.left() - first.left()).abs() < EPS), "one shared column");
+                    assert!((first.right() - seen.view.right()).abs() < 1.0, "the column takes the width");
+                } else {
+                    let second = seen.tile(1);
+                    assert!((first.top() - second.top()).abs() < EPS && second.left() >= first.right(), "two tiles share the first row");
+                    assert!(seen.tile(2).top() >= first.bottom(), "the next tile starts the next row");
+                }
+            }
+            rule.set(ColumnRule::FillRow);
+            fixture.settle();
+            let seen = shown.borrow();
+            let first = seen.tile(0);
+            let last = seen
+                .tiles
+                .values()
+                .filter(|rect| (rect.top() - first.top()).abs() < EPS)
+                .max_by(|a, b| a.right().total_cmp(&b.right()))
+                .expect("full row");
+            assert!((last.right() - seen.view.right()).abs() < 1.0, "a full row leaves no end slack");
+        }
+    }
+    rule.set(ColumnRule::Zoom);
+    fixture.room(Vec2::new(480.0, 700.0)).settle();
+    let narrow = shown.borrow().tile(0).size();
+    fixture.room(Vec2::new(840.0, 700.0)).settle();
+    assert!((shown.borrow().tile(0).size() - narrow).length() < 1.0, "Zoom keeps the same card size in either width");
+}
+
+/// Fitting uses the visible grouped arrangement and tails, rebuilds on room changes and retains pointer hit geometry.
+#[craft_ui::testing::trial]
+fn fit_to_view_tiles_stay_in_view_and_fewer_tiles_are_larger() {
+    let count = Rc::new(Cell::new(7usize));
+    let folded = Rc::new(Cell::new(false));
+    let maximum = Rc::new(Cell::new(8usize));
+    let selected = Rc::new(RefCell::new(Selection::default()));
+    let shown = Shown::shared();
+    let (total, closed, most, picks, held) = (count.clone(), folded.clone(), maximum.clone(), selected.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let count = total.get();
+        let keys: Vec<_> = (0..count).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let split = count / 2;
+        let groups = [TileGroup::new(1000, 0, split, "First"), TileGroup::new(1001, split, count - split, "Second").open(!closed.get())];
+        let tails = [TailRow::new(1002, "Add photo")];
+        held.borrow_mut().tiles.clear();
+        let out = TileGrid::new("Library")
+            .rows_stamp(1)
+            .groups(&groups)
+            .tail(&tails)
+            .column_rule(ColumnRule::fit_to_view(most.get()))
+            .selection(Bind::bound(&mut *picks.borrow_mut()))
+            .show_items(ui, &source, &mut |key, cx| {
+                held.borrow_mut().tiles.insert(*key, cx.rect);
+                Tile::new(format!("Tile {key}"))
+            });
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    let check = |shown: &Rc<RefCell<Shown>>, visible: usize| {
+        let seen = shown.borrow();
+        assert_eq!(seen.tiles.len(), visible, "every unfolded tile is in view");
+        let rects: Vec<_> = seen.tiles.values().copied().collect();
+        for (at, rect) in rects.iter().enumerate() {
+            assert!(seen.view.expand(1.0).contains_rect(*rect), "fitted tile {rect:?} stays inside {:?}", seen.view);
+            for other in &rects[at + 1..] {
+                let overlap = rect.intersect(*other);
+                assert!(overlap.width() <= EPS || overlap.height() <= EPS, "tiles do not overlap");
+            }
+        }
+        seen.tile(0).width()
+    };
+    fixture.room(Vec2::new(720.0, 540.0)).settle();
+    let few = check(&shown, count.get());
+    count.set(48);
+    fixture.settle();
+    let many = check(&shown, count.get());
+    assert!(few > many, "fewer tiles leave room for larger pictures");
+    let tile = shown.borrow().tile(13);
+    fixture.click_at(tile.center()).settle();
+    assert!(selected.borrow().contains(&13), "hit testing picks the fitted tile under the pointer");
+    fixture.room(Vec2::new(460.0, 360.0)).settle();
+    let smaller = check(&shown, count.get());
+    assert!(smaller < many, "the same rows stamp still refits to the current room");
+    folded.set(true);
+    fixture.settle();
+    assert!(check(&shown, count.get() / 2) > smaller, "folded groups contribute their header, without hidden tile rows");
+    let view = shown.borrow().view;
+    assert!(view.expand(1.0).contains_rect(fixture.by_label("Add photo").expect("tail remains reachable").rect));
+    count.set(2);
+    maximum.set(0);
+    folded.set(false);
+    fixture.room(Vec2::new(200.0, 240.0)).settle();
+    check(&shown, count.get());
+    assert!(
+        (shown.borrow().tile(0).left() - shown.borrow().tile(1).left()).abs() < EPS,
+        "zero's normalized column cap keeps both groups in one column"
+    );
+}
 
 fn spacing() -> ArrangeSpacing {
     ArrangeSpacing::new(GAP, INSET, HEADER)
