@@ -409,7 +409,8 @@ impl<'a> ValueLine<'a> {
         {
             let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
             let position = self.position_of(start.origin.y);
-            events.edit = Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label.clone(), None));
+            events.edit =
+                Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label.clone(), None));
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)

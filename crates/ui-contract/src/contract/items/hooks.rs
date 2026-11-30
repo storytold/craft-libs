@@ -1381,7 +1381,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match comp.props(Internal::new()).sizing {
             // Under a body sized from its content along the height, the rows take up to the room, as a content-sized
             // collection's do: the body has no room of its own to hand it.
-            Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) => Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 }),
+            Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) => {
+                Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 })
+            }
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, height.min(room.y)),
         }
     }

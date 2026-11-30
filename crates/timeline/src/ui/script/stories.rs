@@ -177,11 +177,11 @@ fn two_setups(offscreen: bool) -> Vec<ScriptSetupInfo<'static>> {
             ],
         )
         .caption("Wide"),
-        ScriptSetupInfo::new(2, 2, vec![ScriptTakeInfo::new(21, 2, 10, "1").color(Some(AMBER)).marks(CLOSE_MARKS).offscreen(if offscreen {
-            OFFSCREEN
-        } else {
-            &[]
-        })])
+        ScriptSetupInfo::new(
+            2,
+            2,
+            vec![ScriptTakeInfo::new(21, 2, 10, "1").color(Some(AMBER)).marks(CLOSE_MARKS).offscreen(if offscreen { OFFSCREEN } else { &[] })],
+        )
         .caption("Close on Mara"),
     ]
 }
@@ -214,9 +214,9 @@ fn script(ui: &mut Ui, data: &mut StoryData, init: Shown, setups: &[ScriptSetupI
         .map(|(at, line)| ScriptRowInfo::new(at as u64 + 1, &line.text).scene(line.scene.as_deref()).page(line.page.as_deref()))
         .collect();
     let selection = ScriptSelection::default().rows(*rows).take(*take).mark(*mark).setups(chosen);
-    let editing = editor
-        .as_mut()
-        .map(|editing| ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus));
+    let editing = editor.as_mut().map(|editing| {
+        ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus)
+    });
     let output = LinedScript::new("Script", &infos, setups, &selection, Bind::bound(take_scroll))
         .view(ScriptView::default().margins(*margins))
         .editor(editing)

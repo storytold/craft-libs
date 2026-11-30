@@ -10,14 +10,14 @@ pub use layout::{ScriptGeometry, ScriptHit};
 use std::sync::Arc;
 
 use craft_behavior::{
-    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton, PressPhase,
-    Proposal, ScrollSpan, Sense,
+    Axis, CursorIcon, EditEvent, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton,
+    PressPhase, Proposal, ScrollSpan, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props as _, Remember as _, Role, SetPosition, Sizing, SubNode, THUMB, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
+    Pointer as _, Props as _, Remember as _, Role, SetPosition, Sizing, SubNode, THUMB, WordSetCx as _,
 };
 use craft_ui::display::Picture;
 use craft_ui::fonts::FontRef;
@@ -959,7 +959,9 @@ impl<'a> LinedScript<'a> {
             let Some(take) = take_of(self.setups, &geometry.setups, column) else { continue };
             for row in visible.start.max(span.first)..visible.end.min(span.last + 1) {
                 let Some(index) = pair(span.take, row) else { continue };
-                let Some(rect) = geometry.candle_rect(column, row).map(|rect| rect.intersect(body)).filter(|rect| rect.is_positive()) else { continue };
+                let Some(rect) = geometry.candle_rect(column, row).map(|rect| rect.intersect(body)).filter(|rect| rect.is_positive()) else {
+                    continue;
+                };
                 cx.part(CANDLE.at(index), rect)
                     .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Edge, 0))
@@ -1186,7 +1188,13 @@ impl<'a> LinedScript<'a> {
     }
 
     /// This pass's presses on the parts, in declaration order.
-    fn presses(&self, cx: &mut Cx<'_, Self>, parts: &[(PartRef, Kind)], geometry: &ScriptGeometry, events: &mut Vec<ScriptEvent>) -> Option<ScriptTarget> {
+    fn presses(
+        &self,
+        cx: &mut Cx<'_, Self>,
+        parts: &[(PartRef, Kind)],
+        geometry: &ScriptGeometry,
+        events: &mut Vec<ScriptEvent>,
+    ) -> Option<ScriptTarget> {
         let rows = geometry.row_count();
         let mut menu = None;
         let mut held = cx.press_slot::<Held>().clone();
@@ -1211,7 +1219,8 @@ impl<'a> LinedScript<'a> {
                     held = Some(pressed);
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    let held = held.get_or_insert(Held { part: Some(*part), kind: *kind, mods: press.mods, origin: start.origin, grab: Grab::Pending });
+                    let held =
+                        held.get_or_insert(Held { part: Some(*part), kind: *kind, mods: press.mods, origin: start.origin, grab: Grab::Pending });
                     self.follow(held, pos, geometry);
                 }
                 PressPhase::Release { pos, click, .. } => {
@@ -1444,7 +1453,11 @@ impl<'a> LinedScript<'a> {
             let x = column.x;
             let selected = self.selection.take == Some(span.take);
             let height = |row: usize| geometry.row_span(row).map_or(0.0, |(top, bottom)| (bottom - top).max(0.0));
-            let cap = if span.first == span.last { sizes.cap.min(height(span.first) / 2.0) } else { sizes.cap.min(height(span.first)).min(height(span.last)) };
+            let cap = if span.first == span.last {
+                sizes.cap.min(height(span.first) / 2.0)
+            } else {
+                sizes.cap.min(height(span.first)).min(height(span.last))
+            };
             for row in visible.start.max(span.first)..visible.end.min(span.last + 1) {
                 let Some((top, bottom)) = geometry.row_span(row) else { continue };
                 let (top, bottom) = (top + dy, bottom + dy);
@@ -1453,7 +1466,8 @@ impl<'a> LinedScript<'a> {
                 if selected {
                     draw.stroke_placed(&PaintShape::Rect(halo, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
                 }
-                let candle = PaintShape::Rect(Rect::from_min_max(pos2(x - sizes.candle / 2.0, top), pos2(x + sizes.candle / 2.0, bottom)), CornerRadius::ZERO);
+                let candle =
+                    PaintShape::Rect(Rect::from_min_max(pos2(x - sizes.candle / 2.0, top), pos2(x + sizes.candle / 2.0, bottom)), CornerRadius::ZERO);
                 let color = take.row_colors.iter().find(|(at, _)| *at == row).map_or(take.color, |(_, color)| *color);
                 match color {
                     Some(color) => draw.data_fill(&candle, DataColor::new(Color32::from(color))),
@@ -1521,7 +1535,8 @@ impl<'a> LinedScript<'a> {
             ui.draw().surface(rect, SurfaceKind::Sunken, Corners::All);
             if let Some(paint) = self.pictures {
                 let id = place.id;
-                let _ = ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
+                let _ =
+                    ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
             }
             let draw = ui.draw();
             let muted = draw.role(|c| c.text.muted);
@@ -1554,7 +1569,13 @@ impl Component for LinedScript<'_> {
 
     fn style(cx: &StyleCx<'_>, _key: LinedScriptStyleKey) -> LinedScriptStyle {
         let bar = cx.scroll_bar_of(ScrollBarKind::Docked);
-        LinedScriptStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: Sizes::of(cx.tokens, bar.thickness), bar, radius: cx.field().radius }
+        LinedScriptStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            sizes: Sizes::of(cx.tokens, bar.thickness),
+            bar,
+            radius: cx.field().radius,
+        }
     }
 
     fn sense(&self) -> Sense {

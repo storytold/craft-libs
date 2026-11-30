@@ -78,12 +78,17 @@ fn script(doc: Doc, room: Vec2) -> (Fixture, Shared<Doc>, Shared<Vec<ScriptEvent
                 .setups
                 .iter()
                 .map(|setup| {
-                    let takes = setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
+                    let takes =
+                        setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
                     ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
                 })
                 .collect();
             let selection = ScriptSelection::default().rows(doc.selected);
-            LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll)).view(doc.view).automation_key("script").show(ui).events
+            LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll))
+                .view(doc.view)
+                .automation_key("script")
+                .show(ui)
+                .events
         };
         doc.take_scroll = take_scroll;
         for event in &reported {
@@ -148,8 +153,20 @@ fn rows_candles_and_marks_share_one_row_geometry() {
         mark: (u64, usize),
     }
     let shapes = [
-        Shape { doc: Doc::of(&[LONG, "Short.", "Another."]).setup(1, 0, vec![take(1, 0, 1, &[(50, 0)])]), setup: 1, take: 1, rows: (0, 1), mark: (50, 0) },
-        Shape { doc: Doc::of(&["One.", "Two.", "Three."]).setup(2, 1, vec![take(2, 1, 1, &[(51, 1)])]), setup: 2, take: 2, rows: (1, 1), mark: (51, 1) },
+        Shape {
+            doc: Doc::of(&[LONG, "Short.", "Another."]).setup(1, 0, vec![take(1, 0, 1, &[(50, 0)])]),
+            setup: 1,
+            take: 1,
+            rows: (0, 1),
+            mark: (50, 0),
+        },
+        Shape {
+            doc: Doc::of(&["One.", "Two.", "Three."]).setup(2, 1, vec![take(2, 1, 1, &[(51, 1)])]),
+            setup: 2,
+            take: 2,
+            rows: (1, 1),
+            mark: (51, 1),
+        },
         Shape {
             doc: Doc::of(&["", "", "", "INT. HOUSE - DAY", "She waits."]).setup(3, 3, vec![take(3, 3, 4, &[(52, 4)])]),
             setup: 3,
@@ -252,8 +269,11 @@ fn a_held_drag_stays_inside_rows_that_shrink() {
         Mark,
     }
     for held in [Held::Thumbnail, Held::Edge, Held::Mark] {
-        let doc = Doc::of(&["Line 1.", "Line 2.", "Line 3.", "Line 4.", "Line 5.", "Line 6.", "Line 7.", "Line 8."])
-            .setup(1, 2, vec![take(1, 2, 6, &[(50, 5)])]);
+        let doc = Doc::of(&["Line 1.", "Line 2.", "Line 3.", "Line 4.", "Line 5.", "Line 6.", "Line 7.", "Line 8."]).setup(
+            1,
+            2,
+            vec![take(1, 2, 6, &[(50, 5)])],
+        );
         let (mut fixture, doc, events) = script(doc, vec2(900.0, 500.0));
         let step = must(&fixture, &format!("script.line.{}", row_id(3))).height();
         let (from, by, mods) = match held {

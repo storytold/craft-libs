@@ -3,7 +3,7 @@
 
 mod completion;
 
-use crate::primitives::{LineBreak, LineBreaks,SubmitKey, TabKey, TextLayout, TextOptions};
+use crate::primitives::{LineBreak, LineBreaks, SubmitKey, TabKey, TextLayout, TextOptions};
 use crate::runtime::access::text::{Line, Run};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
