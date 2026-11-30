@@ -5,6 +5,7 @@ use super::presets::{ColorProfiles, DocumentOptions, DocumentPreset, NewDocument
 use super::{NewDocumentWords, cards, details, restore_all};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::presets::PresetId;
+use crate::primitives::FacePaint;
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use craft_behavior::PixelSize;
@@ -71,6 +72,8 @@ pub struct DocumentCard<S> {
     pub line: String,
     /// The card's hover text.
     pub tooltip: Option<String>,
+    /// Optional app-owned content art for the card. The dialog still owns its frame, sizing and selection.
+    pub thumbnail: Option<FacePaint>,
     /// The settings the card applies.
     pub settings: S,
     /// Where the card comes from.
@@ -80,7 +83,15 @@ pub struct DocumentCard<S> {
 impl<S> DocumentCard<S> {
     /// A card titled `title` with the second `line`, applying `settings`.
     pub fn new(title: impl Into<Label>, line: impl Into<String>, settings: S, source: CardSource) -> Self {
-        DocumentCard { title: title.into(), line: line.into(), tooltip: None, settings, source }
+        DocumentCard { title: title.into(), line: line.into(), tooltip: None, thumbnail: None, settings, source }
+    }
+
+    /// Replaces the default page artwork with `face`. It paints into the card's themed picture region; the
+    /// title, detail line, accessibility and selection remain the dialog's.
+    #[must_use]
+    pub fn thumbnail(mut self, face: FacePaint) -> Self {
+        self.thumbnail = Some(face);
+        self
     }
 
     /// The card's hover text.
