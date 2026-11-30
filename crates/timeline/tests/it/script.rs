@@ -442,6 +442,26 @@ fn an_access_click_on_a_part_picks_it_and_focuses_the_script() {
     assert_eq!(*runs.borrow(), 1, "Shift+Right ran the scoped command");
 }
 
+/// An app command the app binds in the scope around the script (Shift+Left in `trial.script`) runs from the focused
+/// script, as a command of that scope does: the binding's scope is around the focus, though the command's is the app's.
+#[trial]
+fn an_app_command_bound_in_the_scope_around_the_script_takes_an_arrow_it_leaves() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    const BACK: &str = "trialApp.back";
+    let doc = Doc::of(&["One.", "Two.", "Three."]);
+    let (mut fixture, _, _) = host(doc, vec2(700.0, 400.0), Some(Rc::new(RefCell::new(0))));
+    let binding = Binding::parse("trial.script: Shift+Left").expect("the trial's binding parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(BACK, "Back", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let canvas = must(&fixture, "script.emptyCanvas");
+    fixture.click_at(pos2(canvas.center().x, canvas.bottom() - 4.0)).settle();
+    assert!(fixture.focused().is_some(), "the press focused the script");
+    let _ = craft_ui::runtime::frame::take_output(fixture.ctx());
+    fixture.key(egui::Key::ArrowLeft, Modifiers::SHIFT).settle();
+    let fired = craft_ui::runtime::frame::take_output(fixture.ctx()).fired;
+    assert!(fired.iter().any(|fired| fired.command.id == BACK), "Shift+Left ran the app's command: {fired:?}");
+}
+
 /// An AccessKit click on the open editor goes to its field: the field keeps the focus and the typing, and no row
 /// under it is picked.
 #[trial]
