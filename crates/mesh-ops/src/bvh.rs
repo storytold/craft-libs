@@ -4,7 +4,7 @@
 //! Triangles with a non-finite corner are left out, and a query with a non-finite origin,
 //! direction or point, a zero direction, a NaN distance or a NaN box finds nothing.
 
-use glam::{Vec3, Vec3A};
+use glam::{DVec3, Vec3, Vec3A};
 
 use crate::Mesh;
 
@@ -45,22 +45,22 @@ const LEAF: usize = 4;
 /// Most triangles one tree holds: its node indices (up to twice the triangle count) are `u32`.
 pub const MAX_BVH_TRIANGLES: usize = (u32::MAX / 2) as usize;
 
-/// Traversal stack of (node, ray parameter at entry): inline for typical depths (no allocation per
-/// ray), spilling to the heap for degenerate trees.
-struct Stack {
-    inline: [(u32, f32); 64],
+/// Traversal stack of (node, ray parameter at entry or squared box distance): inline for typical
+/// depths (no allocation per query), spilling to the heap for degenerate trees.
+struct Stack<T: Copy + Default = f32> {
+    inline: [(u32, T); 64],
     len: usize,
-    spill: Vec<(u32, f32)>,
+    spill: Vec<(u32, T)>,
 }
 
-impl Default for Stack {
+impl<T: Copy + Default> Default for Stack<T> {
     fn default() -> Self {
-        Stack { inline: [(0, 0.0); 64], len: 0, spill: Vec::new() }
+        Stack { inline: [(0, T::default()); 64], len: 0, spill: Vec::new() }
     }
 }
 
-impl Stack {
-    fn push(&mut self, v: (u32, f32)) {
+impl<T: Copy + Default> Stack<T> {
+    fn push(&mut self, v: (u32, T)) {
         match self.inline.get_mut(self.len) {
             Some(slot) if self.spill.is_empty() => {
                 *slot = v;
@@ -70,7 +70,7 @@ impl Stack {
         }
     }
 
-    fn pop(&mut self) -> Option<(u32, f32)> {
+    fn pop(&mut self) -> Option<(u32, T)> {
         self.spill.pop().or_else(|| {
             self.len = self.len.checked_sub(1)?;
             self.inline.get(self.len).copied()
@@ -286,7 +286,14 @@ impl Bvh {
         let tn = Vec3A::select(open, Vec3A::NEG_INFINITY, t0.min(t1)).max_element().max(0.0);
         let tf = Vec3A::select(open, Vec3A::INFINITY, t0.max(t1)).min_element().min(tmax);
         let margin = 4.0 * f32::EPSILON * tn.abs().max(tf.abs()).min(f32::MAX);
-        (tn - margin <= tf + margin).then_some((tn - margin).max(0.0))
+        if tn - margin <= tf + margin {
+            Some((tn - margin).max(0.0))
+        } else if tn < f32::MIN_POSITIVE {
+            // Subnormal times round by a fixed step that the relative margin does not cover.
+            Self::slab_wide(lo, hi, o, d, tmax)
+        } else {
+            None
+        }
     }
 
     fn slab_wide(lo: Vec3A, hi: Vec3A, o: Vec3A, d: Vec3A, tmax: f32) -> Option<f32> {
@@ -333,15 +340,19 @@ impl Bvh {
         if u.min(v).min(w) <= NEAR {
             return Self::hit_tri_wide(t, o, d);
         }
-        let tt = e2.dot(q) * inv;
-        if !tt.is_finite() {
+        let num = e2.dot(q);
+        let tt = num * inv;
+        // A zero or subnormal numerator or distance may have lost a positive distance to underflow.
+        if !num.is_normal() || !tt.is_normal() {
             return Self::hit_tri_wide(t, o, d);
         }
         (tt > 0.0).then_some((tt, u, v))
     }
 
+    /// The double-precision test. Whether the ray's line crosses the triangle (edges included)
+    /// comes from the exact signs of the three edge functions, since `o - a` can lose the
+    /// triangle's offsets even in `f64` when the origin is far from it.
     fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
-        const EDGE: f64 = 1e-9;
         let (a, b, c) = (t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let (e1, e2) = (b - a, c - a);
@@ -355,14 +366,15 @@ impl Bvh {
         if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
             return None;
         }
-        let inv = 1.0 / det;
-        let s = o - a;
-        let u = s.dot(p) * inv;
-        let q = s.cross(e1);
-        let v = d.dot(q) * inv;
-        if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
+        let signs = [edge_sign(a, b, o, d), edge_sign(b, c, o, d), edge_sign(c, a, o, d)];
+        if signs.iter().any(|&s| s > 0.0) && signs.iter().any(|&s| s < 0.0) {
             return None;
         }
+        let inv = 1.0 / det;
+        let s = o - a;
+        let q = s.cross(e1);
+        let u = (s.dot(p) * inv).clamp(0.0, 1.0);
+        let v = (d.dot(q) * inv).clamp(0.0, 1.0 - u);
         let tt = e2.dot(q) * inv;
         let distance = tt as f32;
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
@@ -435,13 +447,21 @@ impl Bvh {
     }
 
     /// The point nearest to `p` within `max_dist` on a triangle accepted by `filter` (original
-    /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2.
+    /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2. A
+    /// negative or NaN `max_dist` finds nothing, and triangles with no area are never nearest.
+    /// Squared distances are kept in `f64`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
+        if !(max_dist >= 0.0) {
+            return None;
+        }
         let root = self.nodes.first().filter(|_| !self.tris.is_empty() && p.is_finite())?;
-        let pa = Vec3A::from(p);
-        let box_d2 = |n: &Node| (n.lo - pa).max(pa - n.hi).max(Vec3A::ZERO).length_squared();
-        let (mut best_d2, mut best) = (max_dist * max_dist, None);
-        let mut stack = Stack::default();
+        let pd = p.as_dvec3();
+        let box_d2 = |n: &Node| {
+            let (lo, hi) = (Vec3::from(n.lo).as_dvec3(), Vec3::from(n.hi).as_dvec3());
+            (lo - pd).max(pd - hi).max(DVec3::ZERO).length_squared()
+        };
+        let (mut best_d2, mut best) = (f64::from(max_dist) * f64::from(max_dist), None);
+        let mut stack = Stack::<f64>::default();
         stack.push((0, box_d2(root)));
         while let Some((ni, d2)) = stack.pop() {
             let Some(n) = self.nodes.get(ni as usize).filter(|_| d2 <= best_d2) else { continue };
@@ -451,11 +471,11 @@ impl Bvh {
                     if !filter(orig) {
                         continue;
                     }
-                    let (q, u, v) = closest_on_triangle(p, tri);
-                    let dd = (q - p).length_squared();
+                    let Some((q, u, v)) = closest_on_triangle(pd, tri) else { continue };
+                    let dd = (q - pd).length_squared();
                     if dd < best_d2 {
                         best_d2 = dd;
-                        best = Some(Hit { t: dd.sqrt(), tri: orig, u, v });
+                        best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
                     }
                 }
             } else {
@@ -499,44 +519,107 @@ impl Bvh {
     }
 }
 
+/// `a·b` as an unevaluated sum of two doubles, exact when neither part leaves the `f64` range.
+fn two_product(a: f64, b: f64) -> [f64; 2] {
+    let p = a * b;
+    [p, a.mul_add(b, -p)]
+}
+
+/// The sign of the exact sum of `terms`: Shewchuk's grow-expansion (Adaptive Precision
+/// Floating-Point Arithmetic, 1997) keeps the sum as non-overlapping components in increasing
+/// magnitude, so the last nonzero one carries the sign.
+fn exact_sign(terms: &[f64; 36]) -> f64 {
+    let mut e = [0.0_f64; 36];
+    let mut n = 0;
+    for &t in terms {
+        let mut q = t;
+        let mut m = 0;
+        for i in 0..n {
+            let Some(&c) = e.get(i) else { break };
+            let s = q + c;
+            let bv = s - q;
+            let err = (q - (s - bv)) + (c - bv);
+            q = s;
+            if err != 0.0 {
+                if let Some(slot) = e.get_mut(m) {
+                    *slot = err;
+                }
+                m += 1;
+            }
+        }
+        if q != 0.0 {
+            if let Some(slot) = e.get_mut(m) {
+                *slot = q;
+            }
+            m += 1;
+        }
+        n = m.min(e.len());
+    }
+    n.checked_sub(1).and_then(|i| e.get(i)).map_or(0.0, |c| c.signum())
+}
+
+/// The exact sign of `d · ((p0 - o) × (p1 - o))` for coordinates that are `f32` values: on which
+/// side of the edge `p0 → p1` the line through `o` along `d` passes. The expression expands to 18
+/// products of three coordinates, each held exactly as two doubles.
+fn edge_sign(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> f64 {
+    // (p0 - o) × (p1 - o) = p0 × p1 + o × p0 + p1 × o.
+    let mut terms = [0.0_f64; 36];
+    let mut slots = terms.iter_mut();
+    for (x, y) in [(p0, p1), (o, p0), (p1, o)] {
+        for (di, plus, minus) in [(d.x, x.y * y.z, x.z * y.y), (d.y, x.z * y.x, x.x * y.z), (d.z, x.x * y.y, x.y * y.x)] {
+            // A product of two `f32` values is exact in `f64`.
+            for part in two_product(di, plus).into_iter().chain(two_product(di, -minus)) {
+                if let Some(slot) = slots.next() {
+                    *slot = part;
+                }
+            }
+        }
+    }
+    exact_sign(&terms)
+}
+
 /// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
-/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5). Degenerate triangles give
-/// a non-finite distance and are never nearest.
-fn closest_on_triangle(p: Vec3, t: &[Vec3; 3]) -> (Vec3, f32, f32) {
-    let [a, b, c] = *t;
+/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5), in `f64` so the region
+/// products of `f32` coordinates neither overflow nor underflow. `None` for a triangle with no
+/// area.
+fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
+    let [a, b, c] = t.map(|v| v.as_dvec3());
     let (ab, ac, ap) = (b - a, c - a, p - a);
+    if ab.cross(ac) == DVec3::ZERO {
+        return None;
+    }
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
-        return (a, 0.0, 0.0);
+        return Some((a, 0.0, 0.0));
     }
     let bp = p - b;
     let (d3, d4) = (ab.dot(bp), ac.dot(bp));
     if d3 >= 0.0 && d4 <= d3 {
-        return (b, 1.0, 0.0);
+        return Some((b, 1.0, 0.0));
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        return (a + ab * v, v, 0.0);
+        return Some((a + ab * v, v, 0.0));
     }
     let cp = p - c;
     let (d5, d6) = (ab.dot(cp), ac.dot(cp));
     if d6 >= 0.0 && d5 <= d6 {
-        return (c, 0.0, 1.0);
+        return Some((c, 0.0, 1.0));
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        return (a + ac * w, 0.0, w);
+        return Some((a + ac * w, 0.0, w));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w, 1.0 - w, w);
+        return Some((b + (c - b) * w, 1.0 - w, w));
     }
     let denom = 1.0 / (va + vb + vc);
     let (v, w) = (vb * denom, vc * denom);
-    (a + ab * v + ac * w, v, w)
+    Some((a + ab * v + ac * w, v, w))
 }
 
 #[cfg(test)]
@@ -600,6 +683,80 @@ mod tests {
     }
 
     #[test]
+    fn ray_hits_past_a_distance_numerator_that_underflows() {
+        let s = 2.0_f32.powi(-60);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X * s, Vec3::Y]);
+        let o = Vec3::new(2.0_f32.powi(-62), 0.25, 2.0_f32.powi(-100));
+        let hit = bvh.closest(o, -Vec3::Z, 1.0).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (2.0_f32.powi(-100), 0.25, 0.25));
+        assert!(bvh.occluded(o, -Vec3::Z, 1.0));
+    }
+
+    #[test]
+    fn slab_retries_times_that_round_apart_in_the_subnormal_range() {
+        let m = f32::from_bits(1);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        let (o, d) = (Vec3::new(-3.0 * m, 0.25, 75.0 * m), Vec3::new(2.0, 0.0, -50.0));
+        let hit = bvh.closest(o, d, 1.0).unwrap();
+        assert_eq!(hit.tri, 0);
+        assert!(hit.t > 0.0 && hit.t <= 2.0 * m);
+        assert!(bvh.occluded(o, d, 1.0));
+    }
+
+    #[test]
+    fn far_ray_origin_keeps_the_triangle_offsets() {
+        // From (h, h, h) along (-h, -h, -h) the ray meets z = 0 at the origin: outside the first
+        // triangle, at a vertex of the second.
+        let h = 2.0_f32.powi(60);
+        let (o, d) = (Vec3::splat(h), Vec3::splat(-h));
+        let offset = review_triangle([Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 0.0)]);
+        assert!(offset.closest(o, d, 2.0).is_none());
+        assert!(!offset.occluded(o, d, 2.0));
+        let at_origin = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        assert_eq!(at_origin.closest(o, d, 2.0).map(|hit| hit.t), Some(1.0));
+        assert!(at_origin.occluded(o, d, 2.0));
+    }
+
+    #[test]
+    fn nearest_rejects_a_negative_cutoff() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        let p = Vec3::new(0.25, 0.25, 1.0);
+        assert!(bvh.nearest(p, -2.0, &|_| true).is_none());
+        assert!(bvh.nearest(p, f32::NAN, &|_| true).is_none());
+        assert_eq!(bvh.nearest(p, 2.0, &|_| true).map(|hit| hit.t), Some(1.0));
+    }
+
+    #[test]
+    fn nearest_skips_triangles_with_no_area() {
+        let far = [Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 5.0), Vec3::new(0.0, 1.0, 5.0)];
+        let positions = [vec![Vec3::ZERO; 3], far.to_vec()].concat();
+        let bvh = Bvh::new(&Mesh { positions, indices: vec![0, 1, 2, 3, 4, 5], ..Mesh::default() });
+        let hit = bvh.nearest(Vec3::new(0.1, 0.1, 0.5), f32::MAX, &|_| true).unwrap();
+        assert_eq!(hit.tri, 1);
+        let segment = review_triangle([Vec3::ZERO, Vec3::ZERO, Vec3::X]);
+        assert!(segment.nearest(Vec3::new(0.5, 1.0, 0.0), f32::MAX, &|_| true).is_none());
+    }
+
+    #[test]
+    fn nearest_region_products_do_not_overflow() {
+        let s = 2.0_f32.powi(40);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X * s, Vec3::Y * s]);
+        let p = Vec3::new(2.0_f32.powi(38), 2.0_f32.powi(38), 1.0);
+        let hit = bvh.nearest(p, 2.0, &|_| true).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.25, 0.25));
+    }
+
+    #[test]
+    fn nearest_squared_distances_stay_in_range() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+        for (e, cutoff) in [(65, 66), (-80, -79)] {
+            let p = Vec3::new(0.25, 0.25, 2.0_f32.powi(e));
+            let hit = bvh.nearest(p, 2.0_f32.powi(cutoff), &|_| true);
+            assert_eq!(hit.map(|hit| hit.t), Some(2.0_f32.powi(e)), "2^{e}");
+        }
+    }
+
+    #[test]
     fn nearest_point_matches_brute_force() {
         let m = primitives::builtin("torus").unwrap();
         let bvh = Bvh::new(&m);
@@ -614,7 +771,7 @@ mod tests {
             let brute = (0..m.triangle_count())
                 .map(|t| {
                     let [a, b, c] = m.tri(t).unwrap().map(|i| m.positions[i]);
-                    (closest_on_triangle(p, &[a, b, c]).0 - p).length()
+                    closest_on_triangle(p.as_dvec3(), &[a, b, c]).map_or(f32::MAX, |(q, ..)| (q - p.as_dvec3()).length() as f32)
                 })
                 .fold(f32::MAX, f32::min);
             assert!((hit.t - brute).abs() < 1e-5, "{} vs {brute}", hit.t);
