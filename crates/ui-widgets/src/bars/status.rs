@@ -31,7 +31,7 @@ const LONGEST_LEFT: u64 = 100 * 3600 - 1;
 pub struct StatusMessage {
     /// The message.
     pub text: Label,
-    /// The tone it reads in; `Neutral` reads faint.
+    /// The tone it reads in; `Neutral` reads in the text colour.
     pub tone: Tone,
     /// The command a click on the message runs; the message then shows as a link.
     pub command: Option<CommandRef>,
@@ -66,7 +66,7 @@ impl StatusMessage {
         self
     }
 
-    /// Shows the message after a rule: faint, or in the colour of its tone, on one line that ends in an ellipsis when
+    /// Shows the message after a rule (none when it starts the bar): in the text colour, or in the colour of its tone, on one line that ends in an ellipsis when
     /// it does not fit and then shows whole in a tooltip. A message that is no link can be selected and copied whole,
     /// so a path or an error reaches another app. The status bar's live region announces it. An empty message shows
     /// nothing, its rule included.
@@ -89,7 +89,7 @@ impl StatusMessage {
         let shown = Env::of(ui).view().resolve(&self.text);
         // The message names its node: it is the only label the text has.
         let text = SelectableText::new(self.text.clone(), shown.as_str()).elide(Elide::End);
-        let text = if self.tone == Tone::Neutral { text.shade(Shade::Faint) } else { text.tone(self.tone) };
+        let text = if self.tone == Tone::Neutral { text } else { text.tone(self.tone) };
         let text = match &self.tooltip {
             Some(tooltip) => text.tooltip(TooltipSpec::new(tooltip.clone())),
             None => text,

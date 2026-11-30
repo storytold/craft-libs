@@ -1454,19 +1454,33 @@ pub(crate) fn bar_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> boo
     cut
 }
 
+/// Whether the next member of `ui` starts a bar's line in `env`: the flow's cursor is at the start edge of the line's
+/// content, so no member sits before it.
+fn leads_bar_line(ui: &Ui, env: &Env) -> bool {
+    if bar_line(env).is_none() {
+        return false;
+    }
+    let Some(view) = env.lazy else { return false };
+    // Half a point: less than a pixel shows at any scale the box runs.
+    view.start_of(ui.cursor()).x < 0.5
+}
+
 /// Closes a bar's line in `ui`, the line's own: draws each rule of `line` (what its run and the replays in it noted, in
-/// run order) that a member the view shows comes after, in the look, clip and place the rule had. A rule before a
-/// member the view cut, or with no member after it, is not drawn.
+/// run order) that a member the view shows comes after and a member comes before, in the look, clip and place the rule
+/// had. A rule before a member the view cut, with no member after it, or with no member before it, is not drawn.
 pub(crate) fn draw_bar_rules(ui: &Ui, line: &[LineItem]) {
     let mut waiting = Vec::new();
+    let mut after_member = false;
     for item in line {
         match item {
-            LineItem::Rule { .. } => waiting.push(item),
+            LineItem::Rule { .. } if after_member => waiting.push(item),
+            LineItem::Rule { .. } => {}
             LineItem::Member { cut } => {
                 if !cut {
                     waiting.iter().for_each(|rule| draw_bar_rule(ui, rule));
                 }
                 waiting.clear();
+                after_member = true;
             }
         }
     }
@@ -1697,7 +1711,10 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
         _ => None,
     };
-    let dropped = given.is_some_and(|given| given.dropped);
+    // A rule at the start of a bar's line has no member before it to separate: it takes no place, as the bar draws no
+    // rule with no member after it (`draw_bar_rules`).
+    let leading_rule = begun.facts.rule && matches!(at, ShowAt::Flow) && leads_bar_line(ui, env);
+    let dropped = given.is_some_and(|given| given.dropped) || leading_rule;
     // A body takes its width from its own size step; the cap only tells it whether it was dropped.
     let cap = given.filter(|_| shape == ShapeKind::Leaf).map(|given| given.width);
     let room = match cap {

@@ -841,6 +841,44 @@ fn message_fixture(message: StatusMessage, width: f32) -> Fixture {
     fixture
 }
 
+/// A message that starts its status bar has no member before it for its rule to separate: it starts where any first
+/// member starts, at the bar's padding, and keeps that place while the trailing group or the width changes.
+#[trial]
+fn a_status_message_that_starts_the_bar_drops_its_rule_and_its_room() {
+    const MESSAGE: &str = "Rendering on the CPU";
+    let start = |first_is_message: bool, width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+                if first_is_message {
+                    StatusMessage::new(MESSAGE).show(ui);
+                } else {
+                    Text::new(MESSAGE).show(ui);
+                }
+            });
+        });
+        fixture.room(Vec2::new(width, 80.0)).settle();
+        fixture.texts().iter().find(|run| run.text == MESSAGE).map(|run| run.rect.left()).expect("the first member is painted")
+    };
+    let (message, text) = (start(true, 600.0), start(false, 600.0));
+    assert!((message - text).abs() < SLACK, "a leading message starts at {message}, a leading text at {text}: the rule kept its room");
+    assert!((start(true, 300.0) - message).abs() < SLACK, "the leading message moved with the bar's width");
+
+    // After a member, the message keeps its rule's room: it starts farther past the readout than members spaced
+    // without a rule.
+    let after = message_fixture(StatusMessage::new(MESSAGE), 600.0);
+    let shown = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).expect("painted");
+    let gap_with_rule = shown(&after, MESSAGE).left() - shown(&after, "Doc: 25M/30M").right();
+    let mut plain = Fixture::new(|ui| {
+        Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+            Text::new("Doc: 25M/30M").show(ui);
+            Text::new(MESSAGE).show(ui);
+        });
+    });
+    plain.room(Vec2::new(600.0, 80.0)).settle();
+    let gap_plain = shown(&plain, MESSAGE).left() - shown(&plain, "Doc: 25M/30M").right();
+    assert!(gap_with_rule > gap_plain + SLACK, "the rule after a readout lost its room: {gap_with_rule} against {gap_plain}");
+}
+
 /// A message too long for its status bar ends in an ellipsis, shows whole in its tooltip, and a press, Select All and
 /// Copy copy it whole; a message with a command is a link, which offers no text to select.
 #[trial]

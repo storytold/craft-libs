@@ -411,7 +411,7 @@ pub trait Component: Meta + Sized {
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a
     /// divider line along the axis the rule fills, only when the member after it shows: a rule before a member the bar
-    /// hides, or with no member after it, is not drawn.
+    /// hides, or with no member after it, is not drawn, and a rule with no member before it takes no place either.
     const RULE: bool = false;
 
     /// The style type.
