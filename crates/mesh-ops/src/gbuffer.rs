@@ -2,6 +2,8 @@
 //! to. Painting, compositing, baking and padding all work from this one buffer, so they agree
 //! on which texel is which surface point.
 
+use std::{collections::BTreeMap, ops::Range};
+
 use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
@@ -74,6 +76,49 @@ fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
     Ok(v)
 }
 
+/// Returns material `material`'s triangle ranges in listing order, clamped to the mesh's
+/// triangle count. Each triangle occurs only at its last listing; distinct triangles retain
+/// their listing order. Returns an error if the output vector cannot be reserved.
+fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
+    let triangle_count = mesh.indices.len() / 3;
+    let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut out = Vec::new();
+    for s in mesh.submeshes.iter().rev().filter(|s| s.material == material) {
+        let r = ((s.start / 3) as usize).min(triangle_count)..((s.start.saturating_add(s.count) / 3) as usize).min(triangle_count);
+        if r.is_empty() {
+            continue;
+        }
+        let first_piece = out.len();
+        let mut lo = r.start;
+        let (mut merged_start, mut merged_end) = (r.start, r.end);
+        if let Some((&start, &end)) = covered.range(..r.start).next_back().filter(|&(_, &end)| end >= r.start) {
+            merged_start = start;
+            merged_end = merged_end.max(end);
+            lo = lo.max(end);
+            covered.remove(&start);
+        }
+        while let Some((&start, &end)) = covered.range(r.start..=r.end).next() {
+            if start > lo {
+                out.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer triangle ranges: {e}")))?;
+                out.push(lo..start);
+            }
+            lo = lo.max(end);
+            merged_end = merged_end.max(end);
+            covered.remove(&start);
+        }
+        if lo < r.end {
+            out.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer triangle ranges: {e}")))?;
+            out.push(lo..r.end);
+        }
+        if let Some(pieces) = out.get_mut(first_piece..) {
+            pieces.reverse();
+        }
+        covered.insert(merged_start, merged_end);
+    }
+    out.reverse();
+    Ok(out)
+}
+
 fn edge(a: Vec2, b: Vec2, p: Vec2) -> f32 {
     (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
 }
@@ -99,10 +144,12 @@ impl UvGBuffer {
             }
             Some(((y0 / BAND as i64) as usize, ((y1 - 1).max(0) / BAND as i64) as usize))
         };
-        // The triangles of each band, in mesh order, as one list: band `i` holds
+        let listed = last_listings(mesh, material)?;
+        let triangles = || listed.iter().flat_map(Clone::clone);
+        // The triangles of each band, in listing order, as one list: band `i` holds
         // `bins[start[i]..start[i + 1]]`. A counting pass sizes the list before it is reserved.
         let mut start = vec![0usize; bands + 1];
-        for t in mesh.triangles_of(material) {
+        for t in triangles() {
             let Some((b0, b1)) = span(t) else { continue };
             for s in start.iter_mut().skip(b0 + 1).take(b1 + 1 - b0) {
                 *s += 1;
@@ -117,7 +164,7 @@ impl UvGBuffer {
         }
         let mut bins = filled(entries, 0u32)?;
         let mut next = start.clone();
-        for t in mesh.triangles_of(material) {
+        for t in triangles() {
             let Some((b0, b1)) = span(t) else { continue };
             for k in next.iter_mut().take(b1 + 1).skip(b0) {
                 if let Some(slot) = bins.get_mut(*k) {
@@ -221,7 +268,7 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitives;
+    use crate::{SubMesh, primitives};
 
     #[test]
     fn half_triangle_covers_texels_with_centers_inside() {
@@ -251,6 +298,36 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 16, 16).unwrap();
         assert!(g.overlaps > 0);
         assert!(g.covered_count() > 0);
+    }
+
+    #[test]
+    fn a_triangle_listed_by_two_submeshes_is_rasterized_once() {
+        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2], "m").unwrap();
+        let once = m.submeshes[0].clone();
+        m.submeshes.push(once);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert!(g.covered_count() > 0);
+        assert_eq!(g.overlaps, 0);
+        // Two distinct triangles with the same UVs still overlap.
+        let uv = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].repeat(2);
+        let m = Mesh::from_parts([Vec3::ZERO, Vec3::X, Vec3::Y].repeat(2), None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert_eq!(g.overlaps as usize, g.covered_count());
+        // Listed as A, B, A: the last listing of A still wins over B.
+        let mut m = m;
+        let (a, b) = (SubMesh { start: 0, count: 3, ..m.submeshes[0].clone() }, SubMesh { start: 3, count: 3, ..m.submeshes[0].clone() });
+        m.submeshes = vec![a.clone(), b, a];
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert_eq!(g.overlaps as usize, g.covered_count());
+        assert!(g.tri.iter().all(|&t| t == NO_TRI || t == 0));
+        // Ranges that extend beyond the indices include only existing triangles.
+        m.submeshes[2].count = u32::MAX;
+        m.submeshes.push(SubMesh { start: u32::MAX, count: u32::MAX, ..m.submeshes[0].clone() });
+        assert_eq!(last_listings(&m, 0).unwrap(), vec![0..m.indices.len() / 3]);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert_eq!(g.overlaps as usize, g.covered_count());
+        assert!(g.tri.iter().all(|&t| t == NO_TRI || t == 1));
     }
 
     #[test]

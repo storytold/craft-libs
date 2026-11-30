@@ -256,9 +256,8 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     let scr: Vec<ScreenCorner> = poly
         .iter()
         .map(|(c, wt)| {
-            let iw = 1.0 / c[3];
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], ndc_z(c[2] * iw), f64::from(iw), *wt)
+            let (p, z) = narrow_screen(c, w, h);
+            (p, z, f64::from(1.0 / c[3]), *wt)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
@@ -285,12 +284,32 @@ fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bo
         .iter()
         .zip(&iw)
         .map(|((c, wt), &iw)| {
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32), iw / top, wt.map(|v| v as f32))
+            // A corner that `project` could have projected from f32 clip coordinates is projected
+            // the same way here, so a corner shared with a triangle projected there lands on the
+            // same screen point and depth. The screen point depends on the corner alone, never on
+            // the rest of the polygon, so neighboring triangles always meet.
+            let narrow = c.map(|v| v as f32);
+            let (p, z) = match narrow_screen(&narrow, w, h) {
+                (p, z) if narrow.map(f64::from) == *c && p.iter().all(|v| v.is_finite()) && z.is_finite() => (p, z),
+                _ => {
+                    let (nx, ny) = (c[0] * iw, c[1] * iw);
+                    ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32))
+                }
+            };
+            (p, z, iw / top, wt.map(|v| v as f32))
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     scr.iter().all(ok).then_some((scr, true))
+}
+
+/// The screen position and ndc depth of a clip corner divided by its `w` in `f32`, as
+/// [`project`] takes them; not finite when `1/w` overflows.
+#[inline]
+fn narrow_screen(c: &[f32; 4], w: f64, h: f64) -> ([f64; 2], f32) {
+    let iw = 1.0 / c[3];
+    let (nx, ny) = (c[0] * iw, c[1] * iw);
+    ([(f64::from(nx) + 1.0) * 0.5 * w, (1.0 - f64::from(ny)) * 0.5 * h], ndc_z(c[2] * iw))
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
@@ -479,6 +498,9 @@ struct Band<'a> {
     w: usize,
     spent: &'a AtomicU64,
     limit: u64,
+    /// The coverage tests [`Band::fallback`] has run in this render.
+    #[cfg(test)]
+    fallback_tests: &'a AtomicU64,
 }
 
 /// The screen triangles of one pass and the indices of those in the current band.
@@ -601,7 +623,7 @@ impl Band<'_> {
                     return Err(over());
                 }
                 #[cfg(test)]
-                tests::FALLBACK_TESTS.fetch_add(tests, Ordering::Relaxed);
+                self.fallback_tests.fetch_add(tests, Ordering::Relaxed);
                 for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
@@ -664,7 +686,15 @@ impl Band<'_> {
 }
 
 /// Rasterize and shade set-up screen triangles into a target of `pixels` pixels.
-fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, limit: u64) -> Result<Target, RenderError> {
+fn raster(
+    s: &Scene,
+    opaque: &[STri],
+    trans: &[STri],
+    pixels: usize,
+    work: u64,
+    limit: u64,
+    #[cfg(test)] fallback_tests: &AtomicU64,
+) -> Result<Target, RenderError> {
     let (w, h) = (s.width as usize, s.height as usize);
     let bands = (h as i32 + BAND - 1) / BAND;
     let ob = bin(opaque, bands)?;
@@ -673,7 +703,16 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, 
     let mut depth = filled(pixels, f32::INFINITY)?;
     let spent = AtomicU64::new(work);
     for_each_chunk_pair(&mut color, &mut depth, w * BAND as usize, |band, crow, drow| {
-        let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit };
+        let b = Band {
+            s,
+            y0: band as i32 * BAND,
+            rows: crow.len() / w,
+            w,
+            spent: &spent,
+            limit,
+            #[cfg(test)]
+            fallback_tests,
+        };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
         let mut vis = b.visibility(op)?;
         b.shade_opaque(op, &mut vis, crow, drow)?;
@@ -688,6 +727,17 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, work: u64, 
 /// The scene is checked first (see [`Limits`]); an empty scene gives a transparent target with
 /// infinite depth. A triangle whose clipped polygon has zero area draws nothing.
 pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
+    render(
+        s,
+        limits,
+        #[cfg(test)]
+        &AtomicU64::new(0),
+    )
+}
+
+/// [`try_render`], adding the coverage tests of the search under discarded pixels to
+/// `fallback_tests` in test builds.
+fn render(s: &Scene, limits: &Limits, #[cfg(test)] fallback_tests: &AtomicU64) -> Result<Target, RenderError> {
     let pixels = validate(s, limits)?;
     validate_passes(s)?;
     validate_shadow_refs(s)?;
@@ -695,7 +745,16 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
     let mut work = 0;
     let opaque = setup(s, &clip, 0..s.opaque_count as usize, &mut work, limits.max_work)?;
     let trans = setup(s, &clip, s.opaque_count as usize..s.indices.len(), &mut work, limits.max_work)?;
-    let t = raster(s, &opaque, &trans, pixels, work, limits.max_work)?;
+    let t = raster(
+        s,
+        &opaque,
+        &trans,
+        pixels,
+        work,
+        limits.max_work,
+        #[cfg(test)]
+        fallback_tests,
+    )?;
     // Finite inputs near the top of the f32 range can still overflow in shading.
     if let Some(i) = t.color.iter().zip(&t.depth).position(|(c, d)| !c.iter().all(|v| v.is_finite()) || d.is_nan()) {
         return Err(RenderError::BadPixel(i));
@@ -707,12 +766,9 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{cover, crossing_f64, f32_crossing, fan, project, try_render};
+    use super::{cover, crossing_f64, f32_crossing, fan, project, render, try_render};
     use crate::scene::{Material, Scene, Vertex};
     use crate::{Limits, RenderError};
-
-    /// The coverage tests the search under discarded pixels has run.
-    pub(super) static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn the_search_under_discarded_pixels_runs_no_batch_past_the_work_limit() {
@@ -738,9 +794,9 @@ mod tests {
         let full = 4 * (32 * 16 + 1) + 3 * 32 * 16;
         let limit = |max_work| Limits { max_work, ..Limits::default() };
         assert!(try_render(&s, &limit(full)).is_ok());
-        FALLBACK_TESTS.store(0, Ordering::Relaxed);
-        assert!(matches!(try_render(&s, &limit(full - 1)), Err(RenderError::TooMuchWork { .. })));
-        let ran = FALLBACK_TESTS.load(Ordering::Relaxed);
+        let fallback_tests = AtomicU64::new(0);
+        assert!(matches!(render(&s, &limit(full - 1), &fallback_tests), Err(RenderError::TooMuchWork { .. })));
+        let ran = fallback_tests.load(Ordering::Relaxed);
         assert!(ran < 3 * 32 * 16, "{ran}");
     }
 
@@ -759,6 +815,26 @@ mod tests {
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);
+        }
+    }
+
+    #[test]
+    fn a_shared_edge_projects_to_the_same_screen_points_on_both_paths() {
+        // Both triangles share the edge from `v` to `p`. The second has a corner whose 1/w
+        // overflows f32, so it is projected in f64; the first is projected from f32 clip
+        // coordinates. 1/3 is not exact in f32, so a corner divided by w = 3 shows a difference.
+        let s = Scene { width: 1000, height: 1000, indices: vec![0, 1, 2], ..Scene::default() };
+        let v = [1.0, 1.0, 1.5, 3.0];
+        let p = [-0.7, 0.2, 0.5, 1.0];
+        let narrow = [v, p, [0.4, -0.6, 0.5, 1.0]];
+        let tiny = 1e-40f32;
+        let wide = [v, p, [0.1 * tiny, -0.9 * tiny, 0.5 * tiny, tiny]];
+        let (a, a_wide) = project(&s, &narrow, 0).unwrap();
+        let (b, b_wide) = project(&s, &wide, 0).unwrap();
+        assert!(!a_wide && b_wide);
+        for k in 0..2 {
+            assert_eq!(a[k].0, b[k].0, "corner {k}");
+            assert_eq!(a[k].1, b[k].1, "corner {k} depth");
         }
     }
 
