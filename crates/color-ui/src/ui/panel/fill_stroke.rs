@@ -3,18 +3,19 @@
 //! same `Body` as the Photoshop layout and shares its rows, wells, warnings and ramp helpers.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_theme::Srgba;
+use craft_theme::{ModelValues, Srgba};
 use craft_ui::choice::{Swatch, SwatchSpacing};
 use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
-use craft_ui::display::Text;
+use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::TypeRole;
 use craft_ui::text::{HexField, TextField};
 use egui::Ui;
 
 use super::{Body, ColorPanelMode, ColorPanelShown, PanelTarget, TintRow};
-use crate::ui::{ChannelRow, ChannelRule, ChannelUnit, ColorRamp, PickedColor, RampKind, SwatchPalette};
+use crate::ui::{ChannelRow, ChannelRule, ChannelUnit, ColorRamp, PaletteCell, PickedColor, RampKind, SwatchPalette};
 
 impl Body<'_> {
     /// The layout. The options (rows, quick wells, recent colours) go when the state hides them; the proxy and the
@@ -127,12 +128,12 @@ impl Body<'_> {
             .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
-            self.push(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
         }
     }
 
-    /// The Spectrum ramp (grey in Grayscale) with a tooltip naming the shown mode. A Cmd or Ctrl click recolours and
-    /// picks nothing; a Shift click moves to the next mode.
+    /// The Spectrum ramp (gray in Grayscale) with a tooltip naming the shown mode, at least as tall as its square end
+    /// boxes. A Cmd or Ctrl click recolors and picks nothing; a Shift click moves to the next mode.
     fn spectrum(&mut self, ui: &mut Ui) {
         let mode = self.shown_mode();
         let kind = if mode == ColorPanelMode::GrayscaleSlider { RampKind::Grayscale } else { RampKind::Spectrum };
@@ -145,6 +146,7 @@ impl Body<'_> {
             .gamut(gamut)
             .gamut_revision(revision)
             .web_safe(self.now.web_safe_ramp)
+            .square_boxes(true)
             .sizing(Sizing::Fill)
             .show(ui);
         self.ramp_events(ramp.edit.events);
@@ -154,30 +156,59 @@ impl Body<'_> {
         }
     }
 
-    /// The Recent Colors as a spaced palette; a pick sets the colour.
+    /// The Recent Colors caption over a spaced palette; a pick sets the color, in the chip's model when the host gave it.
+    /// The caption shows while the host's list is empty, where the first applied color will go.
     // PLAN: Alt on a recent colour or a warning chip should set the other colour; `SwatchPaletteOutput` and
     // `ColorWarningChipOutput` report no modifiers (color-w1 for the palette, the owner of warning.rs for the chip).
     fn recent(&mut self, ui: &mut Ui) {
-        if self.inputs.recent.is_empty() {
+        let Some(recent) = self.inputs.recent else {
+            return;
+        };
+        Text::new(self.words.recent_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        if recent.is_empty() {
             return;
         }
-        let swatches: Vec<(Label, Srgba)> = self.inputs.recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
+        let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
         let mut current = self.color();
         let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches).spacing(SwatchSpacing::Spaced);
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }
-        if let Some(event) = palette.show(ui).edit
+        let out = palette.show(ui);
+        let values = match out.cell {
+            Some(PaletteCell::Swatch(at)) => self.inputs.recent_models.get(at).copied().flatten(),
+            _ => None,
+        };
+        if let (Some(color), Some(values)) = (out.picked, values) {
+            self.set_in_model(color, values);
+        } else if let Some(event) = out.edit
             && let Some(color) = event.value()
         {
             self.set_color(self.target, *color);
         }
     }
 
+    /// Sets the edited color to `color` in the model of `values`, keeping its alpha. It sets nothing when the host's
+    /// color already has those values and shows that color.
+    fn set_in_model(&mut self, color: Srgba, values: ModelValues) {
+        let before = self.picked().copied().unwrap_or_else(|| PickedColor::rgb(self.colors[self.target.index()]));
+        let after = PickedColor::in_model(color.with_alpha(before.color.a), values);
+        if before.model == after.model && before.color.to_rgba() == after.color.to_rgba() {
+            return;
+        }
+        // The rows' kept values in the chip's model would win over a host that keeps only sRGB (a grey's HSB hue).
+        self.kept.values[self.target.index()].retain(|v| v.model != values.model);
+        let name = self.words.title.as_str();
+        self.push(self.target, EditEvent::set(Mixed::Same(before), after, name.into(), None));
+    }
+
     /// Sets `target`'s colour to `color`, keeping its alpha.
     fn set_color(&mut self, target: PanelTarget, color: Srgba) {
         let before = self.colors[target.index()];
         let name = self.words.title.as_str();
-        self.push(target, EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None));
+        self.push_from_complete(
+            target,
+            EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None),
+        );
     }
 }
