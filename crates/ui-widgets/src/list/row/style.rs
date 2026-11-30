@@ -95,10 +95,11 @@ pub enum CommandHighlight {
 #[env(style)]
 #[non_exhaustive]
 pub enum ChosenOption {
-    /// `state.selected` with `text.on_selected`.
+    /// `state.selected` with `text.on_selected`, and a check mark before the chosen row's text.
     #[default]
     Selected,
-    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows: FilmCraft's.
+    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows, and no mark column: the fill alone
+    /// marks the chosen row. FilmCraft's.
     Accent,
 }
 
