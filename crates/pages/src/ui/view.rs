@@ -539,7 +539,7 @@ impl<'a> PageView<'a> {
         self
     }
 
-    /// Place each page raster and its hit geometry on a physical pixel boundary without resizing it.
+    /// Place each page raster and its hit geometry on a physical pixel boundary. Gapless pages share rounded edges.
     #[must_use]
     pub fn pixel_aligned_pages(mut self) -> Self {
         self.pixel_aligned_pages = true;
@@ -966,12 +966,16 @@ impl Frame {
         )
     }
 
-    fn screen_rect(&self, r: &DocRect, view: &CanvasView, pixel_scale: Option<f32>) -> Rect {
+    fn screen_rect(&self, r: &DocRect, view: &CanvasView, pixel_scale: Option<f32>, page_gaps: bool) -> Rect {
         let r = self.document_rect(r);
         let rect = Rect::from_min_max(view.to_screen(Point::new(r.x0, r.y0)), view.to_screen(Point::new(r.x1, r.y1)));
-        match pixel_scale {
-            Some(ppp) => Rect::from_min_size(egui::pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp), rect.size()),
-            None => rect,
+        let Some(ppp) = pixel_scale else { return rect };
+        let snap = |p: egui::Pos2| egui::pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp);
+        if page_gaps {
+            Rect::from_min_size(snap(rect.min), rect.size())
+        } else {
+            // Pages share their original edge. Round both copies to the same physical pixel.
+            Rect::from_min_max(snap(rect.min), snap(rect.max))
         }
     }
 
@@ -1158,7 +1162,7 @@ fn run_pass(
             if !overlaps(band_rect(&drawn.layout, page), preliminary_view) {
                 return None;
             }
-            let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale);
+            let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let ratio = shown.zoom / drawn_frame.zoom;
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
             Some(PlacedPage::new(page, rect, drawn.scale * ratio, band))
@@ -1213,7 +1217,7 @@ fn run_pass(
         let pages: Vec<PlacedPage> = rows
             .iter()
             .map(|&page| {
-                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale);
+                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
                 let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
                 let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
                 let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
