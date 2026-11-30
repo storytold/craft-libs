@@ -4,7 +4,12 @@ A byte-level bridge between DWG and DXF. It does not expose `acadrust` types: ca
 choose limits, and receive converted bytes plus notes about data the conversion could not preserve.
 Application document mapping remains with the caller.
 
-The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB. The bridge
+The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB.
+`Limits::for_machine` (opening) and `Limits::for_saving` (saving a drawing the process holds)
+let the DXF take what the free memory holds at 16 bytes per byte, from 1 GiB up to 8 GiB: on Linux
+`MemAvailable`, bounded by the process's cgroup v2 limits; elsewhere, or to assume less, the
+`CADCRAFT_MEMORY_GB` variable. A limit set that way says, when exceeded, that memory ran short
+rather than that the file is damaged. A 32-bit build keeps the 1 GiB default. The bridge
 also catches panics from the dependency and validates its conversion diagnostics. Because a small
 hostile file can declare very large internal sections, size checks alone cannot prevent an
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during
