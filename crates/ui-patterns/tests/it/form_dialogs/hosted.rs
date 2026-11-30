@@ -2,7 +2,7 @@
 //! closing; OK answers with the dialog's own result type.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{Alert, DialogHost, DialogResult, HeldOk, HostedAlert, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideLayoutDialog,
@@ -771,14 +771,27 @@ fn a_dialog_keeps_its_ids_when_the_one_under_it_closes() {
         ParamDialog::new("rectangle", "Rectangle", params).values(Bind::bound(fields))
     }));
     fixture.settle();
-    let nodes = |fixture: &Fixture| fixture.tree().update().nodes.iter().map(|(id, _)| id.0).collect::<std::collections::BTreeSet<u64>>();
-    let before = nodes(&fixture);
-    assert!(fixture.by_label("Width").is_some(), "the Rectangle form shows");
+    let before = rectangle_nodes(&fixture);
+    assert!(before.iter().any(|(_, _, name)| name.as_deref() == Some("Tall")), "the Rectangle form's nodes include its fields: {before:?}");
     let ctx = fixture.ctx().clone();
     assert!(host.borrow_mut().cancel_by_id(&ctx, under), "the Move form under it closes");
     fixture.settle();
     assert!(!move_open(&host), "the Move form closed");
-    assert!(fixture.by_label("Width").is_some(), "the Rectangle form still shows");
-    let moved: Vec<u64> = nodes(&fixture).difference(&before).copied().collect();
-    assert!(moved.is_empty(), "every node of the Rectangle form keeps its id: new ids {moved:?}");
+    assert_eq!(rectangle_nodes(&fixture), before, "each node of the Rectangle form keeps its own id");
+}
+
+/// The nodes of the dialog that holds the Width field, in tree order: each one's id, role and name.
+fn rectangle_nodes(fixture: &Fixture) -> Vec<(u64, Option<Role>, Option<String>)> {
+    let tree = fixture.tree();
+    let mut dialog = fixture.by_label("Width").expect("the Rectangle form shows").node;
+    while tree.role_of(dialog) != Some(Role::DIALOG) {
+        dialog = tree.parent_of_key(dialog).expect("the Width field is inside a dialog");
+    }
+    let mut nodes = Vec::new();
+    let mut pending = vec![dialog];
+    while let Some(key) = pending.pop() {
+        nodes.push((key.raw(), tree.role_of(key), tree.name_of(key).map(str::to_owned)));
+        pending.extend(tree.children_of(key).into_iter().rev());
+    }
+    nodes
 }
