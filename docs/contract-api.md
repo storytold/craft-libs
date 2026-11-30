@@ -27,23 +27,26 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
 - `craft_behavior::CancelReason`: re-export of `craft_behavior::value::CancelReason`.
 - `craft_behavior::CancelRule`: re-export of `craft_behavior::focus::CancelRule`.
 - `craft_behavior::CanvasTransform`: re-export of `craft_behavior::canvas::CanvasTransform`.
-- `craft_behavior::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64 }`. How a canvas shows its document: where, how large, turned and mirrored how.
+- `craft_behavior::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64, pub stretch: [f64; 2] }`. How a canvas shows its document: where, how large, turned and mirrored how.
   - `pub fn new(rect: ScreenRect, center: Point, zoom: f64) -> Self`. An upright, unmirrored, square-pixel view of `rect` showing `center` at `zoom`.
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
+  - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.
   - `pub fn to_screen(&self, p: Point) -> Pos2`. Where the view draws document point `p`.
   - `pub fn to_doc(&self, p: Pos2) -> Point`. The document point under screen position `p`.
   - `pub fn map_vec(&self, v: Vec2) -> ScreenVec`. A document vector as the view draws it: stretched, turned, zoomed and mirrored.
   - `pub fn unmap_vec(&self, v: ScreenVec) -> Vec2`. The document vector a screen vector shows: the inverse of [`map_vec`].
-  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`.
+  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`, stretched.
+  - `pub fn zoom_y(&self) -> f64`. Screen points per document unit along the document's y axis: `zoom`, stretched.
   - `pub fn extent(&self, r: Rect) -> ScreenVec`. The screen size of the box that holds document rect `r` at the view's zoom, rotation, aspect and flip: the bounding box of [`CanvasView::quad`].
   - `pub fn quad(&self, r: Rect) -> [Pos2; 4]`. The screen corners of document rect `r`, in order round it: (x0, y0), (x1, y0), (x1, y1), (x0, y1).
   - `pub fn visible(&self) -> Rect`. The document bounds of the screen rect: every document point the view can show.
   - `pub fn doc_len(&self, points: f32) -> f64`. A screen distance in document units along the document's y axis (divide by [`zoom_x`] for its x axis).
-  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored and square. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
+  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored, square and unstretched. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
   - `pub fn axis_aligned(&self) -> bool`. Whether the rotation is a multiple of 90°, so document axes are screen axes.
   - `pub fn level(&self, zero: Point) -> CanvasView`. The view without its rotation, moved so it draws `zero` where this view does: the same zoom, flip and aspect, so ticks measured with it never stretch.
 - `craft_behavior::Caret`: re-export of `craft_behavior::codec::Caret`.
@@ -306,23 +309,26 @@ The transform a canvas body is shown through, and the canvas view with its zoom 
 - `craft_behavior::canvas::CanvasTransform`: `pub struct CanvasTransform { pub scale: f32, pub offset: Vec2 }`. A canvas body's mapping from canvas coordinates to its layer: `screen = canvas * scale + offset`.
   - `pub const fn new(scale: f32, offset: Vec2) -> Self`. The transform with `scale` layer points per canvas unit and the canvas origin at `offset`.
   - `pub fn to_layer(&self, canvas: Pos2) -> Pos2`. The position in the layer of a canvas point.
-- `craft_behavior::canvas::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64 }`. How a canvas shows its document: where, how large, turned and mirrored how.
+- `craft_behavior::canvas::CanvasView`: `pub struct CanvasView { pub rect: ScreenRect, pub center: Point, pub zoom: f64, pub rotation: f64, pub flip_x: bool, pub aspect: f64, pub stretch: [f64; 2] }`. How a canvas shows its document: where, how large, turned and mirrored how.
   - `pub fn new(rect: ScreenRect, center: Point, zoom: f64) -> Self`. An upright, unmirrored, square-pixel view of `rect` showing `center` at `zoom`.
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
+  - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.
   - `pub fn to_screen(&self, p: Point) -> Pos2`. Where the view draws document point `p`.
   - `pub fn to_doc(&self, p: Pos2) -> Point`. The document point under screen position `p`.
   - `pub fn map_vec(&self, v: Vec2) -> ScreenVec`. A document vector as the view draws it: stretched, turned, zoomed and mirrored.
   - `pub fn unmap_vec(&self, v: ScreenVec) -> Vec2`. The document vector a screen vector shows: the inverse of [`map_vec`].
-  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`.
+  - `pub fn zoom_x(&self) -> f64`. Screen points per document unit along the document's x axis: `zoom × aspect`, stretched.
+  - `pub fn zoom_y(&self) -> f64`. Screen points per document unit along the document's y axis: `zoom`, stretched.
   - `pub fn extent(&self, r: Rect) -> ScreenVec`. The screen size of the box that holds document rect `r` at the view's zoom, rotation, aspect and flip: the bounding box of [`CanvasView::quad`].
   - `pub fn quad(&self, r: Rect) -> [Pos2; 4]`. The screen corners of document rect `r`, in order round it: (x0, y0), (x1, y0), (x1, y1), (x0, y1).
   - `pub fn visible(&self) -> Rect`. The document bounds of the screen rect: every document point the view can show.
   - `pub fn doc_len(&self, points: f32) -> f64`. A screen distance in document units along the document's y axis (divide by [`zoom_x`] for its x axis).
-  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored and square. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
+  - `pub fn layer_transform(&self) -> Option<CanvasTransform>`. The transform a canvas body is shown through when this view only scales and moves the document: unturned, unmirrored, square and unstretched. `None` for any other view; its controls register parts in screen space through [`to_screen`] instead.
   - `pub fn axis_aligned(&self) -> bool`. Whether the rotation is a multiple of 90°, so document axes are screen axes.
   - `pub fn level(&self, zero: Point) -> CanvasView`. The view without its rotation, moved so it draws `zero` where this view does: the same zoom, flip and aspect, so ticks measured with it never stretch.
 - `craft_behavior::canvas::RulerUnits`: `pub struct RulerUnits { pub per_doc: f64, pub ticks: Ticks, pub labels: TickLabels }`. The ruler unit of one document axis: its size, its ticks and how it labels them.
