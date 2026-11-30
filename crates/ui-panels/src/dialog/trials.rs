@@ -950,6 +950,76 @@ fn side_buttons_retry_a_rejected_row_when_other_labels_shorten() {
     }
 }
 
+/// Whether four side buttons labeled `labels` stand in a row in a dialog in a window `width` wide and 140 high, and
+/// their widths there.
+fn side_row_at(width: f32, labels: [&'static str; 4]) -> (bool, Vec<f32>) {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        move |dialog| {
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new(labels[0], DialogRole::Accept),
+                FooterButton::new(labels[1], DialogRole::Cancel),
+                FooterButton::new(labels[2], DialogRole::Other),
+                FooterButton::new(labels[3], DialogRole::Other),
+            ])
+        },
+        |ui| {
+            Text::new("Body").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(width, 140.0)).settle();
+    let rects: Vec<Rect> = labels.iter().map(|label| fixture.by_label(label).expect("the button is shown").rect).collect();
+    (!same_column(rects[0], rects[1]), rects.iter().map(Rect::width).collect())
+}
+
+/// Shorter labels retry a rejected row when the column's least button width hides the change.
+#[trial]
+fn side_buttons_retry_a_rejected_row_when_the_column_hides_shorter_labels() {
+    const LONG: [&str; 4] = ["Duplicates", "Translated", "Calibrated", "Rearranges"];
+    const SHORT: [&str; 4] = ["A", "B", "C", "D"];
+    let Some(row) = (200..1200).step_by(4).map(|width| width as f32).find(|width| side_row_at(*width, LONG).0) else {
+        panic!("the long labels stand in a row in a wide window");
+    };
+    let (_, widths) = side_row_at(row, LONG);
+    let (_, short) = side_row_at(1200.0, SHORT);
+    let saved: f32 = widths.iter().zip(&short).map(|(long, short)| long - short).sum();
+    assert!(saved >= 12.0, "the shorter labels make the row narrower: {widths:?} {short:?}");
+    let width = row - 4.0;
+    let shorter = Rc::new(Cell::new(false));
+    let changed = Rc::clone(&shorter);
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        move |dialog| {
+            let labels = if changed.get() { SHORT } else { LONG };
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new(labels[0], DialogRole::Accept),
+                FooterButton::new(labels[1], DialogRole::Cancel),
+                FooterButton::new(labels[2], DialogRole::Other),
+                FooterButton::new(labels[3], DialogRole::Other),
+            ])
+        },
+        |ui| {
+            Text::new("Body").show(ui);
+        },
+    );
+    fixture.window(Vec2::new(width, 140.0)).settle();
+    let first = fixture.by_label(LONG[0]).expect("the first button is shown").rect;
+    let second = fixture.by_label(LONG[1]).expect("the second button is shown").rect;
+    assert!(same_column(first, second), "the long labels keep their column");
+    let column: Vec<f32> = LONG.iter().map(|label| fixture.by_label(label).expect("the button is shown").rect.width()).collect();
+    let (row, short_column) = side_row_at(200.0, SHORT);
+    assert!(!row, "the short labels keep a column in a narrow window");
+    let hidden = column.iter().zip(&short_column).all(|(long, short)| (long - short).abs() <= 0.5);
+    assert!(hidden, "the column's least width hides the labels: {column:?} {short_column:?}");
+    shorter.set(true);
+    fixture.settle();
+    let first = fixture.by_label(SHORT[0]).expect("the first button is shown").rect;
+    let second = fixture.by_label(SHORT[1]).expect("the second button is shown").rect;
+    assert!(!same_column(first, second), "the shorter labels allow the row: column widths {column:?}");
+}
+
 /// The painted frames of the buttons labeled `label`, each with the part of the window it can be seen in: for each
 /// painted label, the smallest rect shape around its text, and the clip that shape paints under within the window.
 fn button_frames(fixture: &mut Fixture, label: &str) -> Vec<(Rect, Rect)> {

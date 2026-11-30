@@ -35,6 +35,42 @@ fn a_footer_letter_activates_its_button_in_a_full_window_dialog() {
     assert_eq!(picked.get(), Some(0), "the letter picks its button");
 }
 
+/// In a window too short for its side columns, a full-window dialog keeps its footer layout: its button row already
+/// stands across the side column, so the footer content is not moved under it.
+#[trial]
+fn a_short_full_window_dialog_keeps_its_footer_layout() {
+    let across = std::rc::Rc::new(Cell::new(false));
+    let seen = std::rc::Rc::clone(&across);
+    let mut fixture = crate::testing::Fixture::new(move |ui| {
+        let (mut open, mut preview) = (true, true);
+        let seen = std::rc::Rc::clone(&seen);
+        FullWindowDialog::new("Preferences")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .settle_buttons(move |cx, _| {
+                if cx.footer_across() {
+                    seen.set(true);
+                }
+            })
+            .footer(move |ui, _| {
+                Checkbox::new(Bind::bound(&mut preview)).label("Preview").show(ui);
+            })
+            .sides(|ui, _| {
+                for line in 0..30 {
+                    crate::display::Text::new(format!("Setting {line}")).show(ui);
+                }
+            })
+            .show(ui, |ui, _| {
+                crate::display::Text::new("Canvas").show(ui);
+            });
+    });
+    fixture.window(egui::Vec2::new(1200.0, 60.0)).settle();
+    assert!(!across.get(), "the footer never stands across");
+    let ok = fixture.by_label("OK").expect("OK is shown").rect;
+    let preview = fixture.by_label("Preview").expect("Preview is shown").rect;
+    assert!(preview.min.y < ok.max.y && preview.max.y > ok.min.y, "the control stays beside the buttons: {preview:?} {ok:?}");
+}
+
 /// The sample workspace on a dialog host, run once per frame.
 pub(crate) mod hosting {
     use super::super::HostedWorkspace;
