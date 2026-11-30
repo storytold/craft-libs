@@ -26,6 +26,12 @@ pub struct Intents {
 }
 
 impl Intents {
+    /// Makes the first activation consumed by the component pipeline available in arrival order again.
+    /// A component can then read it with navigation through [`take_where`](Self::take_where).
+    pub fn restore_activation(&mut self) {
+        self.pass_on(Intent::Activate);
+    }
+
     /// Queues an intent for this pass, as the key stage does for its own.
     pub(crate) fn push(&mut self, intent: Intent) {
         self.items.push((intent, false));

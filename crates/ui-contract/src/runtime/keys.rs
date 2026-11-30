@@ -57,6 +57,23 @@ pub(crate) use route::{
 };
 pub use route::{escape_mods, focus_holds, leftover_events};
 
+/// A key release and the dismissal inputs that arrived before it in this pass.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct KeyRelease {
+    /// The pointer position when the key was released.
+    pub pointer: Option<egui::Pos2>,
+    /// A nonrepeating Escape press arrived before the release.
+    pub escape_before: bool,
+    /// The positions of pointer button presses that arrived before the release.
+    pub presses_before: Vec<egui::Pos2>,
+}
+
+/// Reads the first recorded release of `key` in this pass, regardless of its focus target.
+pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
+    current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
+}
+
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
@@ -170,6 +187,7 @@ struct LeftClip {
 #[derive(Default)]
 struct Batch {
     presses: Vec<Press>,
+    pointer_presses: Vec<(usize, egui::Pos2)>,
     /// How many key presses the strip left in egui's input.
     egui_presses: usize,
     shortcuts: Vec<Shortcut>,
@@ -329,6 +347,7 @@ struct AltTrack {
 #[derive(Default)]
 pub(crate) struct Stage {
     batch: Batch,
+    releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
     claimed: Vec<(Id, Chord)>,
     claims: Vec<(Id, Chord)>,

@@ -461,3 +461,123 @@ fn a_long_caption_is_cut_to_the_ring() {
         .expect("the caption names the highlighted item");
     assert!(caption <= ring.width() + 1.0, "the caption fits the ring's width: {caption} > {}", ring.width());
 }
+
+#[trial]
+fn an_opening_pass_flick_uses_the_pointer_position_at_release() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(MIDDLE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(MIDDLE);
+    }
+    fixture.frame(vec![
+        key_press(Key::Q, Modifiers::NONE),
+        pointer::moved(MIDDLE + vec2(30.0, 0.0)),
+        key_release(Key::Q, Modifiers::NONE),
+        pointer::moved(MIDDLE + vec2(-30.0, 0.0)),
+    ]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "the release aimed right before the pointer moved left");
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn an_outside_press_before_release_cancels_the_flick() {
+    for corner in [false, true] {
+        let (mut fixture, state) = held_open();
+        let outside =
+            if corner { fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect.min + Vec2::splat(4.0) } else { pos2(10.0, 10.0) };
+        let closed = state.borrow().closed;
+        fixture.frame(vec![
+            pointer::moved(outside),
+            pointer::press(outside),
+            pointer::moved(MIDDLE + vec2(30.0, 0.0)),
+            key_release(Key::Q, Modifiers::NONE),
+        ]);
+        fixture.idle(2);
+        assert!(picked(&state).is_empty(), "the outside press canceled the flick, corner: {corner}");
+        assert!(!is_open(&state));
+        assert_eq!(state.borrow().closed, closed + 1, "the dismissal is reported once");
+        assert_eq!(state.borrow().last_closed, Some(CloseReason::Outside));
+    }
+}
+
+#[trial]
+fn a_flick_completed_before_escape_is_preserved() {
+    let (mut fixture, state) = held_open();
+    let closed = state.borrow().closed;
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE), key_press(Key::Escape, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "the flick completed before Escape arrived");
+    assert!(!is_open(&state));
+    assert_eq!(state.borrow().closed, closed, "a completed pick is not a dismissal");
+}
+
+#[trial]
+fn a_flick_completed_before_an_outside_press_is_preserved() {
+    let (mut fixture, state) = held_open();
+    let closed = state.borrow().closed;
+    let outside = pos2(10.0, 10.0);
+    fixture.frame(vec![
+        pointer::moved(MIDDLE + vec2(30.0, 0.0)),
+        key_release(Key::Q, Modifiers::NONE),
+        pointer::moved(outside),
+        pointer::press(outside),
+    ]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()]);
+    assert!(!is_open(&state));
+    assert_eq!(state.borrow().closed, closed, "the later outside press does not replace the pick");
+}
+
+#[trial]
+fn enter_picks_before_an_arrow_that_arrives_later() {
+    for arrow_first in [false, true] {
+        let (mut fixture, state) = opened();
+        let enter = key_press(Key::Enter, Modifiers::NONE);
+        let arrow = key_press(Key::ArrowDown, Modifiers::NONE);
+        fixture.frame(if arrow_first { vec![arrow, enter] } else { vec![enter, arrow] });
+        fixture.idle(2);
+        let expected = if arrow_first { "group" } else { "copy" };
+        assert_eq!(picked(&state), vec![expected.to_owned()], "activation follows arrival order");
+        assert!(!is_open(&state));
+    }
+}
+
+#[trial]
+fn the_ring_can_reopen_on_the_pass_after_a_pick_or_dismissal() {
+    for dismissal in [Key::Enter, Key::Escape] {
+        let (mut fixture, state) = opened();
+        fixture.frame(vec![key_press(dismissal, Modifiers::NONE)]);
+        assert!(!is_open(&state), "the first pass closed the ring");
+        state.borrow_mut().open = Some(MIDDLE);
+        fixture.frame(vec![key_release(dismissal, Modifiers::NONE)]);
+        assert!(is_open(&state), "the next pass accepted the new open point");
+        fixture.settle();
+        assert_eq!(fixture.by_role(Role::MENU).len(), 1);
+        let count = picked(&state).len();
+        key(&mut fixture, Key::Enter, Modifiers::NONE);
+        assert_eq!(picked(&state).len(), count + 1, "the reopened menu accepts a pick");
+        assert_eq!(picked(&state).last().map(String::as_str), Some("copy"));
+    }
+}
+
+#[trial]
+fn accessible_focus_follows_arrow_and_tab_navigation() {
+    use craft_ui::testing::access::focused_key;
+
+    let (mut fixture, state) = opened();
+    for (navigation, modifiers, label) in
+        [(Key::ArrowRight, Modifiers::NONE, "Cut"), (Key::Tab, Modifiers::NONE, "Group"), (Key::Tab, Modifiers::SHIFT, "Cut")]
+    {
+        key(&mut fixture, navigation, modifiers);
+        let item = fixture.by_label(label).expect("the highlighted item is announced");
+        assert_eq!(focused_key(fixture.tree()), item.node, "accessible focus follows the highlight");
+        assert_eq!(fixture.tree().role_of(item.node), Some(Role::MENU_ITEM));
+        assert!(picked(&state).is_empty(), "navigation does not activate the item");
+    }
+    key(&mut fixture, Key::Enter, Modifiers::NONE);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "Enter activates the announced item");
+}

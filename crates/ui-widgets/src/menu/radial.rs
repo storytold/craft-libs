@@ -383,8 +383,11 @@ pub struct RadialMenu<'a> {
     at: Option<Pos2>,
     /// The ring opened in this pass: it starts with the first enabled item highlighted.
     fresh: bool,
-    /// The key the app opened the ring with while it is held down.
-    held: Option<Key>,
+    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the enabled item in the
+    /// direction the pointer moved from the open point. The ring stays open when the pointer has not moved, or when
+    /// the arrows or Tab moved the highlight before the release; Enter then picks.
+    #[prop(into)]
+    held_key: Option<Key>,
 }
 
 impl<'a> RadialMenu<'a> {
@@ -400,16 +403,8 @@ impl<'a> RadialMenu<'a> {
             closed: None,
             at: None,
             fresh: false,
-            held: None,
+            held_key: None,
         }
-    }
-
-    /// The ring was opened by a press of `key` that is still held down. Releasing the key picks the enabled item in
-    /// the direction the pointer moved from the open point. The ring stays open when the pointer has not moved, or
-    /// when the arrows or Tab moved the highlight before the release; Enter then picks.
-    pub fn held_key(mut self, key: Key) -> Self {
-        self.held = Some(key);
-        self
     }
 
     fn shown_items(&self) -> &'a [RadialItem] {
@@ -513,7 +508,7 @@ impl Component for RadialMenu<'_> {
         let items = self.shown_items();
         let style = cx.style.clone();
         let fresh = self.fresh;
-        let held = self.held;
+        let held = self.held_key;
         let shown = ui.show_container(popup, RingLayer::new(overlay), |ui, _| {
             Ring {
                 common: Common::new(),
@@ -523,6 +518,7 @@ impl Component for RadialMenu<'_> {
                 close: close.as_str().to_owned(),
                 pick: None,
                 closing: None,
+                flick: false,
                 fresh,
                 held,
                 origin: at,
@@ -534,16 +530,21 @@ impl Component for RadialMenu<'_> {
             self.closed.get_or_insert(why);
         }
         if let Some(ring) = shown.and_then(|shown| shown.inner) {
-            if let Some(index) = ring.pick.filter(|_| self.closed != Some(CloseReason::Escape)) {
+            if let Some(index) =
+                ring.pick.filter(|_| self.closed.is_none() || (ring.flick && matches!(self.closed, Some(CloseReason::Escape | CloseReason::Outside))))
+            {
                 self.picked = items.get(index).map(|item| item.id.clone());
-                popup.close(cx);
             } else if let Some(why) = ring.close {
                 self.closed.get_or_insert(why);
-                popup.close(cx);
             }
         }
-        if (self.picked.is_some() || self.closed.is_some()) && !self.write_closed(cx) {
-            cx.memory::<Dismissed>().0 = Some(at);
+        if self.picked.is_some() || self.closed.is_some() {
+            popup.close(cx);
+            let mut open = false;
+            popup.bind_open(cx, Bind::bound(&mut open).reborrow());
+            if !self.write_closed(cx) {
+                cx.memory::<Dismissed>().0 = Some(at);
+            }
         }
     }
 
@@ -643,13 +644,14 @@ struct RingMemory {
     opener: Option<Key>,
 }
 
-/// A move or a key release the ring reads, in the order they arrived.
+/// The ring reads navigation, activation, and key releases in arrival order.
 enum Step {
     Move(NavMove),
     Up(Key, Option<Pos2>),
+    Activate,
 }
 
-/// Takes the ring's moves and releases of the opening key and arrows in arrival order.
+/// The returned steps contain navigation, activation, and releases of the opening key and arrows in arrival order.
 fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<Step> {
     use craft_behavior::Intent;
 
@@ -657,11 +659,13 @@ fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, ar
     while let Some(intent) = intents.take_where(|intent| match intent {
         Intent::Move(_, mods) => !mods.fine && !mods.lead,
         Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
+        Intent::Activate => true,
         _ => false,
     }) {
         match intent {
             Intent::Move(mv, _) => steps.push(Step::Move(mv)),
             Intent::Release { key, pointer, .. } => steps.push(Step::Up(key, pointer)),
+            Intent::Activate => steps.push(Step::Activate),
             _ => {}
         }
     }
@@ -677,6 +681,7 @@ struct RingOutput {
     response: Response,
     pick: Option<usize>,
     close: Option<CloseReason>,
+    flick: bool,
 }
 
 impl Outcome for RingOutput {
@@ -699,6 +704,7 @@ struct Ring<'a> {
     close: String,
     pick: Option<usize>,
     closing: Option<CloseReason>,
+    flick: bool,
     /// The ring opened in this pass: its memory starts over.
     fresh: bool,
     /// The key the ring was opened with while it is held.
@@ -889,17 +895,31 @@ impl Component for Ring<'_> {
             self.read_tabs(cx, &mut memory);
         }
         let rtl = cx.flow.is_rtl();
+        let activation = cx
+            .activation()
+            .filter(|activation| activation.by_key && !moved_on && !activation.mods.alt && !activation.mods.ctrl && !activation.mods.cmd);
+        if activation.is_some() {
+            cx.intents().restore_activation();
+        }
+        let release = memory.opener.and_then(|key| crate::runtime::keys::release(&cx.core.ctx, key));
         let mut steps = ring_steps(cx.intents(), memory.opener, &memory.arrows);
-        // A release in the opening pass was routed to the previous focus. The tracked key state includes that release.
         if self.fresh
             && let Some(key) = memory.opener
-            && !crate::runtime::keys::held(&cx.core.ctx).contains(&key)
+            && let Some(release) = &release
             && !steps.iter().any(|step| matches!(step, Step::Up(up, _) if *up == key))
         {
-            steps.insert(0, Step::Up(key, crate::runtime::pointer::frame(&cx.core.ctx).pos));
+            steps.insert(0, Step::Up(key, release.pointer));
         }
         for step in steps {
+            if pick.is_some() {
+                break;
+            }
             match step {
+                Step::Activate => {
+                    if activation.is_some() && close.is_none() {
+                        pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
+                    }
+                }
                 Step::Move(mv) => {
                     let Some(base) = arrow_direction(mv) else { continue };
                     let mut direction = base;
@@ -922,11 +942,14 @@ impl Component for Ring<'_> {
                 }
                 Step::Up(key, pointer) => {
                     memory.arrows.retain(|arrow| *arrow != key);
-                    if !memory.holding || Some(key) != memory.opener || pick.is_some() || close.is_some() {
+                    if !memory.holding || Some(key) != memory.opener {
                         continue;
                     }
                     memory.holding = false;
-                    if memory.acted {
+                    let dismissed = release.as_ref().is_some_and(|release| {
+                        release.escape_before || release.presses_before.iter().any(|pos| pos.distance(cx.rect.center()) > self.size.outer_radius())
+                    });
+                    if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
                         continue;
                     }
                     let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= FLICK);
@@ -935,22 +958,14 @@ impl Component for Ring<'_> {
                         && same(at)
                     {
                         pick = Some(at);
+                        close = None;
+                        self.flick = true;
                     }
                 }
             }
         }
         if !tabs_first {
             self.read_tabs(cx, &mut memory);
-        }
-        if let Some(activation) = cx.activation()
-            && activation.by_key
-            && !moved_on
-            && !activation.mods.alt
-            && !activation.mods.ctrl
-            && !activation.mods.cmd
-            && pick.is_none()
-        {
-            pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
         }
         memory.ids = ids;
         if pick.is_some() || close.is_some() {
@@ -985,9 +1000,9 @@ impl Component for Ring<'_> {
                     node: &node,
                     rect: cx.part(part).rect,
                     enabled: cx.resolved.enabled && item.enabled,
-                    focusable: false,
+                    focusable: cx.resolved.enabled && item.enabled,
                     clickable: cx.resolved.enabled && item.enabled,
-                    active: false,
+                    active: cx.resolved.enabled && item.enabled && cx.is_focused() && cx.recall::<RingMemory>().highlight == Some(index),
                     face: None,
                     label: &item.label,
                     parent: cx.core.id,
@@ -1040,6 +1055,6 @@ impl Component for Ring<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RingOutput {
-        RingOutput { response: cx.response.clone(), pick: self.pick, close: self.closing }
+        RingOutput { response: cx.response.clone(), pick: self.pick, close: self.closing, flick: self.flick }
     }
 }
