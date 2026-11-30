@@ -476,8 +476,19 @@ impl FoldedText {
     }
 }
 
+fn delim_slot(ch: char) -> Option<usize> {
+    match ch {
+        '(' => Some(0),
+        '[' => Some(1),
+        '“' => Some(2),
+        '«' => Some(3),
+        _ => None,
+    }
+}
+
 fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: LangGroup, lang: ProofLang, out: &mut Vec<Issue>) {
     let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut open_counts = [0usize; 4];
     let mut in_backticks = false;
     let mut line_start = 0usize;
 
@@ -496,30 +507,40 @@ fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: Lang
         if matches!(ch, '(' | ')') && is_emoticon_paren(text, idx) {
             continue;
         }
-        if matches!(ch, '(' | '[' | '“' | '«') {
+        if let Some(slot) = delim_slot(ch) {
+            open_counts[slot] += 1;
             stack.push((ch, idx));
             continue;
         }
         let expected_open = match ch {
-            ')' => Some('('),
-            ']' => Some('['),
-            '”' => Some('“'),
-            '»' => Some('«'),
+            ')' => Some(('(', 0)),
+            ']' => Some(('[', 1)),
+            '”' => Some(('“', 2)),
+            '»' => Some(('«', 3)),
             _ => None,
         };
-        let Some(open) = expected_open else {
+        let Some((open, open_slot)) = expected_open else {
             continue;
         };
         if ch == ')' && is_list_marker_close(text, line_start, idx) {
             continue;
         }
+        if open_counts[open_slot] == 0 {
+            out.push(unmatched_close_issue(ch, idx, group, lang));
+            continue;
+        }
         if let Some(pos) = stack.iter().rposition(|(c, _)| *c == open) {
             for (unclosed, u_idx) in stack.drain((pos + 1)..) {
+                if let Some(slot) = delim_slot(unclosed) {
+                    open_counts[slot] -= 1;
+                }
                 out.push(unclosed_issue(unclosed, u_idx, group, lang));
             }
-            stack.pop();
-        } else {
-            out.push(unmatched_close_issue(ch, idx, group, lang));
+            if let Some((closed, _)) = stack.pop()
+                && let Some(slot) = delim_slot(closed)
+            {
+                open_counts[slot] -= 1;
+            }
         }
     }
 
@@ -795,6 +816,18 @@ fn preceded_by_word(text: &str, start: usize, word: &str) -> bool {
     false
 }
 
+fn followed_by_comparison_target(text: &str, end: usize) -> bool {
+    let after = text.get(end..).unwrap_or("").trim_start();
+    let Some(first) = after.chars().next() else {
+        return false;
+    };
+    if !first.is_alphanumeric() {
+        return false;
+    }
+    let word_end = after.find(|c: char| !c.is_alphanumeric()).unwrap_or(after.len());
+    !matches!(&after[..word_end], "and" | "or" | "but" | "so" | "yet" | "when" | "while" | "until")
+}
+
 fn check_contextual(
     text: &str,
     folded: &FoldedText,
@@ -816,7 +849,9 @@ fn check_contextual(
             let end = start + pattern.needle.len();
             let skip_pt_future =
                 group == LangGroup::Pt && pattern.target_sub == "a" && pattern.replacement == "há" && preceded_by_word(&folded.lower, start, "daqui");
+            let skip_temporal_then = group == LangGroup::En && pattern.needle == "better then" && !followed_by_comparison_target(&folded.lower, end);
             if !skip_pt_future
+                && !skip_temporal_then
                 && has_word_boundaries(&folded.lower, start, end)
                 && let Some(sub_rel) = pattern.needle.find(pattern.target_sub)
             {
@@ -824,6 +859,7 @@ fn check_contextual(
                 let sub_end = sub_start + pattern.target_sub.len();
                 if let Some((orig_start, orig_end)) = folded.map_range(sub_start, sub_end)
                     && !range_overlaps_spans(code_spans, orig_start, orig_end)
+                    && !range_overlaps_spans(url_spans, orig_start, orig_end)
                     && let Some(orig) = text.get(orig_start..orig_end)
                 {
                     let suggestion = match_case(orig, pattern.replacement);
@@ -1075,5 +1111,22 @@ mod tests {
         let overlap = check_grammar_in("( Word", ProofLang::En);
         assert_eq!(overlap.iter().filter(|i| i.start == 0).count(), 1, "{overlap:?}");
         assert_eq!(overlap[0].end, 1);
+    }
+
+    #[test]
+    fn coderabbit_review_fixes_temporal_then_url_and_delimiters() {
+        // Temporal "then" after "better" is preserved, while comparisons remain flagged.
+        assert!(check("Life was better then.", ProofLang::En).is_empty());
+        assert!(check("Life was better then, and simpler too.", ProofLang::En).is_empty());
+        assert_eq!(spans("This is better then before.", &check("This is better then before.", ProofLang::En)), [("then", vec!["than".into()])]);
+
+        // Contextual patterns must not fire inside URLs, while prose questions remain eligible.
+        assert!(check("https://example.com/¿porque?", ProofLang::Es).is_empty());
+        assert_eq!(spans("¿porque?", &check("¿porque?", ProofLang::Es)), [("porque", vec!["por qué".into()])]);
+
+        // Unmatched closing delimiters with absent openers preserve crossing-delimiter diagnostics in linear time.
+        let mismatched = format!("{}{}", "[".repeat(50), ")".repeat(50));
+        let delim_issues = check(&mismatched, ProofLang::En);
+        assert_eq!(delim_issues.len(), 100);
     }
 }
