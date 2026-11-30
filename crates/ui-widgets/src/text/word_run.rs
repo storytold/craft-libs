@@ -311,7 +311,8 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
             .off(States::new(clear, cx.color(state.hover), cx.color(state.pressed), clear))
             .on(States::new(picked, picked, picked, picked));
         let gap = cx.tokens.space.gap.tight;
-        let pad = cx.tokens.space.pad.control;
+        // A word's fill is a chip, not a control: its text sits at the chip padding, so the words read spaced as text.
+        let pad = cx.tokens.space.pad.chip;
         WordRunStyle {
             metrics: Metrics::new().gap(gap),
             focus: cx.focus_look(),
