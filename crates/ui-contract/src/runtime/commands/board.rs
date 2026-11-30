@@ -14,7 +14,7 @@ use crate::runtime::measure::Resolve;
 use crate::runtime::pass_state;
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler};
-use craft_behavior::{EditCommand, KeyOwner, OwnerClass, CommandFlags, pick_instance};
+use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press, PressKind,
     Problem, Scopes, Trigger, TypingRule,

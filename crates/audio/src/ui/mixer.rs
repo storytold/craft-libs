@@ -110,45 +110,36 @@ impl<'a> ChannelStrip<'a> {
                         Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
                     });
                 };
-                let column = Stack::new().label(self.label.clone()).sizing(Sizing::FillHeight);
                 // A track's strip is a strip wide; a clip's narrows to share the row.
-                let column = if self.kind == StripKind::Track { column.least_width(LeastWidth::Strip) } else { column };
-                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(
-                    ui,
-                    |ui, cx| {
-                        if self.kind == StripKind::Track {
-                            if let Some(region) = self.slots.as_mut() {
-                                region(ui, cx);
-                            }
-                            if let Some(region) = self.routing.as_mut() {
-                                region(ui, cx);
-                            }
-                        }
-                        if let Some(region) = self.pan.as_mut() {
+                let sizing = if self.kind == StripKind::Track { Sizing::RoleWidth(LeastWidth::Strip) } else { Sizing::FillHeight };
+                let column = Stack::new().label(self.label.clone()).sizing(sizing);
+                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, cx| {
+                    if self.kind == StripKind::Track {
+                        if let Some(region) = self.slots.as_mut() {
                             region(ui, cx);
                         }
-                        if let Some(region) = self.mode.as_mut() {
+                        if let Some(region) = self.routing.as_mut() {
                             region(ui, cx);
                         }
-                        if let Some(region) = self.switches.as_mut() {
-                            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
-                        }
-                        if let Some(region) = self.fader_meter.as_mut() {
-                            Stack::new().fill().show(ui, |ui, cx| {
-                                // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
-                                eprintln!(
-                                    "DIAG surround_panner_puck_and_six_channel_meters: strip {:?} fader room {:?} measuring {}",
-                                    self.label,
-                                    ui.available_rect_before_wrap(),
-                                    craft_ui::runtime::measure::active(ui.ctx())
-                                );
-                                if ui.available_height() >= Env::of(ui).tokens.size.control.md {
-                                    region(ui, cx);
-                                }
-                            });
-                        }
-                    },
-                );
+                    }
+                    if let Some(region) = self.pan.as_mut() {
+                        region(ui, cx);
+                    }
+                    if let Some(region) = self.mode.as_mut() {
+                        region(ui, cx);
+                    }
+                    if let Some(region) = self.switches.as_mut() {
+                        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
+                    }
+                    if let Some(region) = self.fader_meter.as_mut() {
+                        Stack::new().fill().show(ui, |ui, cx| {
+                            // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
+                            if ui.available_height() >= Env::of(ui).tokens.size.control.md {
+                                region(ui, cx);
+                            }
+                        });
+                    }
+                });
                 Divider::vertical().show(ui);
             })
             .output
@@ -197,17 +188,12 @@ impl StripRow {
 
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
     pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) {
-        // An unseen strip is estimated at a strip's width until it runs.
-        let estimate = Env::of(ui).tokens.size.length.strip;
+        // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
+        let estimate = Env::of(ui).tokens.size.length.field.md;
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller.
         let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
         row.show(ui, |ui, _| {
-            eprintln!(
-                "DIAG surround_panner_puck_and_six_channel_meters: row room {:?} measuring {}",
-                ui.available_rect_before_wrap(),
-                craft_ui::runtime::measure::active(ui.ctx())
-            );
             for (index, id) in ids.iter().enumerate() {
                 Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
             }

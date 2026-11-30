@@ -97,6 +97,8 @@ struct Sequence {
     markers: Vec<craft_timeline::Marker>,
     /// The transitions over V1's cuts.
     transitions: Vec<craft_timeline::ui::TransitionInfo>,
+    /// The clips whose start is a through edit.
+    through_edits: Vec<ClipId>,
 }
 
 impl TimelineModel for Sequence {
@@ -118,6 +120,10 @@ impl TimelineModel for Sequence {
 
     fn transitions(&self, track: TrackId, _: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
         if track == V1 { self.transitions.clone() } else { Vec::new() }
+    }
+
+    fn through_edits(&self, track: TrackId, _: TimeRange) -> Vec<ClipId> {
+        self.clips.iter().filter(|(id, on, _)| *on == track && self.through_edits.contains(id)).map(|(id, _, _)| *id).collect()
     }
 
     fn view(&mut self) -> &mut TimeView {
@@ -289,6 +295,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         timecode_errors: 0,
         markers: Vec::new(),
         transitions: Vec::new(),
+        through_edits: Vec::new(),
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -342,6 +349,24 @@ fn markers_are_keyed_under_the_panel() {
     let end = keyed_target(&panel.fixture, "timeline.markerEnd.7");
     assert!(flag.rect.left() < end.rect.left(), "the end ({:?}) is after the marker's flag ({:?})", end.rect, flag.rect);
     assert!(panel.fixture.tree().find_key("timeline.markers.marker.7").is_empty(), "no key under the strip's own beside it");
+}
+
+/// A through edit the model lists is marked at its clip's start and keyed `<key>.throughEdit.<clip>`, on the cut; a
+/// cut the model does not list has no mark.
+#[trial]
+fn a_listed_through_edit_is_marked_on_its_cut() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0)), (ClipId(4), V1, span(10.0, 14.0))];
+        sequence.through_edits = vec![ClipId(3)];
+    });
+    let mark = keyed_target(&panel.fixture, "timeline.throughEdit.3").rect;
+    let cut = panel.at(V1, 6.0);
+    assert!(mark.left() < cut.x && mark.right() > cut.x, "the mark {mark:?} straddles the cut at {cut:?}");
+    assert!(panel.row("V1").contains_rect(mark), "the mark {mark:?} lies on V1's row");
+    let tree = panel.fixture.tree();
+    assert!(tree.find_key("timeline.throughEdit.4").is_empty(), "the cut at clip 4 is not listed and has no mark");
+    assert!(tree.find_key("timeline.throughEdit.1").is_empty(), "clip 1 is not listed and has no mark");
 }
 
 /// The panel's `<key>.tracks` node covers the lanes, below the ruler over them, so a drop on it lands on a track and not
@@ -882,6 +907,22 @@ fn context_at(panel: &mut Panel, at: Pos2) -> Option<ContextTarget> {
     panel.clear();
     panel.secondary_click(at);
     panel.menus().into_iter().find_map(|(_, target)| target)
+}
+
+/// A secondary click in the time area's empty room above the top video row asks for the panel's menu with no track and
+/// the room as its target, where production opened the selection's clip menu; one in the header column's room beside
+/// it asks with no target, for the track menu.
+#[trial]
+fn a_secondary_click_above_the_top_row_asks_for_the_rooms_menu() {
+    let mut panel = panel();
+    let v2 = panel.row("V2");
+    let above = v2.top() - SLACK.max(2.0);
+    panel.clear();
+    panel.secondary_click(Pos2::new(v2.right() - v2.width() / 4.0, above));
+    assert_eq!(panel.menus(), vec![(None, Some(ContextTarget::Room))], "the time area above {v2:?} asks for the room's menu");
+    panel.clear();
+    panel.secondary_click(Pos2::new(v2.left() + SLACK.max(2.0), above));
+    assert_eq!(panel.menus(), vec![(None, None)], "the header column above {v2:?} asks for the track menu");
 }
 
 /// AccessKit's context-menu action on a clip's node asks for that clip's menu, as a secondary click on the clip does:

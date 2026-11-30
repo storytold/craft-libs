@@ -56,7 +56,7 @@ impl<'a> Fader<'a> {
         }
     }
 
-    /// Names the slider for automation.
+    /// Names the fader's cap for automation: the key names the part a press grabs and drags, as a mixer's fader key does.
     pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.key = Some(key.into());
         self
@@ -88,7 +88,7 @@ impl<'a> Fader<'a> {
             .marks_labelled(marks)
             .label(self.label);
         if let Some(key) = self.key {
-            slider = slider.automation_key(key);
+            slider = slider.thumb_key(key);
         }
         if !fallback.is_empty() {
             slider = slider.fallback_marks_labelled(fallback);

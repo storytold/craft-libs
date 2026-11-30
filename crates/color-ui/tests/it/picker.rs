@@ -114,6 +114,30 @@ fn a_failing_system_panel_falls_back_to_the_in_app_picker() {
     }
 }
 
+/// A host that holds the system panel itself lends no slot: it says whether the panel is offered. Offered, Choose Color
+/// shows and its press reaches the host as `choose`; not offered, the button does not show.
+#[trial]
+fn a_host_held_panel_shows_choose_color_while_offered_and_reports_its_press() {
+    for offered in [true, false] {
+        let chosen = Rc::new(std::cell::Cell::new(false));
+        let seen = chosen.clone();
+        let mut value = PickedColor::rgb(Srgba::BLACK);
+        let mut fixture = Fixture::new(move |ui| {
+            let picker = ColorPicker::new("Color", Bind::bound(&mut value)).layout(ColorPickerLayout::SystemPanel).hosted_panel(offered);
+            if picker.show(ui).choose {
+                seen.set(true);
+            }
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let button = fixture.by_label("Choose Color…");
+        assert_eq!(button.is_some(), offered, "Choose Color shows only while the host offers its panel");
+        if let Some(button) = button {
+            fixture.click(&button).idle(1);
+            assert!(chosen.get(), "the press reaches the host");
+        }
+    }
+}
+
 #[trial]
 fn a_hex_field_keeps_a_partial_entry_and_the_last_colour() {
     let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0).with_alpha(0.5))));

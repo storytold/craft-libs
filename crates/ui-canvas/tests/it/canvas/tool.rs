@@ -1483,7 +1483,8 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
             shown_canvas.set(shown.output.response.id);
         });
         let space = Binding::parse("Space").expect("the trial's chord parses");
-        let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
         fixture.commands(CommandInput::new().catalog(catalog)).settle();
         fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
         assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");

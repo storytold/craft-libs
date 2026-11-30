@@ -488,6 +488,39 @@ fn a_right_click_on_a_marker_end_opens_its_markers_menu() {
     assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(4)), "the end's right-click asks for its marker's menu");
 }
 
+/// A right-click on a range marker's band, between its flag and its end, opens that marker's menu, also where a point
+/// marker shares its start; a primary press on the band is no marker press.
+#[trial]
+fn a_right_click_on_a_range_band_opens_its_markers_menu() {
+    let markers = vec![
+        Marker { id: MarkerId(3), start: secs(2.0), name: "Underneath".into(), ..Marker::default() },
+        Marker { id: MarkerId(4), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() },
+    ];
+    let contexts = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (seen, kept) = (contexts.clone(), edits.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.context);
+            kept.borrow_mut().extend(out.edits);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let band = fixture.tree().find_key("markers.markerRange.4");
+    assert_eq!(band.len(), 1, "the band is keyed under the strip");
+    let at = fixture.tree().bounds_of(band[0]).expect("the band's bounds").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(4)), "the band's right-click asks for its own marker's menu");
+    edits.borrow_mut().clear();
+    fixture.advance(1.0);
+    fixture.click_at(at);
+    assert!(edits.borrow().iter().all(|edit| !matches!(edit, MarkerEdit::Pressed(_))), "a primary click on the band presses no marker");
+}
+
 #[trial]
 fn a_secondary_press_reports_its_marker_on_each_held_pass() {
     let marker = Marker { id: MarkerId(9), start: secs(3.0), name: "Marker".into(), ..Marker::default() };
@@ -675,4 +708,51 @@ fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_ope
     assert!(!empty.says_invalid(), "an empty URL is no invalid address");
     empty.press("Open Link");
     assert!(empty.fixture.opened().is_empty(), "Open Link asks for nothing with no URL");
+}
+
+/// Text in the Time field that is not a time keeps the dialog on its marker: Next and OK answer nothing and the text
+/// stays in the field; once the text is a time, Next saves it and moves on. Guards against Previous / Next saving the
+/// marker's last good time over the user's unparsed text and moving to the neighbour.
+#[trial]
+fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(5), start: secs(1.0), ..Marker::default() };
+    let mut dialog = dialog(MarkerDialog::new(&point, format));
+    let words = MarkerWords::default();
+    let time = words.time.as_str().to_owned();
+    dialog.press(&time);
+    dialog.fixture.type_text("invalid").settle();
+    dialog.press(words.next.as_str());
+    dialog.press("OK");
+    assert!(dialog.answers.borrow().is_empty(), "Next and OK answer nothing while the time is unparsed: {:?}", dialog.answers.borrow());
+    assert!(dialog.fixture.texts().iter().any(|run| run.text == "invalid"), "the unparsed text stays in the field");
+
+    dialog.press(&time);
+    dialog.fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("00:00:02:00").settle();
+    dialog.press(words.next.as_str());
+    match dialog.answers.borrow().last() {
+        Some(Some(MarkerDialogAction::SaveAndNext(draft))) => assert!(draft.start > point.start, "Next saves the typed time: {draft:?}"),
+        other => panic!("with a time in the field Next saves and moves on, the dialog answered {other:?}"),
+    }
+}
+
+/// A keyed Marker dialog's OK is `<key>.apply`, as the apps' automation has always named it, not the form's generic
+/// `<key>.ok`; the keyed button is the one that saves.
+#[trial]
+fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(4), start: secs(1.0), name: "Cue".into(), ..Marker::default() };
+    let mut dialog = dialog(review(&point, format).automation_key("marker"));
+    let tree = dialog.fixture.tree();
+    let apply = tree.find_key("marker.apply");
+    eprintln!("DIAG a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves: apply {} ok {}", apply.len(), tree.find_key("marker.ok").len());
+    assert_eq!(apply.len(), 1, "one node is keyed marker.apply");
+    assert!(tree.find_key("marker.ok").is_empty(), "OK carries one key");
+    let target = dialog.fixture.target(apply[0]).expect("the keyed OK has bounds");
+    dialog.fixture.advance(1.0);
+    dialog.fixture.click(&target).settle();
+    match dialog.answers.borrow().last() {
+        Some(Some(MarkerDialogAction::Save(draft))) => assert_eq!(draft.name, point.name, "the saved draft is the marker's"),
+        other => panic!("the button keyed marker.apply saves the draft, the dialog answered {other:?}"),
+    }
 }

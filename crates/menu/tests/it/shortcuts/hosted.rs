@@ -45,6 +45,35 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
 }
 
+/// A keyed dialog keys its footer buttons under its key, also while a cell records: a script presses OK as `<key>.ok`,
+/// and that click answers OK. Guards against a footer with unkeyed buttons, which a script could not press after
+/// assigning a key (FilmCraft's Close Gap shortcut, clicked through `shortcuts.ok`).
+#[trial]
+fn a_keyed_dialogs_footer_buttons_are_keyed_under_it_and_ok_answers() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    fixture.settle();
+    let keyed = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).expect("the node is on screen")
+    };
+    let _ = keyed(&fixture, "shortcuts.cancel");
+    let cell = keyed(&fixture, "shortcuts.cell.file.save");
+    fixture.click(&cell).settle();
+    let _ = keyed(&fixture, "shortcuts.ok");
+    let _ = keyed(&fixture, "shortcuts.cancel");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+
+    let ok = keyed(&fixture, "shortcuts.ok");
+    fixture.click(&ok).settle();
+    let answer = host.borrow_mut().take::<HostedShortcuts>();
+    assert!(matches!(answer, Some(DialogResult::Ok(_))), "a click on shortcuts.ok answers OK: {answer:?}");
+}
+
 /// The hosted dialog edits the keymap it was handed, which the app reads live while it is open, and leaves the app's
 /// own as it was; a refused import changes nothing; OK hands the edited keymap back.
 #[trial]

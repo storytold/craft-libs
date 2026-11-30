@@ -1447,3 +1447,54 @@ fn a_tab_dropped_on_another_strip_lands_there_even_with_no_tabs() {
         assert_eq!(over, Some(wanted), "the tab dropped on {wanted:?} lands in the other strip: {:?}", seen.borrow());
     }
 }
+
+/// Whether a frame filled a rect as wide as `tab` over its middle: the fill of a tab's surface.
+fn filled_over(shapes: &[egui::Shape], tab: Rect) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill.a() > 0 && rect.rect.contains(tab.center()) && (rect.rect.width() - tab.width()).abs() <= 1.0,
+        _ => false,
+    })
+}
+
+/// The horizontal lines a frame drew across `tab`, as their left and right x.
+fn lines_over(shapes: &[egui::Shape], tab: Rect) -> Vec<(f32, f32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if !path.closed && path.points.len() == 2 => {
+                let (a, b) = (path.points[0], path.points[1]);
+                let (left, right) = (a.x.min(b.x), a.x.max(b.x));
+                let across = (a.y - b.y).abs() < 0.01 && tab.y_range().contains(a.y) && left < tab.right() && right > tab.left();
+                across.then_some((left, right))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Panel tabs in the underline look (FilmCraft's) mark the shown tab by an underline under its label, with no fill: a
+/// plain panel strip fills the shown tab, an underlined one lines the shown tab alone and fills neither tab.
+#[trial]
+fn underlined_panel_tabs_underline_the_shown_label_and_fill_no_tab() {
+    use craft_ui::tabs::PanelTabLook;
+    let frame = |look: PanelTabLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(look).shown(1);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.room(egui::Vec2::new(480.0, 120.0)).settle();
+        let (idle, shown) = (tab_rect(fixture.tree(), TITLES[0]), tab_rect(fixture.tree(), TITLES[1]));
+        (fixture.frame_shapes(), idle, shown)
+    };
+    let (plain, _, plain_shown) = frame(PanelTabLook::Plain);
+    assert!(filled_over(&plain, plain_shown), "a plain strip fills its shown tab {plain_shown:?}");
+    let (shapes, idle, shown) = frame(PanelTabLook::Underline);
+    assert!(!filled_over(&shapes, shown) && !filled_over(&shapes, idle), "an underlined strip fills no tab: {idle:?} {shown:?}");
+    let lines = lines_over(&shapes, shown);
+    let inside = |(left, right): &(f32, f32)| *left >= shown.left() && *right <= shown.right() && right > left;
+    assert!(lines.len() == 1 && lines.iter().all(inside), "one underline lies under the shown tab {shown:?}: {lines:?}");
+    let idle_lines = lines_over(&shapes, idle);
+    assert!(idle_lines.is_empty(), "the tab that is not shown has no underline: {idle_lines:?} under {idle:?}");
+}

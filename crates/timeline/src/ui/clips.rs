@@ -51,6 +51,8 @@ const CLIP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 2);
 const BACKDROP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 1);
 /// The node of the selected gap.
 const GAP: PartKey = PartKey::new("gap");
+/// The node of a through edit's mark, at the clip whose start it is.
+const THROUGH_EDIT: PartKey = PartKey::new("throughEdit");
 /// The clip's body.
 pub const CLIP: PartKey = PartKey::new("clip");
 /// The start edge of the clip.
@@ -150,7 +152,8 @@ impl TimelineTool {
     }
 }
 
-/// What a secondary click asked about, resolved transition, key, edge, body, then gap. Only the lane builds it; hosts
+/// What a secondary click asked about, resolved transition, key, edge, body, then gap. The lane builds it, and the
+/// panel builds [`ContextTarget::Room`]; hosts
 /// match the struct-like variants with `..` and end a match with a `_` arm.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -185,6 +188,9 @@ pub enum ContextTarget {
     },
     /// A transition, by its id.
     Transition(u64),
+    /// The time area's empty room above or below a pane's rows, where no track is: the panel builds it, and a host
+    /// opens the menu of its selected clips there.
+    Room,
 }
 
 /// What a value line belongs to.
@@ -367,6 +373,12 @@ pub struct ClipLook {
     gap: StyleColor,
     /// The wash over the In/Out range, painted at `Opacity::WASH`.
     wash: StyleColor,
+    /// The bow-tie of a through edit, and its dashed line down the cut at `Opacity::SECONDARY`.
+    through_mark: StyleColor,
+    /// The outline of the bow-tie, so it reads over a light clip.
+    through_outline: StyleColor,
+    /// The dashes of the through-edit line and the gaps between them.
+    dash: (f32, f32),
     /// The value lines the lane hosts.
     lines: ValueLineLook,
 }
@@ -384,6 +396,9 @@ impl ClipLook {
             trim: cx.color(tokens.color.status.warn.solid),
             gap: cx.color(tokens.color.state.selected),
             wash: cx.color(tokens.color.text.on_strong),
+            through_mark: cx.color(tokens.color.text.on_strong),
+            through_outline: cx.color(tokens.color.surface.canvas),
+            dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             outline: cx.color(tokens.color.accent.solid),
             separator: cx.color(tokens.color.surface.canvas),
@@ -622,6 +637,10 @@ pub struct ClipLane<'a> {
     /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
     #[prop]
     transitions: &'a [TransitionInfo],
+    /// The clips whose start is a through edit: each is marked at its start, and with a panel key is a node keyed
+    /// `<key>.throughEdit.<id>`.
+    #[prop]
+    through_edits: &'a [ClipId],
     /// The panel's automation key: each clip's node is keyed `<key>.clip.<id>`, not under its track row's key.
     #[prop(optional)]
     panel_key: Option<&'a str>,
@@ -662,6 +681,7 @@ impl<'a> ClipLane<'a> {
             clip_line: None,
             track_line: None,
             transitions: &[],
+            through_edits: &[],
             panel_key: None,
             clip_word: "clip",
             edges_inside: false,
@@ -842,6 +862,14 @@ impl<'a> ClipLane<'a> {
             node.full_key(format!("{key}.gap"));
             node.bounds(rect);
             node.name = Name::Text(String::from("Gap"));
+        }
+        if let Some(key) = self.panel_key {
+            for (clip, mark) in self.through_marks(&geometry, look) {
+                let node = access.node(THROUGH_EDIT.at(clip.0), craft_ui::contract::Role::IMAGE);
+                node.full_key(format!("{key}.throughEdit.{}", clip.0));
+                node.bounds(mark);
+                node.name = Name::Text(String::from("Through edit"));
+            }
         }
         if !self.locked {
             self.spans().access(access, Self::transition_row(lane, look), axis, look, self.panel_key);
@@ -1221,6 +1249,7 @@ impl<'a> ClipLane<'a> {
                     draw.stroke(&PaintShape::Rect(body, CornerRadius::ZERO), StrokeWidth::Medium, look.outline);
                 }
             }
+            self.paint_through_edits(&draw, &geometry, look);
         }
         for (owner, info, band) in self.value_lines(&geometry) {
             ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
@@ -1233,6 +1262,46 @@ impl<'a> ClipLane<'a> {
             geometry.brackets(&draw, point.clip, point.edge, point.kind, look);
         }
         self.paint_hover_bracket(&draw, &geometry, look, cx);
+    }
+
+    /// The mark of each listed through edit whose cut is in view: the clip whose start the cut is, and the bounds of
+    /// the bow-tie centred on the cut, half way down the clip.
+    fn through_marks(&self, geometry: &Lane<'_>, look: &ClipLook) -> Vec<(ClipId, Rect)> {
+        self.through_edits
+            .iter()
+            .filter_map(|&id| {
+                let clip = geometry.info(id)?;
+                let body = geometry.body(clip)?;
+                let x = geometry.axis.x_of(clip.range.start, geometry.lane.left());
+                let centre = pos2(x, body.center().y);
+                (x >= geometry.lane.left() && x <= geometry.lane.right())
+                    .then(|| (id, Rect::from_min_max(pos2(x - look.pad, centre.y - look.pad), pos2(x + look.pad, centre.y + look.pad))))
+            })
+            .collect()
+    }
+
+    /// The through-edit marks: a dashed line down the cut and two triangles pointing at it (production's bow-tie).
+    fn paint_through_edits(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook) {
+        let (dash, gap) = look.dash;
+        for (id, mark) in self.through_marks(geometry, look) {
+            let Some(body) = geometry.info(id).and_then(|clip| geometry.body(clip)) else { continue };
+            let centre = mark.center();
+            if dash > 0.0 {
+                draw.faded(Opacity::SECONDARY, |draw| {
+                    let mut y = body.top();
+                    while y < body.bottom() {
+                        let end = (y + dash).min(body.bottom());
+                        draw.stroke(&PaintShape::Path(vec![pos2(centre.x, y), pos2(centre.x, end)]), StrokeWidth::Hairline, look.through_mark);
+                        y += dash + gap;
+                    }
+                });
+            }
+            for tip in [mark.left(), mark.right()] {
+                let triangle = PaintShape::Polygon(vec![pos2(tip, mark.top()), centre, pos2(tip, mark.bottom())]);
+                draw.fill(&triangle, look.through_mark);
+                draw.stroke(&triangle, StrokeWidth::Hairline, look.through_outline);
+            }
+        }
     }
 
     /// The bracket of the edge a press would grab, at `Opacity::DISABLED`, while the pointer rests on an edge part and

@@ -184,11 +184,11 @@ fn two_setups(offscreen: bool) -> Vec<ScriptSetupInfo<'static>> {
             ],
         )
         .caption("Wide"),
-        ScriptSetupInfo::new(2, 2, vec![ScriptTakeInfo::new(21, 2, 10, "1").color(Some(AMBER)).marks(CLOSE_MARKS).offscreen(if offscreen {
-            OFFSCREEN
-        } else {
-            &[]
-        })])
+        ScriptSetupInfo::new(
+            2,
+            2,
+            vec![ScriptTakeInfo::new(21, 2, 10, "1").color(Some(AMBER)).marks(CLOSE_MARKS).offscreen(if offscreen { OFFSCREEN } else { &[] })],
+        )
         .caption("Close on Mara"),
     ]
 }

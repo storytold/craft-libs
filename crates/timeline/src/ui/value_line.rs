@@ -78,6 +78,9 @@ const MIN_BAND_SHARE: f32 = 0.25;
 
 /// The line: `LINE.at(owner_index(owner))`.
 const LINE: PartKey = PartKey::new("valueLine");
+/// A track's band while keys are being added: `BAND.at(owner_index(owner))`. A click anywhere in it adds a key at the
+/// click's time and height.
+const BAND: PartKey = PartKey::new("valueLineBand");
 /// A key: `KEY.at(key_index(owner, n))`, `n` its place in time order.
 const KEY: PartKey = PartKey::new("valueLineKey");
 /// Keys per line that get a part of their own: the key index packs the owner above this many places.
@@ -280,6 +283,11 @@ impl<'a> ValueLine<'a> {
         LINE.at(owner_index(self.owner))
     }
 
+    /// The band part a click adds a key in: a track's line while keys are being added, as its lane is its own band.
+    fn band_part(&self, adding: bool) -> Option<PartRef> {
+        (adding && matches!(self.owner, LineOwner::Track(_))).then(|| BAND.at(owner_index(self.owner)))
+    }
+
     fn key_part(&self, n: usize) -> PartRef {
         KEY.at(key_index(self.owner, n))
     }
@@ -305,6 +313,13 @@ impl<'a> ValueLine<'a> {
     pub fn parts<C: Component>(&self, axis: &TimeAxis, look: &ValueLineLook, adding: bool, cx: &mut PartsCx<'_, C>) {
         if !self.shown(look) {
             return;
+        }
+        if let Some(band) = self.band_part(adding) {
+            cx.part(band, self.band)
+                .sense(Sense::CLICK)
+                .priority(LINE_PRIORITY)
+                .cursor(CursorIcon::Crosshair)
+                .pointer_only("the host's keyframe commands add a key without the pointer");
         }
         let points = self.screen_points(axis);
         if !points.is_empty() {
@@ -387,6 +402,15 @@ impl<'a> ValueLine<'a> {
             } else if let Some(edit) = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
                 events.edit = Some(edit);
             }
+        }
+        if let Some(press) = self.band_part(adding).and_then(|band| cx.part_if_declared(band)).map(|result| result.press)
+            && let PressPhase::Release { start, click: true, .. } = press.phase
+            && start.button == PointerButton::Primary
+        {
+            let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
+            let position = self.position_of(start.origin.y);
+            events.edit =
+                Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label.clone(), None));
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)

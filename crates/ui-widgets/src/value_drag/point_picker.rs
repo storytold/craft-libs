@@ -13,7 +13,7 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleCx};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
-    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel,
+    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Proposal, Sense, ValueDrag, Wheel,
     decimals_for_step, wheel_step,
 };
 use egui::{Pos2, Rect, Vec2, pos2};
@@ -363,7 +363,8 @@ impl Component for PointPicker<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PointPickerStyleKey) -> PointPickerStyle {
         PointPickerStyle {
-            metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height)),
+            // At its least the well is the square that grabs the point; it asks for a plot (`measure`).
+            metrics: Metrics::new().min_size(Vec2::splat(cx.tokens.size.hit.target)),
             focus: cx.focus_look(),
             thumb: cx.tokens.size.icon.md,
             marker: cx.marker(),
@@ -376,8 +377,21 @@ impl Component for PointPicker<'_> {
         Some(craft_behavior::Axis::X)
     }
 
+    /// A plot when it has the room, down to the square that grabs the point, so a narrow column (a mixer strip's panner)
+    /// takes it at the width it leaves. With an aspect the well is as tall as its image at the width it is given, never
+    /// taller than a plot.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.tokens.size.plot.width, 0.0)
+        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height);
+        let tall_at = |width: f32| match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
+            Some(aspect) => (width / aspect).min(plot.y),
+            None => plot.y,
+        };
+        match cx.proposal {
+            Proposal::Min => Vec2::splat(cx.style.hit),
+            Proposal::Width(width) => Vec2::new(width.min(plot.x), tall_at(width.min(plot.x))),
+            Proposal::Size(room) => Vec2::new(room.x.min(plot.x), tall_at(room.x.min(plot.x))),
+            _ => plot,
+        }
     }
 
     fn sense(&self) -> Sense {

@@ -185,7 +185,11 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
         let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
-        let width = if self.measured_body.is_some() { self.shared_width(room, props) } else { 0.0 };
+        let width = match (self.sizing(props).role_width(), self.measured_body) {
+            (Some(_), _) => room.max(0.0),
+            (None, Some(_)) => self.shared_width(room, props),
+            (None, None) => 0.0,
+        };
         self.overflow = self.wanted_width(props).map_or(0.0, |wanted| (wanted - room.max(0.0)).max(0.0));
         let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
         let height = self.regions_size(props, body, header, self.measured_footer, end).y;
@@ -295,11 +299,17 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 Vec2::new(size.x, crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1))
             }
             Sizing::Content => size,
+            // The role's width, and the height as `Fill` takes it.
+            Sizing::RoleWidth(role) => {
+                let room = crate::layout::flow_room(ui, place);
+                let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1);
+                Vec2::new(least_of(&place.tokens, Some(role)), height)
+            }
         }
     }
 
     fn fills_width(&self, comp: &C) -> bool {
-        !self.sizing(comp.props(Internal::new())).content_width()
+        self.sizing(comp.props(Internal::new())).fills_width()
     }
 
     fn fills_width_only(&self, comp: &C) -> bool {
@@ -1974,7 +1984,8 @@ impl BodyHooks<'_> {
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
         self.least_width = least_of(&at.env.tokens, props.least_width);
-        self.room = match at.width {
+        // A body a role's width wide measures in that width at any width it is asked at.
+        self.room = match at.width.filter(|_| props.sizing.role_width().is_none()) {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };

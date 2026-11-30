@@ -371,9 +371,10 @@ fn place(input: &Input<'_, '_>, width: f32, rows: usize) -> (Vec<SetupPlace>, Ve
         let left = centre - count as f32 * sizes.take / 2.0;
         let first = columns.len();
         for at in 0..count {
-            let span = setup.takes.get(at).and_then(|take| {
-                coverage(take, rows, input.preview.edge).map(|(first, last)| Span { take: take.id, first, last })
-            });
+            let span = setup
+                .takes
+                .get(at)
+                .and_then(|take| coverage(take, rows, input.preview.edge).map(|(first, last)| Span { take: take.id, first, last }));
             columns.push(Column { setup: setups.len(), take: at, x: left + (at as f32 + 0.5) * sizes.take, span });
         }
         let anchor = rows.checked_sub(1).map(|last| setup.anchor.min(last));
@@ -542,7 +543,10 @@ impl ScriptGeometry {
     pub(super) fn thumbnail_rect(&self, setup: &SetupPlace) -> Option<Rect> {
         let (top, _) = self.row_span(setup.anchor?)?;
         let bottom = top - self.sizes.header();
-        Some(Rect::from_min_max(pos2(setup.centre - self.thumbnail.x / 2.0, bottom - self.thumbnail.y), pos2(setup.centre + self.thumbnail.x / 2.0, bottom)))
+        Some(Rect::from_min_max(
+            pos2(setup.centre - self.thumbnail.x / 2.0, bottom - self.thumbnail.y),
+            pos2(setup.centre + self.thumbnail.x / 2.0, bottom),
+        ))
     }
 
     /// The take number box of `column`, hanging under its setup's thumbnail.

@@ -207,7 +207,8 @@ fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell
 #[trial]
 fn a_published_state_holds_while_its_instance_lives_and_goes_when_it_leaves() {
     let binding = Binding::parse("Alt+F7").expect("the trial's chord parses");
-    let catalog = AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    let catalog =
+        AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
     let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
     let (publish, shown) = (Cell::new(true), Cell::new(true));
     let mut show = |ui: &mut Ui| {

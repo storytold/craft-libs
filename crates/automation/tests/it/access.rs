@@ -100,6 +100,28 @@ fn a_click_on_a_named_control_lands_on_it() {
     assert_eq!(rig.find(json!({"name": "Name"})).expect("found")["focused"], json!(true), "the click focused the field");
 }
 
+/// A move to a node (`label`, or a fraction `fx`, `fy` of it) rests the pointer inside that node and not on another,
+/// and a click of a node with modifiers presses it at that place, as a user does, instead of being refused.
+#[trial]
+fn a_move_or_a_modified_click_at_a_node_lands_inside_it() {
+    let mut rig = Rig::kept(["Save", "Cancel"]);
+    let rect_of = |rig: &Rig, name: &str| -> egui::Rect {
+        let found = rig.find(json!({"name": name})).expect("found");
+        let r: Vec<f32> = found["rect"].as_array().expect("a rect").iter().map(|v| v.as_f64().expect("a number") as f32).collect();
+        egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+    };
+    let (save, cancel) = (rect_of(&rig, "Save"), rect_of(&rig, "Cancel"));
+    rig.send("ui.move", json!({"label": "Cancel"})).expect("valid");
+    let at = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(at) && !save.contains(at), "{at:?} rests on Cancel {cancel:?}");
+    rig.send("ui.move", json!({"label": "Cancel", "fx": 0.1})).expect("valid");
+    let near_start = rig.pointer.get().expect("the pointer arrived");
+    assert!(cancel.contains(near_start) && near_start.x < at.x, "a fraction 0.1 lies left of the centre: {near_start:?}");
+    rig.send("ui.click", json!({"label": "Save", "shift": true})).expect("valid");
+    assert_eq!(rig.counts(), [1, 0], "the modified click pressed Save");
+    assert!(save.contains(rig.pointer.get().expect("the pointer arrived")));
+}
+
 /// A name two controls share needs an `index`; an unknown name matches none; neither queues anything. Before the
 /// first kept pass there is no tree to look in.
 #[trial]
@@ -308,6 +330,30 @@ fn a_key_names_exactly_one_reported_node() {
     click(&json!({"id": save["id"].clone()})).expect("a decimal id names the node by id");
     fx.run_injected().settle();
     assert_eq!(saves.get(), 2, "the click by id activated Save");
+}
+
+/// A click by key on a disabled widget is delivered and the widget refuses it, as a user's click is: nothing acts,
+/// `ui.inspect` still reports it disabled, and a click by its label is still refused.
+#[trial]
+fn a_click_by_key_reaches_a_disabled_widget_which_refuses_it() {
+    let archives = Rc::new(Cell::new(0));
+    let counted = archives.clone();
+    let mut fx = Fixture::new(move |ui| {
+        if Button::new("Archive").automation_key("archive").enabled(false).show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let click = |params: &Value| input_method("ui.click", params, &host, ViewportId::ROOT, &none).expect("an input method");
+
+    click(&json!({"id": "archive"})).expect("a click by key is delivered to the disabled widget");
+    fx.run_injected().settle();
+    assert_eq!(archives.get(), 0, "the disabled widget refused the press");
+    assert_eq!(widget(&listed(&host, json!({})), "Archive")["enabled"], false, "inspect reports it disabled");
+    click(&json!({"label": "Archive"})).expect_err("a click by label is refused");
 }
 
 /// A part declared with `SubNode::automation_key` is keyed `<owner key>.<part>` once the owner has a key (a segment

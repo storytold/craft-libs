@@ -201,6 +201,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     fresh: bool,
     open: Option<Bind<'a, bool>>,
     ok_label: Option<Label>,
+    ok_key: &'static str,
     cancel_label: Option<Label>,
     buttons: FormButtons,
     ok_enabled: bool,
@@ -238,6 +239,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             fresh: false,
             open: None,
             ok_label: None,
+            ok_key: "ok",
             cancel_label: None,
             buttons: FormButtons::OkCancel,
             ok_enabled: true,
@@ -264,8 +266,8 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         }
     }
 
-    /// Gives the dialog node the automation key `key`; the footer's OK, Cancel and extra buttons take `<key>.ok`,
-    /// `<key>.cancel` and `<key>.<part>` under it. Without a key nothing is keyed.
+    /// Gives the dialog node the automation key `key`; the footer's OK, Cancel and extra buttons take `<key>.ok` (or the
+    /// [`ok_key`](FormDialog::ok_key) part), `<key>.cancel` and `<key>.<part>` under it. Without a key nothing is keyed.
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
@@ -292,6 +294,13 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
     /// The accepting button's label when it is not OK.
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
+        self
+    }
+
+    /// The accepting button's key part under the dialog's key when it is not `ok`, where an app's automation names it
+    /// otherwise (a Done button keyed `apply`).
+    pub fn ok_key(mut self, part: &'static str) -> Self {
+        self.ok_key = part;
         self
     }
 
@@ -442,6 +451,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             fresh,
             open,
             ok_label,
+            ok_key,
             cancel_label,
             buttons,
             ok_enabled,
@@ -494,7 +504,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         });
         let reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons);
         let mut accept = FooterButton::new(ok_label.unwrap_or_else(|| common.ok.clone()), DialogRole::Accept)
-            .key("ok")
+            .key(ok_key)
             .enabled(ok_enabled)
             .stays_open(accept_stays_open_button);
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {

@@ -51,7 +51,7 @@ impl<'a> SurroundPanner<'a> {
         let mut point = self.point;
         let mut center = self.center;
         let mut lfe = self.lfe;
-        let row = Row::new().ltr_axis().show(ui, |ui, _| {
+        let row = Row::new().ltr_axis().fill_width().show(ui, |ui, _| {
             let mut picker = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, 100.0..=-100.0)
                 .label(self.label.clone())
                 .ltr_axis()

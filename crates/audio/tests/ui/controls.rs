@@ -80,6 +80,30 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
 }
 
+/// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press
+/// grabs, not the slider with its scale labels beside the track.
+#[trial]
+fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
+    use craft_ui::contract::Bind;
+    use std::{cell::RefCell, rc::Rc};
+    let volume = Rc::new(RefCell::new(0.0));
+    let bound = Rc::clone(&volume);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut volume = bound.borrow_mut();
+        Fader::new("Volume", Bind::bound(&mut *volume), -96.0..=15.0)
+            .marks(MARKS.to_vec())
+            .thin_marks(THIN.to_vec())
+            .floor_text("-∞".into())
+            .automation_key("volume")
+            .show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let target = fixture.target(node).expect("the keyed fader's bounds");
+    fixture.drag(&target, Vec2::new(0.0, 60.0)).settle();
+    assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
+}
+
 #[trial]
 fn audio_controls_expose_their_own_automation_nodes() {
     use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};

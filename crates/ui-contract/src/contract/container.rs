@@ -183,6 +183,11 @@ pub enum Sizing {
     /// widest item and as tall as the row it stands in, with its footer at the bottom. Across the width it is
     /// `Content`, down the height `Fill`.
     FillHeight,
+    /// Exactly the width the role names in the theme, whatever its content asks, and the available height: a mixer's
+    /// track strip, a strip wide in any row. Its body is laid out across that width, so a child that fills takes it
+    /// and the leaves in a row fit down to their least. A row does not hand it the room its other children leave.
+    /// Down the height it is `Fill`.
+    RoleWidth(LeastWidth),
 }
 
 impl Sizing {
@@ -191,13 +196,27 @@ impl Sizing {
         matches!(self, Sizing::Content | Sizing::FillHeight)
     }
 
-    /// Whether the height is the available height: `Fill` and `FillHeight`.
+    /// Whether the width is the available width: `Fill` and `FillWidth`.
+    pub const fn fills_width(self) -> bool {
+        matches!(self, Sizing::Fill | Sizing::FillWidth)
+    }
+
+    /// Whether the height is the available height: `Fill`, `FillHeight` and `RoleWidth`.
     pub const fn fills_height(self) -> bool {
-        matches!(self, Sizing::Fill | Sizing::FillHeight)
+        matches!(self, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_))
+    }
+
+    /// The role that names the width, for `RoleWidth`.
+    pub const fn role_width(self) -> Option<LeastWidth> {
+        match self {
+            Sizing::RoleWidth(role) => Some(role),
+            _ => None,
+        }
     }
 }
 
-/// A size role that sets the least width of a container's content or of a button.
+/// A size role that sets the least width of a container's content or of a button, or a container's exact width
+/// (`Sizing::RoleWidth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LeastWidth {

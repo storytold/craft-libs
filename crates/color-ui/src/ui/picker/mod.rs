@@ -301,6 +301,11 @@ pub struct ColorPicker<'a> {
     /// The `SystemPanel` layout's session slot, held by the host: a plain field, not a prop (the slot holds a
     /// main-thread session).
     system_panel: Option<&'a mut SystemPanel>,
+    /// Whether the system panel is offered, where the host holds the panel itself and lends no slot (`system_panel`):
+    /// the `SystemPanel` layout shows Choose Color while it is, and a press reports [`ColorPickerOutput::choose`] for
+    /// the host to open its panel.
+    #[prop]
+    hosted_panel: Option<bool>,
     /// Compact only: whether the picker edits the alpha, with an "Opacity" row and eight hex digits.
     #[prop]
     alpha: bool,
@@ -343,6 +348,7 @@ impl<'a> ColorPicker<'a> {
             mode: None,
             web_colors: None,
             system_panel: None,
+            hosted_panel: None,
             alpha: false,
             dynamic_tracks: true,
             eyedropper: false,
@@ -418,9 +424,14 @@ impl<'a> ColorPicker<'a> {
             sampled,
             mut shown_model,
             system_panel,
+            hosted_panel,
         } = self;
-        let system_available = craft_window::color_panel::available();
-        let available = system_available || system_panel.as_ref().is_some_and(|slot| slot.scripted);
+        // A host that holds the panel itself says whether it is offered; a lent slot opens the platform's panel or a
+        // scripted one.
+        let available = match hosted_panel {
+            Some(offered) => offered,
+            None => craft_window::color_panel::available() || system_panel.as_ref().is_some_and(|slot| slot.scripted),
+        };
         let panel_error = if layout == ColorPickerLayout::SystemPanel {
             system_panel
                 .as_ref()
