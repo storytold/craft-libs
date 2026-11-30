@@ -34,9 +34,11 @@ package from other bytes.
 
 Unmodelled diagram and OLE objects retain their internal parts and those parts' own
 relationships, including cycles and external links (which are never fetched). A graph is checked
-before any media is retained: at most 256 parts, depth 8, 1024 relationships, and the 32 MiB
-presentation-wide retained-sidecar budget shared with charts. Opaque diagram definitions also
-have a 4 MiB per-part and 32 MiB aggregate budget. Internal targets must remain within
+before any media is retained: at most 256 parts, depth 8, 1024 direct references and 1024
+relationships between retained parts. Related parts and relationship strings are charged to the
+32 MiB presentation-wide retained-sidecar budget shared with charts; objects with no related-part
+relationships or external links keep the existing plain-media charging policy. Opaque diagram
+definitions also have a 4 MiB per-part and 32 MiB aggregate budget. Internal targets must remain within
 `ppt/{embeddings,media,diagrams,drawings}`; missing, unreadable or unsafe relationships keep the
 preview fallback instead of writing a broken object. Package-absolute targets are accepted.
 On export, `ShapeKind::Opaque::part_rels` keeps each relationship's original id while internal
