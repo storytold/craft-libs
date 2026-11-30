@@ -247,7 +247,7 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
             ] {
                 if flags & bit != 0 {
                     // "super" is an internal marker on classes; hide it unless it is the only flag of note.
-                    if name == "super" && kind == AccessKind::Class {
+                    if name == "super" && kind == AccessKind::Class && flags != 0x0020 {
                         continue;
                     }
                     v.push(name);
@@ -1134,6 +1134,18 @@ mod tests {
         assert_eq!(Version { major: 52, minor: 0 }.java_label(), "Java 8");
         assert_eq!(Version { major: 65, minor: 0 }.java_label(), "Java 21");
         assert_eq!(decode_mutf8(&[0xc0, 0x80, 0x41]), "\0A");
+    }
+
+    #[test]
+    fn acc_super_is_reported_when_it_is_the_only_class_flag() {
+        // JVMS: 0x0020 (ACC_SUPER) alone is still a class flag, and javap prints
+        // `flags: (0x0020) ACC_SUPER` for a package-private class with no others.
+        let lone = access_flags(0x0020, AccessKind::Class);
+        assert!(lone.contains(&"super"), "{lone:?}");
+        // A normal class (0x0021 = public|super) keeps ACC_SUPER hidden, reporting only public.
+        let normal = access_flags(0x0021, AccessKind::Class);
+        assert!(normal.contains(&"public"), "{normal:?}");
+        assert!(!normal.contains(&"super"), "{normal:?}");
     }
 
     #[test]
