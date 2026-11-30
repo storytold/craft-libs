@@ -538,6 +538,7 @@ fn a_range_marker_scrolled_past_its_flag_keeps_its_end_and_band() {
     fixture.room(vec2(600.0, 120.0)).settle();
     let tree = fixture.tree();
     let strip = fixture.by_label("Markers").expect("strip").rect;
+    assert!(tree.find_key("markers.marker.5").is_empty(), "the flag out of view is no node");
     assert_eq!(tree.find_key("markers.markerRange.5").len(), 1, "the band stays");
     let end = tree.find_key("markers.markerEnd.5");
     assert_eq!(end.len(), 1, "the end stays");

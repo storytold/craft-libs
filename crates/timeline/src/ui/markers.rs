@@ -570,11 +570,14 @@ impl Component for MarkerStrip<'_> {
                 node.automation_key(&tail);
             }
         };
+        // A flag, end or band out of view is no node, as a list's rows out of view are none.
         for (at, marker) in sorted.iter().enumerate() {
-            let node = access.node(MARKER.at(marker.id.0), Role::LIST_BOX_OPTION);
-            node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
-            node.position = Some(SetPosition::new(at).of(sorted.len()));
-            key(node, format!("marker.{}", marker.id.0));
+            if cx.part_if_declared(MARKER.at(marker.id.0)).is_some() {
+                let node = access.node(MARKER.at(marker.id.0), Role::LIST_BOX_OPTION);
+                node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
+                node.position = Some(SetPosition::new(at).of(sorted.len()));
+                key(node, format!("marker.{}", marker.id.0));
+            }
             if cx.part_if_declared(MARKER_END.at(marker.id.0)).is_some() {
                 let node = access.node(MARKER_END.at(marker.id.0), Role::SLIDER);
                 node.name = Name::Text(cx.words::<MarkerWords>().end_of.fill(&[("name", marker.name.as_str())]));
