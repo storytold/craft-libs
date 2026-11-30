@@ -197,6 +197,104 @@ mod rectangles {
     }
 }
 
+/// A simple font the document names but doesn't embed is drawn with a stand-in, each glyph
+/// narrowed to a narrower `/Widths` advance so neighbours don't overlap. A `/Widths` entry of 0
+/// is no width to narrow to: the glyph was scaled to nothing and vanished, where PDFium and
+/// pdf.js draw the stand-in's shape and only move on by the declared 0 (pdfcraft #8524, an
+/// unembedded `Arial-BoldMT` whose `/Widths` holds zeros for the letters of its headings).
+#[cfg(all(feature = "raster", not(target_arch = "wasm32")))]
+mod zero_width_stand_in {
+    use craft_pdf::raster::{self, Options, RenderCache};
+
+    /// The columns holding dark pixels when `H` is shown at 24 pt in an unembedded `Arial-BoldMT`
+    /// whose `/Widths` gives the letter `width`, on a 60 × 30 pt page.
+    fn dark_columns(width: u32) -> Vec<u32> {
+        let content = "BT /F1 24 Tf 4 6 Td (H) Tj ET";
+        let bytes = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /TrueType /BaseFont /Arial-BoldMT /Encoding /WinAnsiEncoding /FirstChar 72 /LastChar 72 /Widths [{width}] /FontDescriptor 6 0 R >> endobj\n6 0 obj << /Type /FontDescriptor /FontName /Arial-BoldMT /Flags 32 /FontBBox [-600 -200 2000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 140 /FontWeight 700 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            content.len()
+        );
+        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
+        let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &Options { background: [255; 4], ..Default::default() })
+            .unwrap();
+        let pixels = page.bytes().as_chunks::<4>().0;
+        let width = page.width as usize;
+        (0..width).filter(|&x| pixels.iter().skip(x).step_by(width).any(|p| p[0] < 128)).map(|x| x as u32).collect()
+    }
+
+    #[test]
+    fn a_zero_width_keeps_the_stand_ins_glyph_shape() {
+        let natural = dark_columns(722);
+        let zero = dark_columns(0);
+        assert!(!zero.is_empty(), "the H is drawn");
+        // Helvetica-Bold's H is 722 units wide, so a 722 advance leaves it as it is; the zero
+        // advance draws the same shape.
+        assert_eq!(zero, natural, "the glyph is the stand-in's own, not scaled to nothing");
+        // A narrower advance still narrows the glyph: 300 units at 24 pt is 7.2 pt.
+        let narrowed = dark_columns(300);
+        assert!(!narrowed.is_empty() && narrowed.len() <= 9, "narrowed to its advance: {narrowed:?}");
+        assert!(narrowed.len() < zero.len(), "{narrowed:?} vs {zero:?}");
+    }
+
+    /// The columns holding dark pixels when `H` is shown at 24 pt in a Type 0 font over an
+    /// unembedded CIDFontType2 whose `/W` gives CID 1 (the `H`) `width`, or no width when `None`.
+    /// The font's name matches no standard font, so the resolver's OpenType stand-in draws it.
+    fn cid_dark_columns(width: Option<u32>) -> Vec<u32> {
+        use craft_pdf::interpret::InterpreterSettings;
+        use craft_pdf::interpret::font::FontQuery;
+        use std::sync::Arc;
+
+        let content = "BT /F1 24 Tf 4 6 Td <0001> Tj ET";
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Test def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0048> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let w = width.map(|w| format!("/W [1 [{w}]]")).unwrap_or_default();
+        let bytes = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream
+{content}
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Drawing-Regular /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >> endobj
+6 0 obj << /Type /FontDescriptor /FontName /Drawing-Regular /Flags 32 /FontBBox [-600 -200 2000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> endobj
+7 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /Drawing-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R {w} /CIDToGIDMap /Identity >> endobj
+8 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+            content.len(),
+            cmap.len()
+        );
+        let defaults = InterpreterSettings::default();
+        let standard = defaults.font_resolver.clone();
+        let settings = InterpreterSettings {
+            font_resolver: Arc::new(move |query: &FontQuery| match query {
+                FontQuery::Fallback(_) => Some((Arc::new(include_bytes!("../../font-subset/tests/data/abeezee/ABeeZee-Regular.ttf").as_slice()), 0)),
+                _ => standard(query),
+            }),
+            ..defaults
+        };
+        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
+        let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &settings, &Options { background: [255; 4], ..Default::default() }).unwrap();
+        let pixels = page.bytes().as_chunks::<4>().0;
+        let width = page.width as usize;
+        (0..width).filter(|&x| pixels.iter().skip(x).step_by(width).any(|p| p[0] < 128)).map(|x| x as u32).collect()
+    }
+
+    /// A CID font's stand-in is stretched to its `/W` width, and a `/W` of 0 scaled it to
+    /// nothing in the same way.
+    #[test]
+    fn a_zero_cid_width_keeps_the_stand_ins_glyph_shape() {
+        let natural = cid_dark_columns(None);
+        let zero = cid_dark_columns(Some(0));
+        assert!(!natural.is_empty(), "the H is drawn at the stand-in's own width");
+        assert_eq!(zero, natural, "the glyph is the stand-in's own, not scaled to nothing");
+        let narrowed = cid_dark_columns(Some(300));
+        assert!(!narrowed.is_empty() && narrowed.len() < natural.len(), "{narrowed:?} vs {natural:?}");
+    }
+}
+
 #[cfg(feature = "interpret")]
 mod image_limits {
     use craft_pdf::interpret::{
