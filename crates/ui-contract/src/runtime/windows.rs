@@ -63,6 +63,11 @@ const FLUSH_SECONDS: f64 = 1.0;
 /// could bring the modal's window over it.
 const MODAL_FOCUS_WAIT: f64 = 0.2;
 
+/// How long, in seconds, the app is not away after a popup window that had the OS focus closed and handed it back to
+/// the window it was opened from: the OS takes the focus from the closed window at once and gives it to the opener
+/// only once it ran the request, a frame or more later.
+const FOCUS_HANDOFF_WAIT: f64 = 0.5;
+
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -115,6 +120,9 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
     presses: Vec<(ViewportId, u64)>,
+    /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
+    /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
+    focus_handoff: Option<f64>,
 }
 
 /// One viewport's window record.
@@ -767,11 +775,23 @@ fn follow_activity(ctx: &Context) {
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
-    let away = focus.iter().all(|focus| *focus == Some(false));
+    let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
     let modal = overlay::app_modal_viewport(ctx);
     let minimized = viewports::current(ctx).minimized;
     let now = pass::now(ctx);
+    // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
+    // its other popups stay open and its palettes keep their level.
+    let handoff = shared(ctx, |shared| {
+        if !focused.is_empty() {
+            shared.focus_handoff = None;
+        }
+        shared.focus_handoff.filter(|due| now < *due)
+    });
+    if let Some(due) = handoff.filter(|_| unfocused) {
+        repaint::request_after(ctx, ViewportId::ROOT, due - now);
+    }
+    let away = unfocused && handoff.is_none();
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);

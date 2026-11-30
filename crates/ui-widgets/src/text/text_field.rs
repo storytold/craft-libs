@@ -227,13 +227,6 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
-    /// Sets the type role the field's text is set and measured in; `Body` by default.
-    #[must_use]
-    pub fn role(mut self, role: crate::style::TypeRole) -> Self {
-        self.options.role = role;
-        self
-    }
-
     /// Monospace text. The field measures its text, and counts [`width_chars`](Self::width_chars), in the
     /// monospace face it draws.
     #[must_use]
