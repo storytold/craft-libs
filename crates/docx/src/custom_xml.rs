@@ -874,6 +874,7 @@ struct XmlSplice {
     start: usize,
     end: usize,
     replacement: String,
+    reject_empty_text: bool,
 }
 
 fn prepare_patch(xml: &str, xpath: &XPath, prefixes: &PrefixMap, new_val: &str) -> Option<XmlSplice> {
@@ -904,16 +905,13 @@ fn prepare_patch(xml: &str, xpath: &XPath, prefixes: &PrefixMap, new_val: &str) 
             } else {
                 (content_start, content_end, esc(new_val))
             };
-            if matches!(xpath.target, TargetKind::Text) && new_val.is_empty() {
-                let mut candidate = String::with_capacity(xml.len());
-                candidate.push_str(xml.get(..start)?);
-                candidate.push_str(&replacement);
-                candidate.push_str(xml.get(end..)?);
-                if locate_node(&candidate, xpath, prefixes).is_some() {
-                    return None;
-                }
-            }
-            Some(XmlSplice { target: TargetKey::Element { tag_start }, start, end, replacement })
+            Some(XmlSplice {
+                target: TargetKey::Element { tag_start },
+                start,
+                end,
+                replacement,
+                reject_empty_text: matches!(xpath.target, TargetKind::Text) && new_val.is_empty(),
+            })
         }
         LocatedNode::Attr { value, val_span } => {
             let orig = value?;
@@ -922,12 +920,12 @@ fn prepare_patch(xml: &str, xpath: &XPath, prefixes: &PrefixMap, new_val: &str) 
             }
             let (start, end, quote) = val_span?;
             let replacement = escape_attr_for_quote(new_val, quote);
-            Some(XmlSplice { target: TargetKey::Attr { start, end }, start, end, replacement })
+            Some(XmlSplice { target: TargetKey::Attr { start, end }, start, end, replacement, reject_empty_text: false })
         }
     }
 }
 
-fn apply_splices(xml: &str, mut splices: Vec<XmlSplice>) -> Option<String> {
+fn apply_splices(xml: &str, mut splices: Vec<&XmlSplice>) -> Option<String> {
     if splices.is_empty() {
         return None;
     }
@@ -963,36 +961,60 @@ fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
 }
 
 fn patch_part_bytes(bytes: &[u8], updates: &[(DataBinding, String)]) -> Option<Vec<u8>> {
-    enum TargetPatch {
-        Single(XmlSplice),
+    enum TargetPatch<'a> {
+        Single(XmlSplice, Vec<(&'a DataBinding, &'a str)>),
         Conflict,
     }
     let (xml, enc) = decode_xml(bytes)?;
-    let mut by_target: BTreeMap<TargetKey, TargetPatch> = BTreeMap::new();
+    let mut by_target: BTreeMap<TargetKey, TargetPatch<'_>> = BTreeMap::new();
     for (db, new_val) in updates {
         let Some(xpath) = parse_xpath(&db.xpath) else { continue };
         let Some(prefixes) = parse_prefix_mappings(&db.prefix_mappings) else { continue };
         let Some(splice) = prepare_patch(&xml, &xpath, &prefixes, new_val) else { continue };
         match by_target.entry(splice.target.clone()) {
             std::collections::btree_map::Entry::Vacant(v) => {
-                v.insert(TargetPatch::Single(splice));
+                v.insert(TargetPatch::Single(splice, vec![(db, new_val.as_str())]));
             }
-            std::collections::btree_map::Entry::Occupied(mut o) => {
-                if !matches!(o.get(), TargetPatch::Single(existing) if existing.replacement == splice.replacement) {
+            std::collections::btree_map::Entry::Occupied(mut o) => match o.get_mut() {
+                TargetPatch::Single(existing, bindings) if existing.replacement == splice.replacement => {
+                    bindings.push((db, new_val.as_str()));
+                }
+                _ => {
                     o.insert(TargetPatch::Conflict);
                 }
-            }
+            },
         }
     }
-    let splices: Vec<XmlSplice> = by_target
+    let mut active: Vec<(XmlSplice, Vec<(&DataBinding, &str)>)> = by_target
         .into_values()
         .filter_map(|p| match p {
-            TargetPatch::Single(s) => Some(s),
-            TargetPatch::Conflict => None,
+            TargetPatch::Single(s, bindings) if !s.reject_empty_text => Some((s, bindings)),
+            TargetPatch::Single(..) | TargetPatch::Conflict => None,
         })
         .collect();
-    let updated = apply_splices(&xml, splices)?;
-    Some(encode_xml(&updated, enc))
+    // Re-check node selection against the combined output so multiple splices cannot redirect
+    // another binding (e.g., an empty sibling gaining a text node).
+    loop {
+        let splices: Vec<&XmlSplice> = active.iter().map(|(s, _)| s).collect();
+        let updated = apply_splices(&xml, splices)?;
+        let updated_bytes = updated.as_bytes();
+        let mut dropped = false;
+        for (_, bindings) in &active {
+            for (db, want) in bindings {
+                if eval_binding(updated_bytes, db).as_deref() != Some(*want) {
+                    dropped = true;
+                    break;
+                }
+            }
+            if dropped {
+                break;
+            }
+        }
+        if !dropped {
+            return Some(encode_xml(&updated, enc));
+        }
+        active.retain(|(_, bindings)| bindings.iter().all(|(db, want)| eval_binding(updated_bytes, db).as_deref() == Some(*want)));
+    }
 }
 
 fn normalize_bound_text(raw: &str) -> String {
@@ -1321,7 +1343,8 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
         Some(exp) => r.control.showing_placeholder || cached_text != *exp,
         None => r.control.showing_placeholder || cached_text.is_empty(),
     };
-    if need_text && !range_has_non_text_objects(doc, r) {
+    let blocked = need_text && range_has_non_text_objects(doc, r);
+    if need_text && !blocked {
         let fallback_iso;
         let next_text = match resolved_display.as_deref() {
             Some(exp) => exp,
@@ -1333,7 +1356,8 @@ fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
         let props = content_props_for_replace(doc, r);
         let _ = replace_range_text(doc, r, next_text, &props);
     }
-    if (normalized_full != *full_date || r.control.showing_placeholder)
+    if !blocked
+        && (normalized_full != *full_date || r.control.showing_placeholder)
         && let Some(ctl) = doc.control_mut(&r.start)
     {
         if let ControlKind::Date { full_date, .. } = &mut ctl.kind {
@@ -1504,7 +1528,9 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                         (*full_date != orig_full).then(|| format_full(full_date))
                     } else if !range_has_non_text_objects(doc, r) {
                         let desired = doc.control_text(r);
-                        (desired != projected).then_some(desired)
+                        let (iso, _) = parse_stored_date(store_as, &desired)?;
+                        let formatted = format_full(&iso);
+                        (formatted != format_full(&orig_full)).then_some(formatted)
                     } else {
                         None
                     }
@@ -1514,7 +1540,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                     Some(format_full(full_date))
                 } else if !range_has_non_text_objects(doc, r) {
                     let desired = doc.control_text(r);
-                    (!desired.is_empty()).then_some(desired)
+                    parse_stored_date(store_as, &desired).map(|(iso, _)| format_full(&iso))
                 } else {
                     None
                 }

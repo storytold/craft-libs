@@ -637,4 +637,22 @@ fn text_clear_redirect_prevention_and_same_node_conflict_isolation() {
     replace_control_text(&mut doc3, 1, "NEW2");
     let saved3 = craft_docx::write(&doc3).unwrap();
     assert_eq!(text(&unzip(&saved3), "customXml/item1.xml"), "<r><a></a><a>NEW2</a></r>");
+
+    // Clearing a sole /r/a/text() node must not leave <a></a> unwritable on reopen.
+    let sole_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/a/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>first</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let sole_xml = r#"<r><a>first</a></r>"#;
+    let mut doc4 = craft_docx::read(&zip(&bound_pkg(sole_body, sole_xml))).unwrap();
+    replace_control_text(&mut doc4, 0, "");
+    let saved4 = craft_docx::write(&doc4).unwrap();
+    assert_eq!(text(&unzip(&saved4), "customXml/item1.xml"), sole_xml);
+
+    // Date control with empty fullDate and non-ISO display text must not write display text into xsd:date store.
+    let date_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:showingPlcHdr/><w:dataBinding w:xpath="/r/when" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>Pick a date</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let empty_date_xml = r#"<r><when/></r>"#;
+    let mut doc5 = craft_docx::read(&zip(&bound_pkg(date_body, empty_date_xml))).unwrap();
+    let r5 = doc5.control_ranges(StoryRef::Body)[0].clone();
+    doc5.control_mut(&r5.start).unwrap().showing_placeholder = false;
+    replace_control_text(&mut doc5, 0, "11/29/2026");
+    let saved5 = craft_docx::write(&doc5).unwrap();
+    assert_eq!(text(&unzip(&saved5), "customXml/item1.xml"), empty_date_xml);
 }
