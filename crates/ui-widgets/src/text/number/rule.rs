@@ -108,6 +108,8 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) decimals: Option<usize>,
+    /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
+    pub(super) whole_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -126,6 +128,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             decimals: self.decimals,
+            whole_only: self.whole_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -207,8 +210,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.parse_tagged(text, start).map(|(value, _)| value)
     }
 
-    /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range;
-    /// snapping and rounding are not holding. A name or a blank gives the default note.
+    /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range, or
+    /// has a fraction in a field that takes whole numbers only; snapping and other rounding are not holding. A name or
+    /// a blank gives the default note.
     fn parse_tagged(&self, text: &str, start: &V) -> Result<(V, ParseNote), NotAValue> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
@@ -222,7 +226,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
-                note.held = (number < self.rule.low || number > self.rule.high).then_some(number);
+                let fraction = self.whole_only && number.fract() != 0.0;
+                note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
                 Ok((V::of_number(self.held(number) / self.scale), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
