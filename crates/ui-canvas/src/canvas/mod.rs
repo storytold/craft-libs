@@ -305,6 +305,7 @@ struct Settled {
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
     wheel: Option<Wheel>,
+    wheel_token: Option<crate::runtime::wheel::ClaimToken>,
     /// A middle-button autoscroll or a held middle pan runs.
     auto_scrolling: bool,
     /// The mark of a running middle-button autoscroll, in screen points.
@@ -480,7 +481,15 @@ impl<'a> Canvas<'a> {
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
-        if let Some(wheel) = &wheel {
+        // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
+        // the motion the eased wheel and the eased wheel zoom still owe is dropped.
+        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+            motion.glide.stop();
+            cx.stop_wheel_ease();
+            motion.wheel_zoom.stop_if(true);
+            motion.wheel = WheelNavigation::default();
+        }
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;
@@ -618,7 +627,8 @@ impl<'a> Canvas<'a> {
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
-        Settled { target, shown, easing, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
+        let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
+        Settled { target, shown, easing, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -778,6 +788,7 @@ impl<'a> Canvas<'a> {
             .with_precise(self.precise_cursors != caps_lock)
             .with_zoom_scheme(scheme)
             .with_wheel(wheel)
+            .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))
             .with_canvas(id);
         Some(match self.picture {
             Some(slot) => space.with_picture(slot),

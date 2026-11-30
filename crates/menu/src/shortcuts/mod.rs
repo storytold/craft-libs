@@ -469,7 +469,9 @@ impl<'a> ShortcutsDialog<'a> {
     /// hold shortcuts in the Hold column. In [`ConflictMode::Ask`], a conflict leaves the old binding in place
     /// until the user confirms. Hosts can use [`ConflictMode::Steal`] or [`ConflictMode::Keep`] for immediate
     /// handling. Replacing a shortcut with an equivalent trigger leaves it alone. A replacement that changes
-    /// the shortcut can be undone in one step. `Err` says why the field was refused.
+    /// the shortcut can be undone in one step. `pressed`, `assign`, `remove` and `replace` are refused when the
+    /// user could not edit a shortcut: in a read-only dialog, while a prompt, review or recording is open, or on an
+    /// app tab. `Err` says why the field was refused.
     pub fn set_json_field(self, ui: &Ui, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
         use craft_ui::dialog::FieldRefusal;
         let rejects = || FieldRefusal::Rejects(value).message(field);
@@ -488,13 +490,16 @@ impl<'a> ShortcutsDialog<'a> {
                     state.select_row(&command.ok_or_else(rejects)?);
                 }
                 "pressed" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
                     let trigger = Trigger::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
                     let command = state.selected.clone().ok_or_else(inactive)?;
                     state.set_field(env, command, trigger);
                 }
                 "assign" => match value {
                     serde_json::Value::Bool(true) => {
-                        if state.field.is_none() {
+                        if !state.can_edit(env) || state.field.is_none() {
                             return Err(inactive());
                         }
                         state.assign_field(env);
@@ -504,6 +509,9 @@ impl<'a> ShortcutsDialog<'a> {
                     _ => return Err(rejects()),
                 },
                 "remove" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
                     let wanted = Binding::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
                     let command = state.selected.clone().ok_or_else(inactive)?;
                     if !env.keymap.bindings(&command).contains(&wanted) {
@@ -513,7 +521,7 @@ impl<'a> ShortcutsDialog<'a> {
                     state.edit_result()?;
                 }
                 "replace" => {
-                    if !env.options.editable || !state.is_showing() || state.modal() || state.is_recording() || env.has_app_tab(state.tab) {
+                    if !state.can_edit(env) {
                         return Err(inactive());
                     }
                     let command = state.selected.clone().ok_or_else(inactive)?;
