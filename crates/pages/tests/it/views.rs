@@ -1661,6 +1661,47 @@ impl PageSource for Regions {
     }
 }
 
+/// In a discrete layout only one spread is painted, but the vertical thumb can reach every spread.
+#[trial]
+fn discrete_scrollbar_turns_pages_and_spreads_in_both_directions() {
+    for (display, cover, last) in [(PageDisplay::Single, false, 6), (PageDisplay::TwoUp, true, 5)] {
+        let Rig { mut fixture, state, .. } = rig(
+            7,
+            state_with(|s| {
+                s.display = display;
+                s.cover = cover;
+                s.continuous = false;
+                s.fit = Fit::Page;
+            }),
+        );
+        let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).expect("discrete document bar").rect;
+        let top = pos2(bar.center().x, bar.top() + 4.0);
+        let bottom = pos2(bar.center().x, bar.bottom() - 4.0);
+        fixture.drag_at(top, bottom - top).settle();
+        assert_eq!(state.borrow().current, last, "end of {display:?} document");
+        fixture.drag_at(bottom, top - bottom).settle();
+        assert_eq!(state.borrow().current, 0, "return to first page or cover");
+    }
+}
+
+#[trial]
+fn discrete_scrollbar_pans_tall_pages_before_turning() {
+    let Rig { mut fixture, state, .. } = rig(
+        4,
+        state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::None;
+            s.zoom = 3.0;
+        }),
+    );
+    let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).unwrap().rect;
+    let start = pos2(bar.center().x, bar.top() + 4.0);
+    let before = state.borrow().offset.1;
+    fixture.drag_at(start, vec2(0.0, bar.height() / 18.0)).settle();
+    assert_eq!(state.borrow().current, 0);
+    assert!(state.borrow().offset.1 > before, "the first part of the track pans the first tall page");
+}
+
 #[trial]
 fn a_scroll_bar_drag_holds_the_sharp_renders_of_the_part_in_view_in_its_own_pass() {
     let parts: Rc<RefCell<usize>> = Rc::default();
