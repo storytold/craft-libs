@@ -966,7 +966,7 @@ fn mesh_tints(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<egui::Colo
 }
 
 /// The painted tint colours of the missing-font warning icon in `mode`/`contrast`, enabled or disabled, together with
-/// the theme's `status.warn.solid`, `text.normal` and `text.disabled` colours.
+/// the theme's `status.warn.solid` (at 3:1 on the well), `text.normal` and `text.disabled` colours.
 fn missing_warning_colors(
     mode: craft_theme::Mode,
     contrast: craft_theme::Contrast,
@@ -990,7 +990,9 @@ fn missing_warning_colors(
             .shown_as("Inter")
             .enabled(enabled)
             .show(ui);
-        held.set((Some(out.edit.response.id), color(tokens.status.warn.solid.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
+        // The warning ink: the solid, pushed to the non-text minimum on the field's well.
+        let warn = craft_theme::ensure_contrast(tokens.status.warn.solid, tokens.surface.sunken, craft_theme::non_text_contrast_min(contrast));
+        held.set((Some(out.edit.response.id), color(warn.0), color(tokens.text.normal.0), color(tokens.text.disabled.0)));
     });
     fx.theme(mode, contrast);
     fx.in_room(Room::Window);
