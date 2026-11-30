@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use craft_host::{FileError, FileFilter, Files, PendingPick, PickAnswer, PickId, PickRequest, Wake, WriteIntent};
+use craft_host::{AlertAnswer, AlertId, FileError, FileFilter, Files, NativeAlert, PendingPick, PickAnswer, PickId, PickRequest, Wake, WriteIntent};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 #[cfg(feature = "ui")]
@@ -267,12 +267,20 @@ pub struct FileService {
     to_panels: Sender<(PickId, PickRequest)>,
 }
 
+/// What a dialog in the panels' queue answers: a pick (its panel, or its replace question), or a native alert.
+enum Ticket {
+    Pick(PickId),
+    Alert(AlertId, NativeAlert),
+}
+
 /// The main-thread side: owns the native panels and settles answers. Built with the service by
 /// [`FileService::new`].
 pub struct FilePanels {
     inner: Arc<Mutex<Inner>>,
     requests: Receiver<(PickId, PickRequest)>,
-    dialogs: Dialogs<PickId>,
+    dialogs: Dialogs<Ticket>,
+    /// The native alert in the dialog queue, queued or on screen: one at a time.
+    alert: Option<AlertId>,
     extension_policy: ExtensionPolicy,
     replace_guard: ReplaceGuard,
     replace_words: ReplaceWords,
@@ -298,6 +306,18 @@ struct Inner {
     last_folder: HashMap<String, PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
+    /// The native alerts asked for (`Files::alert`).
+    alerts: crate::alerts::Alerts,
+}
+
+/// Whether the framework's prompts show as the platform's own alert: on Linux and the BSDs, zenity's message box, when
+/// zenity is installed and a display is there to show it on. Elsewhere, without zenity and without a display (a test
+/// run), a prompt draws itself.
+fn native_alerts() -> bool {
+    let display = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
+        && display
+        && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path))
 }
 
 impl Inner {
@@ -318,12 +338,14 @@ impl FileService {
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
+            alerts: crate::alerts::Alerts::new(native_alerts()),
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
         let panels = FilePanels {
             inner: inner.clone(),
             requests,
             dialogs: Dialogs::new(wake.clone()),
+            alert: None,
             extension_policy: ExtensionPolicy::default(),
             replace_guard: ReplaceGuard::default(),
             replace_words: ReplaceWords::default(),
@@ -348,6 +370,8 @@ impl FileService {
     pub fn scripted(wake: Wake, answers: impl IntoIterator<Item = Answer>) -> (Self, FilePanels) {
         let (service, mut panels) = Self::new(wake);
         panels.backend_problem = || None;
+        // A scripted service shows nothing native: the prompts draw themselves, and the test answers them.
+        lock(&panels.inner).alerts.native = false;
         let mut answers = answers.into_iter().collect::<VecDeque<_>>();
         panels.dialogs.set_override(Some(Box::new(move |_| answers.pop_front().unwrap_or(Answer::Cancelled))));
         (service, panels)
@@ -418,10 +442,11 @@ impl FilePanels {
         // Forced answers settle first, with no panel.
         for (id, answer) in self.start_requests() {
             if let Some(question) = self.finish(id, answer, false) {
-                self.dialogs.ask_message(self.replace_message(&question.settled), id);
+                self.dialogs.ask_message(self.replace_message(&question.settled), Ticket::Pick(id));
             }
         }
         self.cancel_forgotten();
+        self.queue_alert();
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
         // answer is left to settle.
         loop {
@@ -430,12 +455,46 @@ impl FilePanels {
             if answers.is_empty() {
                 break;
             }
-            for (id, answer) in answers {
+            for (ticket, answer) in answers {
+                let id = match ticket {
+                    Ticket::Pick(id) => id,
+                    Ticket::Alert(id, alert) => {
+                        self.alert_answered(id, &alert, &answer);
+                        continue;
+                    }
+                };
                 if let Some(question) = self.finish(id, answer, true) {
-                    self.dialogs.ask_message(self.replace_message(&question.settled), id);
+                    self.dialogs.ask_message(self.replace_message(&question.settled), Ticket::Pick(id));
                 }
             }
         }
+    }
+
+    /// Puts the next native alert asked for in the dialog queue when the queue is empty: one alert at a time, never
+    /// beside a file dialog. Also counts the pump, so an alert whose asker stopped polling is closed.
+    fn queue_alert(&mut self) {
+        let mut inner = lock(&self.inner);
+        inner.alerts.pump();
+        if self.alert.is_some() || self.dialogs.is_open() || self.dialogs.queued() > 0 {
+            return;
+        }
+        let Some((id, alert)) = inner.alerts.next_to_show() else { return };
+        match crate::alerts::message_for(&alert) {
+            Some(message) => {
+                drop(inner);
+                self.dialogs.ask_message(message, Ticket::Alert(id, alert));
+                self.alert = Some(id);
+            }
+            None => inner.alerts.answered(id, AlertAnswer::Unavailable),
+        }
+    }
+
+    /// Hands alert `id` the answer of its message box.
+    fn alert_answered(&mut self, id: AlertId, alert: &NativeAlert, answer: &Answer) {
+        if self.alert == Some(id) {
+            self.alert = None;
+        }
+        lock(&self.inner).alerts.answered(id, crate::alerts::answer_for(alert, answer));
     }
 
     /// [`pump`](FilePanels::pump) with the replace question on the app's own dialog host: the
@@ -466,13 +525,21 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
+        self.queue_alert();
         loop {
             self.dialogs.show_pending(parent);
             let answers = self.dialogs.take_answers();
             if answers.is_empty() {
                 break;
             }
-            for (id, answer) in answers {
+            for (ticket, answer) in answers {
+                let id = match ticket {
+                    Ticket::Pick(id) => id,
+                    Ticket::Alert(id, alert) => {
+                        self.alert_answered(id, &alert, &answer);
+                        continue;
+                    }
+                };
                 // No native dialog could show: the chooser answers the pick, unless it was
                 // forgotten or is settling a replace question.
                 let answer = match answer {
@@ -630,13 +697,17 @@ impl FilePanels {
     fn ask_panel(&mut self, id: PickId, request: &PickRequest) {
         let folder = lock(&self.inner).last_folder.get(&request.purpose).cloned();
         let dialog = self.file_dialog(request, folder.as_deref());
-        self.dialogs.ask(dialog, id);
+        self.dialogs.ask(dialog, Ticket::Pick(id));
     }
 
-    /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
+    /// Closes the open panel of a pick that was forgotten (a closed document's portal Save), and the open alert
+    /// nobody waits for any more (its prompt was answered or closed from outside).
     fn cancel_forgotten(&mut self) {
         let inner = &self.inner;
-        self.dialogs.cancel_open_if(|id| !lock(inner).wanted(id));
+        self.dialogs.cancel_open_if(|ticket| match ticket {
+            Ticket::Pick(id) => !lock(inner).wanted(id),
+            Ticket::Alert(id, _) => lock(inner).alerts.abandoned(*id),
+        });
     }
 
     /// Translates a request into the panel builder: kind, title, filters, `request.directory`
@@ -872,6 +943,22 @@ impl Files for FileService {
         true
     }
 
+    fn alert(&self, alert: NativeAlert) -> Option<AlertId> {
+        let id = lock(&self.inner).alerts.ask(alert);
+        if id.is_some() {
+            self.wake.wake();
+        }
+        id
+    }
+
+    fn take_alert(&self, id: AlertId) -> Option<AlertAnswer> {
+        lock(&self.inner).alerts.take(id)
+    }
+
+    fn forget_alert(&self, id: AlertId) {
+        lock(&self.inner).alerts.forget(id);
+    }
+
     fn browser_saves(&self) -> bool {
         false
     }
@@ -961,6 +1048,33 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(late).is_none());
         service.forget(orphan);
         assert!(service.take_answer(orphan).is_none());
+    }
+
+    /// A prompt asked as a native alert waits behind a file dialog asked before it, then reaches the override as a
+    /// message box with its labels on the box's buttons (tests and automation answer it there, as they answer every
+    /// dialog), and the box's answer comes back as the button it names.
+    #[trial]
+    fn an_alert_waits_its_turn_and_is_answered_as_a_message_box() {
+        use craft_host::{AlertAnswer, AlertButton, AlertRole};
+        let picked = vec![PathBuf::from("/x/a.png")];
+        let (service, mut panels, log) =
+            service_with(vec![Answer::Paths(picked.clone()), Answer::Message(MessageResult::Custom("Don't Save".into()))]);
+        lock(&panels.inner).alerts.native = true;
+        let pick = service.pick(PickRequest::open("a"));
+        let buttons = vec![
+            AlertButton::new("Don't Save", AlertRole::Other),
+            AlertButton::new("Cancel", AlertRole::Cancel),
+            AlertButton::new("Save", AlertRole::Default),
+        ];
+        let alert = service.alert(NativeAlert::new("Save the changes?", "", buttons).title("Unsaved changes")).expect("a native alert");
+        panels.pump(NONE);
+        assert_eq!(answered(&service, pick), Picked::Paths(picked));
+        assert_eq!(service.take_alert(alert), None, "the alert waits behind the file dialog");
+        panels.pump(NONE);
+        assert_eq!(service.take_alert(alert), Some(AlertAnswer::Button(0)), "Don't Save");
+        let asked = log.borrow();
+        let save_question = MessageButtons::YesNoCancelCustom("Save".into(), "Don't Save".into(), "Cancel".into());
+        assert!(matches!(asked.as_slice(), [Request::File(_), Request::Message(m)] if m.buttons == save_question && m.title == "Unsaved changes"));
     }
 
     /// Picks `answer` as a Save suggesting `png`, pumps, and returns the settled answer.
@@ -1113,7 +1227,7 @@ pub(crate) mod service_tests {
         let kept = replies.clone();
         panels.dialogs.set_custom(move |_, reply| {
             kept.borrow_mut().push(reply);
-            crate::native::Shown { cancel: Some(shown.clone()) }
+            crate::native::Shown { cancel: Some(shown.clone()), ..crate::native::Shown::default() }
         });
 
         let id = service.save(PickRequest::save("export"), b"late".to_vec());

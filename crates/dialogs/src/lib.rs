@@ -15,10 +15,13 @@
 //! model. One dialog shows at a time; later requests wait in order.
 //!
 //! On macOS, Open and Folder show as a free-standing panel that doesn't block the window, as
-//! native apps do; Save and message boxes show as a sheet on the parent window. Elsewhere every
-//! dialog is a modal owned by the parent window.
+//! native apps do; Save and message boxes show as a sheet on the parent window. On Windows every
+//! dialog is a modal owned by the parent window. On Linux and the BSDs the file dialogs are the
+//! desktop portal's, owned by the parent window, and a message box is zenity's own window, marked
+//! modal: zenity 4 cannot be attached to another program's window.
 #![warn(missing_docs)]
 
+mod alerts;
 mod filter;
 #[cfg(any(target_os = "macos", test))]
 mod format_menu;
@@ -32,6 +35,8 @@ pub(crate) mod save_tests;
 pub mod service;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd", test))]
+mod zenity;
 
 /// The registrations of this crate's UI types, for its integration binary.
 #[cfg(feature = "screen-testing")]
@@ -413,14 +418,14 @@ impl<T> Dialogs<T> {
         self.show = answer_with.map_or(Show::Native, Show::Override);
     }
 
-    /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick was
-    /// forgotten): a portal Save closes. Other dialogs cannot be closed from outside; their answer
-    /// comes as usual and the caller drops it.
+    /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick or
+    /// alert was forgotten): a portal Save or a zenity message box closes. Other dialogs cannot be
+    /// closed from outside; their answer comes as usual and the caller drops it.
     pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) {
         if let Some(open) = &mut self.open
             && gone(&open.then)
         {
-            open.shown.cancel_save();
+            open.shown.close();
         }
     }
 

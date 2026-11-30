@@ -112,7 +112,7 @@ self.dialogs.show_pending(Some(frame));
 | --- | --- | --- |
 | Open, Folder | free-standing panel that doesn't block the window | modal owned by the parent |
 | Save | sheet on the parent window | modal owned by the parent |
-| Message | sheet on the parent window | modal owned by the parent |
+| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's own window, marked modal |
 
 On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
 shows a panel the user can move away from the window, and the window keeps working. A sheet stays
@@ -126,6 +126,16 @@ Save and message boxes are sheets through rfd's async dialogs. rfd falls back to
 they start only with a parent in a running app, and answer `Unavailable` otherwise. Dialogs needed
 before the event loop starts or after it ends (startup and crash messages) stay blocking `rfd`
 calls in the app.
+
+On Linux and the BSDs the crate runs zenity for a message box itself, with the arguments rfd 0.17.2
+passes, because rfd takes any text on zenity's output for the extra button's label: with GLib's
+debug output on (`G_MESSAGES_DEBUG`), Escape and even the default button answer the extra button.
+Here the extra button answers only when zenity's last line is its exact label, and a zenity that
+can't start answers `Unavailable`. zenity 4 can't be attached to another program's window (its
+`--attach` does nothing), so the box is a window of its own, marked modal; zenity 3 attaches to an
+X11 parent, which it is given. The framework's prompts ask through `Files::alert`: the service
+shows each as a message box, one at a time behind any dialog asked before it, where zenity is
+installed and the box can carry it, and the prompt draws itself otherwise.
 
 A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the

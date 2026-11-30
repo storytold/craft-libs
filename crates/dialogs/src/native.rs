@@ -11,7 +11,9 @@
 //! - Linux and the BSDs: the desktop portal (zenity as a fallback) works when the worker polls the
 //!   future; rfd's optional GTK3 backend runs on rfd's own GTK thread. A portal that cannot show
 //!   its dialog answers "nothing picked" at once, which reads like a cancel; [`timed`] tells the
-//!   two apart by how long the dialog was open.
+//!   two apart by how long the dialog was open. Message boxes don't go through rfd there: the
+//!   crate runs zenity itself ([`crate::zenity`]), because rfd's reading of zenity's answer can
+//!   answer the extra button (Don't Save) for Escape.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -23,12 +25,15 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Answer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request};
+use crate::{Answer, FileDialog, Kind, Message, Reply, Request};
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
+use crate::{MessageButtons, MessageLevel, MessageResult};
 
 type Pending = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 /// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
-/// raise; on Linux and the BSDs, the cancel of a portal Save in flight.
+/// raise; on Linux and the BSDs, the cancel of a portal Save in flight, or the close of a zenity
+/// message box.
 #[derive(Default)]
 pub(crate) struct Shown {
     /// The free-standing Open or Folder panel.
@@ -37,14 +42,23 @@ pub(crate) struct Shown {
     /// Stops the portal Save this dialog is.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     pub(crate) cancel: Option<crate::portal::Cancel>,
+    /// Set, closes the zenity message box this dialog is.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+    pub(crate) close: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Shown {
-    /// Closes the portal Save this dialog is; other dialogs cannot be closed from outside.
-    pub(crate) fn cancel_save(&mut self) {
+    /// Closes the portal Save or the zenity message box this dialog is; other dialogs cannot be
+    /// closed from outside.
+    pub(crate) fn close(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-        if let Some(cancel) = self.cancel.take() {
-            cancel.cancel();
+        {
+            if let Some(cancel) = self.cancel.take() {
+                cancel.cancel();
+            }
+            if let Some(close) = self.close.take() {
+                close.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 }
@@ -54,10 +68,7 @@ pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, pare
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
     match request {
         Request::File(dialog) => show_file(dialog, parent, reply),
-        Request::Message(message) => {
-            show_message(message, parent, reply);
-            Shown::default()
-        }
+        Request::Message(message) => show_message(message, parent, reply),
     }
 }
 
@@ -105,7 +116,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, parent: Optio
             let parent_id = crate::portal::parent_id(parent.and_then(|p| p.window_handle().ok()).map(|h| h.as_raw()));
             let request = crate::portal::SaveRequest::new(&d, parent_id);
             let cancel = crate::portal::Cancel::default();
-            let shown = Shown { cancel: Some(cancel.clone()) };
+            let shown = Shown { cancel: Some(cancel.clone()), ..Shown::default() };
             let pending: Pending = Box::pin(async move {
                 match crate::portal::save_as(request, &cancel) {
                     crate::portal::SaveOutcome::Saved(path, filter) => Answer::Saved { path, filter },
@@ -188,11 +199,38 @@ where
     if at_once(&answer, start) { Answer::Unavailable(crate::portal::CLOSED_AT_ONCE.into()) } else { answer }
 }
 
-fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) {
+/// The X11 window behind `parent`, for zenity 3's `--attach`.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+fn x11_window<W: HasWindowHandle>(parent: &W) -> Option<std::ffi::c_ulong> {
+    use raw_window_handle::RawWindowHandle;
+    match parent.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(handle) => Some(handle.window),
+        RawWindowHandle::Xcb(handle) => Some(std::ffi::c_ulong::from(handle.window.get())),
+        _ => None,
+    }
+}
+
+/// Linux and the BSDs: the box is zenity's, run by the crate ([`crate::zenity`]) on a worker.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) -> Shown {
+    let parent_xid = parent.and_then(x11_window);
+    let close = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed = Arc::clone(&close);
+    if let Some(worker) = worker(reply) {
+        let _ = worker.send(Box::pin(async move { crate::zenity::run(&m, parent_xid, &closed) }));
+    }
+    Shown { close: Some(close), ..Shown::default() }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
+fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) -> Shown {
     #[cfg(target_os = "macos")]
     let parent = match crate::macos::sheet_parent(parent) {
         Ok(parent) => Some(parent),
-        Err(why) => return reply.send(Answer::Unavailable(why)),
+        Err(why) => {
+            reply.send(Answer::Unavailable(why));
+            return Shown::default();
+        }
     };
     let level = match m.level {
         MessageLevel::Info => rfd::MessageLevel::Info,
@@ -212,7 +250,7 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
     if let Some(parent) = parent {
         dialog = dialog.set_parent(parent);
     }
-    let Some(worker) = worker(reply) else { return };
+    let Some(worker) = worker(reply) else { return Shown::default() };
     let shown = dialog.show();
     let _ = worker.send(Box::pin(async move {
         Answer::Message(match shown.await {
@@ -223,6 +261,7 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
             rfd::MessageDialogResult::Custom(label) => MessageResult::Custom(label),
         })
     }));
+    Shown::default()
 }
 
 /// Starts a thread that waits for the dialog sent to it and answers through `reply`. `None` when
