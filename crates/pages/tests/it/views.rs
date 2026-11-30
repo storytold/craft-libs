@@ -126,6 +126,37 @@ fn the_horizontal_bar_shows_only_when_the_pages_are_wider_than_the_view() {
 }
 
 #[trial]
+fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
+    let measure = |align: bool, ppp: f32| {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let rects = Rc::new(RefCell::new((egui::Rect::NOTHING, egui::Rect::NOTHING)));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let view = PageView::new("Pages", &pages, &mut state, PAPER);
+            let view = if align { view.pixel_aligned_pages() } else { view };
+            let out = view.show(ui, |_, body| result.borrow_mut().0 = body.pages[0].rect);
+            result.borrow_mut().1 = out.pages[0].rect;
+        });
+        fixture.room(vec2(907.0, 631.0)).idle(4);
+        *rects.borrow()
+    };
+    for ppp in [1.0, 1.25, 2.0] {
+        let (tool, draw) = measure(true, ppp);
+        let (_, original) = measure(false, ppp);
+        assert_eq!(tool, draw);
+        for edge in [draw.left(), draw.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.0001);
+        }
+        assert!((draw.size() - original.size()).length() < 0.001);
+    }
+}
+
+#[trial]
 fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() {
     let measure = |floating: bool| {
         let pages = DemoPages::new(4);
