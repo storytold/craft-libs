@@ -85,8 +85,8 @@ impl<T: Value> Outcome for MenuPick<T> {
     }
 }
 
-/// The layer of a menu, or of a submenu: a press outside closes it and reaches nothing below, and running a row
-/// closes the chain.
+/// The layer of a menu, or of a submenu: a press outside closes it, a primary one reaches nothing below, and running a
+/// row closes the chain.
 #[doc(hidden)]
 pub fn layer(submenu: bool) -> Overlay {
     let base = if submenu { Overlay::submenu() } else { Overlay::menu() };
@@ -260,6 +260,17 @@ impl<'a> Menu<'a> {
             companion: None,
         }
         .label(label)
+    }
+
+    /// Tab leaves this anchored menu in the opener's tab order instead of wrapping in the menu.
+    /// Arrow keys still navigate rows. A focus move out closes it without running a row.
+    #[must_use]
+    pub fn tab_exits(self) -> Self {
+        self.with_layer(|mut layer| {
+            layer.focus = layer.focus.trap(false);
+            layer.dismiss = layer.dismiss.focus_left(true);
+            layer
+        })
     }
 
     /// Marks the menu as a value menu: every row is a radio item, whether or not an entry is checked, and the checked

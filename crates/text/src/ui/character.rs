@@ -94,6 +94,7 @@ craft_ui::words! {
         titling_alternates: "character.titlingAlternates" = "Titling Alternates";
         ordinals: "character.ordinals" = "Ordinals";
         fractions: "character.fractions" = "Fractions";
+        digits: "character.digits" = "Digits";
         language: "character.language" = "Language";
         rotation: "character.rotation" = "Rotation";
         anti_alias: "character.antiAlias" = "Anti-aliasing";
@@ -646,6 +647,8 @@ pub struct CharacterValues {
     pub strikethrough: Option<bool>,
     /// The [`OPENTYPE_FEATURES`] that are on, by tag.
     pub opentype: Vec<&'static str>,
+    /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
+    pub digits: Option<String>,
     /// BCP 47 tag of the text's language (hyphenation, spelling, smart quotes).
     pub language: Option<String>,
     /// The variable-font axis values of the selection, by axis tag; `None` while the selection has no variable axes.
@@ -725,6 +728,7 @@ impl CharacterValues {
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
+            digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
             axes,
             mixed_axes,
@@ -784,6 +788,8 @@ pub enum CharacterChange {
         /// On.
         on: bool,
     },
+    /// The digits, by the app's tag.
+    Digits(String),
     /// Language.
     Language(String),
     /// The variable-font axis values, by axis tag.
@@ -842,7 +848,8 @@ impl Outcome for CharacterControlsOutput {
 /// The Character panel's controls, in Photoshop's rows: family; style; size and leading; kerning and tracking;
 /// vertical and horizontal scale; baseline shift ([`CharacterRows::BASELINE`]) and colour; the style toggles
 /// ([`CharacterRows::STYLE_TOGGLES`]: Faux Bold, Faux Italic, All Caps, Small Caps, then Superscript and Subscript with
-/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the language when
+/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the digits when
+/// [`digits`](Self::digits) is given; the language when
 /// [`languages`](Self::languages) is given. [`rows`](Self::rows) turns these and the other groups (rotation,
 /// anti-aliasing, font height reference, East Asian and Middle Eastern fields) on or off;
 /// [`CharacterRows::PROPERTIES`] keeps family, style, the axes, size, leading, kerning and tracking.
@@ -877,6 +884,10 @@ pub struct CharacterControls<'a> {
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
+    /// Shows the Digits select over the app's `(tag, name)` pairs, above the language: which digits the text's 0–9
+    /// are drawn with (Western, Indic, Arabic, …). Which styles exist is the app's choice.
+    #[prop]
+    digits: Option<&'a [(String, String)]>,
     /// Shows the Language select over `(tag, name)` pairs (Photoshop's bottom row).
     #[prop]
     languages: Option<&'a [(String, String)]>,
@@ -911,6 +922,7 @@ impl<'a> CharacterControls<'a> {
             styles,
             unit: DocUnit::points(),
             superscript: false,
+            digits: None,
             languages: None,
             #[cfg(feature = "font-picker")]
             picker: None,
@@ -953,6 +965,7 @@ impl<'a> CharacterControls<'a> {
         .collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
+        let digit_entries = self.digits.map(|digits| string_entries(digits.iter().cloned()));
         let language_entries = languages.map(|languages| string_entries(languages.iter().cloned()));
 
         let kerning_shown = values.kerning.map(|kerning| match kerning {
@@ -1220,6 +1233,17 @@ impl<'a> CharacterControls<'a> {
                 edits.extend(toggle_row(ui, None, &features));
             }
 
+            if let Some(entries) = &digit_entries {
+                edits.extend(select_row(
+                    ui,
+                    &words.digits,
+                    hidden_side(),
+                    mixed(values.digits.clone()),
+                    entries,
+                    Some(Sizing::FillWidth),
+                    CharacterChange::Digits,
+                ));
+            }
             if let Some(entries) = &language_entries {
                 edits.extend(select_row(
                     ui,
