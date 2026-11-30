@@ -96,7 +96,9 @@ impl CxCore<'_> {
             craft_theme::State::Rest
         };
         let on = flags.intersects(Flags::ON);
-        let shows_pressed = pressed || state == craft_theme::State::Pressed;
+        // An open part shows the press it counts as, where the state above is live (enabled, not inactive).
+        let open = flags.contains(Flags::OPEN) && self.looks_enabled() && !result.inactive && self.resolved.enabled;
+        let shows_pressed = pressed || open;
         let t = craft_theme::StateMix::new(f32::from(u8::from(hovered)), f32::from(u8::from(shows_pressed)), f32::from(u8::from(on)));
         StateSet::new(state, flags, t)
     }
