@@ -1,7 +1,7 @@
 //! The loopback JSON-lines TCP transport: one request per line, one reply per line.
 
-use std::io::{BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::control::{ControlRequest, REPLY_DEADLINE};
 use crate::protocol::write_reply;
 use crate::security::{
-    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake, configure_stream,
-    read_bounded_line, repeat_auth_reply,
+    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, DeadlineClock, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake,
+    configure_stream, read_bounded_line, real_clock, repeat_auth_reply,
 };
 
 /// A running control server. Dropping it stops accepting connections and returns once the port is
@@ -56,7 +56,8 @@ pub fn listen(port: u16, token: String, host: WindowHost) -> std::io::Result<(Re
 
 /// Serves a listener bound earlier (an app's `--control`, bound before its window opens) until the
 /// returned [`Listening`] is dropped: authenticates each connection with `token`, forwards its
-/// requests to the receiver and wakes the root window through `host`. The app prints
+/// requests to the receiver and wakes the root window through `host`, which keeps each window's access tree
+/// ([`WindowHost::keep_access_tree`]) for [`crate::access`]. The app prints
 /// `control server listening on <addr>`.
 pub fn serve(listener: TcpListener, token: String, host: WindowHost) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
     serve_with_deadline(listener, token, host, AUTH_DEADLINE)
@@ -71,8 +72,41 @@ pub fn serve_with_deadline(
     host: WindowHost,
     auth_deadline: Duration,
 ) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    serve_with(listener, token, host, ServeOptions { auth_deadline, ..ServeOptions::default() })
+}
+
+/// What a test sets on a server [`serve_with`] starts.
+#[doc(hidden)]
+pub struct ServeOptions {
+    /// How long a connection has to authenticate ([`AUTH_DEADLINE`] in [`serve`]).
+    pub auth_deadline: Duration,
+    /// The clock the authentication deadline is read against.
+    pub clock: DeadlineClock,
+    /// Sent `()` each time a connection has ended: its request sender is dropped and its place under
+    /// [`MAX_CONNECTIONS`] is free again.
+    pub ended: Option<Sender<()>>,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self { auth_deadline: AUTH_DEADLINE, clock: real_clock(), ended: None }
+    }
+}
+
+/// [`serve`] with the authentication deadline, its clock and a signal for each ended connection set by a test.
+#[doc(hidden)]
+pub fn serve_with(
+    listener: TcpListener,
+    token: String,
+    host: WindowHost,
+    options: ServeOptions,
+) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    let ServeOptions { auth_deadline, clock, ended } = options;
     let (tx, rx) = channel::<ControlRequest>();
     let addr = listener.local_addr()?;
+    // `ui.inspect`, `ui.click {label}` and `ui.focus` read the kept tree of the last presented frame; it is kept
+    // from before the first connection, so the first request already finds it.
+    host.keep_access_tree();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
     let accept = std::thread::Builder::new().name("control server".into()).spawn(move || {
@@ -85,17 +119,24 @@ pub fn serve_with_deadline(
             let Some(permit) = limiter.try_acquire() else {
                 let _ = configure_stream(&stream);
                 let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
+                close_after_reply(&stream);
                 continue;
             };
             let tx = tx.clone();
             let host = host.clone();
             let token = Arc::clone(&token);
+            let clock = Arc::clone(&clock);
+            let ended = ended.clone();
             std::thread::spawn(move || {
-                serve_connection(stream, &token, &tx, &host, auth_deadline);
+                serve_connection(stream, &token, &tx, &host, auth_deadline, clock);
+                drop(tx);
                 // What the last client held down would otherwise stay held with no one left to
                 // release it; while another connection is live, its input is left alone.
                 if permit.release() {
                     host.end_injection();
+                }
+                if let Some(ended) = ended {
+                    let _ = ended.send(());
                 }
             });
         }
@@ -105,12 +146,12 @@ pub fn serve_with_deadline(
 
 /// Serve one connection: it must authenticate ([`ServerHandshake`]) within `auth_deadline` of
 /// connecting, however much it sends meanwhile; after that only the idle timeout applies.
-fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>, host: &WindowHost, auth_deadline: Duration) {
+fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>, host: &WindowHost, auth_deadline: Duration, clock: DeadlineClock) {
     if configure_stream(&stream).is_err() {
         return;
     }
     let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(AuthDeadlineStream::new(read, auth_deadline));
+    let mut reader = BufReader::new(AuthDeadlineStream::with_clock(read, auth_deadline, clock));
     let mut out = stream;
     let mut line = String::new();
     let mut handshake = ServerHandshake::new();
@@ -173,6 +214,29 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
         };
         if write_reply(&mut out, &reply).is_err() || out.flush().is_err() {
             break;
+        }
+    }
+    close_after_reply(&out);
+}
+
+/// How long a closing connection's leftover input is read and dropped ([`close_after_reply`]).
+const CLOSE_LINGER: Duration = Duration::from_millis(250);
+
+/// Closes `stream` after its last reply without resetting it: the write side ends first, so the client reads the
+/// reply and then the end of the stream, and what the client still sends is read and dropped until it closes too, for
+/// at most [`CLOSE_LINGER`]. A socket closed with input unread is reset instead, and the client loses the reply
+/// (Linux) or reads the reset where the end of the stream should be (Windows).
+fn close_after_reply(mut stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = motion::now() + CLOSE_LINGER;
+    let mut sink = [0; 1024];
+    loop {
+        let left = deadline.saturating_duration_since(motion::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        if matches!(stream.read(&mut sink), Ok(0) | Err(_)) {
+            return;
         }
     }
 }

@@ -1,6 +1,6 @@
 //! `CanvasScrollbars`: the scroll bars of a canvas (20.6): a horizontal bar along the bottom of the view and a vertical
-//! one along the right, always shown, in the docked look (`ScrollBarKind::Docked`): the thumb has the track's whole
-//! thickness at rest and under the pointer. Document chrome uses inset thumbs, step buttons and a corner.
+//! one along the right. Docked bars have full-width thumbs at rest. Floating bars use the theme's narrower resting
+//! indicators. Document chrome uses inset thumbs, step buttons and a corner.
 //! The thumb is the visible fraction of
 //! the scrollable extent (the document, plus wherever the view has been scrolled past it); drag it to scroll, or press
 //! the track to page by one screenful. With overscroll on, the extent also takes in the pasteboard around the document,
@@ -27,15 +27,15 @@ use crate::display::Text;
 use crate::primitives::{Draw, PaintShape, ScrollBar, StrokeWidth};
 use crate::runtime::access::Numeric;
 use crate::runtime::commands::FireSource;
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, CanvasView, Metrics, PartKey, PartRef, PressPhase, PressStart, Sense};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 use std::ops::{Deref, Range};
 
 const HORIZONTAL: PartKey = PartKey::new("horizontal");
@@ -54,6 +54,13 @@ const KEPT_IN_VIEW: f64 = 100.0;
 
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";
+
+/// A bar's thickness and the margin it keeps from the canvas's edges, from `tokens`: the docked bars keep a tight gap,
+/// the document window's bars none.
+fn bar_size(tokens: &UiTokens, document_chrome: bool) -> (f32, f32) {
+    let margin = if document_chrome { 0.0 } else { tokens.space.gap.tight };
+    (tokens.size.icon.md, margin)
+}
 
 /// The thumb part that `PartsCx::scroll` declares for the bar `bar`.
 fn thumb_of(bar: PartKey) -> PartRef {
@@ -365,6 +372,19 @@ pub(crate) fn settled_as_proposed(proposed: &CanvasView, host: &CanvasView) -> b
         && (proposed.center.y - host.center.y).abs() < reach
 }
 
+/// Whether `host` is `proposed` passed through f32 layout units: its centre and zoom equal in f32 and every other
+/// field equal.
+fn rounded_as_proposed(proposed: &CanvasView, host: &CanvasView) -> bool {
+    let magnitude = proposed.center.x.abs().max(proposed.center.y.abs()).max(host.center.x.abs()).max(host.center.y.abs());
+    let mut rounded = *proposed;
+    rounded.center = host.center;
+    rounded.zoom = host.zoom;
+    rounded == *host
+        && craft_behavior::same_in_f32_at(proposed.center.x, host.center.x, magnitude)
+        && craft_behavior::same_in_f32_at(proposed.center.y, host.center.y, magnitude)
+        && craft_behavior::same_in_f32(proposed.zoom, host.zoom)
+}
+
 /// The four corners of a document rectangle.
 fn doc_corners(doc: DocRect) -> [Point; 4] {
     [Point::new(doc.x0, doc.y0), Point::new(doc.x1, doc.y0), Point::new(doc.x1, doc.y1), Point::new(doc.x0, doc.y1)]
@@ -389,6 +409,10 @@ pub struct CanvasScrollbars<'a> {
     /// horizontal bar or corner is shown.
     #[prop(flag)]
     vertical_only: bool,
+    /// Use floating indicators with a narrow thumb at rest. Document chrome takes precedence.
+    #[prop(flag)]
+    #[style_key]
+    floating: bool,
     /// Wider bars with inset thumbs, step arrows and a corner for a document window.
     #[prop(flag)]
     #[style_key]
@@ -411,6 +435,7 @@ impl<'a> CanvasScrollbars<'a> {
             overscroll: false,
             vertical_only: false,
             document_chrome: false,
+            floating: false,
             tip: None,
             held: None,
         }
@@ -463,8 +488,23 @@ impl<'a> CanvasScrollbars<'a> {
         changed
     }
 
+    /// `rect`, a canvas's rect the bars are shown in, without the strips they take: the vertical bar's along the right
+    /// edge and, unless `vertical_only`, the horizontal bar's along the bottom. `document_chrome` is the bars' own flag.
+    /// A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this rect so the bars
+    /// do not cover it.
+    pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, vertical_only: bool) -> Rect {
+        let env = Env::of(ui);
+        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
+        let strip = thickness + margin;
+        let right = (rect.right() - strip).max(rect.left());
+        let bottom = if vertical_only { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
+        Rect::from_min_max(rect.min, pos2(right, bottom))
+    }
+
     fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
-        Bars::of(view, self.document, self.overscroll, !self.vertical_only, rect, style, held)
+        // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
+        let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
+        Bars::of(view, self.document, self.overscroll, horizontal, rect, style, held)
     }
 }
 
@@ -475,9 +515,12 @@ impl Component for CanvasScrollbars<'_> {
     type Output = CanvasScrollbarsOutput;
 
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
-        let mut look = cx.scroll_bar_of(ScrollBarKind::Docked);
-        look.thickness = cx.tokens.size.icon.md;
-        let margin = if key.document_chrome { 0.0 } else { cx.tokens.space.gap.tight };
+        let kind = if key.floating && !key.document_chrome { ScrollBarKind::Floating } else { ScrollBarKind::Docked };
+        let mut look = cx.scroll_bar_of(kind);
+        let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
+        if kind == ScrollBarKind::Docked {
+            look.thickness = thickness;
+        }
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
             look.track = Stateful::new(cx.color(color.surface.sunken));
@@ -498,8 +541,11 @@ impl Component for CanvasScrollbars<'_> {
     /// comes back with its centre moved by under a point (photocraft#16006): that is the drag's own value, not the app
     /// changing the view under it, and the drag goes on. A different zoom, turn, mirroring or aspect, or a centre a
     /// point or more away, is a change.
+    ///
+    /// A host that maps a proposed centre through its own layout (a scroll offset in points) and back writes back a
+    /// view that differs from the proposal by f32 rounding only, zoom included: that is not a change either.
     fn same_value(&self, proposed: &CanvasView, host: &CanvasView) -> bool {
-        settled_as_proposed(proposed, host)
+        settled_as_proposed(proposed, host) || rounded_as_proposed(proposed, host)
     }
 
     /// The bars: `PartsCx::scroll` runs the thumb drag and the page press in the pipeline.
@@ -531,6 +577,16 @@ impl Component for CanvasScrollbars<'_> {
         }
         let Some(view) = cx.value().copied() else { return };
         let mut held = cx.press_slot::<HeldThumb>().clone();
+        // A press that ended while the bars weren't shown (a full-screen view drops them) never reached them: its thumb
+        // is idle again, and the extent kept for it is stale.
+        let stale = held.as_ref().is_some_and(|held| {
+            let thumb = thumb_of(if held.horizontal { HORIZONTAL } else { VERTICAL });
+            matches!(cx.part(thumb).press.phase, PressPhase::Idle | PressPhase::Hover)
+        });
+        if stale {
+            *cx.press_slot::<HeldThumb>() = None;
+            held = None;
+        }
         let bars = self.bars(&view, cx.rect, cx.style, held.as_ref());
         let mut ended = false;
         let rtl = cx.flow.is_rtl();

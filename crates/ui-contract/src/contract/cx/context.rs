@@ -27,7 +27,8 @@ use std::sync::Arc;
 pub struct Activation {
     /// By `Intent::Activate` (Enter, Space or an AccessKit click) rather than a primary click.
     pub by_key: bool,
-    /// The modifiers held at the activation: with the click for a pointer activation, in the pass for a key or AccessKit one.
+    /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
+    /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
 }
 
@@ -42,6 +43,8 @@ pub(crate) trait TextResult {
     fn tab(&self) -> Option<bool>;
     /// The part's caret as a byte offset into its text after the pass; `None` while its widget has no caret.
     fn caret(&self) -> Option<usize>;
+    /// Whether the part lost key focus this pass, edited or not.
+    fn text_lost_focus(&self) -> bool;
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -51,6 +54,7 @@ pub(crate) struct RecordedText<V> {
     pub(crate) left_by_tab: Option<bool>,
     pub(crate) tab: Option<bool>,
     pub(crate) caret: Option<usize>,
+    pub(crate) text_lost_focus: bool,
 }
 
 impl<V: 'static> TextResult for RecordedText<V> {
@@ -68,6 +72,10 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn caret(&self) -> Option<usize> {
         self.caret
+    }
+
+    fn text_lost_focus(&self) -> bool {
+        self.text_lost_focus
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -101,9 +109,9 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
-    /// True once the run reached step 7. A measuring run, a sizing pass of the parent or host `Ui`, and a host that
-    /// shows nothing (a layer in its parent's sizing pass) stop before it: their core is blank and every part reads
-    /// idle.
+    /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
+    /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
+    /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
     pub(crate) parted: bool,
     /// Read with `Styled::ink`, valid from step 12.
     pub(crate) ink: Ink,
@@ -165,8 +173,6 @@ pub struct CxCore<'a> {
     pub(crate) reset_part: Option<PartRef>,
     /// The sense the root's egui widget carries, for the forwarding widget of a transformed body.
     pub(crate) root_sense: Sense,
-    /// The member of the container's roving group Tab arrives at, set by the group's pick.
-    pub(crate) roving_arrival: Option<Id>,
     /// The member of the container's roving group that moves start from, set by `Cx::roving_lead`.
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).
@@ -202,8 +208,9 @@ pub struct CxCore<'a> {
     pub(crate) surface_slot: Option<egui::layers::ShapeIdx>,
     /// The editor part as step 8b set it up.
     pub(crate) editor: Option<crate::contract::editor::EditorInfo>,
-    /// The editor part's inputs of this pass, until `editor_input` takes them.
-    pub(crate) editor_inputs: Vec<craft_behavior::EditorInput>,
+    /// The editor part's inputs of this pass, each with its order among the pass's events, until `editor_input` or
+    /// `editor_steps` takes them.
+    pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
@@ -240,6 +247,11 @@ impl<C: Component> Cx<'_, C> {
         text.layout(&self.core.ctx, &Env::of_root(&self.core.ctx).tokens, craft_i18n::Direction::Ltr)
     }
 
+    /// Whether the control's link label was clicked in this pass.
+    pub fn link_activated(&self) -> bool {
+        crate::runtime::access::scope::field_label(&self.core.ctx).is_some_and(|label| label.link)
+    }
+
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
         crate::runtime::egui::output::open_url(&self.core.ctx, url, new_tab);
@@ -264,7 +276,8 @@ impl<C: Component> Cx<'_, C> {
     /// activation came from (`part_activated` gives it). Returns whether the command was queued.
     pub fn fire(&mut self, command: impl Into<CommandRef>, source: FireSource) -> bool {
         let Some(resolved) = commands::resolve_scoped(&self.core.ctx, self.core.env.command_chain(), &command.into()) else { return false };
-        commands::fire_resolved(&self.core.ctx, &resolved, source)
+        let mods = self.core.activation.map_or(craft_keymap::Mods::NONE, |activation| activation.mods);
+        commands::fire_resolved(&self.core.ctx, &resolved, source, mods)
     }
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
@@ -307,9 +320,10 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Names the member of this container's roving group (`ContainerProps.roving`) that Tab arrives at; the
-    /// first member when none is named.
+    /// first member when none is named. Called from `finish`, once the body's members have registered, so the arrival
+    /// is one of this run's members and the run's own record holds it.
     pub fn roving_arrival(&mut self, member: Id) {
-        self.core.roving_arrival = Some(member);
+        focus::name_group_arrival(&self.core.ctx, crate::contract::steps::body_group(self.core.id), (member, None));
     }
 
     /// Names the member of this container's roving group that the next move starts from, in place of the focused one:

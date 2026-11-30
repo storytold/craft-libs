@@ -1,4 +1,5 @@
-//! Changes to the inherited values for a stretch of code: Overrides, with_env and ThemeScope.
+//! Changes to the inherited values for a stretch of code: Overrides, with_env and ThemeScope, and a region that is a
+//! layout room of its own (in_room).
 
 use super::app_values::AppValues;
 use super::host_words::overlaid_words;
@@ -8,7 +9,7 @@ use crate::runtime::egui::child;
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
 use craft_theme::{Contrast, ControlSize, Mode, Size, ThemeDef};
-use egui::{Context, Ui};
+use egui::{Context, Rect, Ui, UiBuilder};
 use std::sync::Arc;
 
 /// Token-changing values for a container: the container itself (its surface, header, rules, scroll bars, pads and
@@ -106,6 +107,11 @@ pub enum WheelScope {
     /// Every taker takes the wheel only while focused or armed: a card in a scrolling overview. Wins over a `Free` set
     /// inside it, so a scroll of the overview never stops on a story's slider.
     Gated,
+    /// Value controls that sense the wheel edit on a dominant horizontal swipe or Shift-wheel
+    /// under the pointer. Vertical scrolling edits only after an explicit press and only until
+    /// the pointer leaves; keyboard focus survives but never rearms wheel editing. Other takers
+    /// are unchanged. An outer `Gated` scope still wins.
+    Directional,
 }
 
 /// Changes to the inherited values for a stretch of code.
@@ -124,6 +130,10 @@ pub struct Overrides {
     pub motion: Option<MotionMode>,
     /// Also the child `Ui`'s direction and layout.
     pub direction: Option<Direction>,
+    /// The flow direction alone (layout order, arrow keys and roving, and the child `Ui`'s layout): the paragraph
+    /// direction of text stays the inherited one. A strip mirrored to follow something physical (the macOS traffic
+    /// lights at the right end) keeps its labels reading as the interface does. Wins over `direction`'s flow.
+    pub flow: Option<Direction>,
     /// The words of the scope and everything inside it.
     pub words: Option<WordsOverride>,
     /// App values set for the scope.
@@ -166,6 +176,9 @@ impl Overrides {
             scoped.direction = direction;
             scoped.text_direction = direction;
         }
+        if let Some(flow) = self.flow {
+            scoped.direction = flow;
+        }
         match self.words {
             Some(WordsOverride::Replace(words)) => scoped.inherited_mut().words = words,
             Some(WordsOverride::Overlay(rows)) => {
@@ -200,4 +213,18 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content
+/// column and fill sharing of the body around it do not reach in, so a child that fills takes `rect`, whatever else
+/// that body holds. A split pane's body and a dock group's view show here.
+pub fn in_room<R>(ui: &mut Ui, rect: Rect, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let room = Env::of(ui).new_room();
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |child| {
+        child.shrink_clip_rect(rect);
+        let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, room)) };
+        body(child)
+    })
+    .inner
 }

@@ -10,7 +10,7 @@ pub(crate) mod bar;
 pub(crate) mod dialog;
 
 pub use bar::{FindBar, FindBarOutput, FindBarState, FindStep};
-pub use dialog::{FindReplaceDialog, FindRequest, FindTab, GoToKind, GoToTarget};
+pub use dialog::{FindCheck, FindReplaceDialog, FindRequest, FindTab, GoToKind, GoToTarget, ReplaceButtons};
 
 use crate::find::{FindError, MAX_COUNT, MAX_PATTERN, RegexError, WildcardError};
 
@@ -26,6 +26,7 @@ craft_ui::words! {
         whole_words_only: "find.wholeWordsOnly" = "Whole words only";
         case_sensitive: "find.caseSensitive" = "Case-sensitive";
         close: "find.close" = "Close (Esc)";
+        show_replace: "find.showReplace" = "Show replace";
         title: "find.title" = "Find and Replace";
         find_tab: "find.findTab" = "Find";
         replace_tab: "find.replaceTab" = "Replace";
@@ -44,6 +45,7 @@ craft_ui::words! {
         special: "find.special" = "Special";
         find_next: "find.findNext" = "Find Next";
         replace: "find.replace" = "Replace";
+        replace_find: "find.replaceFind" = "Replace & Find";
         replace_more: "find.replaceMore" = "Replace…";
         replace_all: "find.replaceAll" = "Replace All";
         replaced: template "find.replaced" = "All done. We made {n} replacements.";
@@ -60,6 +62,8 @@ craft_ui::words! {
         any_digit: "find.anyDigit" = "Any Digit";
         any_letter: "find.anyLetter" = "Any Letter";
         caret_character: "find.caretCharacter" = "Caret Character";
+        section_character: "find.sectionCharacter" = "Section Character";
+        paragraph_character: "find.paragraphCharacter" = "Paragraph Character";
         em_dash: "find.emDash" = "Em Dash";
         en_dash: "find.enDash" = "En Dash";
         nonbreaking_hyphen: "find.nonbreakingHyphen" = "Nonbreaking Hyphen";
@@ -78,6 +82,11 @@ craft_ui::words! {
         page_break: "find.pageBreak" = "Manual Page Break";
         word_start: "find.wordStart" = "Beginning of Word";
         word_end: "find.wordEnd" = "End of Word";
+        character_in_range: "find.characterInRange" = "Character in Range";
+        wildcard_expression: "find.wildcardExpression" = "Expression";
+        wildcard_not: "find.wildcardNot" = "Not";
+        num_occurrences: "find.numOccurrences" = "Num Occurrences";
+        previous_one_or_more: "find.previousOneOrMore" = "Previous 1 or More";
         any_single_character: "find.anySingleCharacter" = "Any Single Character";
         any_run: "find.anyRun" = "Any Number of Characters";
         find_expression: "find.findExpression" = "Find What Expression";

@@ -66,6 +66,15 @@ pub struct Wheel {
     pub lines: Vec2,
     /// Zoom factor; 1 for none.
     pub zoom: f32,
+    /// The wheel motion that reached the share as `zoom` instead of `scroll`, in wheel lines: wheel events under the
+    /// zoom modifier, and the Ctrl+wheel steps the service reads as a touchpad's pinch on Windows and Linux. A line
+    /// event counts its lines (notches) as the device sent them, a point or page event its points over egui's line
+    /// scroll speed. It travels with the zoom share, so a taker can count the notches or lines of a Ctrl+wheel that
+    /// zooms without the zoom speed; zero for a native pinch and for a wheel without the modifier.
+    pub zoom_lines: Vec2,
+    /// The running gesture's `zoom_lines` gathered so far, this share included, for the taker that owns the gesture;
+    /// another taker's share gathers only itself, as with `gathered`.
+    pub zoom_gathered: Vec2,
     /// The modifiers held.
     pub mods: Mods,
     /// The unit the device reported.
@@ -86,6 +95,154 @@ pub struct Wheel {
     pub rotation: f32,
     /// Rotation of a two-finger touch, in radians.
     pub touch_rotation: f32,
+    /// Two fingers' movement this pass, in points.
+    pub touch_pan: Vec2,
+    /// The running gesture's scroll gathered so far, this share included, in its owner's points.
+    pub gathered: Vec2,
+    /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
+    pub moved: bool,
+    /// The modifiers held at any point of the running gesture so far, this share's included: those of its wheel events
+    /// and of the key events between them, so a key tapped between two events counts until the gesture ends. For the
+    /// taker that owns the gesture; another taker's share holds its own `mods`.
+    pub held: Mods,
+    /// A wheel event of the running gesture, or one less than [`GESTURE_GAP`] seconds before it began, arrived while a
+    /// modal layer held the wheel: the turn began or went on under the modal, and it stays marked until it ends. An
+    /// app's own modal window marks it too (`CanvasSpace::mark_wheel_modal`).
+    pub modal: bool,
+    /// The owner claimed an earlier share of the running gesture (`CanvasSpace::claim_wheel`): it takes the gesture
+    /// for itself. For the taker that owns the gesture; another taker's share is never claimed.
+    pub claimed: bool,
+    /// The `scroll` of the running gesture's shares the owner claimed before this one. Motion the owner did not
+    /// claim is not counted.
+    pub claimed_gathered: Vec2,
+    /// The `zoom_lines` of the running gesture's shares the owner claimed before this one.
+    pub claimed_zoom_gathered: Vec2,
+    /// The motion the owner said it used up (`spent`) with its claims of the running gesture so far, in its own
+    /// unit: `claimed_gathered` or `claimed_zoom_gathered` less this is what the claimed shares left over.
+    pub claimed_spent: Vec2,
+}
+
+/// The eased motion of a canvas's line wheel: notches gather into owed motion that later passes pay out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelEase {
+    owed: kurbo::Vec2,
+    burst: u32,
+    last_notch: f64,
+    last_sign: Vec2,
+    last_paid: f64,
+}
+
+/// Notches closer than this many seconds are a fast spin and grow the burst.
+const FAST_NOTCH: f64 = 0.08;
+/// Notches this many seconds apart, or more, start a new burst.
+const BURST_RESET: f64 = 0.3;
+/// The multiplier one fast notch adds.
+const BURST_STEP: f32 = 0.4;
+/// The burst notches that count toward the multiplier.
+const BURST_TICKS: u32 = 13;
+/// Notches kept past `BURST_TICKS`, so a few slower notches in a spin do not drop the multiplier at once.
+const BURST_HOLD: u32 = 4;
+/// The largest multiplier.
+const BURST_CAP: f32 = 6.0;
+/// The most motion owed on an axis, in points: a hostile run of notches cannot grow it without bound.
+const MAX_OWED: f32 = 16384.0;
+/// The longest pass the ease pays for, in seconds: after a stall it does not jump the whole way at once.
+const LONGEST_PASS: f64 = 0.1;
+/// The seconds a pass is taken to last when the ease starts from rest, so the first notch moves in its own pass.
+const FIRST_PASS: f64 = 1.0 / 60.0;
+/// Owed motion this small, in points, is paid whole.
+const SETTLE: f32 = 0.01;
+
+/// The sign of `v`: 0 for zero, where `f32::signum` gives 1.
+fn sign(v: f32) -> f32 {
+    if v > 0.0 {
+        1.0
+    } else if v < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+impl WheelEase {
+    /// Adds the line pan `pan` of this pass, at time `now`, to the owed motion; a burst of notches under 0.08 s apart
+    /// accelerates it, a reversal or 0.3 s idle resets the burst.
+    pub fn feed(&mut self, pan: Vec2, now: f64) {
+        if !now.is_finite() || !pan.is_finite() || pan == Vec2::ZERO {
+            return;
+        }
+        let signs = Vec2::new(sign(pan.x), sign(pan.y));
+        let idle = now - self.last_notch;
+        let reversed = signs.x * self.last_sign.x < 0.0 || signs.y * self.last_sign.y < 0.0;
+        if self.last_sign == Vec2::ZERO || !(0.0..BURST_RESET).contains(&idle) || reversed {
+            self.burst = 0;
+        } else if idle < FAST_NOTCH {
+            self.burst = (self.burst + 1).min(BURST_TICKS + BURST_HOLD);
+        } else {
+            // A slower notch in the same direction sheds one, rather than extending the burst.
+            self.burst = self.burst.saturating_sub(1);
+        }
+        self.last_notch = now;
+        self.last_sign = signs;
+        let boost = (1.0 + BURST_STEP * self.burst.min(BURST_TICKS) as f32).min(BURST_CAP);
+        if !self.owes() {
+            self.last_paid = now - FIRST_PASS;
+        }
+        self.owed = kurbo::Vec2::new(owe(self.owed.x, f64::from(pan.x * boost)), owe(self.owed.y, f64::from(pan.y * boost)));
+    }
+
+    /// Drops the owed motion on the axes marked.
+    pub fn cancel_axis(&mut self, x: bool, y: bool) {
+        if x {
+            self.owed.x = 0.0;
+        }
+        if y {
+            self.owed.y = 0.0;
+        }
+    }
+
+    /// The step this pass pays at time `now`: `1 − 0.1^(dt/0.1)` of the owed motion, with `dt` since the last paid pass.
+    pub fn step(&mut self, now: f64) -> Vec2 {
+        if !now.is_finite() || now < self.last_paid {
+            // A clock that runs backwards or breaks cannot tell how much to pay: the tail goes.
+            self.owed = kurbo::Vec2::ZERO;
+            self.last_paid = if now.is_finite() { now } else { self.last_paid };
+            return Vec2::ZERO;
+        }
+        let dt = (now - self.last_paid).min(LONGEST_PASS);
+        self.last_paid = now;
+        if !self.owes() || dt <= 0.0 {
+            return Vec2::ZERO;
+        }
+        let fraction = 1.0 - 0.1_f64.powf(dt / 0.1);
+        let paid = Vec2::new(pay(self.owed.x, fraction), pay(self.owed.y, fraction));
+        self.owed -= kurbo::Vec2::new(f64::from(paid.x), f64::from(paid.y));
+        // A tail below normal f32 precision cannot move a view and must not keep scheduling frames.
+        if self.owed.x.abs() < f64::from(f32::MIN_POSITIVE) {
+            self.owed.x = 0.0;
+        }
+        if self.owed.y.abs() < f64::from(f32::MIN_POSITIVE) {
+            self.owed.y = 0.0;
+        }
+        paid
+    }
+
+    /// Whether motion is still owed.
+    pub fn owes(&self) -> bool {
+        self.owed != kurbo::Vec2::ZERO
+    }
+}
+
+/// `owed` with `more` added on one axis: motion the other way drops what was owed, and the sum stays within
+/// `MAX_OWED`.
+fn owe(owed: f64, more: f64) -> f64 {
+    let owed = if more * owed < 0.0 { 0.0 } else { owed };
+    (owed + more).clamp(-f64::from(MAX_OWED), f64::from(MAX_OWED))
+}
+
+/// The part of `owed` one pass pays, `fraction` of it; a remainder under `SETTLE` is paid whole.
+fn pay(owed: f64, fraction: f64) -> f32 {
+    if owed.abs() <= f64::from(SETTLE) { owed as f32 } else { (owed * fraction) as f32 }
 }
 
 impl Wheel {
@@ -95,6 +252,8 @@ impl Wheel {
             scroll,
             lines: Vec2::ZERO,
             zoom: 1.0,
+            zoom_lines: Vec2::ZERO,
+            zoom_gathered: Vec2::ZERO,
             mods,
             unit,
             phase,
@@ -104,12 +263,28 @@ impl Wheel {
             touch_zoom: 1.0,
             rotation: 0.0,
             touch_rotation: 0.0,
+            touch_pan: Vec2::ZERO,
+            gathered: Vec2::ZERO,
+            moved: false,
+            held: mods,
+            modal: false,
+            claimed: false,
+            claimed_gathered: Vec2::ZERO,
+            claimed_zoom_gathered: Vec2::ZERO,
+            claimed_spent: Vec2::ZERO,
         }
     }
 
     /// The same gesture with zoom factor `zoom`.
     pub const fn zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom;
+        self
+    }
+
+    /// The same gesture with `lines` wheel lines of motion that zoom (`Wheel::zoom_lines`).
+    #[must_use]
+    pub const fn zoom_lines(mut self, lines: Vec2) -> Self {
+        self.zoom_lines = lines;
         self
     }
 
@@ -128,6 +303,13 @@ impl Wheel {
     /// The same gesture with the two-finger touch rotation `radians`.
     pub const fn touch_rotation(mut self, radians: f32) -> Self {
         self.touch_rotation = radians;
+        self
+    }
+
+    /// The same gesture with the two-finger touch movement `pan`, in points.
+    #[must_use]
+    pub const fn touch_pan(mut self, pan: Vec2) -> Self {
+        self.touch_pan = pan;
         self
     }
 
@@ -205,6 +387,10 @@ pub struct WheelTaker<O> {
     /// It takes any axis (scroll or zoom) only while focused or armed: a value control, unless its scope frees it,
     /// or any taker inside a gated scope.
     pub gated: bool,
+    /// Directional value editing: dominant horizontal (or Shift) scroll edits under the pointer;
+    /// vertical scroll requires explicit arming, not keyboard focus. The existing arming lifecycle
+    /// disarms on leaving the control, without changing keyboard focus.
+    pub directional: bool,
     /// A scroll region (a scrolling body or collection): Shift turns the vertical wheel sideways over it.
     pub scrolls: bool,
     /// The distance of one wheel line.
@@ -273,6 +459,7 @@ impl<O> WheelTaker<O> {
             vertical: false,
             zoom: false,
             gated: false,
+            directional: false,
             scrolls: false,
             notch: WheelNotch::DEFAULT,
             room: None,
@@ -284,14 +471,17 @@ impl<O> WheelTaker<O> {
 
     /// The taker a shape with `sense` registers, `None` when `sense` has no wheel bit: `WHEEL` takes both scroll
     /// axes and zoom; `WHEEL_X`, `WHEEL_Y` and `WHEEL_ZOOM` take one share each and combine; `WHEEL_ZOOMS_VIEW`
-    /// makes a zoom zone.
+    /// makes a zoom zone; `WHEEL_Y_FOCUSED` takes the vertical share and makes the taker gated, so every axis it takes
+    /// waits for focus or arming.
     pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self> {
         let all = sense.contains(Sense::WHEEL);
+        let focused = sense.contains(Sense::WHEEL_Y_FOCUSED);
         let taker = WheelTaker::new(owner, rect)
             .horizontal(all || sense.contains(Sense::WHEEL_X))
-            .vertical(all || sense.contains(Sense::WHEEL_Y))
+            .vertical(all || focused || sense.contains(Sense::WHEEL_Y))
             .zoom(all || sense.contains(Sense::WHEEL_ZOOM))
-            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW));
+            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW))
+            .gated(focused);
         (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view).then_some(taker)
     }
 
@@ -337,6 +527,14 @@ impl<O> WheelTaker<O> {
     /// Whether every axis needs focus or arming.
     pub const fn gated(mut self, on: bool) -> Self {
         self.gated = on;
+        self
+    }
+
+    /// Opts a value control into directional editing, without changing the default focus gate.
+    /// The caller registers both scroll axes and keeps the taker gated so presses can arm it.
+    #[must_use]
+    pub const fn directional(mut self, on: bool) -> Self {
+        self.directional = on;
         self
     }
 
@@ -422,15 +620,30 @@ fn for_field(wheel: &Wheel) -> bool {
     !(mods.alt || mods.cmd || mods.ctrl) && (wheel.scroll.y != 0.0 || (mods.shift && wheel.scroll.x != 0.0))
 }
 
-/// Whether `wheel` carries a pinch, a touch zoom or a rotation: the zoom share's values.
+/// Whether `wheel` carries a pinch, a touch zoom, a rotation or a two-finger pan: the zoom share's values.
 fn pinches(wheel: &Wheel) -> bool {
-    wheel.zoom != 1.0 || wheel.touch_zoom != 1.0 || wheel.rotation != 0.0 || wheel.touch_rotation != 0.0
+    wheel.zoom != 1.0
+        || wheel.zoom_lines != Vec2::ZERO
+        || wheel.touch_zoom != 1.0
+        || wheel.rotation != 0.0
+        || wheel.touch_rotation != 0.0
+        || wheel.touch_pan != Vec2::ZERO
 }
 
 /// `wheel` without the zoom share's values: a scroll share carries no pinch or rotation, so a field or a scroll region
 /// never reads one.
 const fn scroll_only(wheel: Wheel) -> Wheel {
-    Wheel { zoom: 1.0, touch_zoom: 1.0, rotation: 0.0, touch_rotation: 0.0, zooms: false, ..wheel }
+    Wheel {
+        zoom: 1.0,
+        zoom_lines: Vec2::ZERO,
+        zoom_gathered: Vec2::ZERO,
+        touch_zoom: 1.0,
+        rotation: 0.0,
+        touch_rotation: 0.0,
+        touch_pan: Vec2::ZERO,
+        zooms: false,
+        ..wheel
+    }
 }
 
 /// The split rule. A focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
@@ -465,7 +678,8 @@ pub fn split<O: Copy + PartialEq>(
     if !running {
         *gesture = WheelGesture::default();
     }
-    let field = focus.taker.filter(|focused| !focus.by_position && takers.iter().any(|taker| taker.field && taker.owner == *focused));
+    let field =
+        focus.taker.filter(|focused| !focus.by_position && takers.iter().any(|taker| taker.field && !taker.directional && taker.owner == *focused));
     let app_field = focus.app_field && !focus.by_position;
     // A value control keeps its gesture only while the pointer is over it: once the pointer leaves, the gesture goes
     // on by position as a running one (value controls excluded) and the control hears its end now, so its edit run
@@ -524,17 +738,43 @@ fn split_at<O: Copy + PartialEq>(
     // Takers register outer first, so among equal areas the later one is the deeper (or the upper) and goes first.
     let mut under: Vec<&WheelTaker<O>> = takers.iter().rev().filter(|taker| taker.rect.contains(at)).collect();
     under.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
-    // A trackpad steps a value control only while it is focused or armed: over anything else it scrolls the panel.
+    // Read intent without changing anyone's input: a running panel gesture can cross a
+    // directional control without that control becoming an eligible recipient.
+    // A dominant horizontal swipe, or a Shift-wheel whatever its vertical component; the edit distance is the axis
+    // that intent names, so a Shift-wheel with a little sideways drift still edits by its vertical share.
+    let horizontal = wheel.scroll.x.abs() > wheel.scroll.y.abs();
+    let sideways = horizontal || (wheel.mods.shift && wheel.scroll.y != 0.0);
+    // A trackpad otherwise steps a value control only while it is focused or armed.
     let fingers = wheel.source.fingers();
-    let open = |taker: &WheelTaker<O>| (!taker.gated && !(fingers && taker.value)) || armed == Some(taker.owner) || focused == Some(taker.owner);
+    let open = |taker: &WheelTaker<O>| {
+        if taker.directional {
+            !(wheel.mods.alt || wheel.mods.cmd || wheel.mods.ctrl) && (sideways || armed == Some(taker.owner))
+        } else {
+            (!taker.gated && !(fingers && taker.value)) || armed == Some(taker.owner) || focused == Some(taker.owner)
+        }
+    };
     // The running gesture's owner, while it is registered and open; it takes its axes wherever the pointer is. A
     // focused field holds the wheel by the field rule alone, so a wheel with Alt or Cmd/Ctrl still reaches the view.
-    let held: Option<&WheelTaker<O>> = latch
-        .flatten()
-        .and_then(|owner| takers.iter().find(|taker| taker.owner == owner && open(taker) && !(taker.field && focused == Some(taker.owner))));
+    let held: Option<&WheelTaker<O>> = latch.flatten().and_then(|owner| {
+        // A focused field holds the wheel by the field rule alone, not a directional control: that one took the
+        // gesture by position and keeps it while it runs.
+        takers.iter().find(|taker| taker.owner == owner && open(taker) && !(taker.field && !taker.directional && focused == Some(taker.owner)))
+    });
     // Who takes a scroll axis by position: any open taker for a new gesture; during a running one no value control,
     // so a control the pointer passes over does not take the scroll over.
     let free = |taker: &WheelTaker<O>| open(taker) && (latch.is_none() || !taker.value);
+    let horizontal_recipient = held
+        .filter(|taker| taker.horizontal)
+        .or_else(|| under.iter().copied().find(|taker| taker.horizontal && free(taker) && taker.has_room(false, wheel.scroll.x)));
+    let wheel = if sideways && horizontal_recipient.is_some_and(|taker| taker.directional) {
+        // Only the selected directional recipient reads a normalized dominant-axis share.
+        // Another owner, including a latched panel or a command-chord recipient, keeps the
+        // device's original components unchanged.
+        let (along, lines) = if horizontal { (wheel.scroll.x, wheel.lines.x) } else { (wheel.scroll.y, wheel.lines.y) };
+        Wheel { scroll: Vec2::new(along, 0.0), lines: Vec2::new(lines, 0.0), ..wheel }
+    } else {
+        wheel
+    };
     let zone = (wheel.scroll.y != 0.0).then(|| under.iter().position(|t| (t.vertical || t.zooms_view) && open(t))).flatten();
     let zone_view = zone.filter(|&at| !under[at].vertical).and_then(|at| under[at + 1..].iter().find(|t| t.zoom && open(t))).map(|t| t.owner);
     // A running gesture zooms a view by the zone only when it is that view's gesture.
@@ -576,12 +816,21 @@ fn split_at<O: Copy + PartialEq>(
             Some((_, share)) => {
                 share.scroll += part.scroll;
                 share.zoom *= part.zoom;
+                share.zoom_lines += part.zoom_lines;
                 share.touch_zoom *= part.touch_zoom;
                 share.rotation += part.rotation;
                 share.touch_rotation += part.touch_rotation;
+                share.touch_pan += part.touch_pan;
                 share.zooms |= part.zooms;
             }
             None => shares.push((owner, part)),
+        }
+    }
+    // A directional value control reads a plain notch: Shift reached it as the request for the sideways wheel (the
+    // rule above), never as a multiplier of its step. Another taker keeps its modifiers.
+    for (owner, share) in &mut shares {
+        if takers.iter().any(|taker| taker.directional && taker.owner == *owner) {
+            share.mods = Mods { shift: false, ..share.mods };
         }
     }
     shares
@@ -594,6 +843,12 @@ mod tests {
 
     fn wheel(x: f32, y: f32) -> Wheel {
         Wheel::new(Vec2::new(x, y), Mods::NONE, WheelUnit::Point, WheelPhase::Move)
+    }
+
+    /// The first share of a split at `at` with nothing armed or latched.
+    fn share_of(takers: &[WheelTaker<u8>], at: Pos2, wheel: Wheel, focus: Option<u8>, armed: Option<u8>) -> (u8, Wheel) {
+        let mut gesture = WheelGesture::default();
+        split(takers, at, wheel, WheelFocus::new(focus), armed, &mut gesture, 0.0)[0]
     }
 
     fn rect(size: f32) -> Rect {
@@ -646,5 +901,106 @@ mod tests {
         assert_eq!(shares.iter().map(|(o, w)| (*o, w.zooms)).collect::<Vec<_>>(), [(1, false)], "no zoom taker: the zone is passed over");
         let shares = split(&[region, view, zone], at, wheel(4.0, 0.0), WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
         assert_eq!(shares.iter().map(|(o, w)| (*o, w.zooms)).collect::<Vec<_>>(), [(2, false)], "the horizontal share passes the zone");
+    }
+
+    #[test]
+    fn fast_notches_accelerate_to_a_cap_and_reset_on_reversal_or_idle_but_a_lone_notch_does_not() {
+        const NOTCH: f64 = 40.0;
+        // What one notch of `y` points adds to the owed motion.
+        let notch = |ease: &mut WheelEase, y: f64, now: f64| {
+            let before = ease.owed.y;
+            ease.feed(Vec2::new(0.0, y as f32), now);
+            ease.owed.y - before
+        };
+        let mut ease = WheelEase::default();
+        assert_eq!(notch(&mut ease, NOTCH, 1.0), NOTCH, "a lone notch is one notch");
+        assert_eq!(notch(&mut ease, NOTCH, 1.5), NOTCH, "a slow notch is one notch");
+
+        let mut gains = Vec::new();
+        for i in 1..=20 {
+            gains.push(notch(&mut ease, NOTCH, 1.5 + f64::from(i) * 0.02));
+        }
+        // The owed sum rounds in its last bits, so per-notch gains compare within a hundredth of a point.
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(gains.windows(2).all(|pair| pair[1] > pair[0] - 0.01), "a fast run never pays less per notch: {gains:?}");
+        let fastest = gains.iter().copied().fold(0.0, f64::max);
+        assert!(fastest > 2.0 * NOTCH, "a fast run accelerates: {gains:?}");
+        assert!(fastest < 6.0 * NOTCH + 0.01, "the acceleration is capped: {gains:?}");
+        assert!(gains.last().is_some_and(|&last| near(last, 6.0 * NOTCH)), "a long run reaches the cap and stays there: {gains:?}");
+
+        notch(&mut ease, -NOTCH, 1.5 + 21.0 * 0.02);
+        assert_eq!(ease.owed.y, -NOTCH, "a reversal drops what was owed and starts again at one notch");
+
+        for i in 1..=10 {
+            notch(&mut ease, -NOTCH, 2.0 + f64::from(i) * 0.02);
+        }
+        assert!(notch(&mut ease, -NOTCH, 2.0 + 11.0 * 0.02) < -NOTCH - 1.0, "precondition: the run is fast again");
+        assert!(near(notch(&mut ease, -NOTCH, 5.0), -NOTCH), "an idle gap starts again at one notch");
+    }
+
+    #[test]
+    fn directional_value_wheel_keeps_plain_defaults_and_requires_arming_only_for_vertical() {
+        let panel = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let control = WheelTaker::new(2u8, rect(100.0)).horizontal(true).vertical(true).value(true).gated(true);
+        let at = pos2(10.0, 10.0);
+        let shares =
+            |control, wheel, focus, armed| split(&[panel, control], at, wheel, WheelFocus::new(focus), armed, &mut WheelGesture::default(), 0.0);
+        assert_eq!(shares(control, wheel(0.0, 6.0), Some(2), None)[0].0, 2, "default focus gate is unchanged");
+        assert_eq!(shares(control, wheel(6.0, 0.0), None, None)[0].0, 1, "default unfocused sideways scroll stays with the panel");
+        let directional = control.directional(true);
+        assert_eq!(shares(directional, wheel(0.0, 6.0), Some(2), None)[0].0, 1, "focus alone does not rearm vertical editing");
+        assert_eq!(shares(directional, wheel(0.0, 6.0), Some(2), Some(2))[0].0, 2, "an explicit press arms vertical editing");
+        let horizontal = shares(directional, wheel(6.0, 0.0).source(WheelSource::Trackpad), None, None);
+        assert_eq!((horizontal[0].0, horizontal[0].1.scroll), (2, Vec2::new(6.0, 0.0)), "an unselected horizontal trackpad swipe edits");
+        let diagonal_right = shares(directional, wheel(12.0, -3.0), None, None);
+        assert_eq!((diagonal_right[0].0, diagonal_right[0].1.scroll), (2, Vec2::new(12.0, 0.0)), "horizontal-dominant intent keeps its sign");
+        let shifted = shares(directional, Wheel { mods: Mods::SHIFT, ..wheel(0.0, 6.0) }, None, None);
+        assert_eq!((shifted[0].0, shifted[0].1.scroll), (2, Vec2::new(6.0, 0.0)), "Shift-wheel is explicitly sideways");
+        assert!(!shifted[0].1.mods.shift, "the directional share carries one plain notch, not Shift's ten");
+        let diagonal = shares(directional, wheel(3.0, -12.0), Some(2), None);
+        assert!(diagonal.iter().all(|(owner, _)| *owner == 1), "a vertical-dominant swipe stays with the panel despite focus");
+        assert_eq!(diagonal[0].1.scroll.y, -12.0, "vertical scrolling remains available");
+        for mods in [Mods::CTRL, Mods::ALT, Mods::CMD, Mods { shift: true, ..Mods::CTRL }] {
+            let chord = shares(directional, Wheel { mods, ..wheel(12.0, -3.0) }, None, None);
+            assert_eq!((chord[0].0, chord[0].1.scroll), (1, Vec2::new(12.0, -3.0)), "command chords keep both original panel components: {mods:?}");
+        }
+    }
+
+    #[test]
+    fn directional_shift_wheel_with_both_axes_edits_by_its_vertical_share() {
+        let panel = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let directional = WheelTaker::new(2u8, rect(100.0)).horizontal(true).vertical(true).value(true).gated(true).directional(true);
+        let at = pos2(10.0, 10.0);
+        let mixed = share_of(&[panel, directional], at, Wheel { mods: Mods::SHIFT, ..wheel(3.0, -12.0) }, None, None);
+        assert_eq!(mixed.0, 2, "Shift-wheel with mixed axes reaches the directional control");
+        assert_eq!(mixed.1.scroll, Vec2::new(-12.0, 0.0), "and edits by its vertical share");
+        assert!(!mixed.1.mods.shift, "one plain notch");
+        let plain = share_of(&[panel, directional], at, wheel(3.0, -12.0), None, None);
+        assert_eq!(plain.0, 1, "without Shift a vertical-dominant swipe is the panel's");
+    }
+
+    #[test]
+    fn a_focused_directional_field_keeps_its_running_gesture() {
+        let panel = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let field = WheelTaker::new(2u8, rect(100.0)).horizontal(true).vertical(true).value(true).gated(true).directional(true).field(true);
+        let at = pos2(10.0, 10.0);
+        let mut gesture = WheelGesture::default();
+        let first = split(&[panel, field], at, wheel(6.0, -3.0), WheelFocus::new(Some(2)), None, &mut gesture, 0.0);
+        assert_eq!(first[0].0, 2, "the focused directional field takes the first sideways event");
+        let second = split(&[panel, field], at, wheel(6.0, -3.0), WheelFocus::new(Some(2)), None, &mut gesture, 0.05);
+        assert_eq!(second[0].0, 2, "and the next event of the same gesture, though it is a focused field");
+    }
+
+    #[test]
+    fn directional_control_under_a_running_panel_scroll_must_not_strip_its_vertical_share() {
+        let panel = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let directional = WheelTaker::new(2u8, rect(100.0)).horizontal(true).vertical(true).value(true).gated(true).directional(true);
+        let mut gesture = WheelGesture::default();
+        let first = split(&[panel, directional], pos2(200.0, 200.0), wheel(12.0, -3.0), WheelFocus::new(None), None, &mut gesture, 0.0);
+        assert_eq!((first[0].0, first[0].1.scroll), (1, Vec2::new(12.0, -3.0)));
+        // The existing panel-owned gesture crosses an opted-in slider. Values are excluded while
+        // another owner holds the gesture, so the untouched panel must retain BOTH scroll axes.
+        let crossing = split(&[panel, directional], pos2(10.0, 10.0), wheel(12.0, -3.0), WheelFocus::new(None), None, &mut gesture, 0.001);
+        assert_eq!((crossing[0].0, crossing[0].1.scroll), (1, Vec2::new(12.0, -3.0)));
     }
 }
