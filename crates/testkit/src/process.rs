@@ -470,34 +470,64 @@ mod tests {
     #[test]
     fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
         use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-        use rustix::io::{FdFlags, fcntl_setfd};
-        use std::os::fd::AsRawFd;
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::OpenOptionsExt;
 
-        let mut seen = Observed::default();
-        let limits = RunLimits { max_output_bytes: 1024, timeout: None };
-        let (control_reader, control_writer) = io::pipe().unwrap();
-        let (mut alive_reader, alive_writer) = io::pipe().unwrap();
-        fcntl_setfd(&control_reader, FdFlags::empty()).unwrap();
-        fcntl_setfd(&alive_writer, FdFlags::empty()).unwrap();
-        // The descendant holds the write end of `alive` and blocks reading `control`, with neither
-        // output pipe open. After the run, a read of `alive` that would block shows the descendant
-        // is still running; closing `control` then ends it, and `alive` reaches end of file.
-        let script = "(: >&\"$2\" && read x <&\"$1\") </dev/null >/dev/null 2>&1 & exit 0";
+        let directory = tempfile::tempdir().unwrap();
+        let (control, alive, ready) = (directory.path().join("control"), directory.path().join("alive"), directory.path().join("ready"));
+        let pid_file = directory.path().join("pid");
+        for fifo in [&control, &alive, &ready] {
+            assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        }
+        let nonblocking = OFlags::NONBLOCK.bits() as i32;
+        // The FIFOs are opened by name, so no descriptor of this process passes to the child or to
+        // the children that other tests start at the same time. The read end of `alive` is opened
+        // without blocking, so the descendant can open it for writing at once.
+        let mut alive_reader = OpenOptions::new().read(true).custom_flags(nonblocking).open(&alive).unwrap();
+        // The test holds the write end of `control` for the whole run. A read end opened for a
+        // moment lets the write end open without blocking.
+        let control_probe = OpenOptions::new().read(true).custom_flags(nonblocking).open(&control).unwrap();
+        let control_writer = OpenOptions::new().write(true).custom_flags(nonblocking).open(&control).unwrap();
+        drop(control_probe);
+        // The child writes its process id to a temporary file and renames it before starting the
+        // descendant. The descendant opens `control` for reading and `alive` for writing, then writes to
+        // `ready` and blocks reading `control`, with neither output pipe open. The child exits after
+        // the descendant has written to `ready`.
+        let script = "echo $$ >\"$4.tmp\" && mv \"$4.tmp\" \"$4\" || exit 1; (exec 4<\"$1\" 3>\"$2\"; echo >\"$3\"; read x <&4) </dev/null >/dev/null 2>&1 & read r <\"$3\"; exit 0";
         let mut command = sh(script);
-        command.args(["sh", &control_reader.as_raw_fd().to_string(), &alive_writer.as_raw_fd().to_string()]);
-        let got = run(command, limits, &mut seen);
-        drop(control_reader);
-        drop(alive_writer);
-        let flags = fcntl_getfl(&alive_reader).unwrap();
-        fcntl_setfl(&alive_reader, flags | OFlags::NONBLOCK).unwrap();
-        let alive = alive_reader.read(&mut [0]);
-        fcntl_setfl(&alive_reader, flags).unwrap();
+        command.arg("sh").arg(&control).arg(&alive).arg(&ready).arg(&pid_file);
+        let limits = RunLimits { max_output_bytes: 1024, timeout: None };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(run(command, limits, &mut Observed::default()));
+        });
+        // A run that waits for the descendant does not return until the descendant ends. After 60
+        // seconds, if the child's process id is available, the test sends a kill signal to its
+        // process group, closes `control` and waits up to 60 more seconds for the run. It then fails.
+        let Ok(got) = rx.recv_timeout(Duration::from_secs(60)) else {
+            // The descendant cannot exit while `control` is open, so the group still exists when it
+            // is signaled.
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|pid| pid.trim().parse::<u32>().ok()).filter(|&pid| pid > 0) {
+                let _ = sh(&format!("kill -s KILL -- -{pid}")).status();
+                drop(control_writer);
+                let _ = rx.recv_timeout(Duration::from_secs(60));
+            }
+            panic!("the run did not return while the descendant was running");
+        };
+        let still_running = alive_reader.read(&mut [0]);
+        // Closing the write end of `control` ends the descendant's read, and it exits. The run has
+        // returned, so the descendant has opened `control` and written to `ready`.
         drop(control_writer);
+        let flags = fcntl_getfl(&alive_reader).unwrap();
+        fcntl_setfl(&alive_reader, flags & !OFlags::NONBLOCK).unwrap();
         let mut remaining = Vec::new();
-        alive_reader.read_to_end(&mut remaining).unwrap();
+        let _ = alive_reader.read_to_end(&mut remaining);
         let out = got.unwrap();
         assert!(out.status.success());
-        assert!(matches!(alive, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+        assert!(
+            matches!(still_running, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+            "the descendant was not running when the run returned"
+        );
     }
 
     /// On Windows, a successful run waits for the child alone. A descendant that holds neither
