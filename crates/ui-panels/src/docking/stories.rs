@@ -207,6 +207,20 @@ fn block_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
         .into()
 }
 
+/// FilmCraft's group header (`DockConfig::tab_look(PanelTabLook::Underline)`): the strip on the panel surface, the
+/// shown tab's label underlined, and the panel menu button in the strip's middle at its end.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn underlined_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .tab_look(PanelTabLook::Underline)
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
 #[story(GroupGrip<usize>, covers = [Default])]
 fn a_group_grip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     GroupGrip::new(DragUnit::Group(LAYERS), PanelKey::of(&LAYERS)).label("Move tab group").show(ui).into()

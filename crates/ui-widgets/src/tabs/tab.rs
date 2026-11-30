@@ -102,6 +102,8 @@ struct Sizes {
     /// The height of the selected tab's indicator bar.
     indicator: f32,
     text_only: bool,
+    /// Whether the shown tab underlines its own label: a text tab, and a panel tab in [`PanelTabLook::Underline`].
+    underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
     middle: bool,
 }
@@ -425,9 +427,10 @@ impl Component for Tab<'_> {
         };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
+        let underlined_panel = key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Underline;
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
-        } else if text_only {
+        } else if text_only || underlined_panel {
             Stateful::new(c(clear))
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
@@ -457,6 +460,11 @@ impl Component for Tab<'_> {
             // A ribbon look may rest its tabs in the normal text colour (`RibbonLook::tabs`).
             (true, _) if cx.env::<crate::buttons::RibbonLook>().tab_ink => ink(colors.text.normal, colors.accent.text),
             (true, _) => ink(colors.text.muted, colors.accent.text),
+            // With no fill to show it, a tab under the pointer takes the shown tab's ink.
+            _ if underlined_panel => {
+                let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
+                Stateful::new(muted).off(States::new(muted, normal, normal, disabled)).on(States::new(normal, normal, normal, disabled))
+            }
             _ => ink(colors.text.muted, colors.text.normal),
         };
         let sizes = Sizes {
@@ -469,6 +477,8 @@ impl Component for Tab<'_> {
             underline_gap: space.gap.tight,
             indicator: stroke.thick,
             text_only,
+            // A strip that slides its underline paints the one underline itself.
+            underlined: (text_only && !key.kind.slides_underline()) || underlined_panel,
             middle: ribbon,
         };
         let marker = MarkerStyle::of(cx);
@@ -622,8 +632,7 @@ impl Component for Tab<'_> {
             let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), sizes.indicator.min(rect.height())));
             draw.fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), color);
         }
-        // A strip that slides its underline paints the one underline itself.
-        if sizes.text_only && selected && !self.kind.slides_underline() {
+        if sizes.underlined && selected {
             let y = placed.label.bottom() + sizes.underline_gap;
             let line = PaintShape::Path(vec![Pos2::new(placed.label.left(), y), Pos2::new(placed.label.right(), y)]);
             draw.stroke(&line, StrokeWidth::Thick, style.underline);
