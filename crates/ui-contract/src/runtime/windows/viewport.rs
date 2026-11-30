@@ -212,6 +212,8 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     });
     if let Some(opener) = closed.flatten() {
         act(ctx, opener, WindowAction::Focus);
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| shared.focus_handoff = Some(due));
     }
 }
 
