@@ -81,19 +81,19 @@ const ROTATE_BY_KEY: &str = "the angle field in the options bar";
 /// The rotate handle of [`RotateZone::Handle`]: the zone's one rotating part, a knob on a stem off the middle of side 0.
 const ROTATE_HANDLE: PartKey = PartKey::new("rotateHandle");
 
-/// The part name of the box's rotating part (its knob, its rotate handle or the outside) under the box's key.
+/// The part name of the box's one rotating part, its knob or its rotate handle, under the box's key; the outside
+/// rotates by each corner, as `rotate.<corner>`.
 const ROTATE_KEY: &str = "rotate";
 
-/// The part name of a keyboard part under the box's key: `handle.<compass point>` for a corner or an edge (corner 0
-/// is the top left, edge 0 the top side, clockwise), `anchor` for the reference point and `body` for the inside.
+/// The part name of a keyboard part under the box's key: `handle.<n>` for a corner (0 to 3, from the top left
+/// clockwise) or an edge (4 to 7, from the top side clockwise), `anchor` for the reference point and `box` for the
+/// inside.
 fn part_key_of(part: BoxPart) -> String {
-    const CORNERS: [&str; 4] = ["nw", "ne", "se", "sw"];
-    const EDGES: [&str; 4] = ["n", "e", "s", "w"];
     match part {
-        BoxPart::Corner(at) => format!("handle.{}", CORNERS[usize::from(at % 4)]),
-        BoxPart::Edge(at) => format!("handle.{}", EDGES[usize::from(at % 4)]),
+        BoxPart::Corner(at) => format!("handle.{}", at % 4),
+        BoxPart::Edge(at) => format!("handle.{}", 4 + at % 4),
         BoxPart::Pivot => "anchor".to_owned(),
-        _ => "body".to_owned(),
+        _ => "box".to_owned(),
     }
 }
 
@@ -1616,12 +1616,20 @@ impl Component for TransformBox<'_> {
             node.name = Name::Text(words.rotate_knob.as_str().to_owned());
             node.automation_key(ROTATE_KEY);
         } else if cx.resolved.automation_key.is_some() {
-            // Without a knob the box turns from its rotate handle or from the outside: the handle, else the outside
-            // by the top right corner, is `<key>.rotate`, a node only when the box is keyed.
-            if let Some(part) = [ROTATE_HANDLE.at(0), OUTSIDE.at(1)].into_iter().find(|part| cx.part_if_declared(*part).is_some()) {
-                let node = access.node(part, Role::BUTTON);
+            // Without a knob the box turns from its rotate handle, `<key>.rotate`, or from the outside by each corner,
+            // `<key>.rotate.<corner>`: nodes only when the box is keyed.
+            if cx.part_if_declared(ROTATE_HANDLE.at(0)).is_some() {
+                let node = access.node(ROTATE_HANDLE.at(0), Role::BUTTON);
                 node.name = Name::Text(words.rotate_knob.as_str().to_owned());
                 node.automation_key(ROTATE_KEY);
+            } else {
+                for corner in 0..4u64 {
+                    if cx.part_if_declared(OUTSIDE.at(corner)).is_some() {
+                        let node = access.node(OUTSIDE.at(corner), Role::BUTTON);
+                        node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+                        node.automation_key(&format!("{ROTATE_KEY}.{corner}"));
+                    }
+                }
             }
         }
     }

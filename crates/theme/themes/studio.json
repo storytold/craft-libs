@@ -80,10 +80,12 @@
       "dark": {
         "accent.soft": "#2f6bdf2e",
         "accent.solid": "#2f6bdf",
+        "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
         "line.border": "#303030",
         "line.control_edge": "#505050",
         "line.divider": "#303030",
+        "line.focus": "#5794ec",
         "state.hover": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",
@@ -95,7 +97,8 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
         "text.normal": "#d1d1d1",
-        "text.on_accent": "#ffffff"
+        "text.on_accent": "#ffffff",
+        "text.on_strong": "#ffffff"
       }
     }
   }

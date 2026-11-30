@@ -1335,11 +1335,12 @@ impl<'p> Pass<'p> {
             group = group.tooltip(tip.clone());
         }
         let nested = line.nested;
+        let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
                     let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
-                    if let Some(key) = &line.automation_key {
+                    if let Some(key) = &option_prefix {
                         radio = radio.automation_key(crate::runtime::access::part_key(key, id));
                     }
                     if let Some(reason) = line.param.disabled_reason(id) {

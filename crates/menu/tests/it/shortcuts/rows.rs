@@ -145,6 +145,21 @@ fn own_areas_show_only_the_apps_entries_and_open_on_the_first() {
     assert_eq!(area(&rig), "all");
 }
 
+/// With `scope_areas`, Show lists Application and then each panel scope the keymap declares, in place of the built-in
+/// entries, and the dialog opens on Application.
+#[trial]
+fn scope_areas_list_application_then_the_panels() {
+    let rig = Rig::tuned(Platform::Mac, |options| {
+        options.area_tabs = true;
+        options.scope_areas = true;
+    });
+    let tabs = rig.names_with(Role::TAB, "");
+    assert_eq!(tabs.first().map(String::as_str), Some("Application"), "Application comes first: {tabs:?}");
+    assert!(tabs.iter().skip(1).all(|tab| tab.ends_with(" Panel")), "the panels follow it: {tabs:?}");
+    assert!(!tabs.iter().any(|tab| tab == "All Commands"), "no built-in entry: {tabs:?}");
+    assert_eq!(area(&rig), "application", "the dialog opens on Application");
+}
+
 /// Show as tabs is a tab list named like the Show select it replaces.
 #[trial]
 fn area_tabs_are_named_show() {

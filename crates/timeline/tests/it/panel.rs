@@ -1237,6 +1237,23 @@ fn a_secondary_click_on_a_switch_reports_the_rows_context_menu_and_toggles_nothi
     assert_eq!(panel.switches(), 0, "a secondary click on a host button toggles nothing");
 }
 
+/// AccessKit's context-menu action on a header switch's node, the source patch's, asks for the row's menu as a
+/// secondary click on the switch does: the node offers the action, and the switch stays as it was.
+#[trial]
+fn the_context_menu_action_on_a_switchs_node_asks_for_the_rows_menu() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.source_patch = Some(V1));
+    let patch = keyed_target(&panel.fixture, "timeline.track.V1.sourcePatch");
+    assert!(
+        panel.fixture.tree().declares_key(patch.node, craft_ui::runtime::egui::access::Declared::ContextMenu),
+        "the source patch's node offers its row's context menu"
+    );
+    panel.clear();
+    panel.fixture.access(craft_ui::testing::focus::AccessActionKind::ShowContextMenu, &patch).settle();
+    assert!(panel.menus().contains(&(Some(V1), None)), "the request asks for V1's menu: {:?}", panel.menus());
+    assert_eq!(panel.switches(), 0, "the request toggles nothing");
+}
+
 /// A secondary click on a host button with a menu opens its entries, keyed under the button's track, and the chosen
 /// one is reported with the button's rect; with no menu the click reports the button itself as secondary, and a
 /// primary click reports the button.

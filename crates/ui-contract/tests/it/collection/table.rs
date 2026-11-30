@@ -110,7 +110,8 @@ fn sorts(events: &[CollectionEvent<usize, Dismissed>]) -> Vec<ColumnKey> {
         .collect()
 }
 
-/// Collection, header, grip and row keys identify their corresponding accessibility nodes.
+/// Collection, header, grip and row keys identify their corresponding accessibility nodes; a column with an
+/// automation part keys its header and grip by that part, and a header cell offers the header menu.
 #[trial]
 fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
     use craft_ui::contract::ToggleColumn;
@@ -120,6 +121,7 @@ fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
             let columns = vec![
                 ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)).resizable(),
                 ColumnSpec::toggle(ColumnKey::new("mark"), "Mark", ToggleColumn::default()),
+                ColumnSpec::new(ColumnKey::new("size"), "Size", ColumnWidth::Fixed(COL)).resizable().automation_part("Size"),
             ];
             let table = Table::new(CollectionProps::new().columns(columns)).id_salt("table");
             let table = if keyed { table.automation_key("k") } else { table };
@@ -129,8 +131,11 @@ fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
             });
         });
         fixture.settle();
-        for key in ["k.header.name", "k.resize.name", "row", "row.mark"] {
+        for key in ["k.header.name", "k.resize.name", "k.header.Size", "k.resize.Size", "row", "row.mark"] {
             assert_eq!(fixture.tree().find_key(key).len(), usize::from(keyed), "key {key}");
+        }
+        for header in fixture.tree().find_key("k.header.name") {
+            assert!(fixture.tree().declares_key(header, craft_ui::runtime::egui::access::Declared::ContextMenu), "the header cell offers its menu");
         }
     }
 }

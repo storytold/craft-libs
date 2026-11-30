@@ -111,6 +111,9 @@ pub struct ColumnSpec {
     pub hideable: bool,
     /// A remove control at the header's end, which reports `ColumnEvent::Removed`.
     pub remove: Option<ColumnRemove>,
+    /// The part a keyed collection keys the column's header and resize grip by, an app's own id for them, instead of
+    /// the column's key ([`automation_part`](Self::automation_part)).
+    pub automation_part: Option<&'static str>,
 }
 
 /// The remove control of a column's header.
@@ -151,7 +154,22 @@ impl ColumnSpec {
             min_width: 0.0,
             hideable: false,
             remove: None,
+            automation_part: None,
         }
+    }
+
+    /// The column whose header a keyed collection keys `<key>.header.<part>` and whose resize grip `<key>.resize.<part>`,
+    /// an app's own id for them, instead of by the column's key.
+    #[must_use]
+    pub fn automation_part(mut self, part: &'static str) -> Self {
+        self.automation_part = Some(part);
+        self
+    }
+
+    /// The part the column's header and resize grip are keyed by: its [`automation_part`](Self::automation_part), else
+    /// its key's.
+    pub fn key_part(&self) -> std::borrow::Cow<'_, str> {
+        self.automation_part.map_or_else(|| self.key.part(), std::borrow::Cow::Borrowed)
     }
 
     /// A toggle column as wide as a toggle cell, with a header; the other settings off.

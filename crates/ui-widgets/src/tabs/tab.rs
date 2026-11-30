@@ -146,6 +146,9 @@ pub struct TabStyle {
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
+    /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
+    /// ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
+    clips: bool,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
     /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
     strong: bool,
@@ -504,6 +507,7 @@ impl Component for Tab<'_> {
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
             shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
+            clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
             strong,
             marker: marker.side,
             marker_color: marker.color,
@@ -523,9 +527,13 @@ impl Component for Tab<'_> {
         if self.shows_close() {
             parts += sizes.gap + sizes.close_box;
         }
-        // The first letters of the title: the least a shrunk tab shows.
+        // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where a shrunk
+        // panel tab's label ends in one.
         let letters = || {
-            let first: String = label.chars().take(MIN_LETTERS).collect();
+            let mut first: String = label.chars().take(MIN_LETTERS).collect();
+            if self.kind == TabKind::Panel && !cx.style.clips && label.chars().nth(MIN_LETTERS).is_some() {
+                first.push('…');
+            }
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
@@ -646,7 +654,7 @@ impl Component for Tab<'_> {
         }
         let role = if selected { style.label.role } else { style.idle_role };
         let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
-        draw.text(placed.label, &if self.kind.clips_label() { label.wrap(Wrap::Clip) } else { label.elide() });
+        draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
             draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());
         }
