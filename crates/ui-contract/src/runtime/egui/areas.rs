@@ -111,7 +111,7 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
 }
 
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.
-fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
+pub(crate) fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
     let stack: Vec<LayerId> =
         ctx.memory(|memory| memory.layer_ids().filter(|layer| Some(*layer) != skipped && memory.areas().is_visible(layer)).collect());
     stack
