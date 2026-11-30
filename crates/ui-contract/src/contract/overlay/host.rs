@@ -185,7 +185,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
-            areas::show_cover_layer(ctx, areas::CoverLayer { id: cover_id, tier, screen: bounds, scrim, through, absorbs: !layer.exiting });
+            // Work-area constraints place the dialog. Its modal cover spans the whole
+            // client region, including the part on a neighbouring monitor.
+            let screen = layer.region.map_or_else(|| ctx.content_rect(), |region| region.intersect(ctx.content_rect()));
+            areas::show_cover_layer(ctx, areas::CoverLayer { id: cover_id, tier, screen, scrim, through, absorbs: !layer.exiting });
             Some(areas::layer_of(tier, cover_id))
         }
         _ => None,
@@ -219,7 +222,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
     // the frame, so the close is queued once. A popup opened above it later is not touched.
     if overlay.rank.is_modal() && appears {
-        overlay::close_popups_outside(ctx, &[layer.id]);
+        overlay::close_popups_under_modal(ctx, layer.id);
     }
     overlay::begin_layer(ctx, layer.id, tier, layer.exiting, placed.side);
     let shown = areas::show_layer(ctx, &spec, |ui| {
@@ -274,6 +277,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.closes_on_commands = overlay.dismiss.commands;
+    entry.closes_under_modal = overlay.dismiss.modal;
     overlay::record(ctx, entry);
     let dismissed = if layer.exiting { None } else { dismissal(ctx, layer, shown.rect, anchor, scope, &mut memory) };
     // The layer closes after its body ran: the run shows it open, so a record of the run is not replayed.
@@ -323,7 +327,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let tier = overlay.tier(ctx);
     let scope = (overlay.focus != FocusPolicy::NONE).then_some(overlay.focus);
     if overlay.rank.is_modal() && appears {
-        overlay::close_popups_outside(ctx, &[layer.id]);
+        overlay::close_popups_under_modal(ctx, layer.id);
     }
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
@@ -353,6 +357,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.closes_on_commands = overlay.dismiss.commands;
+    entry.closes_under_modal = overlay.dismiss.modal;
     entry.window = true;
     entry.popup = true;
     overlay::record(ctx, entry);
