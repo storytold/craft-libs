@@ -2,7 +2,6 @@
 
 use craft_review::ui::RevisionsPanel;
 use craft_review::{Revision, RevisionKind};
-use craft_ui::contract::Show as _;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
 
