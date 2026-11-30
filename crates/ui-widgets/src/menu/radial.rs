@@ -1,0 +1,874 @@
+//! `RadialMenu`: a ring of up to eight commands that opens around a point, usually the pointer, with a close button in
+//! the middle.
+//!
+//! The ring knows nothing about commands. The app passes the items it wants in the ring, sets the ring's open point
+//! when its shortcut is pressed, and runs the id that [`RadialOutput::picked`] returns as one undo step, the same way
+//! it runs a menu pick. Whether the ring is on, which key opens it and which commands fill it are the app's
+//! preferences.
+//!
+//! The ring shows on a menu layer. While it is open the ring takes Escape, Enter, Space, Tab and the arrow keys; other
+//! keys reach the app as they do under any open menu. A press outside, Escape, the close button and the window losing
+//! focus close it without a pick. In a right-to-left layout the items run counterclockwise from the top, and Tab follows
+//! them.
+
+use super::words::MenuWords;
+use crate::contract::overlay::{Dismiss, Outside, Overlays as _, layer_room};
+use crate::contract::{
+    Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Focus as _, Input, MeasureCx, Mount, Name, NoValue, Outcome, Overlay,
+    OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, SetPosition, Show as _, Styled as _, WordSetCx as _,
+};
+use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
+use crate::runtime::commands::FireSource;
+use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use crate::runtime::overlay::CloseReason;
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use craft_behavior::{HitShape, IconId, Metrics, NavMove, PartKey, PartRef, PressPhase, Sense};
+use craft_keymap::{Chord, Key, Mods};
+use craft_theme::{Stateful, States};
+use egui::{Align2, Pos2, Rect, Response, Vec2, vec2};
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+/// Most items one ring shows. Items past this are not drawn.
+pub const MAX_ITEMS: usize = 8;
+/// Default distance from the ring's center to the center of each item.
+pub const RADIUS: f32 = 72.0;
+/// Default diameter of one item.
+pub const BUTTON: f32 = 40.0;
+/// Diameter of the close button in the middle.
+const CENTER: f32 = 28.0;
+/// Room past the ring's disc, below or above it, kept on screen for a one-line caption.
+const CAPTION: f32 = 24.0;
+/// Room past the outer edge of the items that still counts as the ring.
+const MARGIN: f32 = 8.0;
+/// Largest radius or item size the menu accepts; larger or non-finite values fall back.
+const MAX_SIZE: f32 = 1024.0;
+/// Smallest item size the menu accepts.
+const MIN_BUTTON: f32 = 16.0;
+
+/// One item of the ring.
+const ITEM: PartKey = PartKey::new("item");
+/// The close button in the middle.
+const CLOSE: PartKey = PartKey::new("close");
+/// The ring's popup.
+const RING: &str = "ring";
+
+/// Tab and Shift+Tab step the highlight around the ring.
+const TAB: Chord = Chord::plain(Key::Tab);
+const BACK_TAB: Chord = Chord::new(Mods::SHIFT, Key::Tab);
+
+/// One command in the ring.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RadialItem {
+    /// What [`RadialOutput::picked`] returns for this item. Never shown.
+    pub id: String,
+    /// Caption and accessible name. Translate it in the app.
+    pub label: String,
+    /// The accessible description. For a disabled item, the reason it is disabled.
+    pub detail: Option<String>,
+    /// Painted in the item's ink. Without one, the item shows the label's first letter.
+    pub icon: Option<IconId>,
+    /// `false`: drawn disabled, skipped by the keyboard, and a click picks nothing.
+    pub enabled: bool,
+}
+
+impl RadialItem {
+    /// An enabled item without an icon.
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), detail: None, icon: None, enabled: true }
+    }
+
+    /// The icon the item shows in place of the label's first letter.
+    #[must_use]
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A second line: the accessible description.
+    #[must_use]
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Present but unavailable, with the reason as its description.
+    #[must_use]
+    pub fn disabled(mut self, why: impl Into<String>) -> Self {
+        self.enabled = false;
+        self.detail = Some(why.into());
+        self
+    }
+}
+
+/// Where a point lies relative to an open ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RingHit {
+    /// Over the sector of the item with this index.
+    Slot(usize),
+    /// Over the close button in the middle.
+    Center,
+    /// Past the ring.
+    Outside,
+}
+
+/// The angle of item `index` of `count`, in radians clockwise from straight up on screen. Item 0 is at the top and the
+/// items are spaced evenly. This and the other free functions here describe a left-to-right ring; a right-to-left
+/// layout draws it mirrored.
+pub fn slot_angle(index: usize, count: usize) -> f32 {
+    if count == 0 { 0.0 } else { TAU * (index % count) as f32 / count as f32 }
+}
+
+/// The unit vector from the ring's center toward item `index` of `count`, in screen coordinates (y grows downward).
+pub fn slot_direction(index: usize, count: usize) -> Vec2 {
+    let angle = slot_angle(index, count);
+    vec2(angle.sin(), -angle.cos())
+}
+
+/// `direction` flipped left for right in a right-to-left layout. Applied to an item's place it gives where the item is
+/// drawn; applied to a direction on screen it gives the direction among the items' clockwise angles.
+fn mirrored(direction: Vec2, rtl: bool) -> Vec2 {
+    if rtl { vec2(-direction.x, direction.y) } else { direction }
+}
+
+/// The angle of `direction` in radians clockwise from straight up, in `0..TAU`.
+fn angle_of(direction: Vec2) -> f32 {
+    let angle = direction.x.atan2(-direction.y);
+    if angle < 0.0 { angle + TAU } else { angle }
+}
+
+/// The item whose sector holds `direction`. Each of `count` items owns the `TAU / count` wide sector centered on its
+/// angle. `None` for no items or a zero or non-finite direction.
+pub fn sector(direction: Vec2, count: usize) -> Option<usize> {
+    if count == 0 || !direction.is_finite() || direction.length_sq() <= 0.0 {
+        return None;
+    }
+    let step = TAU / count as f32;
+    let index = ((angle_of(direction) + step / 2.0) / step).floor() as usize;
+    Some(index % count)
+}
+
+/// The enabled item whose angle is nearest `direction`; on a tie, the lower index. `enabled` holds one entry per item.
+pub fn nearest_enabled(direction: Vec2, enabled: &[bool]) -> Option<usize> {
+    if !direction.is_finite() || direction.length_sq() <= 0.0 {
+        return None;
+    }
+    let want = angle_of(direction);
+    let count = enabled.len();
+    let mut best: Option<(usize, f32)> = None;
+    for (index, _) in enabled.iter().enumerate().filter(|(_, on)| **on) {
+        let gap = (slot_angle(index, count) - want).abs();
+        let gap = gap.min(TAU - gap);
+        if best.is_none_or(|(_, b)| gap < b - 1e-4) {
+            best = Some((index, gap));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// Where `pointer` lies relative to a ring of `count` items centered at `center`. Within `inner` of the center is the
+/// close button, past `outer` is outside, and between the two each item owns its [`sector`]. With no items, everything
+/// outside the close button is outside.
+pub fn hit(center: Pos2, pointer: Pos2, count: usize, inner: f32, outer: f32) -> RingHit {
+    let offset = pointer - center;
+    if !offset.is_finite() {
+        return RingHit::Outside;
+    }
+    let distance = offset.length();
+    if distance <= inner {
+        return RingHit::Center;
+    }
+    if distance > outer {
+        return RingHit::Outside;
+    }
+    sector(offset, count).map_or(RingHit::Outside, RingHit::Slot)
+}
+
+/// The center that keeps a ring reaching `reach` in every direction inside `screen`, as near `at` as it can be. On a
+/// screen too small for the ring, the ring is centered on the screen along that axis. A non-finite `at` gives the
+/// screen's center.
+pub fn fit_center(at: Pos2, reach: f32, screen: Rect) -> Pos2 {
+    let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
+    let at = if at.is_finite() { at } else { screen.center() };
+    let axis = |value: f32, low: f32, high: f32| {
+        if high - low < 2.0 * reach { (low + high) / 2.0 } else { value.clamp(low + reach, high - reach) }
+    };
+    Pos2::new(axis(at.x, screen.min.x, screen.max.x), axis(at.y, screen.min.y, screen.max.y))
+}
+
+/// The caption's box: `size` centered on `anchor`, moved as little as needed to lie inside `screen`. A box larger than
+/// the screen starts at the screen's top-left along that axis.
+pub fn caption_rect(anchor: Pos2, size: Vec2, screen: Rect) -> Rect {
+    let rect = Align2::CENTER_CENTER.anchor_size(anchor, size);
+    let shift = |low: f32, high: f32, min: f32, max: f32| {
+        if high - low > max - min || low < min {
+            min - low
+        } else if high > max {
+            max - high
+        } else {
+            0.0
+        }
+    };
+    rect.translate(vec2(shift(rect.min.x, rect.max.x, screen.min.x, screen.max.x), shift(rect.min.y, rect.max.y, screen.min.y, screen.max.y)))
+}
+
+/// The geometry of a ring: the radius asked for and the item diameter, as [`RadialMenu::radius`] and
+/// [`RadialMenu::button_size`] take them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadialRing {
+    radius: f32,
+    button: f32,
+}
+
+impl RadialRing {
+    /// A ring of `radius` from the center to each item's center and items `button` across. A radius that is not
+    /// finite gives [`RADIUS`] and is held to 0 to 1024; an item size that is not finite gives [`BUTTON`] and is held to
+    /// 16 to 1024.
+    pub fn new(radius: f32, button: f32) -> Self {
+        let radius = if radius.is_finite() { radius.clamp(0.0, MAX_SIZE) } else { RADIUS };
+        let button = if button.is_finite() { button.clamp(MIN_BUTTON, MAX_SIZE) } else { BUTTON };
+        RadialRing { radius, button }
+    }
+
+    /// The distance from the center to each item's center that the ring uses: the radius asked for, or the smallest at
+    /// which eight items clear the close button and each other.
+    pub fn ring_radius(self) -> f32 {
+        let clear_center = CENTER / 2.0 + self.button / 2.0 + MARGIN / 2.0;
+        let clear_neighbors = self.button / (2.0 * (PI / MAX_ITEMS as f32).sin());
+        self.radius.max(clear_center).max(clear_neighbors)
+    }
+
+    /// The radius past which the pointer is outside the ring. The ring's disc is drawn to here.
+    pub fn outer_radius(self) -> f32 {
+        self.ring_radius() + self.button / 2.0 + MARGIN
+    }
+
+    /// The radius of the close button, inside which the pointer is over it.
+    pub fn inner_radius(self) -> f32 {
+        CENTER / 2.0
+    }
+
+    /// The diameter of one item.
+    pub fn button(self) -> f32 {
+        self.button
+    }
+
+    /// How far the ring and its caption reach from the center in every direction.
+    pub fn reach(self) -> f32 {
+        self.outer_radius() + CAPTION
+    }
+
+    /// This ring as an open ring draws it on `screen`: when its disc and its caption's room are wider or taller than the
+    /// screen, the item size and the radius are scaled down together until they fit, but never below an item size of
+    /// 16 points.
+    pub fn fitted(self, screen: Rect) -> Self {
+        // The caption takes its room past the disc on every side the ring may be kept from.
+        let half = screen.width().min(screen.height()) / 2.0 - CAPTION;
+        if !half.is_finite() || self.outer_radius() <= half {
+            return self;
+        }
+        let button = self.button;
+        let bounds = [(self.radius, 0.0), (button / 2.0, CENTER / 2.0 + MARGIN / 2.0), (button / (2.0 * (PI / MAX_ITEMS as f32).sin()), 0.0)];
+        let room = half - MARGIN;
+        let scale = bounds.iter().map(|(a, c)| (room - c) / (a + button / 2.0)).fold(1.0_f32, f32::min).max(0.0);
+        let button = (button * scale).max(MIN_BUTTON).min(button);
+        RadialRing { radius: (self.radius * scale).min(room - button / 2.0).max(0.0), button }
+    }
+
+    /// The center of item `index` of `count`'s round button, in a ring drawn at `center`, mirrored in a right-to-left
+    /// layout.
+    pub fn item_center(self, center: Pos2, index: usize, count: usize, rtl: bool) -> Pos2 {
+        center + mirrored(slot_direction(index, count), rtl) * self.ring_radius()
+    }
+
+    /// Where `pointer` lies relative to this ring of `count` items drawn at `center`, mirrored in a right-to-left
+    /// layout.
+    pub fn hit(self, center: Pos2, pointer: Pos2, count: usize, rtl: bool) -> RingHit {
+        hit(center, center + mirrored(pointer - center, rtl), count, CENTER / 2.0, self.outer_radius())
+    }
+}
+
+/// The style of a radial menu.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct RadialMenuStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    /// The ring's disc.
+    disc: Stateful<StyleColor>,
+    /// The disc's edge and a disabled item's outline.
+    edge: Stateful<StyleColor>,
+    /// An item at rest.
+    item: Stateful<StyleColor>,
+    /// The highlighted item.
+    highlight: Stateful<StyleColor>,
+    /// An item's letter or icon, and the close cross; a disabled item's in its off state.
+    ink: Stateful<StyleColor>,
+    /// The highlighted item's letter or icon, the text paired with the strong accent.
+    highlight_ink: Stateful<StyleColor>,
+}
+
+/// The ring's look from the theme tokens: a raised disc, sunken items, the accent for the highlight.
+fn ring_style(cx: &StyleCx<'_>) -> RadialMenuStyle {
+    let colors = &cx.tokens.color;
+    let flat = |color| {
+        let color = cx.color(color);
+        Stateful::new(color).off(States::new(color, color, color, color))
+    };
+    RadialMenuStyle {
+        metrics: Metrics::new(),
+        focus: cx.focus_look(),
+        disc: flat(colors.surface.raised),
+        edge: flat(colors.line.control_edge),
+        item: flat(colors.surface.sunken),
+        highlight: cx.accent_fill(),
+        ink: {
+            let (normal, off) = (cx.color(colors.text.normal), cx.color(colors.text.disabled));
+            Stateful::new(normal).off(States::new(normal, normal, normal, off))
+        },
+        highlight_ink: flat(colors.text.on_strong),
+    }
+}
+
+/// What a radial menu returns: its response, the item picked in this pass and how the ring closed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct RadialOutput {
+    /// The menu's response.
+    pub response: Response,
+    /// The id of the item picked in this pass; the ring closes with it.
+    pub picked: Option<String>,
+    /// How the ring closed in this pass without a pick; `None` while it stays open or when an item was picked.
+    pub closed: Option<CloseReason>,
+}
+
+impl Outcome for RadialOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// A radial command menu over `open`, the point the ring is open around (`None`: closed). The app sets the point to
+/// open the ring; the ring writes `None` back when it closes, by a pick, Escape, a press outside or the close button.
+///
+/// The ring is kept on screen: a point near an edge moves it in, and a window too small for it shrinks it.
+#[derive(crate::contract::Component, crate::contract::Props)]
+#[component(overlay)]
+pub struct RadialMenu<'a> {
+    #[common]
+    common: Common,
+    open: Bind<'a, Option<Pos2>>,
+    items: &'a [RadialItem],
+    /// Distance from the center to each item's center. Default [`RADIUS`]. A radius too small for eight items to clear
+    /// the close button and each other is raised to the smallest that does.
+    #[prop(quantity = "a distance in points from the ring's center to each item's center")]
+    radius: f32,
+    /// Diameter of one item, from 16 to 1024 points. Default [`BUTTON`].
+    #[prop(quantity = "an item's diameter in points")]
+    button_size: f32,
+    picked: Option<String>,
+    closed: Option<CloseReason>,
+    /// The point the ring is open around in this pass, from `update`.
+    at: Option<Pos2>,
+    /// The ring opened in this pass: it starts with the first enabled item highlighted.
+    fresh: bool,
+}
+
+impl<'a> RadialMenu<'a> {
+    /// A ring of `items` (the first [`MAX_ITEMS`]) open around the point `open` holds.
+    pub fn new(open: Bind<'a, Option<Pos2>>, items: &'a [RadialItem]) -> Self {
+        RadialMenu { common: Common::new(), open, items, radius: RADIUS, button_size: BUTTON, picked: None, closed: None, at: None, fresh: false }
+    }
+
+    fn shown_items(&self) -> &'a [RadialItem] {
+        &self.items[..self.items.len().min(MAX_ITEMS)]
+    }
+
+    /// Writes `None` to the binding; `false` when the binding does not take it.
+    fn write_closed(&mut self, cx: &mut Cx<'_, Self>) -> bool {
+        let label: Arc<str> = Arc::from(cx.label().as_str());
+        let mut open = self.open.reborrow();
+        match open.read(cx) {
+            Some(craft_behavior::Mixed::Same(Some(at))) => {
+                open.write(cx, &craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(Some(at)), None, label, None))
+            }
+            _ => true,
+        }
+    }
+}
+
+/// The point a ring with a binding it cannot write closed at.
+#[derive(Clone, Copy, Debug, Default)]
+struct Dismissed(Option<Pos2>);
+
+impl Component for RadialMenu<'_> {
+    const ROLE: Role = Role::GROUP;
+    const OVERLAYS: bool = true;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    type Style = RadialMenuStyle;
+    type Output = RadialOutput;
+
+    fn style(cx: &StyleCx<'_>, _: RadialMenuStyleKey) -> RadialMenuStyle {
+        ring_style(cx)
+    }
+
+    /// The menu draws nothing where it is shown and takes one point there: a leaf of no size runs no pass.
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(1.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    /// A binding the ring cannot write (a given one) keeps the point it closed at in the menu's memory, and the ring
+    /// stays closed until the bound point changes.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup(RING);
+        // A point that is not finite is no point to open around: the ring stays closed.
+        let bound = match self.open.reborrow().read(cx) {
+            Some(craft_behavior::Mixed::Same(Some(at))) if at.is_finite() => Some(at),
+            _ => None,
+        };
+        let dismissed = cx.memory::<Dismissed>().0;
+        if bound != dismissed {
+            cx.memory::<Dismissed>().0 = None;
+        }
+        let mut at = bound.filter(|at| Some(*at) != dismissed);
+        let blurred = cx.core.ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))));
+        if blurred && at.is_some() {
+            self.closed.get_or_insert(CloseReason::FocusLeft(crate::runtime::focus::FocusMove::Other));
+            popup.close(cx);
+            if !self.write_closed(cx) {
+                cx.memory::<Dismissed>().0 = at;
+            }
+            at = None;
+        }
+        let mut open = at.is_some();
+        let now = popup.bind_open(cx, Bind::bound(&mut open).reborrow());
+        self.fresh = now && popup.changed(cx);
+        if !now && let Some(at) = at {
+            if !self.write_closed(cx) {
+                cx.memory::<Dismissed>().0 = Some(at);
+            }
+            self.at = None;
+        } else {
+            self.at = at.filter(|_| now);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup(RING);
+        let Some(at) = self.at else { return };
+        let room = layer_room(&cx.core.ctx);
+        let size = RadialRing::new(self.radius, self.button_size).fitted(room);
+        let center = fit_center(at, size.reach(), room);
+        let side = 2.0 * size.reach();
+        // The point and the room are on the screen; the layer is placed in the space of the layer the menu is shown in.
+        let to_screen = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default();
+        let overlay = Overlay::menu()
+            .placed(to_screen.inverse() * Rect::from_center_size(center, Vec2::splat(side)))
+            .body_scroll(false)
+            .dismiss(Dismiss::new().outside(Outside::Absorb));
+        let words = cx.words::<MenuWords>();
+        let menu = cx.label();
+        let menu = if menu.as_str().is_empty() { words.radial_menu.clone() } else { menu };
+        let close = words.radial_close.clone();
+        let items = self.shown_items();
+        let style = cx.style.clone();
+        let fresh = self.fresh;
+        let shown = ui.show_container(popup, RingLayer::new(overlay), |ui, _| {
+            Ring { common: Common::new(), items, size, style: style.clone(), close: close.as_str().to_owned(), pick: None, closing: false, fresh }
+                .label(menu.clone())
+                .show(ui)
+        });
+        if let Some(why) = ui.closing(popup) {
+            self.closed.get_or_insert(why);
+        }
+        if let Some(ring) = shown.and_then(|shown| shown.inner) {
+            if let Some(index) = ring.pick {
+                self.picked = items.get(index).map(|item| item.id.clone());
+                popup.close(cx);
+            } else if ring.close {
+                self.closed.get_or_insert(CloseReason::Requested);
+                popup.close(cx);
+            }
+        }
+        if (self.picked.is_some() || self.closed.is_some()) && !self.write_closed(cx) {
+            cx.memory::<Dismissed>().0 = Some(at);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RadialOutput {
+        let closed = if self.picked.is_some() { None } else { self.closed };
+        RadialOutput { response: cx.response.clone(), picked: self.picked, closed }
+    }
+}
+
+/// The ring's layer: a popup with no surface of its own, which the ring paints as a disc.
+#[derive(crate::contract::Component)]
+#[component(container, unregistered)]
+struct RingLayer {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    open: Bind<'static, bool>,
+}
+
+impl RingLayer {
+    fn new(overlay: Overlay) -> Self {
+        RingLayer { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(overlay)), open: Bind::given(true) }
+    }
+}
+
+/// The style of the ring's layer.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct RingLayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+/// What the ring's layer reports.
+#[derive(Debug)]
+struct RingLayerOutput {
+    response: Response,
+}
+
+impl Outcome for RingLayerOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+impl Component for RingLayer {
+    const ROLE: Role = Role::GROUP;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    type Style = RingLayerStyle;
+    type Output = RingLayerOutput;
+
+    fn style(_: &StyleCx<'_>, _: RingLayerStyleKey) -> RingLayerStyle {
+        RingLayerStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RingLayerOutput {
+        RingLayerOutput { response: cx.response.clone() }
+    }
+}
+
+impl Container for RingLayer {
+    fn open(&mut self) -> Option<BindMut<'_, bool>> {
+        Some(self.open.reborrow())
+    }
+}
+
+/// What the ring keeps between passes while it is open.
+#[derive(Clone, Debug, Default)]
+struct RingMemory {
+    /// The item the keys move and Enter picks.
+    highlight: Option<usize>,
+    /// The ring has placed its highlight since it opened.
+    placed: bool,
+    /// The id of each slot's command in the last pass.
+    ids: Vec<String>,
+    /// The command the primary button went down on, while it is down.
+    pressed: Option<String>,
+    /// The arrows or Tab moved the highlight since the pointer last moved: the caption names the highlight.
+    keyed: bool,
+    /// The enabled item under the pointer in the last pass.
+    hovered: Option<usize>,
+}
+
+/// What the ring reports to its menu.
+#[derive(Debug)]
+struct RingOutput {
+    response: Response,
+    pick: Option<usize>,
+    close: bool,
+}
+
+impl Outcome for RingOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// The ring inside its layer: one part per item and one for the close button, each hit inside its circle.
+#[derive(crate::contract::Component, crate::contract::Props)]
+#[component(unregistered)]
+struct Ring<'a> {
+    #[common]
+    common: Common,
+    items: &'a [RadialItem],
+    size: RadialRing,
+    style: RadialMenuStyle,
+    close: String,
+    pick: Option<usize>,
+    closing: bool,
+    /// The ring opened in this pass: its memory starts over.
+    fresh: bool,
+}
+
+impl Ring<'_> {
+    fn item(index: usize) -> PartRef {
+        ITEM.at(index as u64)
+    }
+
+    fn enabled_items(&self) -> Vec<bool> {
+        self.items.iter().map(|item| item.enabled).collect()
+    }
+
+    fn first_enabled(&self) -> Option<usize> {
+        self.items.iter().position(|item| item.enabled)
+    }
+
+    /// The enabled item `step` places from `from` in drawn order, round the ring.
+    fn stepped(&self, from: Option<usize>, forward: bool) -> Option<usize> {
+        let count = self.items.len();
+        if count == 0 {
+            return None;
+        }
+        let start = from.unwrap_or(if forward { count - 1 } else { 0 });
+        (1..=count).map(|n| if forward { (start + n) % count } else { (start + count * 2 - n) % count }).find(|at| self.items[*at].enabled)
+    }
+}
+
+/// The direction among the items' clockwise angles an arrow key moves toward. Forward is right in a left-to-right
+/// layout and left in a right-to-left one, where the ring is mirrored, so it is always the clockwise side.
+fn arrow_direction(mv: NavMove) -> Option<Vec2> {
+    match mv {
+        NavMove::Up => Some(vec2(0.0, -1.0)),
+        NavMove::Down => Some(vec2(0.0, 1.0)),
+        NavMove::Forward => Some(vec2(1.0, 0.0)),
+        NavMove::Back => Some(vec2(-1.0, 0.0)),
+        _ => None,
+    }
+}
+
+impl Component for Ring<'_> {
+    const ROLE: Role = Role::MENU;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Both);
+    type Style = RadialMenuStyle;
+    type Output = RingOutput;
+
+    fn style(cx: &StyleCx<'_>, _: RingStyleKey) -> RadialMenuStyle {
+        ring_style(cx)
+    }
+
+    /// The ring with its caption's room below and above it.
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(2.0 * self.size.reach())
+    }
+
+    /// The ring takes the focus, and a press on it past the disc closes it.
+    fn sense(&self) -> Sense {
+        Sense::FOCUS | Sense::CLICK
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let (center, count, rtl) = (rect.center(), self.items.len(), cx.flow.is_rtl());
+        for (index, item) in self.items.iter().enumerate() {
+            let at = self.size.item_center(center, index, count, rtl);
+            // A disabled item offers no click to the pointer or to assistive technology.
+            cx.part(Self::item(index), HitShape::circle(at, self.size.button / 2.0))
+                .sense(if item.enabled { Sense::CLICK } else { Sense::HOVER })
+                .inactive(!item.enabled)
+                .pointer_only("the arrows and Tab move the highlight, and Enter or Space picks it");
+        }
+        cx.part(CLOSE, HitShape::circle(center, CENTER / 2.0)).sense(Sense::CLICK).pointer_only("Escape closes the ring");
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let enabled = self.enabled_items();
+        let first = self.first_enabled();
+        let ids: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
+        let mut memory = cx.memory::<RingMemory>().clone();
+        if self.fresh || !memory.placed {
+            memory = RingMemory { highlight: first, placed: true, ids: ids.clone(), ..RingMemory::default() };
+        }
+        // A highlighted item the app disabled hands the highlight on for the next key; a key in this pass was aimed at
+        // the item that is now disabled and picks nothing.
+        let moved_on = memory.highlight.is_some_and(|at| !enabled.get(at).copied().unwrap_or(false));
+        if moved_on {
+            memory.highlight = memory.highlight.and_then(|at| self.stepped(Some(at), true));
+        }
+        if crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO {
+            memory.keyed = false;
+        }
+        // The pointer coming onto an enabled item makes it the highlight, so the caption and Enter name one command.
+        let hovered = (0..self.items.len()).find(|at| enabled[*at] && cx.part(Self::item(*at)).hovered);
+        if hovered != memory.hovered {
+            if hovered.is_some() {
+                memory.highlight = hovered;
+                memory.keyed = false;
+            }
+            memory.hovered = hovered;
+        }
+        // A slot whose command the app replaced since the last pass picks nothing in this pass: the press or the key
+        // was aimed at the command drawn before.
+        let same = |at: usize| memory.ids.get(at) == ids.get(at);
+        let mut pick = None;
+        let mut close = false;
+        if let PressPhase::Down { start, .. } = cx.press().phase {
+            memory.pressed = None;
+            // The layer is the ring's square; a press in a corner past the disc is a press outside the ring.
+            if start.origin.distance(cx.rect.center()) > self.size.outer_radius() {
+                close = true;
+            }
+        }
+        for (index, on) in enabled.iter().enumerate() {
+            let part = cx.part(Self::item(index));
+            if matches!(part.press.phase, PressPhase::Down { .. }) {
+                memory.pressed = on.then(|| ids[index].clone());
+            }
+            // A click picks only the command its press went down on; an AccessKit click has no press.
+            if let Some(activation) = cx.part_activated(Self::item(index))
+                && *on
+                && same(index)
+                && (activation != FireSource::Pointer || memory.pressed.as_ref() == ids.get(index))
+            {
+                pick = Some(index);
+            }
+        }
+        if cx.part_activated(CLOSE).is_some() {
+            close = true;
+        }
+        while let Some((mv, mods)) = cx.intents().take_move() {
+            if mods.fine || mods.lead {
+                continue;
+            }
+            if let Some(direction) = arrow_direction(mv)
+                && let Some(next) = nearest_enabled(direction, &enabled)
+            {
+                memory.highlight = Some(next);
+                memory.keyed = true;
+            }
+        }
+        for (chord, forward) in [(TAB, true), (BACK_TAB, false)] {
+            cx.claim(chord);
+            while cx.take_claimed(chord) {
+                memory.highlight = self.stepped(memory.highlight, forward);
+                memory.keyed = true;
+            }
+        }
+        if let Some(activation) = cx.activation()
+            && activation.by_key
+            && !moved_on
+            && !activation.mods.alt
+            && !activation.mods.ctrl
+            && !activation.mods.cmd
+            && pick.is_none()
+        {
+            pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
+        }
+        memory.ids = ids;
+        if pick.is_some() || close {
+            memory = RingMemory::default();
+        }
+        *cx.memory::<RingMemory>() = memory;
+        self.pick = pick;
+        self.closing = close;
+    }
+
+    /// The highlighted command, which Enter picks: a screen reader reads it as the menu's value when the arrows or Tab
+    /// move it.
+    fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
+        cx.recall::<RingMemory>().highlight.and_then(|at| self.items.get(at)).map(|item| item.label.clone())
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        use crate::runtime::access::{SubDecl, SubNode, report_sub};
+
+        let count = self.items.len();
+        for (index, item) in self.items.iter().enumerate() {
+            let part = Self::item(index);
+            let mut node = SubNode::new(part, Role::MENU_ITEM);
+            node.name = Name::Text(item.label.clone());
+            node.description = item.detail.clone();
+            node.position = Some(SetPosition::new(index).of(count));
+            report_sub(
+                &cx.core.ctx,
+                &SubDecl {
+                    owner: cx.core.id,
+                    component: "Ring",
+                    node: &node,
+                    rect: cx.part(part).rect,
+                    enabled: cx.resolved.enabled && item.enabled,
+                    focusable: false,
+                    clickable: cx.resolved.enabled && item.enabled,
+                    active: false,
+                    face: None,
+                    label: &item.label,
+                    parent: cx.core.id,
+                },
+            );
+        }
+        let node = access.node(CLOSE, Role::BUTTON);
+        node.name = Name::Text(self.close.clone());
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = &self.style;
+        let draw = ui.draw();
+        let (center, count, rtl) = (cx.rect.center(), self.items.len(), cx.flow.is_rtl());
+        let memory = cx.recall::<RingMemory>();
+        let highlight = memory.highlight;
+        draw.fill(&PaintShape::Circle(center, self.size.outer_radius()), cx.resolve(&style.disc));
+        draw.stroke(&PaintShape::Circle(center, self.size.outer_radius()), StrokeWidth::Thin, cx.resolve(&style.edge));
+        let hovered = (0..count).find(|at| cx.part(Self::item(*at)).hovered);
+        for (index, item) in self.items.iter().enumerate() {
+            let at = self.size.item_center(center, index, count, rtl);
+            let shape = PaintShape::Circle(at, self.size.button / 2.0);
+            let lit = item.enabled && (hovered == Some(index) || highlight == Some(index));
+            if item.enabled {
+                draw.fill(&shape, cx.resolve(if lit { &style.highlight } else { &style.item }));
+            } else {
+                draw.stroke(&shape, StrokeWidth::Thin, cx.resolve(&style.edge));
+            }
+            // A disabled item's part is inactive, which resolves the ink in its off state.
+            let ink = cx.resolve_part(Self::item(index), if lit { &style.highlight_ink } else { &style.ink });
+            if let Some(icon) = item.icon.clone() {
+                let side = (self.size.button / 2.0).max(1.0);
+                draw.icon(Rect::from_center_size(at, Vec2::splat(side)), &IconSpec::svg(icon).color(ink));
+            } else {
+                let letter: String = item.label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                draw.text(Rect::from_center_size(at, Vec2::splat(self.size.button)), &TextRun::new(letter).color(ink).align(HAlign::Center));
+            }
+        }
+        let arm = CENTER / 5.0;
+        let ink = cx.resolve(&style.ink);
+        draw.stroke(&PaintShape::Path(vec![center - Vec2::splat(arm), center + Vec2::splat(arm)]), StrokeWidth::Thin, ink);
+        draw.stroke(&PaintShape::Path(vec![center + vec2(arm, -arm), center + vec2(-arm, arm)]), StrokeWidth::Thin, ink);
+        // After the arrows or Tab the caption names the highlight Enter picks, until the pointer moves.
+        let captioned = if memory.keyed { highlight } else { hovered.or(highlight) };
+        if let Some(item) = captioned.and_then(|at| self.items.get(at)) {
+            let below =
+                Rect::from_center_size(center + vec2(0.0, self.size.outer_radius() + CAPTION / 2.0), vec2(self.size.outer_radius() * 2.0, CAPTION));
+            draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RingOutput {
+        RingOutput { response: cx.response.clone(), pick: self.pick, close: self.closing }
+    }
+}
