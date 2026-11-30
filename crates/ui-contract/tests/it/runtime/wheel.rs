@@ -327,16 +327,15 @@ fn a_wheel_over_an_open_popup_goes_to_the_popup_and_not_to_the_region_under_it()
         if open.get() {
             let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start));
             let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            // The popup's scroll region registers inside the popup's body, as a region in a layer does.
             let out = Popup { common: Common::new(), props }.id_salt("wheel_popup_layer").show(ui, |ui, _| {
                 Probe::new(&popup_seen).size(Vec2::new(120.0, 60.0)).show(ui);
+                register(ui.ctx(), WheelTaker::new(popup, popup_rect.get()).vertical(true).scrolls(true));
             });
             popup_rect.set(out.output.rect);
         }
         register(&ctx, WheelTaker::new(panel, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
         register(&ctx, WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
-        if open.get() {
-            register(&ctx, WheelTaker::new(popup, popup_rect.get()).vertical(true).scrolls(true));
-        }
         for id in [panel, field.get(), popup] {
             if let Some(share) = take_share(&ctx, id) {
                 shares.borrow_mut().push((id, share));
@@ -367,6 +366,117 @@ fn a_wheel_over_an_open_popup_goes_to_the_popup_and_not_to_the_region_under_it()
         [popup],
         "the popup under the pointer takes the wheel, not the focused field or the region"
     );
+}
+
+/// A floating panel with no scroll region of its own does not pass the wheel to the canvas under it, and one with a
+/// scroll region takes the wheel itself. A wheel gesture begun on the canvas goes on there when the pointer crosses
+/// into the panel.
+#[trial]
+fn a_wheel_over_a_floating_panel_does_not_reach_the_canvas_under_it() {
+    const PANEL_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(260.0, 220.0) };
+    let canvas = Id::unique("floating_wheel_canvas");
+    let region = Id::unique("floating_wheel_region");
+    let (panel_seen, field_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let field = Cell::new(Id::NULL);
+    let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 20.0));
+    let panel_rect = Cell::new(Rect::NOTHING);
+    let scrolls = Cell::new(false);
+    let shares: RefCell<Vec<Id>> = RefCell::new(Vec::new());
+    let mut show_frame = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        field.set(Probe::new(&field_seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
+        register(&ctx, WheelTaker::new(canvas, Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0))).vertical(true).zoom(true));
+        register(&ctx, WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().placed(PANEL_AT))).sizing(Sizing::Content);
+        let out = Popup { common: Common::new(), props }.id_salt("floating_wheel_panel").show(ui, |ui, _| {
+            Probe::new(&panel_seen).size(PANEL_AT.size()).show(ui);
+            if scrolls.get() {
+                register(ui.ctx(), WheelTaker::new(region, panel_rect.get()).vertical(true).scrolls(true));
+            }
+        });
+        panel_rect.set(out.output.rect);
+        for id in [canvas, region, field.get()] {
+            if take_share(&ctx, id).is_some() {
+                shares.borrow_mut().push(id);
+            }
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show_frame);
+    assert!(panel_rect.get().is_positive(), "the panel shows: {:?}", panel_rect.get());
+    let (on_panel, on_canvas) = (panel_rect.get().center(), Pos2::new(500.0, 500.0));
+    assert!(!panel_rect.get().contains(on_canvas), "the second point is on the canvas, away from the panel");
+    let turn = |frames: &mut Frames, at: Pos2, show_frame: &mut dyn FnMut(&mut Ui)| -> Vec<Id> {
+        frames.frame(vec![pointer::moved(at)], &mut *show_frame);
+        shares.borrow_mut().clear();
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        shares.borrow().clone()
+    };
+
+    frames.advance(GESTURE_GAP);
+    assert_eq!(turn(&mut frames, on_canvas, &mut show_frame), [canvas], "the canvas takes the wheel over itself");
+    frames.advance(GESTURE_GAP);
+    assert_eq!(turn(&mut frames, on_panel, &mut show_frame), Vec::<Id>::new(), "over the panel the canvas takes no share");
+
+    // A gesture begun on the canvas keeps its owner while it runs.
+    frames.advance(GESTURE_GAP);
+    assert_eq!(turn(&mut frames, on_canvas, &mut show_frame), [canvas], "a gesture begins on the canvas");
+    assert_eq!(turn(&mut frames, on_panel, &mut show_frame), [canvas], "the running gesture goes on on the canvas");
+
+    scrolls.set(true);
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    assert_eq!(turn(&mut frames, on_panel, &mut show_frame), [region], "a scroll region in the panel takes the wheel");
+
+    // A focused field takes the wheel wherever the pointer is, over the panel too.
+    scrolls.set(false);
+    frames.advance(GESTURE_GAP);
+    pointer::click(&mut frames, field_rect.center(), &mut show_frame);
+    frames.advance(GESTURE_GAP);
+    assert_eq!(turn(&mut frames, on_panel, &mut show_frame), [field.get()], "the focused field takes the wheel over the panel");
+}
+
+/// A body shown through a transform on its own sublayer inside a floating panel belongs to the panel: a scroll region
+/// of the panel takes the wheel over it, not the canvas under the panel.
+#[trial]
+fn a_wheel_over_a_transformed_body_in_a_floating_panel_stays_in_the_panel() {
+    use craft_behavior::CanvasTransform;
+    const PANEL_AT: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(300.0, 260.0) };
+    let canvas = Id::unique("transformed_wheel_canvas");
+    let region = Id::unique("transformed_wheel_region");
+    let body_rect = Rect::from_min_size(PANEL_AT.min + Vec2::splat(20.0), Vec2::new(120.0, 80.0));
+    let root = ProbeRoot::new("transformed_wheel_body", body_rect, Sense::HOVER)
+        .arena()
+        .transformed(CanvasTransform::new(1.0, Vec2::ZERO))
+        .blocker(body_rect.size());
+    let shares: RefCell<Vec<Id>> = RefCell::new(Vec::new());
+    let mut show_frame = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        register(&ctx, WheelTaker::new(canvas, Rect::from_min_size(Pos2::ZERO, Vec2::splat(600.0))).vertical(true).zoom(true));
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().placed(PANEL_AT))).sizing(Sizing::Content);
+        Popup { common: Common::new(), props }.id_salt("transformed_wheel_panel").show(ui, |ui, _| {
+            show(ui, std::slice::from_ref(&root));
+            register(ui.ctx(), WheelTaker::new(region, body_rect).vertical(true).scrolls(true));
+        });
+        for id in [canvas, region] {
+            if take_share(&ctx, id).is_some() {
+                shares.borrow_mut().push(id);
+            }
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show_frame);
+    let on_body = body_rect.center();
+    assert_ne!(
+        frames.ctx.layer_id_at(on_body),
+        frames.ctx.layer_id_at(PANEL_AT.max - Vec2::splat(5.0)),
+        "the body shows on a layer of its own inside the panel"
+    );
+    frames.advance(GESTURE_GAP);
+    frames.frame(vec![pointer::moved(on_body)], &mut show_frame);
+    shares.borrow_mut().clear();
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    assert_eq!(*shares.borrow(), [region], "the panel's region takes the wheel over its transformed body");
 }
 
 /// A modal layer with an empty body.
@@ -446,6 +556,118 @@ fn a_wheel_gesture_carries_the_keys_held_during_it_and_whether_it_began_under_a_
     frames.idle(2, &mut show_frame);
     let fresh = turn(&mut frames, &mut show_frame).expect("a new turn");
     assert!(!fresh.modal, "a turn begun after the gap: {fresh:?}");
+}
+
+#[trial]
+fn a_wheel_gesture_counts_only_the_shares_its_owner_claimed_and_an_app_modal_marks_it() {
+    let canvas = Id::unique("claim_canvas");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    // What the body does with this pass's share: claim it with this much spent, and mark the turn modal.
+    let claim: Cell<Option<Vec2>> = Cell::new(None);
+    let modal = Cell::new(false);
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let last_token = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+            let token = craft_ui::runtime::wheel::claim_token(ui.ctx(), canvas).expect("a claimable share");
+            last_token.set(Some(token));
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for spent in [Vec2::new(invalid, 0.0), Vec2::new(0.0, invalid)] {
+                    assert!(!craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent), "a claim of {spent:?} is refused");
+                }
+            }
+            if let Some(spent) = claim.get() {
+                // A body that runs twice in a pass claims once.
+                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent));
+                assert!(craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, spent));
+            }
+            if modal.get() {
+                craft_ui::runtime::wheel::mark_modal(ui.ctx(), canvas);
+            }
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(200.0, 200.0))], &mut show_frame);
+    let turn = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui), take: Option<Vec2>| {
+        claim.set(take);
+        last.set(None);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        last.take().expect("the canvas takes the wheel")
+    };
+
+    // The first share is not claimed: the claims count nothing of it.
+    let first = turn(&mut frames, &mut show_frame, None);
+    assert!(!first.claimed && first.claimed_gathered == Vec2::ZERO, "nothing claimed yet: {first:?}");
+    assert!(
+        !craft_ui::runtime::wheel::claim(&frames.ctx, canvas, last_token.get().expect("the last share's token"), Vec2::new(0.0, 10.0)),
+        "a share cannot be claimed between passes"
+    );
+    assert!(!craft_ui::runtime::wheel::claimed(&frames.ctx, canvas), "a rejected claim does not cancel navigation");
+    let second = turn(&mut frames, &mut show_frame, Some(Vec2::new(0.0, 1.0)));
+    assert!(!second.claimed && second.claimed_gathered == Vec2::ZERO, "the first share was left unclaimed: {second:?}");
+    assert!(
+        !craft_ui::runtime::wheel::claim(&frames.ctx, canvas, last_token.get().expect("the last share's token"), Vec2::new(0.0, 10.0)),
+        "a late claim cannot replace the body's spent motion"
+    );
+    let third = turn(&mut frames, &mut show_frame, Some(Vec2::new(0.0, -1.0)));
+    assert!(third.claimed, "the second share was claimed: {third:?}");
+    assert_eq!((third.claimed_gathered, third.claimed_spent), (second.scroll, Vec2::new(0.0, 1.0)), "one claim of the second share: {third:?}");
+    assert_eq!(third.gathered, first.scroll + second.scroll + third.scroll, "the gesture still gathers every share: {third:?}");
+    let fourth = turn(&mut frames, &mut show_frame, None);
+    assert_eq!((fourth.claimed_gathered, fourth.claimed_spent), (second.scroll + third.scroll, Vec2::ZERO), "{fourth:?}");
+
+    // An app's own modal marks the rest of the turn, and a new turn starts with no claims and no mark.
+    modal.set(true);
+    let marked = turn(&mut frames, &mut show_frame, None);
+    assert!(!marked.modal, "the mark comes after the share: {marked:?}");
+    modal.set(false);
+    let after = turn(&mut frames, &mut show_frame, None);
+    assert!(after.modal && after.claimed, "the rest of the turn is marked: {after:?}");
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    let fresh = turn(&mut frames, &mut show_frame, None);
+    assert!(!fresh.modal && !fresh.claimed && fresh.claimed_gathered == Vec2::ZERO && fresh.claimed_spent == Vec2::ZERO, "{fresh:?}");
+}
+
+/// An unread cancellation survives gesture close while its owner registers and is released when that owner leaves.
+#[trial]
+fn unread_claim_cancellations_follow_registered_owners() {
+    for discarded in [false, true] {
+        let canvas = Id::unique("discarded_claim_canvas");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+        let registered = Cell::new(true);
+        let consume = Cell::new(false);
+        let claimed = Cell::new(false);
+        let canceled = Cell::new(None);
+        let mut show_frame = |ui: &mut Ui| {
+            if registered.get() {
+                register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
+                if take_share(ui.ctx(), canvas).is_some() {
+                    let token = craft_ui::runtime::wheel::claim_token(ui.ctx(), canvas).expect("a claimable share");
+                    craft_ui::runtime::wheel::claim(ui.ctx(), canvas, token, Vec2::ZERO);
+                    claimed.set(true);
+                }
+                if consume.take() {
+                    canceled.set(Some(craft_ui::runtime::wheel::claimed(ui.ctx(), canvas)));
+                }
+            }
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show_frame);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+        assert!(claimed.get(), "the owner claimed its share");
+        frames.advance(GESTURE_GAP);
+        registered.set(!discarded);
+        frames.idle(2, &mut show_frame);
+        registered.set(true);
+        consume.set(true);
+        frames.frame(Vec::new(), &mut show_frame);
+        assert_eq!(canceled.get(), Some(!discarded), "discarded {discarded}: only a registered owner retains its cancellation");
+    }
 }
 
 #[trial]

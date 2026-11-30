@@ -13,13 +13,13 @@ use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Sense};
+use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
-use super::level::{MenuLevel, Row};
+use super::level::MenuLevel;
 
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
@@ -454,7 +454,7 @@ impl<'a> MenuItem<'a> {
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: self.mnemonic, enabled });
+        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
     }
 
     /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
@@ -479,7 +479,14 @@ impl<'a> MenuItem<'a> {
         let command = cx.command();
         let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
-        let trail = if self.submenu { side } else { self.keys(command).map_or(0.0, |keys| cx.face(keys).x) };
+        let trail = if self.submenu {
+            side
+        } else {
+            self.keys(command).map_or(0.0, |keys| {
+                let least = cx.proposal == Proposal::Min;
+                level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
+            })
+        };
         Columns { mark, icon, sample, trail }
     }
 
