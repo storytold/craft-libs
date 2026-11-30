@@ -3,10 +3,20 @@
 //! pixel matches bit for bit; the README's Origin section lists the scenes that differ. Each test
 //! prints the 64-bit FNV-1a hash of each output from both sides.
 
-use craft_raster3d::{Limits, Scene, try_encode, try_render, try_render_cpu, try_resolve, try_shadow_maps};
+use craft_raster3d::{Limits, Scene, ShadowMap, try_encode, try_render, try_render_cpu, try_resolve, try_shadow_maps};
 
 use crate::reference::effectcraft as ec;
 use crate::{bits, bits4, fnv, lit_scene, quad_scene};
+
+/// A shadow map's fields, with each float as its bits.
+type MapBits = ([[u32; 4]; 3], u32, bool, u32, u32, u32, u32);
+
+/// The fields of each shadow map, with the floats as bits so that 0 and −0 differ.
+fn map_bits(maps: &[ShadowMap]) -> Vec<MapBits> {
+    maps.iter()
+        .map(|m| (m.view.map(|r| r.map(f32::to_bits)), m.focal.to_bits(), m.ortho, m.size, m.offset, m.bias.to_bits(), m.radius.to_bits()))
+        .collect()
+}
 
 /// Runs both sides on `scene`: shadow maps (when `shadows`), the raster, the resolve and the
 /// encoding, and asserts that every output matches bit for bit.
@@ -15,7 +25,7 @@ fn compare(name: &str, scene: &Scene, shadows: Option<bool>) {
     if let Some(draft) = shadows {
         try_shadow_maps(&mut ours, draft, &Limits::default()).unwrap();
         ec::raster::shadow_maps(&mut theirs, draft);
-        assert_eq!(ours.shadows, theirs.shadows, "{name}: shadow maps");
+        assert_eq!(map_bits(&ours.shadows), map_bits(&theirs.shadows), "{name}: shadow maps");
         assert_eq!(bits(&ours.shadow_texels), bits(&theirs.shadow_texels), "{name}: shadow texels");
         assert_eq!(ours.lights, theirs.lights, "{name}: light marks");
         assert_eq!(ours.env, theirs.env, "{name}: environment mark");
@@ -35,6 +45,7 @@ fn compare(name: &str, scene: &Scene, shadows: Option<bool>) {
     assert_eq!(bits(&depth), bits(&rdepth), "{name}: resolved depth");
     let (cpu, cpu_depth) = try_render_cpu(&ours, &Limits::default()).unwrap();
     let (rcpu, rcpu_depth) = ec::render_cpu(&theirs);
+    assert_eq!((cpu.width, cpu.height), (rcpu.width, rcpu.height), "{name}: render_cpu size");
     assert_eq!(bits4(&cpu.data), bits4(&rcpu.data), "{name}: render_cpu color");
     assert_eq!(bits(&cpu_depth), bits(&rcpu_depth), "{name}: render_cpu depth");
     println!("{name} resolved: ours {:016x} theirs {:016x}", fnv(&img.data, &depth), fnv(&rimg.data, &rdepth));

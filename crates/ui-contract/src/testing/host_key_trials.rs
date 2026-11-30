@@ -1,5 +1,7 @@
 //! Trials of the keys and presses a host's own egui widgets keep while the runtime is installed on the whole window.
 
+#![allow(clippy::expect_used, reason = "trial code: clippy.toml allows expect in tests, and trials are compiled into the library")]
+
 use crate::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, ShowContainer as _};
 use crate::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, NavCommand, QuitCommand, Scope, TypingRule,
@@ -51,6 +53,62 @@ fn seen(host: &RefCell<Host>) -> (Vec<Key>, usize) {
 /// A press of `key` and its release, in one frame: a second press with no release between is a repeat.
 fn press_key(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), key: Key) {
     frames.frame(vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)], &mut *show);
+}
+
+/// Measuring before a real run must leave its arrival intact; a discarded pass must not replay it.
+#[trial]
+fn an_own_stop_arrival_is_consumed_once_without_consuming_held_focus_facts() {
+    let stop = named_id("arrival button");
+    let arrivals = Cell::new(0);
+    let measured = Cell::new(0);
+    let repeated = Cell::new(0);
+    let rerun = Cell::new(false);
+    let passes = Cell::new(0);
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        passes.set(passes.get() + 1);
+        rect.set(widget(ui, stop));
+        crate::testing::focus::press_shape(ui, rect.get(), Sense::CLICK | Sense::TAKE_FOCUS, stop);
+        register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Pointer)));
+        crate::runtime::measure::run(ui.ctx(), || {
+            if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+                measured.set(measured.get() + 1);
+            }
+        });
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            arrivals.set(arrivals.get() + 1);
+        }
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            repeated.set(repeated.get() + 1);
+        }
+        if rerun.take() {
+            crate::runtime::frame::discard_pass(ui.ctx(), "arrival trial");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let before = passes.get();
+    request(&frames.ctx, FocusTarget::Id(stop));
+    rerun.set(true);
+    frames.frame(Vec::new(), &mut show);
+    assert!(passes.get() > before + 1, "the arrival frame reruns a pass");
+    assert_eq!(arrivals.get(), 1, "the request is delivered in its input pass once");
+    assert_eq!((measured.get(), repeated.get()), (0, 0), "measurement and repeated reads consume nothing");
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "consumption keeps the focused stop");
+    let focused = crate::runtime::focus::focused_rec(&frames.ctx).expect("the requested stop keeps focus");
+    assert_eq!(
+        crate::runtime::focus::origin(&frames.ctx, &focused),
+        Some(crate::runtime::focus::FocusOrigin::Request),
+        "the held origin remains available"
+    );
+    frames.idle(2, &mut show);
+    assert_eq!(arrivals.get(), 1, "held focus emits no further event");
+    crate::runtime::egui::focus::surrender(&frames.ctx, stop);
+    frames.frame(Vec::new(), &mut show);
+    let at = rect.get().center();
+    click_focus(&mut frames, &mut show, at);
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "the pointer reaches the stop");
+    assert_eq!(arrivals.get(), 1, "a pointer arrival is not a keyboard or request arrival");
 }
 
 #[trial]

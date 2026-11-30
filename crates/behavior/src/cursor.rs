@@ -33,6 +33,8 @@ pub enum CursorIcon {
     ResizeNwSe,
     ResizeVertical,
     ResizeColumn,
+    /// Resize a row by dragging its horizontal edge.
+    ResizeRow,
     ResizeEast,
     ResizeSouthEast,
     ResizeSouth,

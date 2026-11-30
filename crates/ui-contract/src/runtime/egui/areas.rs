@@ -111,7 +111,7 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
 }
 
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.
-fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
+pub(crate) fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
     let stack: Vec<LayerId> =
         ctx.memory(|memory| memory.layer_ids().filter(|layer| Some(*layer) != skipped && memory.areas().is_visible(layer)).collect());
     stack
@@ -155,6 +155,11 @@ pub(crate) fn in_modal_family(ctx: &Context, point: Pos2) -> bool {
 /// Whether egui's modal gate lets `layer` take input: no modal layer is open, or `layer` stands at or above it.
 pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
+}
+
+/// The modal layer that holds the input, if one is open.
+pub(crate) fn top_modal_layer(ctx: &Context) -> Option<LayerId> {
+    ctx.memory(|memory| memory.top_modal_layer())
 }
 
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
@@ -433,10 +438,22 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
-    ctx.input(|input| {
+    let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
-        craft_window::desktop::visible_part(content, viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
-    })
+        (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
+    });
+    if state != craft_window::desktop::WindowState::FullScreen
+        && let Some(window) = inner
+        && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
+            content,
+            window,
+            ctx.pixels_per_point(),
+            &crate::runtime::windows::WindowHost::of(ctx).monitors(),
+        )
+    {
+        return visible;
+    }
+    craft_window::desktop::visible_part(content, size, inner, state)
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
