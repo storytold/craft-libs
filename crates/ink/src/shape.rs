@@ -127,19 +127,27 @@ pub fn recognise(pts: &[[f32; 2]]) -> Option<InkShape> {
     if gap > 0.2 * size || length < 2.0 * size {
         return None;
     }
+    // Polygon: the corners of the closed path, if the stroke follows their straight sides. This
+    // test comes before the ellipse one because a polygon's vertices lie on the inscribed ellipse
+    // (an octagon's do exactly), so fitting the points alone would call a drawn polygon a circle.
+    let corners = corners(&p, diag);
+    let fits = corners.len() >= 3 && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
+    let polygonal = fits && straight_sides(&p, &corners);
+    if polygonal {
+        if corners.len() == 4 && upright(&corners) {
+            let [x, y, w, h] = bbox(&corners);
+            let (x, y, w, h) = snap_square(x, y, w, h);
+            return Some(InkShape::Rectangle { x, y, w, h });
+        }
+        if corners.len() <= MAX_CORNERS {
+            return Some(InkShape::Polygon(corners));
+        }
+    }
     // Ellipse: the points sit on the ellipse inscribed in their bounds.
     let ellipse_rms = ellipse_rms(&p, x0, y0, w, h);
     if w > 0.2 * size && h > 0.2 * size && ellipse_rms < 0.06 {
         let (x, y, w, h) = snap_square(x0, y0, w, h);
         return Some(InkShape::Ellipse { x, y, w, h });
-    }
-    // Polygon: the corners of the closed path, if they describe it.
-    let corners = corners(&p, diag);
-    let fits = corners.len() >= 3 && p.iter().all(|q| polygon_distance(&corners, *q) <= 0.08 * diag);
-    if fits && corners.len() == 4 && upright(&corners) {
-        let [x, y, w, h] = bbox(&corners);
-        let (x, y, w, h) = snap_square(x, y, w, h);
-        return Some(InkShape::Rectangle { x, y, w, h });
     }
     if fits && corners.len() <= MAX_CORNERS {
         return Some(InkShape::Polygon(corners));
@@ -166,25 +174,20 @@ fn arrow(p: &[[f32; 2]]) -> Option<InkShape> {
     // overshoots it by a point or two must not move it), then follow the stroke on while it still
     // moves away from the start (densely sampled strokes have shaft points inside that window).
     // The first barb heads back, so the walk stops at the real tip and never reaches an overshoot;
-    // the backward tolerance below absorbs shaft jitter without swallowing a barb's return.
+    // the off-shaft test below absorbs collinear shaft jitter without swallowing a barb's return.
     let dmax = p.iter().map(|q| dist(tail, *q)).fold(0.0, f32::max);
     let mut ti = p.iter().position(|q| dist(tail, *q) >= dmax - (0.03 * dmax).max(2.0))?;
     let mut best = dist(tail, *p.get(ti)?);
-    // A short shaft's barbs return toward the tail by little in absolute terms, so the walk's
-    // backward tolerance scales with the distance reached (2 %, at least a quarter point).
-    let backward = (0.02 * best).max(0.25);
+    // The head starts where a point behind the tip also leaves the shaft line; a point that only
+    // dips back along the line is shaft jitter, and one ahead of the tip keeps extending it. The
+    // off-shaft allowance scales with the reach (1 %, at least a fifth of a point) because a short
+    // arrow's barbs leave the shaft by little in absolute terms.
     for (i, q) in p.iter().enumerate().skip(ti + 1) {
         let d = dist(tail, *q);
         if d >= best {
             (ti, best) = (i, d);
-        } else if d < best - backward {
-            // A shaft jitters along its own line: a small collinear reversal is not the head. The
-            // head starts where the stroke also leaves the shaft, by more than 1 % of the reach
-            // (a quarter point at least).
-            let tip_so_far = *p.get(ti)?;
-            if seg_distance(tail, tip_so_far, *q) > (0.01 * best).max(0.25) {
-                break;
-            }
+        } else if seg_distance(tail, *p.get(ti)?, *q) > (0.01 * best).max(0.2) {
+            break;
         }
     }
     let tip = *p.get(ti)?;
@@ -279,6 +282,30 @@ fn ellipse_rms(p: &[[f32; 2]], x0: f32, y0: f32, w: f32, h: f32) -> f32 {
         count += 1;
     }
     (sum / count as f32).sqrt()
+}
+
+/// How far a point may stray from a polygon side, as a fraction of that side's length, for the
+/// stroke to count as straight-sided. A circle simplified into the same number of corners bulges
+/// from each side by at least a tenth of its length, whatever the sampling.
+const SIDE_STRAIGHTNESS: f32 = 0.05;
+
+/// Whether the stroke follows every side of `corners` straight: each point lies within
+/// [`SIDE_STRAIGHTNESS`] of a side's length from the nearest side.
+fn straight_sides(p: &[[f32; 2]], corners: &[[f32; 2]]) -> bool {
+    let n = corners.len();
+    if n < 3 {
+        return false;
+    }
+    p.iter().all(|q| {
+        (0..n)
+            .filter_map(|i| {
+                let (a, b) = (corners.get(i).copied()?, corners.get((i + 1) % n).copied()?);
+                let len = dist(a, b);
+                Some(if len > 0.0 { seg_distance(a, b, *q) / len } else { 0.0 })
+            })
+            .fold(f32::INFINITY, f32::min)
+            <= SIDE_STRAIGHTNESS
+    })
 }
 
 /// A box drawn nearly square made square (same centre).
@@ -485,6 +512,33 @@ mod tests {
         let jitter = [[0.0, 0.0], [18.0, 0.0], [17.5, 0.0], [20.0, 0.0], [16.0, -4.0], [20.0, 0.0], [16.0, 4.0]];
         let Some(InkShape::Arrow { b, .. }) = recognise(&jitter) else { panic!("{:?}", recognise(&jitter)) };
         assert_eq!(b, [20.0, 0.0]);
+    }
+
+    #[test]
+    fn a_short_wide_angle_barb_keeps_the_tip_in_the_search() {
+        // Barbs at 5.2 % of a 20 pt shaft and 73 degrees: they leave the shaft by about a point
+        // while barely coming back toward the tail.
+        let wide = [[0.0, 0.0], [20.0, 0.0], [19.7, -1.0], [20.0, 0.0], [19.7, 1.0]];
+        assert!(matches!(recognise(&wide), Some(InkShape::Arrow { .. })), "{:?}", recognise(&wide));
+    }
+
+    #[test]
+    fn a_straight_sided_ring_is_a_polygon_whatever_the_sampling() {
+        // A regular octagon's vertices sit on the inscribed circle; its sides do not.
+        let octagon: Vec<[f32; 2]> =
+            (0..=8).map(|i| i as f32 / 8.0 * std::f32::consts::TAU + 0.3).map(|a| [100.0 + 60.0 * a.cos(), 100.0 + 60.0 * a.sin()]).collect();
+        assert!(matches!(recognise(&octagon), Some(InkShape::Polygon(c)) if c.len() == 8), "{:?}", recognise(&octagon));
+        // The diamond again, with twenty samples bunched at each corner: same geometry.
+        let corners = [[0.0, 50.0], [50.0, 0.0], [100.0, 50.0], [50.0, 100.0], [0.0, 50.0]];
+        let mut bunched = Vec::new();
+        for pair in corners.windows(2) {
+            for k in 0..20 {
+                let t = k as f32 / 20.0 * 0.2;
+                bunched.push([pair[0][0] + (pair[1][0] - pair[0][0]) * t, pair[0][1] + (pair[1][1] - pair[0][1]) * t]);
+            }
+        }
+        bunched.push(corners[0]);
+        assert!(matches!(recognise(&bunched), Some(InkShape::Polygon(_))), "{:?}", recognise(&bunched));
     }
 
     /// A stroke drawn as a shaft from `tail` to `tip`, then both barbs of a head (back to the

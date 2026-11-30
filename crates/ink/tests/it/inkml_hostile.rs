@@ -218,3 +218,26 @@ fn characters_xml_cannot_carry_are_refused_not_stripped() {
     let stroke = Stroke::new(vec![StrokePoint::new(0.0, 0.0)], brush, Color::BLACK);
     assert!(matches!(write(&Ink { strokes: vec![stroke], timestamp: None }, &Limits::default()), Err(InkmlError::InvalidStroke { index: 0, .. })));
 }
+
+#[test]
+fn nested_elements_in_leaf_properties_are_refused() {
+    // A leaf element with a child could not be written back: the child would be dropped.
+    let brush = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"><inkml:brushProperty name="width" value="0.1"><payload/></inkml:brushProperty></inkml:brush></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(
+        matches!(read(brush.as_bytes(), &Limits::default()), Err(InkmlError::Unsupported(_))),
+        "{:?}",
+        read(brush.as_bytes(), &Limits::default())
+    );
+    let channel = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"><payload/></inkml:channel><inkml:channel name="Y" type="integer"/></inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(
+        matches!(read(channel.as_bytes(), &Limits::default()), Err(InkmlError::Unsupported(_))),
+        "{:?}",
+        read(channel.as_bytes(), &Limits::default())
+    );
+    let property = r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat><inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/></inkml:traceFormat><inkml:channelProperties><inkml:channelProperty channel="X" name="resolution" value="100"><payload/></inkml:channelProperty></inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##;
+    assert!(
+        matches!(read(property.as_bytes(), &Limits::default()), Err(InkmlError::Unsupported(_))),
+        "{:?}",
+        read(property.as_bytes(), &Limits::default())
+    );
+}

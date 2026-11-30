@@ -464,10 +464,15 @@ fn read_context(el: &El) -> Result<Context, Error> {
     let properties = source.child("inkml:channelProperties");
     if let Some(properties) = properties {
         only_children(&["inkml:channelProperty"], properties)?;
+        // A channel property is a leaf: anything inside it would be dropped by a save.
+        for property in properties.children("inkml:channelProperty") {
+            only_children(&[], property)?;
+        }
     }
     let mut channels: Vec<ChannelDef> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for channel in format.children("inkml:channel") {
+        only_children(&[], channel)?;
         let name = channel.attr("name").ok_or(Error::BadValue { what: "channel", value: String::new() })?;
         let kind = channel.attr("type").unwrap_or("integer");
         if kind != "integer" {
@@ -511,6 +516,7 @@ fn read_brush(el: &El) -> Result<BrushDef, Error> {
     let mut mask_pen = false;
     let mut height: Option<f32> = None;
     for property in el.children("inkml:brushProperty") {
+        only_children(&[], property)?;
         // A name is matched trimmed, so a foreign part's `" width"` sets the width rather than
         // becoming an extra property this crate would refuse to write back.
         let name = property.attr("name").ok_or(Error::BadValue { what: "brush property", value: String::new() })?.trim();
