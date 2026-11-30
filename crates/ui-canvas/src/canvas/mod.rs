@@ -686,6 +686,16 @@ impl<'a> Canvas<'a> {
                     }
                 }
             }
+            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
+            // Apply the translation after the zoom. A pure touch pan already moved the view above.
+            if matches!(action, WheelAction::Zoom(_))
+                && self.navigation.touch_gestures
+                && wheel.touch_pan != Vec2::ZERO
+                && wheel.touch_pan.is_finite()
+            {
+                pan(view, wheel.touch_pan);
+                read.jumped = true;
+            }
         }
         // A trackpad rotation or a twist of two fingers turns the view; a mirrored view turns the other way.
         if let Some(degrees) = WheelNavigation::rotation(&WheelInput::of(wheel, line, os), &self.navigation) {
