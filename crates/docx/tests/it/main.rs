@@ -54,6 +54,7 @@ mod text_alignment;
 mod text_boxes;
 mod theme_font_slots;
 mod toc_ranges;
+mod trailing_paragraph;
 mod twips_wrap;
 mod undefined_style;
 mod vml_shapes;

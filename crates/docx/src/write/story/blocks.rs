@@ -2,7 +2,11 @@ use super::toc::written_toc_span;
 use super::{Block, Blocks, CharProps, MAX_DEPTH, PartRels, Table, W, Writer, empty_change, tblpr, tcpr, trpr, twips};
 
 impl Writer<'_> {
-    fn write_trailing_para(&mut self, w: &mut W, depth: usize) {
+    /// The paragraph OOXML requires at the end of a story (or cell) that ends with a table, or has
+    /// no blocks. After a table it isn't in the document, so its mark is hidden: it takes no room
+    /// (Word doesn't show a paragraph of only a hidden mark), and the story lays out as before
+    /// saving. Read back it is a paragraph with a hidden mark, written out the same way.
+    fn write_trailing_para(&mut self, w: &mut W, depth: usize, after_table: bool) {
         // A header with no paragraph of its own before: the watermark goes in this one.
         if depth == 0
             && let Some(run) = self.pending_watermark.take()
@@ -10,6 +14,8 @@ impl Writer<'_> {
             w.raw("<w:p>");
             w.raw(&run);
             w.raw("</w:p>");
+        } else if after_table {
+            w.raw("<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p>");
         } else {
             w.raw("<w:p/>");
         }
@@ -45,8 +51,10 @@ impl Writer<'_> {
         if depth == 0 {
             self.move_ranges(w, &[]);
         }
-        if bl.last().is_none_or(|b| matches!(**b, Block::Table(_))) {
-            self.write_trailing_para(w, depth);
+        match bl.last().map(|b| &**b) {
+            None => self.write_trailing_para(w, depth, false),
+            Some(Block::Table(_)) => self.write_trailing_para(w, depth, true),
+            Some(Block::Para(_)) => {}
         }
     }
 
