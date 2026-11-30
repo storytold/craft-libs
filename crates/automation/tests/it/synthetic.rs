@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_automation::access::{NO_CONTROL, NO_TREE};
-use craft_automation::synthetic::{At, Click, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
+use craft_automation::synthetic::{At, Click, ClickTarget, Focus, KeyPress, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
 use craft_ui::runtime::windows::WindowHost;
@@ -416,8 +416,8 @@ fn queued_input_is_withdrawn_when_its_target_changes() {
 }
 
 /// An unknown field, a wrong type, an unknown name, too many clicks or a point too far out refuses the whole request
-/// before any of it is queued: no half-queued press or held key is left behind. A node target takes no point, repeat,
-/// hold, modifier or button but the secondary one, and names exactly one of `id` and `label`.
+/// before any of it is queued: no half-queued press or held key is left behind. A node target takes no other point
+/// field and names exactly one of `id` and `label`; `fx` and `fy` go with a node and lie inside it.
 #[trial]
 fn bad_input_params_are_refused_before_anything_is_queued() {
     let mut rig = Rig::new();
@@ -447,11 +447,10 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.key", json!({"key": "NoSuchKey", "hold": true})),
         ("ui.ime", json!({"preedit": "ab", "cursor": [1, 9]})),
         ("ui.click", json!({"x": 10, "y": 10, "label": "Save"})),
-        ("ui.click", json!({"label": "Save", "count": 2})),
-        ("ui.click", json!({"label": "Save", "hold": true})),
-        ("ui.click", json!({"label": "Save", "shift": true})),
-        ("ui.click", json!({"label": "Save", "button": "middle"})),
-        ("ui.click", json!({"id": "12", "button": "middle"})),
+        ("ui.click", json!({"label": "Save", "fx": 1.5})),
+        ("ui.click", json!({"fx": 0.5, "x": 10, "y": 10})),
+        ("ui.move", json!({"label": "Save", "control": {"name": "Save"}})),
+        ("ui.move", json!({"fy": 0.5, "x": 10, "y": 10})),
         ("ui.click", json!({"id": "twelve"})),
         ("ui.focus", json!({"id": "12", "label": "Save"})),
         ("ui.focus", json!({})),
@@ -478,6 +477,22 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
     }
     assert!(Click::from_params(&json!({"label": "Save", "button": "secondary"})).is_ok());
     assert!(Click::from_params(&json!({"id": "twelve"})).is_ok(), "a key is a valid target; the missing node refuses it");
+    // A node clicked with a repeat, a hold, modifiers, the middle button or a fraction is a pointer press at the
+    // node's place: valid parameters, and refused here only because this window keeps no tree to place it on.
+    for params in [
+        json!({"label": "Save", "count": 2}),
+        json!({"label": "Save", "hold": true}),
+        json!({"label": "Save", "shift": true}),
+        json!({"label": "Save", "button": "middle"}),
+        json!({"id": "12", "button": "middle"}),
+        json!({"id": "12", "fx": 0.25}),
+    ] {
+        let click = Click::from_params(&params);
+        assert!(matches!(&click, Ok(Click { target: ClickTarget::At(At::Node { .. }), .. })), "{params} is a press at the node: {click:?}");
+        let answer = input_method("ui.click", &params, &host, ViewportId::ROOT, &map);
+        assert!(matches!(answer, Some(Err(_))), "{params} has no tree to be placed on: {answer:?}");
+        assert!(host.injected_idle() && hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "{params} queued nothing");
+    }
 }
 
 /// A file hover held with `hover_only` is seen on every later pass of the window, a pass run again in one frame too,
@@ -651,12 +666,13 @@ fn ui_ime_reaches_a_focused_text_field_as_a_preedit_then_a_commit_in_order() {
 #[trial]
 fn a_point_that_is_not_finite_is_refused() {
     let no_controls = &|_: &_| Err(NO_TREE.to_owned());
+    let no_nodes = &|_: &_| Err(NO_TREE.to_owned());
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for at in [At::Screen(pos2(bad, 1.0)), At::Screen(pos2(1.0, bad)), At::Document(pos2(bad, 1.0), 0)] {
-            assert_eq!(at.resolve(&|_, p| Some(p), no_controls), Err(NOT_FINITE.to_owned()), "{at:?}");
+            assert_eq!(at.resolve(&|_, p| Some(p), no_controls, no_nodes), Err(NOT_FINITE.to_owned()), "{at:?}");
         }
     }
-    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls), Ok(pos2(3.0, 4.0)));
+    assert_eq!(At::Screen(pos2(3.0, 4.0)).resolve(&|_, _| None, no_controls, no_nodes), Ok(pos2(3.0, 4.0)));
 }
 
 /// `ui.wheel` in lines queues whole notches in the line unit, clamped; without `unit` the turn is in points; an
