@@ -294,9 +294,7 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let icon = props.edit_icon.clone().unwrap_or_else(|| IconId::new("more"));
                                         let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
                                         edit_toolbar = Some(more.response.id);
-                                        if crate::contract::clicked(&more.response) {
-                                            sent.send(RailEvent::EditToolbar(more.response));
-                                        }
+                                        sent.send(RailEvent::EditToolbar(more.response));
                                     }
                                 }
                             }
@@ -336,20 +334,20 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         let (mut events, mut edit_toolbar) = (Vec::new(), None);
         let shown = self.show(ui, |ui, _| edit_toolbar = draw.run(ui, &mut events));
         let (mut select, mut double_clicked, mut flyout, mut dropped) = (None, None, None, None);
-        let mut edit_activation = None;
+        let mut shown_button = None;
         for event in events {
             match event {
                 RailEvent::Select(tool) => select = Some(tool),
                 RailEvent::DoubleClicked(tool) => double_clicked = Some(tool),
                 RailEvent::Flyout(slot) => flyout = Some(slot),
                 RailEvent::Dropped(drop) => dropped = Some(drop),
-                RailEvent::EditToolbar(response) => edit_activation = Some(response),
+                RailEvent::EditToolbar(response) => shown_button = Some(response),
             }
         }
         ToolRailOutput {
             select,
             double_clicked,
-            edit_toolbar: edit_activation.or_else(|| edit_toolbar.and_then(|id| ui.ctx().read_response(id))),
+            edit_toolbar: shown_button.or_else(|| edit_toolbar.and_then(|id| crate::contract::response_of(ui, id))),
             flyout,
             dropped,
             last_used: last,
