@@ -377,8 +377,12 @@ fn field(
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
         if committed.is_some() || clicked_outside || ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
-            // A list pick, a click elsewhere or Escape ends the edit: nothing is left to commit.
-            ui.data_mut(|d| d.remove::<String>(buf_id));
+            // A pick replaces the text and Escape cancels it, so neither leaves anything to commit.
+            // A click elsewhere only closes the list: the field loses focus on the release, and the
+            // pending text is committed then — clearing it here would discard the edit.
+            if committed.is_some() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                ui.data_mut(|d| d.remove::<String>(buf_id));
+            }
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));
             }

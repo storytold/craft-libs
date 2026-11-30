@@ -181,3 +181,28 @@ fn disabling_the_box_discards_pending_text() {
     drop(frame);
     assert_eq!(family, "Inter", "the abandoned text never reached the caller");
 }
+
+/// A click outside the list closes it without discarding what was typed: the field loses focus on
+/// the release, and the pending size is committed then, as it is when focus leaves by keyboard.
+#[test]
+fn a_click_outside_the_list_still_commits_the_typed_size() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(field), click(field, true)]);
+    run(&ctx, &mut family, &mut size, vec![click(field, false)]);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::Text("4".into())]);
+    // Far outside both the field and the list below it.
+    let outside = egui::pos2(480.0, 380.0);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(outside), click(outside, true)]);
+    let mut changed = false;
+    for events in [vec![click(outside, false)], vec![]] {
+        let (r, _) = run(&ctx, &mut family, &mut size, events);
+        changed |= r.size_changed;
+    }
+    assert!(changed, "the outside click commits the typed size");
+    assert_ne!(size, Some(11.0), "the typed size reached the caller");
+}

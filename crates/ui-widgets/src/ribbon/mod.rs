@@ -288,12 +288,17 @@ impl<'a> RibbonGroup<'a> {
         let content = Rect::from_min_size(pos2(top.x + GROUP_PAD, top.y), vec2((ui.available_width() - GROUP_PAD).max(0.0), s.content_height));
         let mut used = content;
         let inner = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(content).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                let r = add(ui);
-                used = ui.min_rect();
-                r
-            })
+            .scope_builder(
+                // The group's own id scopes its content, so the controls inside keep their automatic
+                // ids when an earlier group folds in or out of the row.
+                egui::UiBuilder::new().scope_id(group_id.with("content")).max_rect(content).layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                    let r = add(ui);
+                    used = ui.min_rect();
+                    r
+                },
+            )
             .inner;
         let caption_w = if captions {
             ui.fonts_mut(|f| f.layout_no_wrap(self.caption.to_string(), FontId::proportional(s.caption_font), s.caption).size().x)
@@ -347,13 +352,18 @@ impl<'a> RibbonGroup<'a> {
         // the window, so the group's controls wrap onto further rows, and one wider than the window
         // scrolls: the popup never draws past the screen's edge, nor shrinks a group that fits.
         let max_width = (ui.ctx().content_rect().width() - 16.0).max(80.0);
-        let max_height = (ui.ctx().content_rect().height() - 32.0).max(120.0);
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.set_max_width(max_width);
+            // Only the scroll area scrolls: the caption band under it is a footer, so its height and
+            // the pop-up's own frame come off the height the window leaves, and no minimum may push
+            // the pop-up past that.
+            let footer = if captions { s.label_band } else { 0.0 };
+            let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
+            let viewport = (ui.ctx().content_rect().height() - frame - footer).max(0.0);
             let content = egui::ScrollArea::both()
                 .max_width(max_width)
-                .max_height(max_height)
+                .max_height(viewport)
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
