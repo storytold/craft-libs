@@ -57,7 +57,10 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
                 outline(&pen, rings);
             }
             small_tip_arms(&pen, *extent, edge, ink);
-            tip_marks(&pen, false, *badge, edge, ink);
+            // Beside the pointer, off the arms: centred it would cover the tip.
+            if let Some(badge) = badge {
+                badge_beside(&pen, *badge);
+            }
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::Hand => hand(&pen, closed),

@@ -209,6 +209,24 @@ pub(crate) mod small_tip_rules {
     }
 
     #[trial]
+    fn a_small_round_pixel_cell_is_a_disc_and_a_tiny_cell_is_at_least_the_dot() {
+        let cell =
+            |side: f64, round: bool| BrushTip::new(side, BrushTipOutline::pixels(DocRect::new(100.0, 100.0, 100.0 + side, 100.0 + side), round));
+        // Pointer at the cell's centre: the disc reaches its radius, the square its corners.
+        let centre = Some(Pos2::new(101.0, 101.0));
+        let (disc, ring) = small_tip(&paint(BrushCursor::new(&cell(2.0, true)), &normal(), &view(1.0), false, centre));
+        assert!((disc - 1.0).abs() < 0.01 && (ring - disc).abs() < 0.01, "a round cell is the disc inside it: {disc} {ring}");
+        let (square, _) = small_tip(&paint(BrushCursor::new(&cell(2.0, false)), &normal(), &view(1.0), false, centre));
+        assert!(square > disc + 0.1, "a square cell reaches its corners: {square} against {disc}");
+        // A one-unit cell at zoom 0.1 is 0.1 points across: it shows as the least dot.
+        for round in [false, true] {
+            let (extent, ring) =
+                small_tip(&paint(BrushCursor::new(&cell(1.0, round)), &normal(), &view(0.1), false, Some(Pos2::new(100.05, 100.05))));
+            assert!(extent >= PaintedCursor::SMALL_TIP_DOT - 0.01 && (ring - extent).abs() < 0.01, "round {round}: {extent} {ring}");
+        }
+    }
+
+    #[trial]
     fn the_precise_cursor_and_caps_lock_keep_the_crosshair_and_a_badge_rides_on_a_small_tip() {
         let tip = BrushTip::round(1.0, 0.5);
         assert_eq!(paint(BrushCursor::new(&tip), &normal(), &view(1.0), true, None), PaintedCursor::Crosshair);
