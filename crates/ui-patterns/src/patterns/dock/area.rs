@@ -1550,16 +1550,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                                     pressed.set(pressed.get() || body.pressed_within(ui));
                                     if into_body {
                                         let ctx = ui.ctx().clone();
-                                        let (_, took) =
-                                            crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
-                                        if std::thread::current().name().is_some_and(|name| name.ends_with("keyboard_shortcuts_dialog_assigns_live_and_cancel_restores")) {
-                                            eprintln!(
-                                                "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: dock focus {:?} body stop took {took} egui focus {:?} pass {}",
-                                                PanelKey::of(shown),
-                                                ctx.memory(|memory| memory.focused()),
-                                                ctx.cumulative_pass_nr()
-                                            );
-                                        }
+                                        crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
                                     } else {
                                         panel_body(scene, panels, shown, ui, body);
                                     }
