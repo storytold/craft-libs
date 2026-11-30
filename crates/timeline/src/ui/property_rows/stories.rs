@@ -172,7 +172,7 @@ fn inline_graphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn collection(ui: &mut Ui, count: u64) -> StoryOutput {
     let rows: Vec<_> = (0..count).map(|index| PropertyRowInfo::new(RowKey::new(index), RowKind::Plain, format!("Property {}", index + 1))).collect();
     let sizes = RowSizes::of(&Env::of(ui).tokens);
-    let out = show_rows(ui, &rows, &"Properties".into(), LIST_WIDTH, &vec![None; rows.len()], sizes);
+    let out = show_rows(ui, &rows, &"Properties".into(), LIST_WIDTH, (&vec![None; rows.len()], &vec![0.0; rows.len()]), sizes);
     let acted = out.events.iter().any(|event| matches!(event, craft_ui::contract::CollectionEvent::Item(_, _)));
     let mut facts = StoryOutput::from(out);
     facts.clicked |= acted;
