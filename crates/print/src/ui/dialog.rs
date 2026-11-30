@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{ColumnWidth, CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -12,8 +12,8 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout::RowAlign;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{CellAlign, RowAlign};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, set_color_field,
@@ -930,7 +930,9 @@ impl<'a> PrintDialog<'a> {
                     });
                 }
                 PrintLayout::Document => {
-                    Row::new().show(ui, |ui, _| {
+                    // Measure the paper alongside the printer controls. When both cannot fit,
+                    // the grid reflows its cells instead of clipping the preview at the right edge.
+                    Grid::new(&[ColumnWidth::Content, ColumnWidth::fill(1.0)]).cells(CellAlign::Top).show(ui, |ui, _| {
                         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| setup(ui, values, form.requests()));
                         Stack::new().show(ui, |ui, _| preview_step = sheet_column(ui));
                     });
