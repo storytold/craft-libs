@@ -517,7 +517,10 @@ impl Component for CanvasScrollbars<'_> {
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
         let kind = if key.floating && !key.document_chrome { ScrollBarKind::Floating } else { ScrollBarKind::Docked };
         let mut look = cx.scroll_bar_of(kind);
-        let (_, margin) = bar_size(cx.tokens, key.document_chrome);
+        let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
+        if kind == ScrollBarKind::Docked {
+            look.thickness = thickness;
+        }
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
             look.track = Stateful::new(cx.color(color.surface.sunken));

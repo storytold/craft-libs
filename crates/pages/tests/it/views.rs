@@ -141,12 +141,32 @@ fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() 
             *drawn.borrow_mut() = shown.pages[0].rect;
         });
         fixture.room(vec2(900.0, 600.0)).idle(3);
-        let bar = horizontal_bar(&fixture).expect("wide pages scroll sideways");
-        (bar.height(), *page.borrow())
+        let horizontal = horizontal_bar(&fixture).expect("wide pages scroll sideways");
+        let vertical = fixture
+            .by_role(Role::SCROLL_BAR)
+            .into_iter()
+            .map(|node| node.rect)
+            .find(|rect| rect.height() > rect.width())
+            .expect("long documents scroll vertically");
+        let initial = *page.borrow();
+        if floating {
+            // Hover the thumb at the start of each track, then drag from inside its hover area.
+            for (grab, delta) in [
+                (pos2(horizontal.left() + 4.0, horizontal.center().y), vec2(35.0, 0.0)),
+                (pos2(vertical.center().x, vertical.top() + 4.0), vec2(0.0, 35.0)),
+            ] {
+                fixture.frame(vec![craft_ui::testing::pointer::moved(grab)]);
+                let before = page.borrow().min;
+                fixture.drag_hold_at(grab, delta).release_at(grab + delta).idle(2);
+                let moved = before - page.borrow().min;
+                assert!(moved.dot(delta) > 1.0, "the thumb drag must scroll its own axis: {delta:?} -> {moved:?}");
+            }
+        }
+        (horizontal.height(), vertical.width(), initial)
     };
-    let (floating, float_page) = measure(true);
-    let (docked, dock_page) = measure(false);
-    assert!(floating < docked);
+    let (float_h, float_v, float_page) = measure(true);
+    let (dock_h, dock_v, dock_page) = measure(false);
+    assert!(float_h < dock_h && float_v < dock_v);
     assert_eq!(float_page, dock_page);
 }
 
