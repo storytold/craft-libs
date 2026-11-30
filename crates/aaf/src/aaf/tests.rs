@@ -584,6 +584,40 @@ fn mono_gain_and_pan_preserve_the_underlying_edit() {
     }
 }
 
+/// Nest two writer-generated gain groups around the first clip, using the legacy
+/// operation ID for its inner gain. Both groups have the same edit length.
+#[test]
+fn nested_mono_gain_preserves_the_inner_edit() {
+    use crate::model::Gain;
+    let ramp = |end| Gain::Varying { linear: true, points: vec![(craft_timeline::Tick::ZERO, 0.0), (FrameRate::FPS_25.tick_of(55), end)] };
+    for (inner, outer, expected, warn) in [
+        (Gain::Constant(0.5), Gain::Constant(0.25), Gain::Constant(0.125), false),
+        (ramp(1.0), Gain::Constant(0.5), ramp(0.5), false),
+        (Gain::Constant(0.5), ramp(1.0), ramp(0.5), false),
+        (ramp(1.0), ramp(0.5), ramp(1.0), true),
+    ] {
+        let mut doc = crate::testdoc::sound_only(None);
+        let [CItem::Clip(first), _, CItem::Clip(last)] = doc.compositions[0].tracks[0].items.as_mut_slice() else { panic!("expected two clips") };
+        first.gain = Some(inner);
+        last.gain = Some(outer);
+        let mut root = store::read(&written(&doc, false)).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.string(pid::SLOT_NAME).as_deref() == Some("A1")).unwrap();
+        let components = objs_mut(strong_mut(slot, pid::SEGMENT), pid::COMPONENTS);
+        let mut wrapper = components[2].clone();
+        components[0].set(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_PAN.to_vec()));
+        wrapper.set(pid::INPUT_SEGMENTS, Value::StrongVec(vec![components[0].clone()]));
+        components[0] = wrapper;
+
+        let mut report = Report::default();
+        let got = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+        let CItem::Clip(first) = &got.compositions[0].tracks[0].items[0] else { panic!("expected the nested clip") };
+        assert_eq!(first.gain.as_ref(), Some(&expected));
+        assert_eq!(report.has_warnings(), warn, "{report}");
+    }
+}
+
 #[test]
 fn relative_media_locator_round_trips_escaped_characters() {
     let mut doc = document();
