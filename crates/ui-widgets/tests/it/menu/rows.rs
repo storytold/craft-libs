@@ -6,11 +6,11 @@ use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft_ui::list::ThumbAspect;
+use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::FacePaint;
-use craft_ui::runtime::commands::CommandState;
-use craft_ui::runtime::env::Scale;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
+use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
 use egui::Rect;
 use std::cell::Cell;
@@ -90,6 +90,33 @@ fn a_row_sample_sits_between_the_label_and_the_shortcut_and_mirrors() {
     }
 }
 
+/// A row whose label sets the menu's width keeps `space.gap.section` between the label and its sample, as between the
+/// label and a shortcut, so a font's name does not run into its sample.
+#[trial]
+fn a_wide_label_keeps_the_section_gap_before_its_sample() {
+    const LABEL: &str = "A family name long enough to set the width of the whole menu";
+    let cells = Cells::default();
+    let painted = cells.clone();
+    let section = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&section);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.section);
+        Menu::inline("Fonts").show(ui, |ui, _| {
+            let painted = painted.clone();
+            let face = FacePaint::new(1, move |_, rect| {
+                painted.lock().unwrap().insert(1, rect);
+            });
+            MenuItem::new(LABEL).sample(ThumbAspect::new(4, 1), face).show(ui);
+        });
+    });
+    fixture.settle();
+    let label = run(&fixture, LABEL).expect("the label is painted");
+    let sample = cells.lock().unwrap().get(&1).copied().expect("the sample is painted");
+    let (gap, section) = (sample.min.x - label.max.x, section.get());
+    assert!(section > 0.0, "the tokens give a section gap");
+    assert!(gap >= section - 0.5, "the sample stands {gap} after the label, under the section gap {section}: {label:?} then {sample:?}");
+}
+
 /// The app commands the shortcut trial's rows bind, each with a chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "menuRowsTrial")]
@@ -139,6 +166,26 @@ fn a_caller_shortcut_wins_over_the_bound_commands_chord_and_hide_shortcut_shows_
     let plain = row(&fixture, "Plain");
     assert!(other_runs(&fixture, plain.rect, "Plain").is_empty(), "a row with no command and no text shows no shortcut");
     assert_eq!(listed(&fixture, "Plain"), None, "and lists none");
+}
+
+/// A command row's shortcut part is named by its chord spoken, the name its `Kbd` face gives itself, not by the row's
+/// command label.
+#[trial]
+fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
+    let save =
+        CommandDef::new(CommandRef::new("demo.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::command(CommandRef::new("demo.save")).show(ui);
+        });
+    });
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let row = fixture.by_label("Save").expect("the row is named by its command");
+    let shortcut = fixture.by_label("Ctrl+S").expect("a node is named by the row's chord spoken");
+    assert!(row.rect.contains(shortcut.rect.center()), "the chord's node is the row's shortcut part: {:?} in {:?}", shortcut.rect, row.rect);
+    assert_ne!(shortcut.node, row.node, "the chord names the shortcut part's sub-node, not the row");
 }
 
 #[trial]
@@ -259,6 +306,42 @@ fn the_menu_highlight_moves_to_the_next_row_in_the_frame_the_pointer_reaches_it(
     assert!(fills_in(&shapes, undo).is_empty(), "the row the pointer left paints no highlight at once: {:?}", fills_in(&shapes, undo));
 }
 
+/// The fill of an open menu's row under the pointer, with `highlight` set at the root or the default.
+fn lit_fill(highlight: Option<CommandHighlight>) -> egui::Color32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                if let Some(highlight) = highlight {
+                    overrides.values.set(highlight);
+                }
+            },
+            |ui| {
+                let opener = Button::new("Open").show(ui);
+                Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Undo").show(ui);
+                    MenuItem::new("Redo").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let undo = fixture.by_label("Undo").expect("the menu is open").rect;
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(undo.center())]);
+    let [lit] = fills_in(&shapes, undo)[..] else { panic!("the row under the pointer paints one highlight: {:?}", fills_in(&shapes, undo)) };
+    lit
+}
+
+/// An app that sets `CommandHighlight::Hover` at its root gets a highlight other than the default accent on the row
+/// under the pointer, and the menu still shows which row is active.
+#[trial]
+fn a_root_command_highlight_changes_the_active_rows_fill() {
+    assert_eq!(lit_fill(Some(CommandHighlight::Accent)), lit_fill(None), "the accent is the default");
+    assert_ne!(lit_fill(Some(CommandHighlight::Hover)), lit_fill(None), "the hover highlight is not the accent");
+}
+
 /// A label long enough that a menu of it is wider than a popup's least width, so a sample column shows in the width.
 const LONG: &str = "Neue Grotesk Display Condensed Extra Light Italic";
 
@@ -361,4 +444,29 @@ fn the_open_submenu_parent_keeps_the_accent_when_the_pointer_enters_its_child() 
         assert_eq!(parent_state.get(), (false, true), "the parent remains open with the active row now in its submenu");
         assert_eq!(fills_in(&shapes, parent), accent, "the parent keeps its accent while its child is active at {scale}×");
     }
+}
+
+/// A menu row stands `size.row.menu` high (VectorCraft's 29-point rows), and an app that sets only the control height
+/// keeps its rows a control high.
+#[trial]
+fn a_menu_row_stands_a_menu_row_high() {
+    let row = |overrides: &[(&str, f32)]| {
+        let mut sizes = craft_theme::AppSizes::default();
+        for (path, value) in overrides {
+            sizes.all.insert((*path).to_owned(), craft_theme::SizeValue::Number(*value));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(|ui| {
+            Menu::inline("File").show(ui, |ui, _| {
+                MenuItem::new("Open").show(ui);
+                MenuItem::new("Save").show(ui);
+            });
+        });
+        fixture.root(root).settle();
+        fixture.by_label("Save").expect("the row is shown").rect.height()
+    };
+    let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
+    assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
+    assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
 }

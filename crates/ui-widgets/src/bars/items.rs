@@ -11,7 +11,7 @@ use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
@@ -31,6 +31,9 @@ pub enum ItemDisplay {
     Text,
     /// The command's icon before its label. A command with no icon shows `Text`.
     IconText,
+    /// The command's label on a framed button, for a strip of actions that read as buttons (a dialog's set row);
+    /// `Text` is the label alone.
+    Button,
 }
 
 /// What the "More" menu of a `BarItems` strip lists.
@@ -89,11 +92,13 @@ impl BarItem {
 
 /// The style of a bar item strip: the gap between items, the space around the rule of a section change and the
 /// space between the groups of a vertical strip.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// Between an item and the rule of a section change.
     joint: f32,
     /// The clear space of a section change, on both sides of its rule together.
@@ -167,7 +172,10 @@ fn icon_of(resolved: &ResolvedCommand) -> Option<IconSpec<'static>> {
 
 /// What the item shows: its display, or its label when the command has no icon for it.
 fn display_of(present: &Present) -> ItemDisplay {
-    if present.item.display != ItemDisplay::Text && icon_of(&present.resolved).is_none() { ItemDisplay::Text } else { present.item.display }
+    match present.item.display {
+        ItemDisplay::Icon | ItemDisplay::IconText if icon_of(&present.resolved).is_none() => ItemDisplay::Text,
+        display => display,
+    }
 }
 
 /// The face of an item: an icon button, a toggle for a command with a checked state, or a text button. Icon-only faces
@@ -184,6 +192,7 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
         (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
         (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
         (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(Button::command(item.command.clone()))),
         (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST))),
     }
 }
@@ -305,6 +314,7 @@ impl Component for BarItems {
         let gap = cx.tokens.space.gap.inline;
         BarItemsStyle {
             metrics: Metrics::new().gap(gap),
+            focus: cx.focus_look(),
             joint: gap,
             section_gap: gap * 2.0,
             stack_gap: gap + cx.tokens.space.gap.stack,

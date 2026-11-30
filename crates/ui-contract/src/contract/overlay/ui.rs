@@ -6,8 +6,7 @@ use super::placement::PopupRegion;
 use super::popups::{PopupHandle, PopupLayer, with_popups};
 use super::props::Overlay;
 use crate::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, Inner, Internal, Mount, NoValue, Outcome, POPUP_PAD, Props as _, Resolved, Role,
-    ShowContainer,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, Inner, Internal, Mount, NoValue, Outcome, Props as _, Resolved, Role, ShowContainer,
 };
 use crate::runtime::access::PopupShown;
 use crate::runtime::egui::areas::{self};
@@ -60,10 +59,10 @@ impl<'a> OverlayUi<'a> {
         self.closed.iter().find(|(id, _)| *id == popup.id).map(|(_, reason)| *reason)
     }
 
-    /// Whether the owner lays out right to left: a layer its caller places by position mirrors its own geometry by it,
-    /// as an anchored placement mirrors the side.
+    /// Whether a layer the owner opens lays out right to left (`Scoped::layer_direction`): a layer its caller places by
+    /// position mirrors its own geometry by it, as an anchored placement mirrors the side.
     pub fn is_rtl(&self) -> bool {
-        self.env.direction.is_rtl()
+        self.env.layer_direction().is_rtl()
     }
 
     /// The anchor at the rect of the toggling part `part` of the owner. The layer's placement mirrors the side and
@@ -89,8 +88,8 @@ impl<'a> OverlayUi<'a> {
         });
     }
 
-    /// Shows the popup while its handle is open, on a popup surface, inside `POPUP_PAD`; the content is a body closure.
-    /// `None` while closed.
+    /// Shows the popup while its handle is open, on a popup surface, inside the overlay's `pad` (`POPUP_PAD` for a menu
+    /// or a list, `POPOVER_PAD` for a popover); the content is a body closure. `None` while closed.
     ///
     /// The popup is a layer container sized from its content: its body is measured in this pass before the layer is
     /// placed, so a popup whose content changes is placed by its new size in the pass that shows it. A child that fills
@@ -122,7 +121,7 @@ impl<'a> OverlayUi<'a> {
         }
         .body_scroll(false);
         let label = self.resolved.label_value.clone();
-        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPUP_PAD).mount(Mount::Layer(overlay));
+        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(overlay.pad).mount(Mount::Layer(overlay));
         let container = PopupBody { common: Common::new(), props: ContainerProps { owner: Some(owner), ..props } }.label(label);
         self.show_container_with(popup, container, body).and_then(|shown| shown.inner)
     }
@@ -159,6 +158,11 @@ impl<'a> OverlayUi<'a> {
         };
         // An in-place editor is part of its owner: the owner's node reports no popup of it.
         let (kind, peers, reported) = (overlay.popup, overlay.opener.is_none(), overlay.role != LayerRole::InPlaceEditor);
+        // A popup with no recorded opener hangs from this component: when the component goes disabled, its anchor is
+        // gone, as for an explicit opener that goes disabled (`dismissal`).
+        if open && peers && overlay.dismiss.anchor_gone && !self.resolved.enabled {
+            crate::runtime::overlay::request_close(self.ctx, popup.id, CloseReason::AnchorGone);
+        }
         let ctx = self.ctx.clone();
         with_popups(&ctx, |popups| {
             if reported {
@@ -222,7 +226,7 @@ impl Outcome for PopupBodyOutput {
 }
 
 /// The layer container [`OverlayUi::show`] shows a popup's body closure in: content-sized, on a popup surface inside
-/// `POPUP_PAD`, its memory owned by the component that shows the popup. It adds no node of its own: the layer's node
+/// the overlay's `pad`, its memory owned by the component that shows the popup. It adds no node of its own: the layer's node
 /// is the popup's.
 #[derive(crate::contract::Component)]
 #[component(container, unregistered)]

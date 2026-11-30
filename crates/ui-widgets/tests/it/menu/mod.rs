@@ -4,6 +4,11 @@ pub(crate) mod bar;
 
 pub(crate) mod closed;
 
+pub(crate) mod context_capture;
+pub(crate) mod context_capture_guards;
+pub(crate) mod context_capture_nested;
+pub(crate) mod context_capture_text_native;
+
 pub(crate) mod companion;
 
 pub(crate) mod icon_row;
@@ -21,7 +26,11 @@ pub(crate) mod rows;
 pub(crate) mod runs_per_row;
 pub(crate) mod search;
 
+pub(crate) mod steady_pass;
+
 pub(crate) mod submenus;
+
+pub(crate) mod tab_exits;
 
 use craft_behavior::IconId;
 use craft_ui::contract::{Show as _, ShowContainer as _};

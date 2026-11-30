@@ -1,7 +1,7 @@
 //! The intents routed to a component and what it leaves untaken: Submit, Cancel, Escape and context requests.
 
 use super::route::push;
-use super::{Nudge, Source, Stage, current};
+use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::focus::{self};
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
 use craft_behavior::{AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
@@ -17,6 +17,8 @@ pub struct Intents {
     /// one has none.
     sources: Vec<Option<Source>>,
     took_arrows: Vec<NavMove>,
+    scalar_moves: Vec<((NavMove, MoveMods), bool)>,
+    scalar_at: usize,
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
@@ -70,6 +72,14 @@ impl Intents {
         }
     }
 
+    /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
+    /// input is queued or copied.
+    pub(crate) fn pass_on(&mut self, intent: Intent) {
+        if let Some((_, taken)) = self.items.iter_mut().find(|(item, taken)| *taken && item.same_kind(&intent)) {
+            *taken = false;
+        }
+    }
+
     /// Takes an intent equal to `intent` in every field, once per pass: `Intent::delete(false, Granularity::Grapheme)`
     /// takes Backspace and leaves Delete, which `take` would also take.
     pub fn take_exact(&mut self, intent: &Intent) -> bool {
@@ -80,6 +90,15 @@ impl Intents {
             }
             None => false,
         }
+    }
+
+    /// Takes one scalar-row move selected by the canonical router, independently of ordinary focused navigation.
+    #[doc(hidden)]
+    pub fn take_scalar_move(&mut self) -> Option<(NavMove, MoveMods)> {
+        let item = self.scalar_moves.get_mut(self.scalar_at)?;
+        self.scalar_at += 1;
+        item.1 = true;
+        Some(item.0)
     }
 
     /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
@@ -256,7 +275,11 @@ fn editor_input_of(intent: &Intent, shift: bool) -> Option<EditorInput> {
 /// The intents routed to `id` this pass, with physical horizontal moves read in the component's direction.
 #[doc(hidden)]
 pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
-    let routed = current(ctx, |stage| stage.routed.get(&id).cloned()).unwrap_or_default();
+    let routed = current(ctx, |stage| {
+        stage.intents_read = true;
+        stage.routed.get(&id).cloned()
+    })
+    .unwrap_or_default();
     let flip = |mv| match (rtl, mv) {
         (true, NavMove::Back) => NavMove::Forward,
         (true, NavMove::Forward) => NavMove::Back,
@@ -275,6 +298,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         items,
         sources,
         took_arrows: Vec::new(),
+        scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
+        scalar_at: 0,
         nudge: routed.nudge,
         chords: routed.chords,
         set_value: routed.set_value,
@@ -430,6 +455,28 @@ pub(crate) fn take_window_cancel(ctx: &Context) -> bool {
     with_canvas_window_intents(ctx, false, |window| window.take(Intent::Cancel))
 }
 
+/// The end hook's hand-on: an Escape that nothing in the running window took, not even a reader of its intents, is the
+/// Cancel of the window it was opened from, where its spec says so (`WindowSpec::hands_on_cancel`). That window reads it
+/// in its next pass, which is requested. A popup or a modal open in the running window keeps the Escapes it leaves.
+pub(crate) fn hand_on_cancel(ctx: &Context) {
+    let Some(opener) = crate::runtime::windows::cancel_to(ctx) else { return };
+    if crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    let mut left = 0;
+    with_window_intents(ctx, false, |window| {
+        while window.take(Intent::Cancel) {
+            left += 1;
+        }
+        left > 0
+    });
+    if left > 0 {
+        let mods = current(ctx, |stage| stage.escape_mods).unwrap_or(Mods::NONE);
+        with(ctx, opener, |stage| stage.handed_cancels.extend(std::iter::repeat_n(mods, left)));
+        crate::runtime::egui::repaint::request_of(ctx, opener);
+    }
+}
+
 /// Writes back what a component left untaken, so a scope's `Submit` and `Cancel` rules see it.
 #[doc(hidden)]
 pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
@@ -440,6 +487,8 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         let Some(routed) = stage.routed.get_mut(&id) else { return };
         let mut taken = intents.items.iter().map(|(_, taken)| *taken);
         routed.items.retain(|_| !taken.next().unwrap_or(false));
+        let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
+        routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
         if intents.nudge.is_none() {
             routed.nudge = None;
         }
