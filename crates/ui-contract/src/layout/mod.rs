@@ -19,8 +19,6 @@ pub use slot::measure_slot;
 
 pub(crate) use crate::runtime::env::Shrink;
 
-#[doc(hidden)]
-pub use body::place_in_flow;
 #[cfg(feature = "testing")]
 pub(crate) use body::run_body;
 pub(crate) use body::{
@@ -28,5 +26,7 @@ pub(crate) use body::{
     fill_share, fill_size, flow_fill_room, flow_region, flow_room, flow_start, grid_cell, held_kind, in_grid_content_column, leaf_fill_room,
     members_line, open_first_lines, open_view_fill, open_view_flow, place_in_cell, report_bracket_control, report_fill_least, report_held,
     report_least, report_shrink, row_alone_room, run_body_measured, shares_y, shrink_cap, take_bracket, take_cell, take_in_flow, take_shortfall,
-    take_view_fill, view_room,
+    take_view_fill,
 };
+#[doc(hidden)]
+pub use body::{place_in_flow, room_in_flow, view_room};
