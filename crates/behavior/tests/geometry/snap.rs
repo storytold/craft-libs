@@ -106,3 +106,31 @@ fn reach_past_spans_lets_a_box_beside_a_layer_snap_to_its_edge() {
     let (offset, _) = targets.filtered(|kind| kind == SnapKind::LayerEdge).snap_rect(Rect::new(40.0, 197.0, 90.0, 237.0), 4.0);
     assert_eq!(offset.y, 3.0, "Snap To with a kind off keeps the reach");
 }
+
+/// A moved shape's two offsets are solved together: a spanned target counts only where the anchors, moved on the other
+/// axis too, overlap its span, and each line spans the anchors where they end up.
+#[test]
+fn a_moved_shapes_offsets_and_lines_follow_both_axes() {
+    let mut targets = SnapTargets::new();
+    // A layer whose left edge at x 1 spans y -5 to 1 and whose bottom edge at y 1 spans x 1 to 30, and a guide at y 4.
+    targets.add_rect(Rect::new(1.0, -5.0, 30.0, 1.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    targets.add(guide(Axis::X, 4.0));
+    let anchor = [Point::new(0.0, 0.0)];
+    let (offset, lines) = targets.snap_anchors_of(&anchor, 8.0, SnapKinds::ALL);
+    // Moved 1 right the anchor is over the bottom edge's span, 1 away from it: nearer than the guide.
+    assert_eq!(offset, Vec2::new(1.0, 1.0));
+    let moved = anchor[0] + offset;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        let (at, across) = if line.along == Axis::Y { (moved.x, moved.y) } else { (moved.y, moved.x) };
+        assert_eq!(line.position, at, "{line:?}");
+        let (lo, hi) = line.span.expect("a layer's edge has a span");
+        assert!(lo <= across && across <= hi, "the line reaches the moved anchor: {line:?}");
+    }
+    // Full-height guides on both axes: each axis snaps as before.
+    let mut guides = SnapTargets::new();
+    guides.add(guide(Axis::X, 4.0));
+    guides.add(guide(Axis::Y, 3.0));
+    let (offset, lines) = guides.snap_anchors_of(&[Point::new(0.0, 0.0), Point::new(10.0, 20.0)], 8.0, SnapKinds::ALL);
+    assert_eq!((offset, lines.len()), (Vec2::new(3.0, 4.0), 2));
+}

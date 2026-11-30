@@ -468,33 +468,32 @@ impl SnapTargets {
     /// line; the middle of a slanted side does not).
     ///
     /// An anchor snaps from closer than `reach` only: one exactly `reach` away stays. An earlier anchor wins a tie. A
-    /// drawn line spans the anchors' extent along it.
+    /// target with a span counts only where the anchors, moved by the offset on the other axis, overlap it (unless
+    /// [`reach_past_spans`](Self::reach_past_spans)), and a drawn line spans the moved anchors' extent along it.
     pub fn snap_anchors_of(&self, anchors: &[Point], reach: f64, kinds: SnapKinds) -> (Vec2, Vec<SnapLine>) {
+        // Each axis's offset depends on the other's through the spans, so the two are solved in turn until neither
+        // changes (a pull that loses its span once the other axis has moved is dropped).
         let mut delta = Vec2::ZERO;
+        for _ in 0..4 {
+            let x = self.anchor_offset(anchors, Axis::Y, delta.y, reach, kinds).unwrap_or(0.0);
+            let y = self.anchor_offset(anchors, Axis::X, x, reach, kinds).unwrap_or(0.0);
+            let settled = x == delta.x && y == delta.y;
+            delta = Vec2::new(x, y);
+            if settled {
+                break;
+            }
+        }
+        // Each axis keeps its offset only where a target is met with the other axis's final offset applied.
         let mut lines = Vec::new();
         for along in [Axis::Y, Axis::X] {
-            let across = |p: &Point| coordinate_across(along, *p);
-            let run = |p: &Point| coordinate_across(across_axis(along), *p);
-            let (lo, hi) = anchors.iter().map(run).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-            if lo > hi {
-                continue;
-            }
-            let mut best: Option<f64> = None;
+            let (d, shift) = match along {
+                Axis::Y => (delta.x, delta.y),
+                Axis::X => (delta.y, delta.x),
+            };
+            let Some((lo, hi)) = anchors_extent(anchors, along, shift) else { continue };
+            let mut met = false;
             for anchor in anchors {
-                if let Some(t) = self.nearest_within(along, across(anchor), Some((lo, hi)), reach, kinds) {
-                    let d = t.position - across(anchor);
-                    if d.abs() < reach && best.is_none_or(|b| d.abs() < b.abs() - TIE) {
-                        best = Some(d);
-                    }
-                }
-            }
-            let Some(d) = best else { continue };
-            match along {
-                Axis::Y => delta.x = d,
-                Axis::X => delta.y = d,
-            }
-            for anchor in anchors {
-                let moved = across(anchor) + d;
+                let moved = coordinate_across(along, *anchor) + d;
                 let hit = self
                     .targets
                     .iter()
@@ -502,15 +501,48 @@ impl SnapTargets {
                         t.along == along && kinds.contains(t.kind) && reaches(t, Some((lo, hi)), self.past_spans) && (t.position - moved).abs() < 1e-6
                     })
                     .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
-                if let Some(t) = hit
-                    && !lines.iter().any(|l: &SnapLine| l.along == along && (l.position - t.position).abs() < 1e-6)
-                {
-                    lines.push(line(t, lo, hi));
+                if let Some(t) = hit {
+                    met = true;
+                    if !lines.iter().any(|l: &SnapLine| l.along == along && (l.position - t.position).abs() < 1e-6) {
+                        lines.push(line(t, lo, hi));
+                    }
+                }
+            }
+            if !met && d != 0.0 {
+                match along {
+                    Axis::Y => delta.x = 0.0,
+                    Axis::X => delta.y = 0.0,
                 }
             }
         }
         (delta, lines)
     }
+
+    /// The offset across `along` that brings the nearest of `anchors` onto a target from closer than `reach`, the
+    /// anchors moved by `shift` on the other axis; `None` with none in reach.
+    fn anchor_offset(&self, anchors: &[Point], along: Axis, shift: f64, reach: f64, kinds: SnapKinds) -> Option<f64> {
+        let extent = anchors_extent(anchors, along, shift)?;
+        let mut best: Option<f64> = None;
+        for anchor in anchors {
+            let at = coordinate_across(along, *anchor);
+            if let Some(t) = self.nearest_within(along, at, Some(extent), reach, kinds) {
+                let d = t.position - at;
+                if d.abs() < reach && best.is_none_or(|b| d.abs() < b.abs() - TIE) {
+                    best = Some(d);
+                }
+            }
+        }
+        best
+    }
+}
+
+/// The extent of `anchors` along a line running `along` an axis, moved by `shift` along it; `None` for no anchors.
+fn anchors_extent(anchors: &[Point], along: Axis, shift: f64) -> Option<(f64, f64)> {
+    let (lo, hi) = anchors
+        .iter()
+        .map(|p| coordinate_across(across_axis(along), *p) + shift)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    (lo <= hi).then_some((lo, hi))
 }
 
 /// The axis across `along`: a line running along `Axis::Y` (vertical) is placed on `Axis::X`.
