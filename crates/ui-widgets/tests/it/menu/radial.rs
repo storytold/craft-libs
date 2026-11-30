@@ -5,6 +5,7 @@ use craft_keymap::Key as KeymapKey;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::menu::{RadialItem, RadialMenu};
 use craft_ui::runtime::env::Direction;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -20,6 +21,7 @@ struct State {
     items: Vec<RadialItem>,
     picked: Vec<String>,
     closed: usize,
+    last_closed: Option<CloseReason>,
     held: Option<KeymapKey>,
 }
 
@@ -55,6 +57,7 @@ fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
         }
         if shown.closed.is_some() {
             state.closed += 1;
+            state.last_closed = shown.closed;
         }
     });
     fixture.direction(direction).settle();
@@ -333,6 +336,67 @@ fn releasing_the_key_picks_the_item_the_pointer_moved_toward() {
     fixture.idle(2);
     assert_eq!(picked(&state), vec!["cut".to_owned()], "a flick to the right picks Cut at any distance");
     assert!(!is_open(&state));
+}
+
+#[trial]
+fn escape_before_the_opening_key_release_cancels_the_flick() {
+    let (mut fixture, state) = held_open();
+    let closed = state.borrow().closed;
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_press(Key::Escape, Modifiers::NONE), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "Escape cancels the flick pick");
+    assert!(!is_open(&state));
+    assert_eq!(state.borrow().closed, closed + 1, "the dismissal is reported once");
+    assert_eq!(state.borrow().last_closed, Some(CloseReason::Escape));
+}
+
+#[trial]
+fn the_opening_key_can_go_down_and_up_in_the_pass_that_opens_the_ring() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(MIDDLE)]);
+    {
+        let mut state = state.borrow_mut();
+        state.held = Some(KeymapKey::Q);
+        state.open = Some(MIDDLE);
+    }
+    fixture.frame(vec![key_press(Key::Q, Modifiers::NONE), pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["cut".to_owned()], "the release before the ring takes focus still picks the flick");
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn an_unrelated_intent_before_release_does_not_move_a_later_arrow_ahead_of_it() {
+    let (mut fixture, state) = held_open();
+    fixture.frame(vec![
+        pointer::moved(MIDDLE + vec2(-30.0, 0.0)),
+        key_press(Key::F10, Modifiers::SHIFT),
+        key_release(Key::Q, Modifiers::NONE),
+        key_press(Key::ArrowDown, Modifiers::NONE),
+    ]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["undo".to_owned()], "the release before the arrow picks the flick past the context request");
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn claimed_tabs_in_the_release_pass_leave_the_pick_to_enter() {
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        for release_first in [false, true] {
+            let (mut fixture, state) = held_open();
+            let tab = key_press(Key::Tab, modifiers);
+            let release = key_release(Key::Q, Modifiers::NONE);
+            let mut events = vec![pointer::moved(MIDDLE + vec2(30.0, 0.0))];
+            events.extend(if release_first { [release, tab] } else { [tab, release] });
+            fixture.frame(events);
+            fixture.idle(2);
+            assert!(is_open(&state) && picked(&state).is_empty(), "claimed Tab has no event position shared with releases");
+            key(&mut fixture, Key::Enter, Modifiers::NONE);
+            let expected = if modifiers.shift { "redo" } else { "paste" };
+            assert_eq!(picked(&state), vec![expected.to_owned()], "Enter picks the item highlighted by Tab");
+        }
+    }
 }
 
 #[trial]

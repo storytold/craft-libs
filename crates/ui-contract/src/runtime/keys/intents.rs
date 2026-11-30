@@ -172,6 +172,18 @@ impl Intents {
         self.items.iter().find(|(_, taken)| !taken).map(|(item, _)| item)
     }
 
+    /// Takes the next untaken intent that `wanted` accepts in arrival order, leaving unmatched intents untaken.
+    /// Taking an arrow move also records it for the runtime's held-key tracking.
+    pub fn take_where(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<Intent> {
+        let at = self.items.iter().position(|(item, taken)| !taken && wanted(item))?;
+        self.items[at].1 = true;
+        let intent = self.items[at].0.clone();
+        if let Intent::Move(mv @ (NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down), _) = &intent {
+            self.took_arrows.push(*mv);
+        }
+        Some(intent)
+    }
+
     /// Takes the next edit command.
     pub fn take_edit(&mut self) -> Option<EditCommand> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Edit(_)))?;

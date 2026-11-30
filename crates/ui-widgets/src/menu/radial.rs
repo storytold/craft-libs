@@ -534,7 +534,7 @@ impl Component for RadialMenu<'_> {
             self.closed.get_or_insert(why);
         }
         if let Some(ring) = shown.and_then(|shown| shown.inner) {
-            if let Some(index) = ring.pick {
+            if let Some(index) = ring.pick.filter(|_| self.closed != Some(CloseReason::Escape)) {
                 self.picked = items.get(index).map(|item| item.id.clone());
                 popup.close(cx);
             } else if let Some(why) = ring.close {
@@ -649,36 +649,20 @@ enum Step {
     Up(Key, Option<Pos2>),
 }
 
-/// Takes the ring's moves and releases (of the opening key and of the arrows) in arrival order. An intent the ring does
-/// not read stops the ordered walk, which leaves it for its own reader; the moves and releases after it are then taken
-/// in turn.
+/// Takes the ring's moves and releases of the opening key and arrows in arrival order.
 fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<Step> {
+    use craft_behavior::Intent;
+
     let mut steps = Vec::new();
-    let push_move = |steps: &mut Vec<Step>, mv: NavMove, mods: crate::runtime::keys::MoveMods| {
-        if !mods.fine && !mods.lead {
-            steps.push(Step::Move(mv));
-        }
-    };
-    loop {
-        match intents.peek() {
-            Some(craft_behavior::Intent::Move(..)) => {
-                let Some((mv, mods)) = intents.take_move() else { break };
-                push_move(&mut steps, mv, mods);
-            }
-            Some(craft_behavior::Intent::Release { key, .. }) => {
-                let key = *key;
-                let Some(pointer) = intents.take_release(key) else { break };
-                steps.push(Step::Up(key, pointer));
-            }
-            _ => break,
-        }
-    }
-    while let Some((mv, mods)) = intents.take_move() {
-        push_move(&mut steps, mv, mods);
-    }
-    for key in held.into_iter().chain([Key::Up, Key::Down, Key::Left, Key::Right]).chain(arrows.iter().copied()) {
-        while let Some(pointer) = intents.take_release(key) {
-            steps.push(Step::Up(key, pointer));
+    while let Some(intent) = intents.take_where(|intent| match intent {
+        Intent::Move(_, mods) => !mods.fine && !mods.lead,
+        Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
+        _ => false,
+    }) {
+        match intent {
+            Intent::Move(mv, _) => steps.push(Step::Move(mv)),
+            Intent::Release { key, pointer, .. } => steps.push(Step::Up(key, pointer)),
+            _ => {}
         }
     }
     steps
@@ -738,13 +722,12 @@ impl Ring<'_> {
 
     /// Steps the highlight for each Tab and Shift+Tab of this pass.
     fn read_tabs(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory) {
-        for (chord, forward) in [(TAB, true), (BACK_TAB, false)] {
-            cx.claim(chord);
-            while cx.take_claimed(chord) {
-                memory.highlight = self.stepped(memory.highlight, forward);
-                memory.keyed = true;
-                memory.acted = memory.holding;
-            }
+        cx.claim(TAB);
+        cx.claim(BACK_TAB);
+        while let Some(chord) = cx.take_first_claimed(&[TAB, BACK_TAB]) {
+            memory.highlight = self.stepped(memory.highlight, chord == TAB);
+            memory.keyed = true;
+            memory.acted = memory.holding;
         }
     }
 
@@ -899,16 +882,23 @@ impl Component for Ring<'_> {
         if cx.part_activated(CLOSE).is_some() {
             close = Some(CloseReason::Requested);
         }
-        // Moves and releases are read in the order they arrived, so a release after an arrow leaves the ring open for
-        // Enter and a release before it picks by the flick. Tab is read as a claimed chord, not in arrival order with
-        // them: while the opening key is held it is read first, so a Tab in the pass the key goes up leaves the pick to
-        // Enter rather than to the flick; otherwise it steps on from where the arrows moved the highlight.
+        // Claimed chords come in order among themselves, but not in order with the release intents. While the opening
+        // key is held, a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
         let tabs_first = memory.holding;
         if tabs_first {
             self.read_tabs(cx, &mut memory);
         }
         let rtl = cx.flow.is_rtl();
-        for step in ring_steps(cx.intents(), memory.opener, &memory.arrows) {
+        let mut steps = ring_steps(cx.intents(), memory.opener, &memory.arrows);
+        // A release in the opening pass was routed to the previous focus. The tracked key state includes that release.
+        if self.fresh
+            && let Some(key) = memory.opener
+            && !crate::runtime::keys::held(&cx.core.ctx).contains(&key)
+            && !steps.iter().any(|step| matches!(step, Step::Up(up, _) if *up == key))
+        {
+            steps.insert(0, Step::Up(key, crate::runtime::pointer::frame(&cx.core.ctx).pos));
+        }
+        for step in steps {
             match step {
                 Step::Move(mv) => {
                     let Some(base) = arrow_direction(mv) else { continue };
