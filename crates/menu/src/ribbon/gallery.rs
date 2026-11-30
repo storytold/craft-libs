@@ -90,8 +90,6 @@ pub struct Gallery<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     laid: Vec<Rect>,
     /// The column of stepper buttons, if shown.
     column: Rect,
-    /// The gallery's own rect, as `parts` laid it out.
-    rect: Rect,
     picked: Option<K>,
     menu: Option<ContextMenuRequest<K>>,
 }
@@ -126,7 +124,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
             caption: CaptionPlace::None,
             laid: Vec::new(),
             column: Rect::NOTHING,
-            rect: Rect::NOTHING,
             picked: None,
             menu: None,
         }
@@ -599,7 +596,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let level = cx.env.get::<GroupLevel>();
         let shown = self.visible(level).min(self.items.len());
         let buttons = self.buttons(level);
-        self.rect = rect;
         let rect = rect.shrink2(Vec2::new(self.inset(cx.style), 0.0));
         let (column, rest) = Flow::new(rect, cx.flow.is_rtl()).take_end(if buttons { sizes.button.x } else { 0.0 });
         self.column = if buttons { column } else { Rect::NOTHING };
@@ -669,9 +665,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let popup = cx.popup("more");
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
-        // In a ribbon row the list hangs below the row, clear of the captions of the taller controls beside the gallery.
+        // In a ribbon row the list hangs from the More column, below the row, clear of the captions of the taller controls
+        // beside the gallery.
         let overlay = match cx.env.get::<RowBottom>().0 {
-            Some(bottom) if self.rect.is_positive() => Overlay::popover().anchor(Anchor::Rect(self.rect.with_max_y(self.rect.max.y.max(bottom)))),
+            Some(bottom) if self.column.is_positive() => {
+                Overlay::popover().anchor(Anchor::Rect(self.column.with_max_y(self.column.max.y.max(bottom))))
+            }
             _ => Overlay::popover(),
         };
         let more = &mut self.more;
