@@ -287,6 +287,25 @@ fn focus_bent_gradient_keeps_its_middle_opacity() {
     );
 }
 
+/// A three-stop gradient whose ends are the same colour but do not span the gradient (25%, 50%,
+/// 75%) keeps its positions in `colors`: the `focus` form would rebuild them at 0% and 100%.
+#[test]
+fn an_off_span_focus_shaped_gradient_keeps_its_positions() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(25.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x00, 0x00, 0xFF), 0.0), stop(75.0, Rgb(0xFF, 0x00, 0x00), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains("colors=") && !fill.contains("focus="), "the positions need a `colors` list: {fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(25.0, Rgb(0xFF, 0x00, 0x00)), (50.0, Rgb(0x00, 0x00, 0xFF)), (75.0, Rgb(0xFF, 0x00, 0x00))]
+    );
+}
+
 /// `focus="100%"` reverses `Color` and `Color2`, as `-100%` does (VML Focus).
 #[test]
 fn focus_100_reverses_the_gradient() {

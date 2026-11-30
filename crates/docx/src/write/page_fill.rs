@@ -131,11 +131,12 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
 /// rotation, and its ends' transparency.
 fn gradient_background(w: &mut W, g: &Gradient, extra: &PageFillExtra) {
     let (first, last) = (g.stops.first(), g.stops.last());
-    // A `focus`-bent two-colour gradient — a colour, the other, the first again at both
-    // transparencies — is VML's `focus` form, the only one that keeps the middle stop's own
-    // opacity (the `colors` list has no per-stop opacity).
+    // A `focus`-bent two-colour gradient — a colour at 0%, the other at the focus, the first
+    // again at 100%, both ends at the same transparency — is VML's `focus` form, the only one
+    // that keeps the middle stop's own opacity (the `colors` list has no per-stop opacity). The
+    // ends must span the whole gradient: any other position belongs in `colors`.
     let bent = match g.stops.as_slice() {
-        [a, m, b] if a.color == b.color && a.transparency == b.transparency && m.pos > 0.0 && m.pos < 100.0 => {
+        [a, m, b] if a.pos == 0.0 && b.pos == 100.0 && a.color == b.color && a.transparency == b.transparency && m.pos > 0.0 && m.pos < 100.0 => {
             Some((a.color, m.color, m.pos, a.transparency, m.transparency))
         }
         _ => None,
