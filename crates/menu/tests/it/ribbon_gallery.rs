@@ -192,6 +192,40 @@ fn a_framed_gallery_paints_sunken_well_and_stepper_track() {
     assert!(stepper_track.is_some(), "a panel fill covers the stepper track column {column:?}: {seen:?}");
 }
 
+/// The pointer resting on a tile fills it and shows the item's name, which an uncaptioned gallery does not paint.
+#[trial]
+fn a_tile_under_the_pointer_fills_and_names_its_item() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    fn fills_over(shapes: &[egui::Shape], tile: Rect) -> usize {
+        shapes
+            .iter()
+            .map(|shape| match shape {
+                egui::Shape::Vec(inner) => fills_over(inner, tile),
+                egui::Shape::Rect(rect) => {
+                    usize::from(rect.fill.a() > 0 && rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect))
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
+    let mut fixture = Fixture::new(|ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items: Vec<GalleryItem<'_, usize>> =
+            (0..10).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+        let _ = Gallery::new("Styles", &items, None).tiles(6, 3).show(ui);
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Tile 1").expect("the second tile shows").rect;
+    let at_rest = fills_over(&fixture.frame_shapes(), tile);
+    fixture.frame(vec![moved(tile.center())]).advance(DELAY).settle();
+    assert!(fills_over(&fixture.frame_shapes(), tile) > at_rest, "the tile under the pointer is filled");
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
+}
+
 /// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
 /// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
 /// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.

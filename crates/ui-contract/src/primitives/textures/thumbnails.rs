@@ -88,6 +88,14 @@ pub enum ThumbRender {
 /// - Pictures are display-space sRGBA, unmultiplied (`ColorImage::from_rgba_unmultiplied`); colour management is the
 ///   app's and happens before the picture is returned.
 pub trait ThumbSource<K> {
+    /// Leases the identity returned by `revision` for these same inputs while requests, results, cache entries
+    /// or stand-ins reference it. A pointer identity can lease its allocations through `Weak` references without
+    /// retaining the document. The default needs no lease.
+    fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        let _ = (key, request);
+        None
+    }
+
     /// The version of `key`'s picture.
     fn revision(&self, key: &K, request: &ThumbRequest) -> Revision;
     /// Makes `key`'s picture, now or as a job.
@@ -368,18 +376,19 @@ impl<K: TextureKey> Thumbnails<K> {
                 return stand_in();
             }
         }
+        let guard = source.revision_guard(key, &request);
         match source.render(key, &request) {
             ThumbRender::Ready(image) => {
-                let texture = self.loader.cache().put(ctx, key.clone(), revision, image);
+                let texture = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
                 let mut inner = self.lock();
                 inner.renders += 1;
                 TextureState::Ready(texture)
             }
             ThumbRender::Blank => {
-                self.loader.cache().put_empty(ctx, key.clone(), revision);
+                self.loader.cache().put_empty_guarded(ctx, key.clone(), revision, guard);
                 TextureState::Empty
             }
-            ThumbRender::Later(job) => self.loader.submit(ctx, key.clone(), revision, priority, job),
+            ThumbRender::Later(job) => self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job),
         }
     }
 

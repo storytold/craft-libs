@@ -71,6 +71,18 @@ impl Default for AltCodePages {
     }
 }
 
+/// The digits that start an Alt code on Windows and Linux when typed with Alt held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AltCodeKeys {
+    /// The keypad digits and the top-row digits.
+    #[default]
+    AllDigits,
+    /// The keypad digits only, the ones Windows composes codes from. A top-row Alt+digit stays a key press: the app's
+    /// shortcuts can take it, and a focused text field types the digit's own text.
+    Keypad,
+}
+
 /// The motion mode in effect, carried in `Env.motion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
