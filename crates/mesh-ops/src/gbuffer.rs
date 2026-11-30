@@ -307,10 +307,15 @@ impl UvGBuffer {
                                 }
                                 let inv = 1.0 / area.abs();
                                 let (mut b1, mut b2) = (w1 * inv, w2 * inv);
+                                let mut opposite_zero = false;
                                 if !strict {
-                                    // Project the center onto the closest edge segment or corner.
+                                    // Project the center onto the closest edge segment or corner
+                                    // among the edges whose line the center lies outside.
                                     let mut nearest = f64::INFINITY;
                                     for (i, &(a, b)) in edges.iter().enumerate() {
+                                        if exact(i) >= 0.0 {
+                                            continue;
+                                        }
                                         let (from_a, from_b) = (center - a, center - b);
                                         let (da, db) = (from_a.dot(b - a), from_b.dot(a - b));
                                         let (wa, wb, distance) = if da <= 0.0 {
@@ -334,6 +339,7 @@ impl UvGBuffer {
                                         };
                                         if distance < nearest {
                                             nearest = distance;
+                                            opposite_zero = i == 0;
                                             (b1, b2) = match i {
                                                 0 => (wa, wb),
                                                 1 => (0.0, wa),
@@ -343,6 +349,16 @@ impl UvGBuffer {
                                     }
                                 }
                                 let (mut b1, mut b2) = (b1 as f32, b2 as f32);
+                                if opposite_zero {
+                                    // On the edge from vertex 1 to vertex 2 the larger weight is
+                                    // rounded and the smaller one is its exact complement in
+                                    // `f32`, so the weight of vertex 0 is exactly zero.
+                                    if b1 >= b2 {
+                                        b2 = 1.0 - b1;
+                                    } else {
+                                        b1 = 1.0 - b2;
+                                    }
+                                }
                                 // The two weights round apart in `f32`. While the weight that
                                 // `surface_at` takes for vertex 0, `1 - b1 - b2`, is negative,
                                 // the larger weight steps down by one `f32` step, so a small
@@ -798,5 +814,34 @@ mod tests {
         assert!(b1 >= 0.0 && b2 >= 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
         let s = g.surface(&m, 0).unwrap();
         assert!(s.pos.is_finite(), "{:?}", s.pos);
+    }
+
+    #[test]
+    fn slack_only_hit_near_a_long_edge_corner_keeps_the_opposite_weight_zero() {
+        // The center projects onto the edge from vertex 1 to vertex 2 close to vertex 1, so the
+        // weight of vertex 0, opposite that edge, stays zero. The projected u is 0.5 to within one
+        // `f32` step of the weights along an edge 2^26 long.
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let far = 2.0_f32.powi(26);
+        let m = mesh_with_uvs([[far, y + 2.0_f32.powi(-12)], [0.0, y], [far, y]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(1.0 - b1 - b2, 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() <= 4.0, "{:?}", s.uv);
+        assert!(s.uv.y >= y && s.uv.y <= y + 2.0_f32.powi(-12), "{:?}", s.uv);
+    }
+
+    #[test]
+    fn slack_only_hit_projects_onto_an_edge_the_center_lies_outside() {
+        // The center lies outside the edge from vertex 0 to vertex 1 only, so the projection lands
+        // on that edge and vertex 2 keeps a zero weight.
+        let far = 2.0_f32.powi(64);
+        let m = mesh_with_uvs([[0.25, 0.5 + 2.0_f32.powi(-23)], [far, 0.5], [far, 0.5 + 2.0_f32.powi(-12)]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert_eq!(b2, 0.0, "{b1} {b2}");
     }
 }
