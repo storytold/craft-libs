@@ -3148,3 +3148,41 @@ fn formatting_runs_break_where_the_chpx_changes() {
     // (the run from the field to CP 20), "d(ee" italic.
     assert_eq!(shape, [(4, Some(true), None), (7, None, None), (3, Some(true), None), (4, None, Some(true))], "{shape:?}");
 }
+
+#[test]
+fn form_rows_with_external_properties_and_merged_cells() {
+    use craft_wordmodel::props::VMerge;
+    // A form with a tall photo cell on the right. The second row combines
+    // the two fields to its left. No content or metadata from a real form.
+    fn row(edges: &[i16], photo_flags: u8) -> Vec<u8> {
+        let mut def = t_def_table(edges);
+        let last_tc = def.len() - 20;
+        def[last_tc] = photo_flags;
+        [grpprl(&[(0x2416, &[1]), (0x2417, &[1])]), def].concat()
+    }
+    let text = "A\u{7}B\u{7}Photo\u{7}\u{7}C\u{7}\u{7}\u{7}End\r";
+    let external = row(&[0, 1200, 3000, 4200], 0x60);
+    let data = [vec![0; 4], (external.len() as u16).to_le_bytes().to_vec(), external].concat();
+    let in_table = grpprl(&[(0x2416, &[1])]);
+    let spec = StructSpec {
+        papx_entries: vec![
+            (0, 0, in_table.clone()),
+            (10, 0, grpprl(&[(0x6646, &4u32.to_le_bytes())])),
+            (11, 0, in_table),
+            (14, 0, row(&[0, 3000, 4200], 0x20)),
+            (15, 0, Vec::new()),
+        ],
+        data_stream: data,
+        ..structured_spec(text, text.len() as u32)
+    };
+    let doc = read(&struct_doc(&spec)).expect("read form");
+    let table = doc.body[0].as_table().expect("table");
+    assert_eq!(table.grid, [60.0, 90.0, 60.0]);
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0].cells.len(), 3);
+    assert_eq!(table.rows[1].cells.len(), 2);
+    assert_eq!(table.rows[1].cells[0].span(), 2);
+    assert_eq!(table.rows[0].cells[2].props.vmerge, VMerge::Restart);
+    assert_eq!(table.rows[1].cells[1].props.vmerge, VMerge::Continue);
+    assert_eq!(table.rows[0].cells[2].blocks[0].as_para().unwrap().text, "Photo");
+}
