@@ -19,6 +19,14 @@ const CHANNEL: &str = "xfwm4";
 const PROPERTY: &str = "/general/button_layout";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SOURCE: LayoutSource = LayoutSource::DesktopService;
+/// The bus's errors for a call that got no answer, or none in time: they say nothing of the property.
+const NO_ANSWER: &[&str] = &[
+    "org.freedesktop.DBus.Error.NoReply",
+    "org.freedesktop.DBus.Error.Timeout",
+    "org.freedesktop.DBus.Error.TimedOut",
+    "org.freedesktop.DBus.Error.LimitsExceeded",
+    "org.freedesktop.DBus.Error.NoMemory",
+];
 
 /// Follows xfwm4's layout on the session bus until the watcher is dropped; returns at once unless xfwm4 is the window
 /// manager.
@@ -41,13 +49,15 @@ pub(super) async fn watch(shared: &Shared, desktop: LayoutDesktop) {
     }
 }
 
-/// Reads the property, then follows its signals and the service's replacement until the connection fails. Whether
-/// the service answered at all.
+/// Reads the property, then follows its signals and the service's replacement until the connection fails or a read
+/// gets no answer, so that the next session reads the property again. Whether the service answered the first read.
 pub(super) async fn follow(shared: &Shared, connection: &zbus::Connection) -> bool {
     let Some(mut changes) = subscribe(connection, signal_rule("PropertyChanged")).await else { return false };
     let Some(mut removals) = subscribe(connection, signal_rule("PropertyRemoved")).await else { return false };
     let Some(mut owners) = subscribe(connection, owner_rule()).await else { return false };
-    let mut answered = read(shared, connection).await;
+    if !read(shared, connection).await {
+        return false;
+    }
     loop {
         let event = futures_lite::future::or(
             futures_lite::future::or(async { changes.next().await.map(Event::Changed) }, async { removals.next().await.map(Event::Removed) }),
@@ -58,15 +68,18 @@ pub(super) async fn follow(shared: &Shared, connection: &zbus::Connection) -> bo
             Some(Event::Changed(Ok(message))) => {
                 if let Ok((channel, property, value)) = message.body().deserialize::<(String, String, OwnedValue)>()
                     && (channel.as_str(), property.as_str()) == (CHANNEL, PROPERTY)
-                    && let Some(reading) = reading_of(&value)
                 {
-                    answered = true;
-                    shared.publish_caption(SOURCE, Some(reading));
+                    // A value no layout holds gives way, as at a read.
+                    shared.publish_caption(SOURCE, reading_of(&value));
                 }
             }
             // Reset to its default, or a new service: what it says now.
-            Some(Event::Removed(Ok(_)) | Event::Owner(Ok(_))) => answered |= read(shared, connection).await,
-            _ => return answered,
+            Some(Event::Removed(Ok(_)) | Event::Owner(Ok(_))) => {
+                if !read(shared, connection).await {
+                    return true;
+                }
+            }
+            _ => return true,
         }
     }
 }
@@ -78,7 +91,8 @@ enum Event {
 }
 
 /// Reads the property and publishes what the service said: its value, or that it has none (no such property, a value
-/// of another type, the call refused). A call that fails to get an answer changes nothing. Whether it answered.
+/// of another type, the call refused). A call that gets no answer, at its own time limit or with one of the bus's
+/// `NO_ANSWER` errors, changes nothing. Whether it was answered.
 async fn read(shared: &Shared, connection: &zbus::Connection) -> bool {
     match bounded(connection.call_method(Some(DEST), PATH, Some(IFACE), "GetProperty", &(CHANNEL, PROPERTY))).await {
         Some(Ok(message)) => {
@@ -86,7 +100,7 @@ async fn read(shared: &Shared, connection: &zbus::Connection) -> bool {
             shared.publish_caption(SOURCE, reading);
             true
         }
-        Some(Err(zbus::Error::MethodError(..))) => {
+        Some(Err(zbus::Error::MethodError(name, ..))) if !NO_ANSWER.contains(&name.as_str()) => {
             shared.publish_caption(SOURCE, None);
             true
         }
@@ -140,6 +154,8 @@ mod tests {
     use super::{CHANNEL, PROPERTY, follow};
     use crate::appearance::fake_bus::{Answer, Emit, Keys, eventually, owned, pair, serve};
     use crate::appearance::{RawLayout, Shared, Watcher};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // xfwm4's layout is read from Xfconf and followed: a change of the property is taken, another property's is not,
     // and a property reset with no default left gives way to the next source.
@@ -159,9 +175,46 @@ mod tests {
         emit.send_blocking(Emit::PropertyChanged(CHANNEL, "/general/theme", owned("Default")))?;
         emit.send_blocking(Emit::PropertyChanged(CHANNEL, PROPERTY, owned("O|SHMC")))?;
         assert!(eventually(|| layout(&watcher) == Some(RawLayout::Xfwm("O|SHMC".into()))), "the change is followed");
+        emit.send_blocking(Emit::PropertyChanged(CHANNEL, PROPERTY, owned("C".repeat(5000))))?;
+        assert!(eventually(|| layout(&watcher).is_none()), "a change to a value no layout holds gives way");
+        emit.send_blocking(Emit::PropertyChanged(CHANNEL, PROPERTY, owned("C|HM")))?;
+        assert!(eventually(|| layout(&watcher) == Some(RawLayout::Xfwm("C|HM".into()))), "and a layout comes back");
         keys.set(CHANNEL, PROPERTY, Answer::Error("org.xfce.Xfconf.Error.PropertyNotFound"));
         emit.send_blocking(Emit::PropertyRemoved(CHANNEL, PROPERTY))?;
         assert!(eventually(|| layout(&watcher).is_none()), "a removed property gives way");
+        Ok(())
+    }
+
+    // A read that gets no answer, here the bus's `NoReply`, says nothing of the property: the layout stays, and the
+    // session ends, so that the next one reads the property again.
+    #[test]
+    fn a_read_with_no_answer_keeps_the_layout_and_ends_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        let keys = Keys::default();
+        keys.set(CHANNEL, PROPERTY, Answer::Value(owned("C|HM")));
+        let service = keys.clone();
+        let (emit, emits) = async_channel::unbounded();
+        let (ended, ends) = async_channel::unbounded();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        let wake = Box::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        let watcher = Watcher::spawn_shared(Shared::new(true, wake), move |shared| async move {
+            let Some((client, server)) = pair().await else { return };
+            let session = async {
+                let answered = follow(&shared, &client).await;
+                let _ = ended.send(answered).await;
+            };
+            futures_lite::future::zip(serve(server, service, emits), session).await;
+        })
+        .ok_or("worker creation failed")?;
+        let layout = |watcher: &Watcher| watcher.caption_layout().map(|reading| reading.raw);
+        assert!(eventually(|| layout(&watcher) == Some(RawLayout::Xfwm("C|HM".into()))), "read at start");
+        keys.set(CHANNEL, PROPERTY, Answer::Error("org.freedesktop.DBus.Error.NoReply"));
+        emit.send_blocking(Emit::PropertyRemoved(CHANNEL, PROPERTY))?;
+        assert!(eventually(|| ends.try_recv() == Ok(true)), "the session ends, having been answered");
+        assert_eq!(layout(&watcher), Some(RawLayout::Xfwm("C|HM".into())), "and the layout stays");
+        assert_eq!(changes.load(Ordering::Relaxed), 1, "unchanged throughout");
         Ok(())
     }
 }

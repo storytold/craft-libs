@@ -8,7 +8,7 @@
 //! the portal has none, looking again every `PORTAL_AGAIN`.
 
 use super::super::{LayoutSource, RawLayout, Shared};
-use super::{Env, RETRY, back_off};
+use super::{Env, RETRY, RETRY_MAX, back_off};
 use craft_host::caption_layout::{LayoutDesktop, LayoutReading, MAX_LAYOUT_BYTES};
 use futures_lite::io::AsyncReadExt;
 use std::path::Path;
@@ -46,8 +46,10 @@ pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
     follow(shared, &exe, schema, LayoutSource::DesktopService, RETRY).await;
 }
 
-/// Reads `schema`'s key with `exe` into `source`'s place and reads it again at each change the monitor reports. A
-/// monitor that ends (the schema is not installed, the helper fails) is started again after `retry`, doubling.
+/// Reads `schema`'s key with `exe` into `source`'s place and reads it again at each change the monitor reports, once
+/// the monitor has had `retry` to start listening, and after a read that failed, after a wait that doubles from
+/// `retry`. A monitor that ends (the schema is not installed, the helper fails) is started again after `retry`,
+/// doubling.
 pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource, mut retry: Duration) {
     let first = retry;
     loop {
@@ -64,8 +66,22 @@ pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: La
             .ok();
         publish(shared, exe, schema, source).await;
         if let Some(mut stdout) = monitor.as_mut().and_then(|child| child.stdout.take()) {
-            while changed(&mut stdout).await {
-                publish(shared, exe, schema, source).await;
+            // A change made before the monitor listened reaches no one: the read after `first` takes it.
+            let (mut again, mut wait) = (true, first);
+            loop {
+                let change = futures_lite::future::or(async { Some(changed(&mut stdout).await) }, async {
+                    if !again {
+                        std::future::pending::<()>().await;
+                    }
+                    async_io::Timer::after(wait).await;
+                    None
+                })
+                .await;
+                if change == Some(false) {
+                    break;
+                }
+                again = !publish(shared, exe, schema, source).await;
+                wait = if again && change.is_none() { (wait * 2).min(RETRY_MAX) } else { first };
             }
         }
         // Killed and reaped here, whether it ended or not.
@@ -77,13 +93,13 @@ pub(super) async fn follow(shared: &Shared, exe: &Path, schema: &str, source: La
     }
 }
 
-/// Reads the key and publishes it. A read that fails or times out changes nothing: the last answer stays.
-async fn publish(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource) {
-    let Some(text) = crate::process::capture(exe, &["get", schema, KEY], TIMEOUT).await else { return };
-    if let Some(value) = gvariant_string(&text) {
-        let origin = format!("gsettings, {schema} {KEY}");
-        shared.publish_caption(source, Some(LayoutReading::new(source, RawLayout::Names(value), origin)));
-    }
+/// Reads the key and publishes it, or, for a value no layout holds, that it has none. A read that fails or times out
+/// changes nothing: the last answer stays. Whether the key was read.
+async fn publish(shared: &Shared, exe: &Path, schema: &str, source: LayoutSource) -> bool {
+    let Some(text) = crate::process::capture(exe, &["get", schema, KEY], TIMEOUT).await else { return false };
+    let reading = gvariant_string(&text).map(|value| LayoutReading::new(source, RawLayout::Names(value), format!("gsettings, {schema} {KEY}")));
+    shared.publish_caption(source, reading);
+    true
 }
 
 /// The string `gsettings get` prints for a string key, quoted (`'menu:minimize,maximize,close'`); `None` for anything
@@ -141,9 +157,10 @@ mod tests {
     /// A monitor that shows a change each time `value` changes, once it has read the first value (`monitor.ready`).
     const FOLLOWS: &str = "last=$(cat \"$dir/value\"); echo > \"$dir/monitor.ready\"; while sleep 0.05; do now=$(cat \"$dir/value\"); if [ \"$now\" != \"$last\" ]; then echo \"button-layout: '$now'\"; last=$now; fi; done";
 
-    fn spawn(exe: PathBuf) -> Option<Watcher> {
+    /// A watcher following the key with `exe`, its first wait `retry`.
+    fn spawn(exe: PathBuf, retry: Duration) -> Option<Watcher> {
         Watcher::spawn_shared(Shared::new(false, Box::new(|| {})), move |shared| async move {
-            follow(&shared, &exe, SCHEMA, LayoutSource::DesktopService, Duration::from_millis(50)).await;
+            follow(&shared, &exe, SCHEMA, LayoutSource::DesktopService, retry).await;
         })
     }
 
@@ -151,19 +168,23 @@ mod tests {
         watcher.caption_layout().map(|reading| reading.raw)
     }
 
+    /// Whether the process runs, from Linux's `/proc`, which the BSDs do not mount by default: the tests that ask are
+    /// Linux's.
+    #[cfg(target_os = "linux")]
     fn alive(pid: &str) -> bool {
         // A zombie has been killed but not reaped yet; `reap_on_drop` reaps it.
         std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|stat| !stat.contains(") Z "))
     }
 
     // The key is read at start and again at each change its one monitor reports, and the monitor ends with the
-    // watcher: no `gsettings` is left running.
+    // watcher: no `gsettings` is left running. The first wait is long, so only the monitor can take the change.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_key_is_followed_and_the_monitor_goes_with_the_watcher() -> Result<(), Box<dyn std::error::Error>> {
         let dir = crate::temp::TempDir::new("craft-caption-gsettings")?;
         std::fs::write(dir.path().join("value"), "menu:minimize,maximize,close")?;
         let exe = stand_in(dir.path(), "echo \"'$(cat \"$dir/value\")'\"", FOLLOWS)?;
-        let watcher = spawn(exe).ok_or("worker creation failed")?;
+        let watcher = spawn(exe, Duration::from_secs(60)).ok_or("worker creation failed")?;
         assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("menu:minimize,maximize,close".into()))), "read at start");
         let pid = std::fs::read_to_string(dir.path().join("monitor.pid"))?;
         assert!(alive(&pid), "the monitor runs");
@@ -177,11 +198,14 @@ mod tests {
 
     // A helper that hangs on `get` gives no layout and holds nothing up: the read is ended at its time limit, and the
     // monitor with the watcher. A couple of seconds: the read's limit is 2 s.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_hung_helper_gives_no_layout_and_is_ended() -> Result<(), Box<dyn std::error::Error>> {
         let hung = crate::temp::TempDir::new("craft-caption-gsettings-hung")?;
-        let watcher = spawn(stand_in(hung.path(), "echo $$ > \"$dir/get.pid\"; exec sleep 30", "exec sleep 30")?).ok_or("worker creation failed")?;
-        let pid = |file: &str| std::fs::read_to_string(hung.path().join(file)).unwrap_or_default();
+        let exe = stand_in(hung.path(), "echo $$ >> \"$dir/get.pid\"; exec sleep 30", "exec sleep 30")?;
+        let watcher = spawn(exe, Duration::from_millis(50)).ok_or("worker creation failed")?;
+        // The first read's process: a read that fails is made again.
+        let pid = |file: &str| std::fs::read_to_string(hung.path().join(file)).unwrap_or_default().lines().next().unwrap_or_default().to_owned();
         assert!(eventually(|| !pid("get.pid").is_empty()), "the read started");
         assert!(eventually(|| !alive(&pid("get.pid"))), "the read was ended at its limit");
         assert_eq!(names(&watcher), None, "a read that never ends gives no layout");
@@ -189,6 +213,39 @@ mod tests {
         assert!(alive(&monitor), "the monitor runs");
         drop(watcher);
         assert!(eventually(|| !alive(&monitor)), "nothing is left running");
+        Ok(())
+    }
+
+    // A read that fails is made again after a wait while the monitor runs on, so the change it was to read is not left
+    // for the next one; and a value no layout holds gives way.
+    #[test]
+    fn a_failed_read_is_made_again() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-gsettings-again")?;
+        std::fs::write(dir.path().join("value"), "close:")?;
+        let get = "if [ \"$(cat \"$dir/fail\" 2>/dev/null)\" = yes ]; then exit 1; fi; echo \"'$(cat \"$dir/value\")'\"";
+        let watcher = spawn(stand_in(dir.path(), get, FOLLOWS)?, Duration::from_millis(50)).ok_or("worker creation failed")?;
+        assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("close:".into()))), "read at start");
+        assert!(eventually(|| dir.path().join("monitor.ready").exists()), "the monitor read the first value");
+        let gets = || std::fs::read_to_string(dir.path().join("gets")).map_or(0, |gets| gets.lines().count());
+        std::fs::write(dir.path().join("fail"), "yes")?;
+        let before = gets();
+        std::fs::write(dir.path().join("value"), "close,minimize:maximize")?;
+        assert!(eventually(|| gets() > before), "a read failed");
+        std::fs::write(dir.path().join("fail"), "no")?;
+        assert!(eventually(|| names(&watcher) == Some(RawLayout::Names("close,minimize:maximize".into()))), "and is made again");
+        std::fs::write(dir.path().join("value"), "close'")?;
+        assert!(eventually(|| names(&watcher).is_none()), "a value no layout holds gives way");
+        Ok(())
+    }
+
+    // A change made before the monitor listened reaches no monitor: the read after the first wait takes it. Here the
+    // first read gives the old setting, every later one the new, and the monitor never shows a change.
+    #[test]
+    fn a_change_before_the_monitor_listened_is_read_after_the_first_wait() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-gsettings-early")?;
+        let get = "if [ \"$(wc -l < \"$dir/gets\")\" -le 1 ]; then echo \"'close:'\"; else echo \"':close'\"; fi";
+        let watcher = spawn(stand_in(dir.path(), get, "exec sleep 30")?, Duration::from_millis(50)).ok_or("worker creation failed")?;
+        assert!(eventually(|| names(&watcher) == Some(RawLayout::Names(":close".into()))), "{:?}", names(&watcher));
         Ok(())
     }
 
