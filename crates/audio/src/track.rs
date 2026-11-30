@@ -47,6 +47,10 @@ enum Inner {
     /// The decoder, and what the packets read so far say of the track's packets.
     #[cfg(feature = "ac3-decode")]
     Ac3(Box<ac3::Decoder>, Ac3Packets),
+    /// Complete six-block E-AC-3 7.1 access units: the independent 5.1 core and its dependent
+    /// rear pair, decoded together instead of presenting the core's downmix.
+    #[cfg(feature = "ac3-decode")]
+    Eac3Programme(Box<ac3::ProgrammeDecoder>),
     #[cfg(feature = "opus-decode")]
     Opus {
         dec: Box<opus::Decoder>,
@@ -227,6 +231,13 @@ impl TrackDecoder {
             }
             #[cfg(feature = "ac3-decode")]
             CodecId::Ac3 | CodecId::Eac3 => match ac3::parse_header(first) {
+                Ok(h) if eac3_programme_7_1(first) => (
+                    Inner::Eac3Programme(Box::new(ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1))),
+                    CodecId::Eac3,
+                    h.sample_rate,
+                    ChannelLayout::SURROUND_7_1,
+                    SampleFormat::Compressed,
+                ),
                 Ok(h) => {
                     let codec = if h.is_eac3() { CodecId::Eac3 } else { CodecId::Ac3 };
                     (Inner::Ac3(Box::default(), Ac3Packets::of(lookahead)), codec, h.sample_rate, ac3_layout(&h), SampleFormat::Compressed)
@@ -436,6 +447,15 @@ impl TrackDecoder {
                 shape.varies |= !partial && frames > 0 && shape.first > 0 && frames != shape.first;
                 out
             }
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme(d) => {
+                let f = d.decode(packet)?;
+                if self.last_frames == 0 {
+                    self.sample_rate = f.sample_rate;
+                    self.layout = f.layout;
+                }
+                f.channels
+            }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, order } => {
                 let out = dec.decode(Some(packet))?;
@@ -493,7 +513,7 @@ impl TrackDecoder {
             #[cfg(feature = "flac-decode")]
             Inner::Flac(track) => track.packet_frames(data),
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => Some(ac3_packet_frames(data)),
+            Inner::Ac3(..) | Inner::Eac3Programme(..) => Some(ac3_packet_frames(data)),
             #[cfg(feature = "mpa-decode")]
             // a packet lost before any has decoded is a frame
             Inner::Mpa { .. } => Some(match mpa_packet_frames(data) {
@@ -536,6 +556,8 @@ impl TrackDecoder {
                 (0, 0) => AC3_FRAME_SAMPLES,
                 (0, n) | (n, _) => n,
             }),
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme(..) => Some(AC3_FRAME_SAMPLES),
             #[cfg(feature = "opus-decode")]
             Inner::Opus { .. } => None,
             #[cfg(feature = "mpa-decode")]
@@ -590,7 +612,7 @@ impl TrackDecoder {
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(_, shape) if shape.short => usize::MAX,
             #[cfg(feature = "ac3-decode")]
-            Inner::Ac3(..) => AC3_FRAME_SAMPLES,
+            Inner::Ac3(..) | Inner::Eac3Programme(..) => AC3_FRAME_SAMPLES,
             #[cfg(feature = "opus-decode")]
             Inner::Opus { .. } => 3840,
             #[cfg(feature = "mpa-decode")]
@@ -617,6 +639,8 @@ impl TrackDecoder {
             Inner::Flac(..) => {}
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(d, _) => d.reset(),
+            #[cfg(feature = "ac3-decode")]
+            Inner::Eac3Programme(d) => d.reset(),
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, .. } => dec.reset(),
             #[cfg(feature = "mpa-decode")]
@@ -898,6 +922,13 @@ pub(crate) fn mpa_layout(h: &mpa::Header) -> ChannelLayout {
 #[cfg(feature = "ac3-decode")]
 /// The speakers of an AC-3 / E-AC-3 program (A/52 Table 5.8) in the decoder's WAV order: fronts,
 /// LFE, surrounds. Dual mono (1+1) has no speaker assignment.
+/// Whether `packet` is one complete E-AC-3 7.1 access unit: independent substream zero carrying
+/// 3/2+LFE, followed by the dependent rear pair that [`ac3::ProgrammeDecoder`] assembles.
+#[cfg(feature = "ac3-decode")]
+fn eac3_programme_7_1(packet: &[u8]) -> bool {
+    ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1).decode(packet).is_ok()
+}
+
 pub(crate) fn ac3_layout(h: &ac3::Header) -> ChannelLayout {
     let fronts = match h.acmod & 7 {
         0 => return ChannelLayout::unordered(crate::layout::count(h.channels())),
