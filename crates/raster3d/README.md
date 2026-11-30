@@ -371,10 +371,11 @@ copy of PdfCraft's code on the same inputs. Changes from those files:
   projects in `f64` inside its own rasterizer and does not clip an orthographic view in depth.
 - `Bounds::radius` halves each side before taking the diagonal. PdfCraft took the whole diagonal,
   which overflowed for a box wider than `f64`'s largest value, and then framed it as a box of
-  radius 1, with the eye inside the box.
+  radius 1, with the eye inside the box. A box whose half-diagonal still overflows is an error.
 - Bounds that are not finite or whose minimum is above the maximum are errors, and so is an up
   direction that is not finite. An up direction whose cross product with the view overflows is
-  normalized first; PdfCraft refused it.
+  normalized first; PdfCraft refused it. An up direction whose largest component is below 1e-150
+  is also normalized first, so the cross product's terms do not round in the subnormal range.
 - A fit checks its points against the basis of the camera it returns. PdfCraft checked only that
   the camera has a basis, so far from the origin, where rounding the eye turns the view, its camera
   could miss points it was fitted to: for a box from `[1e16, -1, 0]` to `[1e16, 1, 0]` seen

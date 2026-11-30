@@ -310,6 +310,17 @@ fn a_huge_finite_box_has_a_finite_radius_and_is_never_framed_as_radius_1() {
 }
 
 #[test]
+fn a_box_whose_half_diagonal_overflows_is_out_of_range() {
+    // Finite half-extents, but the half-diagonal is past f64::MAX, while the orthographic height
+    // along +z stays finite.
+    let b = Bounds { min: [-8e307, -8e307, -1.5e308], max: [8e307, 8e307, 1.5e308] };
+    assert_eq!(b.radius(), f64::INFINITY);
+    for perspective in [true, false] {
+        assert_eq!(bad(Camera::fit(&b, [0.0, 0.0, 1.0], UP, perspective, 1.0)), CameraError::OutOfRange, "{perspective}");
+    }
+}
+
+#[test]
 fn an_eye_that_rounds_onto_its_target_is_an_error() {
     // A point near 1e300: a step of a few units is below its precision.
     let b = Bounds { min: [1e300; 3], max: [1e300; 3] };
@@ -440,6 +451,31 @@ fn a_subnormal_up_direction_gives_a_perpendicular_basis() {
     let c = Camera { eye: [0.0; 3], target: [0.6, 0.0, 0.8], up: [0.0, f64::from_bits(1), 0.0], projection: Projection::Perspective { fov_y: 30.0 } };
     let [r, _, f] = c.basis().unwrap();
     assert!((r[0] * f[0] + r[1] * f[1] + r[2] * f[2]).abs() < 1e-15, "{r:?} {f:?}");
+    // The largest component at f64::MIN_POSITIVE: the raw cross product's terms are subnormal.
+    let (m, d) = (f64::MIN_POSITIVE, f64::from_bits(1));
+    let c = Camera { up: [0.75 * m, 10002.0 * d, m], target: [3.0, 0.0, 4.0], ..c };
+    let [r, _, f] = c.basis().unwrap();
+    assert!((r[0] * f[0] + r[1] * f[1] + r[2] * f[2]).abs() < 1e-15, "{r:?} {f:?}");
+}
+
+#[test]
+fn a_vertex_only_an_invisible_triangle_uses_does_not_block_a_fitted_render() {
+    // A visible triangle 0.5 across, and an invisible one whose first vertex is at f32::MAX.
+    let mut s = Scene { width: 8, height: 8, ssaa: 1, linear_io: true, ..Scene::default() };
+    s.materials.push(Material { base: [1.0, 0.0, 0.0, 1.0], unlit: true, double_sided: true, ..Material::default() });
+    s.materials.push(Material { visible: false, double_sided: true, ..Material::default() });
+    for (pos, material) in [([-0.25, -0.25, 0.0], 0), ([0.25, -0.25, 0.0], 0), ([0.0, 0.25, 0.0], 0), ([f32::MAX, 0.0, 0.0], 1)] {
+        s.vertices.push(Vertex { pos, normal: [0.0, 0.0, -1.0], tangent: [1.0, 0.0, 0.0, 1.0], material, ..Vertex::default() });
+    }
+    s.indices = vec![0, 1, 2, 3, 0, 1];
+    s.opaque_count = 6;
+    let camera = Camera::fit_scene(&s, [0.0, 0.0, 1.0], UP, false, 1.0).unwrap();
+    camera.apply(&mut s).unwrap();
+    let t = try_render(&s, &Limits::default()).unwrap();
+    assert_eq!(t.color[(4 * 8 + 4) as usize], [1.0, 0.0, 0.0, 1.0]);
+    // A vertex that a visible triangle also uses is still checked.
+    s.indices = vec![0, 1, 3, 3, 0, 1];
+    assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadClipPosition(3)));
 }
 
 #[test]

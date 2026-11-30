@@ -21,6 +21,11 @@ const NEAR_FRACTION: f64 = 1e-4;
 /// taken as parallel.
 const PARALLEL_SINE: f64 = 1e-12;
 
+/// The largest up component below which the up direction is normalized before its cross product
+/// with the view direction: far enough above `f64::MIN_POSITIVE` that the product's subnormal
+/// terms are too small to turn it.
+const TINY_UP: f64 = 1e-150;
+
 /// Why a camera could not be fitted or could not form a scene's transforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -126,7 +131,8 @@ impl Bounds {
         [0, 1, 2].map(|i| self.min[i] / 2.0 + self.max[i] / 2.0)
     }
 
-    /// Half the box's diagonal, the radius of a sphere holding it: finite for any finite box.
+    /// Half the box's diagonal, the radius of a sphere holding it. A finite box near the top of
+    /// `f64`'s range can have a half-diagonal that overflows to infinity.
     #[must_use]
     pub fn radius(&self) -> f64 {
         length([0, 1, 2].map(|i| self.max[i] / 2.0 - self.min[i] / 2.0))
@@ -234,7 +240,8 @@ impl Camera {
         let dir = normalize(direction).ok_or(CameraError::Direction)?;
         let center = bounds.center();
         let radius = match bounds.radius() {
-            r if r.is_finite() && r > 0.0 => r,
+            r if !r.is_finite() => return Err(CameraError::OutOfRange),
+            r if r > 0.0 => r,
             _ => 1.0,
         };
         let [right, upward, forward] = axes(dir, up)?;
@@ -512,8 +519,9 @@ fn axes(forward: [f64; 3], up: [f64; 3]) -> Result<[[f64; 3]; 3], CameraError> {
         return Err(CameraError::Up);
     }
     // An up direction whose cross product with `forward` overflows is normalized first, and so
-    // is a subnormal one, whose cross product would round off its direction.
-    let up = if largest(up) < f64::MIN_POSITIVE { normalize(up).ok_or(CameraError::Up)? } else { up };
+    // is one small enough that the cross product's terms could round in the subnormal range,
+    // off its direction.
+    let up = if largest(up) < TINY_UP { normalize(up).ok_or(CameraError::Up)? } else { up };
     let right = normalize(cross(forward, up)).or_else(|| normalize(cross(forward, normalize(up)?))).ok_or(CameraError::Up)?;
     // An up direction parallel to `forward` can leave a rounding residual in the cross product,
     // which would normalize to a right vector that is not perpendicular to `forward`.
