@@ -147,18 +147,24 @@ fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
         None => assert!(fixture.by_label(second_name).is_none(), "the second row is dropped"),
     }
 
-    fixture.room(Vec2::new(300.0, 350.0));
-    fixture.settle();
+    let narrow_value = |fixture: &mut Fixture, width: f32| {
+        fixture.room(Vec2::new(width, 350.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect
+    };
+    let narrow = narrow_value(&mut fixture, 120.0);
+    let large_value = narrow_value(&mut fixture, 300.0);
+    assert!(large_value.height() > narrow.height(), "the painted value grows with the panel's width");
+    assert!(large_value.height() >= small_value.height(), "a taller panel does not shrink the value");
     let large = fixture.by_label(first_name).expect("the first row").rect;
-    let large_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
-    assert!(large_value.height() > small_value.height(), "the painted value grows with the room");
     let second = fixture.by_label(second_name).expect("the second row fits").rect;
     let third = fixture.by_label(third_name).expect("the third row fits").rect;
     let add = fixture.by_label("Add a timecode row").expect("the add button").rect;
-    assert!(large.height() > small.height(), "the first row takes the extra room");
     assert!(large.width() <= 300.0 && large.bottom() <= second.top());
+    assert!(second.top() - large.bottom() < large.height(), "the rows stack right under the first, not at the panel's bottom");
     assert!(second.bottom() <= third.top() && third.bottom() <= add.top());
     assert!(add.bottom() <= 350.0, "the panel's contents stay in its room");
+    assert!(add.top() - third.bottom() > large.height(), "Add keeps to the panel's bottom edge under the stacked rows");
 }
 
 fn kinds(fixture: &mut Fixture) -> Vec<TimecodeRowKind> {

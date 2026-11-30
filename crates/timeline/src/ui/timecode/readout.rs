@@ -1,6 +1,6 @@
 //! `TimecodeReadout`: one row of the Timecode panel, a time over its caption.
 
-use craft_behavior::{Axis, Sense};
+use craft_behavior::{Axis, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, PaintUi, Props as _, Role, Styled as _};
 use craft_ui::display::grown_role;
@@ -41,7 +41,7 @@ pub(crate) struct TimecodeReadout<'a> {
     /// Whether the caption is painted beneath the value.
     #[prop(vis = "pub(crate)")]
     captions: bool,
-    /// The panel's first row: the time in the accent ink.
+    /// The panel's first row: the time in the accent ink, grown to the panel's width.
     #[style_key]
     #[prop]
     accent: bool,
@@ -101,8 +101,20 @@ impl Component for TimecodeReadout<'_> {
         Some(Axis::X)
     }
 
+    /// The panel's first row grows its time, up to the display type, to the width it is offered, so the rows under it
+    /// stack right after it; the other rows and a least measure keep the timecode type.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let value = cx.layout(&self.value_run(cx.style.value.role)).size();
+        let role = match (self.accent, cx.proposal, cx.room) {
+            (true, Proposal::Ideal | Proposal::Size(_), Some(width)) if width.is_finite() => grown_role(
+                |role| cx.layout_at(&self.value_run(role), f32::INFINITY).size(),
+                cx.style.value.role,
+                TypeRole::Display,
+                Vec2::new(width, f32::INFINITY),
+                &cx.tokens.typography,
+            ),
+            _ => cx.style.value.role,
+        };
+        let value = cx.layout(&self.value_run(role)).size();
         let caption = if self.captions { cx.layout(&self.caption_run(cx.style.caption.role)).size() } else { Vec2::ZERO };
         Vec2::new(value.x.max(caption.x), value.y + if self.captions { cx.style.gap + caption.y } else { 0.0 })
     }

@@ -10,7 +10,7 @@ use craft_theme::ControlSize;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Props, Role, Scrub,
-    Show as _, ShowContainer as _, Sizing, clicked,
+    Show as _, ShowContainer as _, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout::RowAlign;
@@ -629,15 +629,14 @@ impl<'a> TimecodePanel<'a> {
             let mut used = add_height;
             for (at, (row, shown)) in before.rows.iter().zip(&texts).enumerate() {
                 let mut readout = TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption).captions(before.captions).accent(at == 0);
-                let least = readout.measure_in(ui, Proposal::Min).y;
+                // The first row takes the size it grows to across the panel's width; each later row shows only while
+                // its least height still fits under the rows before it.
+                let least = readout.measure_in(ui, if at == 0 { Proposal::Ideal } else { Proposal::Min }).y;
                 if at > 0 && used + gap + least > height {
                     break;
                 }
                 used += gap + least;
                 let row_key = key.as_ref().map(|key| part_key(key, &format!("row.{at}")));
-                if at == 0 {
-                    readout = readout.sizing(Sizing::Fill);
-                }
                 if let Some(key) = &row_key {
                     readout = readout.automation_key(key.clone());
                 }
@@ -659,7 +658,10 @@ impl<'a> TimecodePanel<'a> {
                     }
                 }
             }
-            let add = Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| add_button(ui));
+            // The rows stack from the top; the "+" keeps to the panel's bottom end corner under them.
+            let room = ui.max_rect();
+            let bottom = Rect::from_min_max(egui::pos2(room.left(), (room.bottom() - add_height).max(ui.cursor().top())), room.max);
+            let add = Row::new().fill_width().align(RowAlign::End).show_at_taking_room(ui, bottom, |ui, _| add_button(ui));
             if add.inner.as_ref().is_some_and(clicked) {
                 let from = next.rows.last().copied().unwrap_or_default();
                 next.rows.push(TimecodeRow { kind: TimecodeRowKind::Duration, ..from });
