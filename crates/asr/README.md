@@ -28,17 +28,19 @@ recognizer.finish()?;
   16 kHz. Non-finite samples become silence and every sample is clamped to `-1.0..=1.0`.
 - `ModelManifest` is data: id, name, repository, revision, SPDX licence, source URL and one entry
   per file with its byte size, SHA-256 and HTTPS URL. `validate` bounds every field; file names
-  are one safe path component and URLs must be `https://` on `huggingface.co` / `hf.co`.
+  are one safe, portable (ASCII, no trailing period or space) path component, and URLs must be
+  `https://` on `huggingface.co` / `hf.co`.
   `verify_file` checks the size first and the digest second. `whisper_tiny()` is
   `openai/whisper-tiny` at a pinned revision.
 - `Consent` is a three-state machine: `Pending` → `Accepted(manifest fingerprint)` or `Declined`.
   `permits` is true only for the exact manifest that was accepted — changing one digest, size,
   URL, revision or licence invalidates it. `download` refuses with `ConsentRequired` before it
   creates a directory or calls the transport.
-- `download_with` writes each file to a `*.part` beside its final name, refuses a body past the
-  manifest's size, verifies size and digest, then renames. A failure removes the temporary file
-  and writes no provenance sidecar. `Transport` is injectable, so tests never touch the network;
-  the `download` feature adds `HttpTransport` with connect, read and body timeouts.
+- `download_with` writes each file to a hidden, per-call temporary file beside its final name,
+  refuses a body past the manifest's size, verifies size and digest, then renames. A failure
+  removes its own temporary file and writes no provenance sidecar; files that finished stay
+  installed for a retry. `Transport` is injectable, so tests never touch the network; the
+  `download` feature adds an HTTPS-only `HttpTransport` with connect, read and body timeouts.
 
 ## Features
 
@@ -67,7 +69,10 @@ The licence is Apache-2.0; the source page is <https://huggingface.co/openai/whi
 
 ## Limits
 
-No function panics on hostile input: damaged manifests, unsafe names, wrong sizes and digests,
-non-finite audio, hostile sample rates and `config.json` dimensions all come back as errors.
+No function panics on hostile input. An unusable audio *format* is an error — a zero or
+too-high sample rate, a zero or too-many channel count, a partial frame, an over-long buffer —
+and so are damaged manifests, unsafe names, wrong sizes and digests, and hostile `config.json`
+dimensions. A non-finite *sample* is not an error: conversion sanitizes it (NaN becomes silence,
+an infinity the nearest bound), so one bad sample cannot discard a block.
 Model files are at most 1 GiB each and 64 per model; a transcript keeps at most the configured
 number of segments (100,000 by default).

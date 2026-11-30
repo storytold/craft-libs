@@ -21,7 +21,7 @@ use candle_nn::VarBuilder;
 use candle_transformers::models::whisper::{self, Config, N_FRAMES, N_SAMPLES, audio, model::Whisper};
 use tokenizers::Tokenizer;
 
-use crate::audio::{AudioBuffer, AudioError, Limits, StreamResampler, TARGET_RATE};
+use crate::audio::{AudioBuffer, AudioError, Limits, MAX_SAMPLES, StreamResampler, TARGET_RATE};
 use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
 
@@ -34,6 +34,11 @@ const LANGUAGE_CODES: &[&str] = &[
     "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha",
     "ba", "jw", "su",
 ];
+
+/// Whisper's own silence test: when the no-speech token's probability at the first decoder
+/// position is above this, the window holds no speech. (The reference implementation's
+/// `no_speech_threshold`.)
+const NO_SPEECH_THRESHOLD: f64 = 0.6;
 
 /// A loaded Whisper model.
 pub struct WhisperEngine {
@@ -48,6 +53,8 @@ pub struct WhisperEngine {
     eot: u32,
     no_speech: Vec<u32>,
     suppress: Vec<u32>,
+    /// The first timestamp token (`<|0.00|>`). Every id from here up is a timestamp, not text.
+    timestamp_begin: u32,
     languages: Vec<(String, u32)>,
 }
 
@@ -81,6 +88,8 @@ impl WhisperEngine {
             tokenizer.token_to_id(name).ok_or_else(|| AsrError::provider(format!("the tokenizer has no {name}")))
         };
         let no_speech = whisper::NO_SPEECH_TOKENS.iter().filter_map(|token| tokenizer.token_to_id(token)).collect();
+        // Timestamp tokens are the top of the vocabulary; a tokenizer without them masks nothing.
+        let timestamp_begin = tokenizer.token_to_id("<|0.00|>").unwrap_or(u32::MAX);
         let languages =
             LANGUAGE_CODES.iter().filter_map(|code| tokenizer.token_to_id(&format!("<|{code}|>")).map(|id| ((*code).to_string(), id))).collect();
         let mel_filters = mel::mel_filters(config.num_mel_bins);
@@ -91,6 +100,7 @@ impl WhisperEngine {
             eot: special(whisper::EOT_TOKEN)?,
             no_speech,
             suppress: config.suppress_tokens.clone(),
+            timestamp_begin,
             languages,
             mel_filters,
             model,
@@ -124,10 +134,20 @@ impl WhisperEngine {
             let last = hidden.narrow(1, sequence.saturating_sub(1), 1).map_err(tensor_error)?;
             let logits = self.model.decoder.final_linear(&last).map_err(tensor_error)?;
             let mut row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
+            if step == 0 && no_speech_probability(&row, &self.no_speech) > NO_SPEECH_THRESHOLD {
+                // The no-speech tokens are never transcript tokens, so they are masked below;
+                // whisper's silence decision reads them from the unmasked distribution here.
+                return Ok(String::new());
+            }
             for id in &self.suppress {
                 if let Some(slot) = row.get_mut(*id as usize) {
                     *slot = f32::NEG_INFINITY;
                 }
+            }
+            // The prompt asks for text-only output, but the model can still win a timestamp
+            // token's logit; every id from `<|0.00|>` up is masked so none can be decoded.
+            if let Some(timestamps) = row.get_mut(self.timestamp_begin as usize..) {
+                timestamps.fill(f32::NEG_INFINITY);
             }
             let Some(next) = argmax(&row) else { break };
             if next == self.eot || self.no_speech.contains(&next) {
@@ -225,10 +245,12 @@ impl WhisperRecognizer {
         self.decode_last_window()
     }
 
-    /// Refuse a cumulative length past the session's audio cap.
+    /// Refuse a cumulative length past the session's audio cap: the configured limit, never above
+    /// the module's hard [`MAX_SAMPLES`]. A total exactly at the effective cap is valid.
     fn check_samples(&self, samples: usize) -> Result<(), AsrError> {
-        if samples > self.limits.max_samples {
-            return Err(AsrError::Audio(AudioError::TooManySamples { samples, max: self.limits.max_samples }));
+        let max = self.limits.max_samples.min(MAX_SAMPLES);
+        if samples > max {
+            return Err(AsrError::Audio(AudioError::TooManySamples { samples, max }));
         }
         Ok(())
     }
@@ -364,6 +386,26 @@ fn window_start(seconds: f64) -> f64 {
 
 fn tensor_error(error: candle_core::Error) -> AsrError {
     AsrError::provider(format!("the model failed: {error}"))
+}
+
+/// The probability the softmax over the finite logits gives `id`, or `None` when the row has no
+/// usable values. A non-finite logit is impossible rather than a candidate.
+fn logit_probability(logits: &[f32], id: u32) -> Option<f64> {
+    let max = logits.iter().copied().filter(|value| value.is_finite()).fold(f64::NEG_INFINITY, |top, value| top.max(f64::from(value)));
+    if !max.is_finite() {
+        return None;
+    }
+    let sum: f64 = logits.iter().filter(|value| value.is_finite()).map(|value| (f64::from(*value) - max).exp()).sum();
+    if sum <= 0.0 {
+        return None;
+    }
+    let value = logits.get(id as usize)?;
+    Some(if value.is_finite() { (f64::from(*value) - max).exp() / sum } else { 0.0 })
+}
+
+/// The largest probability among the no-speech tokens: whisper's measure of a silent window.
+fn no_speech_probability(logits: &[f32], no_speech: &[u32]) -> f64 {
+    no_speech.iter().filter_map(|id| logit_probability(logits, *id)).fold(0.0, f64::max)
 }
 
 fn argmax(values: &[f32]) -> Option<u32> {
@@ -597,7 +639,7 @@ mod tests {
         let mut recognizer = running(Limits::default());
         recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).unwrap_or(());
         let before = recognizer.resampler.clone();
-        recognizer.feed(&AudioBuffer::new(Vec::new(), TARGET_RATE, 1)).unwrap_or(());
+        assert!(recognizer.feed(&AudioBuffer::new(Vec::new(), TARGET_RATE, 1)).is_ok(), "an empty feed is accepted");
         assert_eq!(recognizer.resampler, before, "an empty block keeps the phase and the carried sample");
         assert_eq!(recognizer.resampler.from_rate(), 8_000);
     }
@@ -639,6 +681,23 @@ mod tests {
         let mut recognizer = running(Limits { max_samples: 4, ..Limits::default() });
         recognizer.feed(&AudioBuffer::new(vec![0.4, 0.4], 8_000, 1)).expect("four resampled samples fit the cap");
         assert!(matches!(recognizer.finish(), Err(AsrError::Provider(_))), "the cap is not what refuses this stream");
+    }
+
+    #[test]
+    fn the_audio_cap_never_exceeds_the_module_hard_cap() {
+        let recognizer = running(Limits { max_samples: MAX_SAMPLES + 10, ..Limits::default() });
+        assert!(recognizer.check_samples(MAX_SAMPLES).is_ok(), "a total exactly at the hard cap is valid");
+        assert!(matches!(recognizer.check_samples(MAX_SAMPLES + 1), Err(AsrError::Audio(AudioError::TooManySamples { max: MAX_SAMPLES, .. }))));
+    }
+
+    #[test]
+    fn the_no_speech_probability_reads_the_unmasked_distribution() {
+        let mut row = vec![0.0f32; 8];
+        row[3] = 10.0;
+        assert!(no_speech_probability(&row, &[3]) > 0.99, "a dominant no-speech logit is near certainty");
+        assert!(no_speech_probability(&row, &[4]) < 0.01, "a masked token is near zero");
+        assert_eq!(no_speech_probability(&row, &[]), 0.0);
+        assert_eq!(no_speech_probability(&[f32::NAN; 4], &[1]), 0.0, "a row with no usable logits has no probability");
     }
 
     #[test]

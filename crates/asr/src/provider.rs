@@ -218,6 +218,8 @@ pub struct FakeRecognizer {
     /// The interval of the partial line in `current`, reused when [`Recognizer::finish`]
     /// turns that line into the final one.
     partial_span: Option<(f64, f64)>,
+    /// Seconds of audio accepted in this session, so each new partial starts where its audio does.
+    elapsed: f64,
     queue: VecDeque<Segment>,
     status: Status,
     start_error: Option<String>,
@@ -242,6 +244,7 @@ impl FakeRecognizer {
             current: None,
             showing_partial: false,
             partial_span: None,
+            elapsed: 0.0,
             queue: VecDeque::new(),
             status: Status::idle(),
             start_error: None,
@@ -300,6 +303,7 @@ impl Recognizer for FakeRecognizer {
         self.current = None;
         self.showing_partial = false;
         self.partial_span = None;
+        self.elapsed = 0.0;
         self.status = Status::running("fake", Some("en".into()));
         Ok(())
     }
@@ -312,6 +316,11 @@ impl Recognizer for FakeRecognizer {
         if audio.frames() == 0 {
             return Ok(());
         }
+        // Times are from the beginning of the stream, so a line reported after earlier audio
+        // starts where that audio ended rather than at zero.
+        let start = self.elapsed;
+        self.elapsed += audio.duration_seconds();
+        let end = self.elapsed;
         if self.current.is_none() {
             self.current = self.script.pop_front();
             self.showing_partial = false;
@@ -320,15 +329,14 @@ impl Recognizer for FakeRecognizer {
         if self.showing_partial {
             // The final line replaces the partial it was grown from, so it keeps that interval
             // even when this block is shorter than the one the partial described.
-            let (start, end) = self.partial_span.take().unwrap_or((0.0, audio.duration_seconds()));
+            let (start, end) = self.partial_span.take().unwrap_or((start, end));
             self.push(Segment::final_line(start, end, line))?;
             self.current = None;
             self.showing_partial = false;
         } else {
-            let end = audio.duration_seconds();
-            self.push(Segment::partial(0.0, end, line))?;
+            self.push(Segment::partial(start, end, line))?;
             self.showing_partial = true;
-            self.partial_span = Some((0.0, end));
+            self.partial_span = Some((start, end));
         }
         Ok(())
     }
@@ -483,6 +491,20 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "two", "the new session does not finalize the previous partial");
         assert!(!lines[0].r#final);
+    }
+
+    #[test]
+    fn each_scripted_line_starts_where_its_audio_does() {
+        let mut fake = FakeRecognizer::scripted(&["hello", "world"]);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::partial(0.0, 1.0, "hello")], "the first line starts at zero");
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::final_line(0.0, 1.0, "hello")]);
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::partial(2.0, 3.0, "world")], "the next line starts where its audio does");
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::final_line(2.0, 3.0, "world")]);
     }
 
     #[test]

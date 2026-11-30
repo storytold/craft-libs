@@ -272,6 +272,8 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new() -> Self {
         let agent = ureq::Agent::config_builder()
+            // A redirect cannot downgrade the transfer to plaintext HTTP.
+            .https_only(true)
             .timeout_connect(Some(std::time::Duration::from_secs(20)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
             // Each read resets; this is the stall guard in the middle of a body.
