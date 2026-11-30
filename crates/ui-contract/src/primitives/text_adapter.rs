@@ -83,9 +83,9 @@ pub(crate) struct TextState {
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
-    pub access_edits: Option<Arc<crate::contract::text::AccessEdits>>,
+    pub access_edits: Option<Arc<crate::runtime::access::text::AccessEdits>>,
     /// `access_edits` as it was when the current edit run started, restored when the run is rejected.
-    pub access_start: Option<Arc<crate::contract::text::AccessEdits>>,
+    pub access_start: Option<Arc<crate::runtime::access::text::AccessEdits>>,
     pub caret: Option<usize>,
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
@@ -425,7 +425,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
                     let before = text.clone();
                     replace_selection(ctx, widget, text, (lo, hi), "");
-                    crate::contract::text::AccessEdits::record_widget(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
             }
@@ -449,7 +449,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     replace_selection(ctx, widget, text, range, &pasted);
                     let end = before.chars().count();
                     let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
-                    crate::contract::text::AccessEdits::record_widget(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
                     changed = true;
                 }
             }
@@ -662,7 +662,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
-    crate::contract::text::AccessEdits::record_widget(ctx, input.id, state, &before_widget, &display, &shown.edits);
+    record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))
@@ -814,4 +814,18 @@ fn line_break(submit_key: SubmitKey) -> egui::Modifiers {
         SubmitKey::Enter => egui::Modifiers::SHIFT,
         SubmitKey::CommandEnter => egui::Modifiers::NONE,
     }
+}
+
+/// Adds the widget's own typed `changes` (characters) to the mapping from the reported text; does nothing while a
+/// composition is open.
+fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextState, before: &str, after: &str, changes: &[(usize, usize, usize)]) {
+    if changes.is_empty() || state.preedit.is_some() {
+        return;
+    }
+    let Some(report) = crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(owner)) else { return };
+    let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
+    let changes: Vec<_> =
+        changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
+    saved.record(&report, before, after, &changes);
+    state.access_edits = Some(Arc::new(saved));
 }
