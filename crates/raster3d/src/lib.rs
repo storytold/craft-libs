@@ -142,9 +142,10 @@ pub enum RenderError {
     #[error("the shadow texels do not fit 32-bit offsets")]
     TooManyShadowTexels,
     /// Rasterizing or rendering shadow maps would take more coverage or depth tests than
-    /// [`Limits::max_work`]. Preparation stops at the first triangle past the limit. Fallback
-    /// and shadow-map work may be counted on several threads, within one triangle per thread, so `needed` is at least
-    /// `limit + 1` and may be below the scene's total.
+    /// [`Limits::max_work`]. Preparation stops at the first triangle past the limit. The search
+    /// under discarded pixels runs on several threads and reports `needed` as `limit + 1`; shadow-map
+    /// work may be counted within one triangle per thread. `needed` is at least `limit + 1` and may
+    /// be below the scene's total.
     #[error("the render needs at least {needed} tests, over the limit of {limit}")]
     TooMuchWork { needed: u64, limit: u64 },
     /// A resolve factor is zero or does not divide both sides of the target.

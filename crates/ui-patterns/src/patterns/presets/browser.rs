@@ -361,7 +361,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     drops: Vec<PresetDrop<'a, K>>,
     /// The host's payloads a preset drag carries beside its `ListDrag<K>`.
     payloads: Vec<DragPayload>,
-    /// The version of what the host's closures read ([`host_version`](Self::host_version)).
+    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
+    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
+    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
+    /// its last run; without a version a browser with any of those closures runs its view in every pass.
+    #[prop]
     host_version: Option<u64>,
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
@@ -439,15 +443,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// the `ListDrag<K>` the browser's own targets take. Presets the map gives a payload for drag without `drags`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey<K>>| map(&app_drag(drag)?)));
-        self
-    }
-
-    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
-    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
-    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
-    /// its last run; without a version a browser with any of those closures runs its view in every pass.
-    pub fn host_version(mut self, version: u64) -> Self {
-        self.host_version = Some(version);
         self
     }
 

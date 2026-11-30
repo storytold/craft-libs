@@ -6,6 +6,9 @@ mod bounds;
 mod camera;
 mod differential;
 mod moved;
+mod near_plane;
+mod opacity;
+mod work;
 
 /// Copies of the apps' previous code, run by `differential` and `camera`.
 mod reference {
