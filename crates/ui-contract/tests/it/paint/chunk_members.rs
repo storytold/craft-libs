@@ -152,9 +152,12 @@ fn nested_chunk_members_under_negative_parent_scales_are_not_reported() {
     let member_clip = Rect::from_min_max(pos2(15.0, 5.0), pos2(45.0, 40.0));
     let transformed_clip = Rect::from_two_pos(parent * member_clip.min, parent * member_clip.max);
     let expected_clip = parent_clip.intersect(transformed_clip);
-    for member_scale in [-0.5, 0.5] {
-        let member = TSTransform::new(vec2(40.0, 30.0), member_scale);
-        let bounds = (parent * member) * BOX;
+    for (member_scale, member_at) in [(-0.5, vec2(40.0, 30.0)), (0.5, vec2(15.0, 10.0))] {
+        let member = TSTransform::new(member_at, member_scale);
+        let composed = parent * member;
+        let bounds = Rect::from_two_pos(composed * BOX.min, composed * BOX.max);
+        let overlap = bounds.intersect(expected_clip);
+        assert!(overlap.is_positive(), "the composed box {bounds:?} overlaps the clip {expected_clip:?}");
         let paint = move |ui: &mut Ui| {
             let galley = ui.painter().layout_no_wrap("chunk".to_owned(), FontId::proportional(14.0), Color32::WHITE);
             let members = [Shape::rect_filled(BOX, 0.0, FILL), Shape::galley(TEXT_AT, galley, Color32::WHITE)].map(|shape| ClippedShape {
@@ -169,7 +172,7 @@ fn nested_chunk_members_under_negative_parent_scales_are_not_reported() {
         fixture.settle();
 
         assert!(expected_clip.is_positive());
-        assert!(!fixture.shape_bounds().contains(&bounds.intersect(expected_clip)));
+        assert!(!fixture.shape_bounds().iter().any(|reported| reported.intersects(overlap)), "{:?}", fixture.shape_bounds());
         assert!(!fixture.texts().iter().any(|text| text.text == "chunk"));
 
         for shapes in
@@ -959,6 +962,7 @@ fn mirrored_glyph_logical_rects_are_ordered_and_cover_the_transformed_source() {
             assert_eq!(texts.len(), 2);
             let (original, mirrored) = (texts[0], texts[1]);
             assert_eq!(mirrored.galley.rows.len(), original.galley.rows.len());
+            assert!(mirrored.galley.rect.min.x <= mirrored.galley.rect.max.x && mirrored.galley.rect.min.y <= mirrored.galley.rect.max.y);
             for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
                 assert!(!row.glyphs.is_empty());
                 assert_eq!(row.glyphs.len(), source.glyphs.len());
@@ -971,7 +975,17 @@ fn mirrored_glyph_logical_rects_are_ordered_and_cover_the_transformed_source() {
                     let expected = transform * source_glyph.logical_rect().translate(original.pos.to_vec2() + source.pos.to_vec2());
                     assert!(actual.min.distance(expected.max) < 0.001, "{actual:?} versus {expected:?}");
                     assert!(actual.max.distance(expected.min) < 0.001, "{actual:?} versus {expected:?}");
+                    assert!(glyph.uv_rect.size.x >= 0.0 && glyph.uv_rect.size.y >= 0.0, "{:?}", glyph.uv_rect);
+                    assert_eq!((glyph.uv_rect.min, glyph.uv_rect.max), (source_glyph.uv_rect.min, source_glyph.uv_rect.max));
+                    let uv_at = |glyph: &egui::epaint::text::Glyph, at: egui::Pos2| {
+                        Rect::from_min_size(at + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size)
+                    };
+                    let actual = uv_at(glyph, mirrored.pos + row.pos.to_vec2());
+                    let source_uv = uv_at(source_glyph, original.pos + source.pos.to_vec2());
+                    let expected = Rect::from_two_pos(transform * source_uv.min, transform * source_uv.max);
+                    assert!(actual.min.distance(expected.min) < 0.001 && actual.max.distance(expected.max) < 0.001, "{actual:?} versus {expected:?}");
                 }
+                assert!(row.size.x >= 0.0 && row.size.y >= 0.0, "{:?}", row.size);
                 assert!(!row.visuals.mesh.vertices.is_empty());
                 assert_eq!(row.visuals.mesh.vertices.len(), source.visuals.mesh.vertices.len());
                 for (vertex, source_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
