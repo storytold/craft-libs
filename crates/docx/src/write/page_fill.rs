@@ -4,9 +4,10 @@
 //!
 //! A pattern is two colours and Word's 8 × 8 one-bit tile: `v:background/@fillcolor` inks the
 //! tile's set bits, `v:fill/@color2` the rest, the tile picture is the fill's relationship and
-//! `o:title` names the preset. A gradient carries its two ends as `color`/`color2`, further stops
-//! in `colors`, and its transparency as `opacity`/`o:opacity2`, all of which `read.rs` reads
-//! again.
+//! `o:title` names the preset. A gradient carries its two ends as `color`/`color2`, its other
+//! stops in `colors` — VML's list holds only the stops between the two (0% and 100%), this
+//! crate's every stop — and its transparency as `opacity`/`o:opacity2`, all of which `read.rs`
+//! reads again.
 //!
 //! Beyond the two ends a gradient's stops have no transparency of their own in VML: a save gives
 //! the interior stops the first stop's.
@@ -100,7 +101,10 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
             let list: Vec<String> =
                 g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
             fa.push(("colors", list.join(";")));
-            fa.push(("method", "none".to_string()));
+            // A file's own `method` (kept in the fill's extras) wins over the crate's.
+            if !doc.settings.page_fill_extra.attrs.iter().any(|(name, _)| name == "method") {
+                fa.push(("method", "none".to_string()));
+            }
         }
         match g.kind {
             GradientKind::Linear { angle, .. } => {

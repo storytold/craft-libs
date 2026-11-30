@@ -582,7 +582,7 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
     let stop = |pos: f32, (color, transparency): (Rgb, f32)| GradStop { pos, color, transparency };
     let ending = [(c1, t1), (c2, t2)];
     let middle = fill.attr("focus").and_then(shape_style::vml_fraction).map(|f| f.clamp(-1.0, 1.0) * 100.0).unwrap_or(0.0);
-    let mut stops: Vec<GradStop> = fill
+    let listed: Vec<GradStop> = fill
         .attr("colors")
         .map(|list| {
             // A hostile list is cut before it is split.
@@ -597,11 +597,25 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
                 .collect()
         })
         .unwrap_or_default();
-    // Only a `colors` list needs its ends' opacities fixed up (its entries have positions but no
-    // opacity of their own); a focus-derived fallback already paired each colour with its opacity.
-    let from_colors = stops.len() >= 2;
-    if !from_colors {
-        stops = if middle <= -100.0 {
+    // VML's `colors` holds only the stops between `Color` (0%) and `Color2` (100%); this crate's
+    // writer puts every stop there, so its list starts at the first stop's colour and ends at the
+    // last's. A list that does neither is VML's, and its two ends are added below.
+    let from_colors = !listed.is_empty();
+    let every_stop = listed.len() >= 2 && listed.first().is_some_and(|s| s.color == c1) && listed.last().is_some_and(|s| s.color == c2);
+    let mut stops = if every_stop {
+        listed
+    } else if from_colors {
+        let mut stops = listed;
+        if stops.first().is_none_or(|s| s.pos > 0.0) {
+            stops.insert(0, stop(0.0, ending[0]));
+        }
+        if stops.last().is_none_or(|s| s.pos < 100.0) {
+            stops.push(stop(100.0, ending[1]));
+        }
+        stops
+    } else {
+        // No list: `focus` bends the two-colour gradient (or it runs from end to end).
+        if middle <= -100.0 {
             vec![stop(0.0, ending[1]), stop(100.0, ending[0])]
         } else if middle >= 100.0 || middle == 0.0 {
             vec![stop(0.0, ending[0]), stop(100.0, ending[1])]
@@ -609,8 +623,11 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             vec![stop(0.0, ending[0]), stop(middle, ending[1]), stop(100.0, ending[0])]
         } else {
             vec![stop(0.0, ending[1]), stop(-middle, ending[0]), stop(100.0, ending[1])]
-        };
-    } else {
+        }
+    };
+    // A `colors` list's entries have positions but no opacity of their own: its two ends carry
+    // VML's own opacities. A focus-derived fallback already paired each colour with its opacity.
+    if from_colors {
         if let [.., last] = stops.as_mut_slice() {
             last.transparency = t2;
         }
@@ -626,7 +643,8 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             let (x, y) = v.split_once(',')?;
             Some([shape_style::vml_fraction(x)? * 100.0, shape_style::vml_fraction(y)? * 100.0])
         };
-        let [x, y] = pair("focusposition").unwrap_or([50.0, 50.0]);
+        // VML's default center is `0,0` (a centred fill states `50%,50%` explicitly).
+        let [x, y] = pair("focusposition").unwrap_or([0.0, 0.0]);
         // `focussize` is the inner rectangle's width and height; without it the focus is a point.
         let [w, h] = pair("focussize").unwrap_or([0.0, 0.0]);
         GradientKind::Path { shape: PathShape::Circle, focus: [x - w / 2.0, y - h / 2.0, 100.0 - x - w / 2.0, 100.0 - y - h / 2.0] }

@@ -4,7 +4,9 @@
 //! so a file's Office extensions ([MS-ODRAWXML] §2.2) survive a save.
 
 /// `v:fill` attributes the page fill model holds: its type and colours, its gradient's angle,
-/// focus and stops, its picture, and its transparency.
+/// focus and stops, its picture, and its transparency. `method` is not among them: a save writes
+/// the file's own value back from the fill's extras (or this crate's for a stop list), so a
+/// gradient keeps the blend method it had.
 pub(crate) const MODELED_FILL_ATTRS: &[&str] = &[
     "type",
     "color",
@@ -17,7 +19,6 @@ pub(crate) const MODELED_FILL_ATTRS: &[&str] = &[
     "focusposition",
     "focussize",
     "rotate",
-    "method",
     "r:id",
     "r:embed",
     "o:relid",

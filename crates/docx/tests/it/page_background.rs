@@ -269,6 +269,46 @@ fn gradient_focus_keeps_each_colours_opacity() {
     assert_eq!(stops, [(0.0, 0.0), (50.0, 75.0), (100.0, 0.0)], "the final red stop keeps red's opacity");
 }
 
+/// A gradient's VML `method`, which the model does not hold, is kept in the fill's extras and
+/// written back instead of the generated default.
+#[test]
+fn gradient_method_survives_a_save() {
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" method="linear sigma"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    assert!(d.settings.page_fill_extra.attrs.contains(&("method".to_string(), "linear sigma".to_string())), "{:?}", d.settings.page_fill_extra);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"method="linear sigma""#), "the file's method wins: {xml}");
+
+    // A stop list this crate writes still states its own method when the file had none.
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x80, 0x20, 0x40), 0.0), stop(100.0, Rgb(0x00, 0x00, 0x10), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    assert!(document_xml(&craft_docx::write(&d).expect("write")).contains(r#"method="none""#));
+}
+
+/// VML's `colors` holds the stops between `Color` (0%) and `Color2` (100%); this crate's writer
+/// puts every stop there. Both forms read back with their stops, endpoints included.
+#[test]
+fn vml_gradient_colors_keep_both_endpoints() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="30% #FFFF00;70% #00FF00"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let want = [(0.0, Rgb(0xFF, 0x00, 0x00)), (30.0, Rgb(0xFF, 0xFF, 0x00)), (70.0, Rgb(0x00, 0xFF, 0x00)), (100.0, Rgb(0x00, 0x00, 0xFF))];
+    assert_eq!(g.stops.len(), want.len(), "{:?}", g.stops);
+    assert!(g.stops.iter().zip(want).all(|(s, (pos, color))| (s.pos - pos).abs() < 0.01 && s.color == color), "{:?}", g.stops);
+
+    // A single intermediate entry stays one, between the two ends.
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="50% #FFFF00"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0xFF, 0x00, 0x00)), (50.0, Rgb(0xFF, 0xFF, 0x00)), (100.0, Rgb(0x00, 0x00, 0xFF))]
+    );
+}
+
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the
 /// `fillcolor`, the rest `color2`, the preset named by its `o:title` label.
 #[test]
@@ -548,5 +588,18 @@ fn unreadable_focusposition_keeps_the_radial_gradient() {
     let markup = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF" focusposition="x,y"/></v:background></w:background>"#;
     let d = read_markup(markup);
     let Some(g) = d.settings.page_gradient.as_ref() else { panic!("gradient kept") };
+    // An unreadable centre is VML's default, `0,0`.
+    assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [0.0, 0.0, 100.0, 100.0] });
+}
+
+/// A radial gradient without `focusposition` sits at VML's default `0,0`, not at the page's
+/// centre (which a file states as `50%,50%`).
+#[test]
+fn absent_focusposition_is_vmls_default() {
+    let markup = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [0.0, 0.0, 100.0, 100.0] });
+    let centred = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF" focusposition="0.5,0.5"/></v:background></w:background>"#;
+    let g = read_markup(centred).settings.page_gradient.expect("gradient");
     assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [50.0, 50.0, 50.0, 50.0] });
 }
