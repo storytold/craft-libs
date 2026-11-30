@@ -176,6 +176,8 @@ pub enum AfterInk {
     #[default]
     Normal,
     /// `text.muted`, the theme's secondary text ink: the label after a control that reads as secondary (an app sets it per control, for example while the control is off).
+    /// The label stays clickable, so a theme whose muted ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.normal`.
     Muted,
 }
 
