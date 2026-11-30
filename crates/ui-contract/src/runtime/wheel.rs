@@ -194,8 +194,9 @@ pub fn claimed(ctx: &Context, id: Id) -> bool {
 /// modal window that the wheel service does not see as a modal layer. The gesture's later shares carry
 /// `Wheel::modal` until it ends.
 pub fn mark_modal(ctx: &Context, id: Id) {
+    let running = crate::runtime::frame::running(ctx).is_some();
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
-        let received = state.recipients.contains(&id);
+        let received = running && state.recipients.contains(&id);
         if state.gesture.owner == Some(id) || received {
             state.modal = true;
         }
@@ -425,6 +426,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         state.last = std::mem::take(&mut state.this);
         state.last_layers = std::mem::take(&mut state.this_layers);
         state.shares.clear();
+        state.recipients.clear();
         // Last pass's claim joins the gesture's; a claim in this pass takes only a share of this pass.
         state.settle_claim();
         if let Some(winner) = pressed_on {
@@ -550,6 +552,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     if share.phase == WheelPhase::End && Some(owner) == previous_owner && state.gesture.owner != previous_owner {
                         (share.held, share.modal) = (held, modal);
                         claimed.give(&mut share);
+                    } else {
+                        state.recipients.push(owner);
                     }
                     state.shares.push((owner, share));
                 }
@@ -569,8 +573,6 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             state.shares.remove(0);
             state.shares[at].1.phase = WheelPhase::Start;
         }
-        state.recipients.clear();
-        state.recipients.extend(state.shares.iter().map(|(owner, _)| *owner));
         // A value control that owns the running gesture hears its end without a timer of its own: a pass at the gap.
         // An owed ease pays in the passes that follow.
         state.wake(now)
