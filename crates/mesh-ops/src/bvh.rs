@@ -350,8 +350,9 @@ impl Bvh {
     }
 
     /// The double-precision test. Whether the ray's line crosses the triangle (edges included)
-    /// comes from the exact signs of the three edge functions, since `o - a` can lose the
-    /// triangle's offsets even in `f64` when the origin is far from it.
+    /// comes from the exact signs of the three edge functions, and the barycentrics from their
+    /// compensated values, since `o - a` can lose the triangle's offsets even in `f64` when the
+    /// origin is far from it.
     fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
         let (a, b, c) = (t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
@@ -366,15 +367,21 @@ impl Bvh {
         if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
             return None;
         }
-        let signs = [edge_sign(a, b, o, d), edge_sign(b, c, o, d), edge_sign(c, a, o, d)];
+        // The edge functions opposite vertices a, b and c.
+        let edges = [expansion(&edge_terms(b, c, o, d)), expansion(&edge_terms(c, a, o, d)), expansion(&edge_terms(a, b, o, d))];
+        let signs = edges.map(|(e, n)| expansion_sign(&e, n));
         if signs.iter().any(|&s| s > 0.0) && signs.iter().any(|&s| s < 0.0) {
             return None;
         }
+        let [wa, wb, wc] = edges.map(|(e, n)| expansion_value(&e, n));
+        let total = wa + wb + wc;
+        if total == 0.0 || !total.is_finite() {
+            return None;
+        }
+        let u = (wb / total).clamp(0.0, 1.0);
+        let v = (wc / total).clamp(0.0, 1.0 - u);
         let inv = 1.0 / det;
-        let s = o - a;
-        let q = s.cross(e1);
-        let u = (s.dot(p) * inv).clamp(0.0, 1.0);
-        let v = (d.dot(q) * inv).clamp(0.0, 1.0 - u);
+        let q = (o - a).cross(e1);
         let tt = e2.dot(q) * inv;
         let distance = tt as f32;
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
@@ -471,7 +478,10 @@ impl Bvh {
                     if !filter(orig) {
                         continue;
                     }
-                    let Some((q, u, v)) = closest_on_triangle(pd, tri) else { continue };
+                    // Edges that round to parallel vectors can leave a region ratio of 0 / 0.
+                    let Some((q, u, v)) = closest_on_triangle(pd, tri).filter(|(q, u, v)| q.is_finite() && u.is_finite() && v.is_finite()) else {
+                        continue;
+                    };
                     let dd = (q - pd).length_squared();
                     if dd < best_d2 {
                         best_d2 = dd;
@@ -525,10 +535,9 @@ fn two_product(a: f64, b: f64) -> [f64; 2] {
     [p, a.mul_add(b, -p)]
 }
 
-/// The sign of the exact sum of `terms`: Shewchuk's grow-expansion (Adaptive Precision
-/// Floating-Point Arithmetic, 1997) keeps the sum as non-overlapping components in increasing
-/// magnitude, so the last nonzero one carries the sign.
-fn exact_sign(terms: &[f64; 36]) -> f64 {
+/// The exact sum of `terms` (at most 36) as `n` non-overlapping components in increasing
+/// magnitude: Shewchuk's grow-expansion (Adaptive Precision Floating-Point Arithmetic, 1997).
+fn expansion(terms: &[f64]) -> ([f64; 36], usize) {
     let mut e = [0.0_f64; 36];
     let mut n = 0;
     for &t in terms {
@@ -555,13 +564,35 @@ fn exact_sign(terms: &[f64; 36]) -> f64 {
         }
         n = m.min(e.len());
     }
+    (e, n)
+}
+
+/// The sign of an expansion: the last nonzero component carries it.
+fn expansion_sign(e: &[f64; 36], n: usize) -> f64 {
     n.checked_sub(1).and_then(|i| e.get(i)).map_or(0.0, |c| c.signum())
 }
 
-/// The exact sign of `d · ((p0 - o) × (p1 - o))` for coordinates that are `f32` values: on which
-/// side of the edge `p0 → p1` the line through `o` along `d` passes. The expression expands to 18
-/// products of three coordinates, each held exactly as two doubles.
-fn edge_sign(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> f64 {
+/// An expansion rounded to one double, summing its components from the smallest.
+fn expansion_value(e: &[f64; 36], n: usize) -> f64 {
+    e.iter().take(n).sum()
+}
+
+/// Whether the triangle `a b c` of `f32` coordinates has no area: every component of
+/// `(b - a) × (c - a) = a × b + b × c + c × a` is exactly zero. Each term is a product of two
+/// `f32` values, which is exact in `f64`.
+fn has_no_area(a: DVec3, b: DVec3, c: DVec3) -> bool {
+    let pairs = [(a, b), (b, c), (c, a)];
+    let component = |f: &dyn Fn(DVec3, DVec3) -> [f64; 2]| {
+        let (e, n) = expansion(pairs.map(|(x, y)| f(x, y)).as_flattened());
+        expansion_sign(&e, n) == 0.0
+    };
+    component(&|x, y| [x.y * y.z, -(x.z * y.y)]) && component(&|x, y| [x.z * y.x, -(x.x * y.z)]) && component(&|x, y| [x.x * y.y, -(x.y * y.x)])
+}
+
+/// The terms of `d · ((p0 - o) × (p1 - o))` for coordinates that are `f32` values, whose sign
+/// tells on which side of the edge `p0 → p1` the line through `o` along `d` passes. The expression
+/// expands to 18 products of three coordinates, each held exactly as two doubles.
+fn edge_terms(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> [f64; 36] {
     // (p0 - o) × (p1 - o) = p0 × p1 + o × p0 + p1 × o.
     let mut terms = [0.0_f64; 36];
     let mut slots = terms.iter_mut();
@@ -575,7 +606,7 @@ fn edge_sign(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> f64 {
             }
         }
     }
-    exact_sign(&terms)
+    terms
 }
 
 /// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
@@ -585,7 +616,8 @@ fn edge_sign(p0: DVec3, p1: DVec3, o: DVec3, d: DVec3) -> f64 {
 fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
     let [a, b, c] = t.map(|v| v.as_dvec3());
     let (ab, ac, ap) = (b - a, c - a, p - a);
-    if ab.cross(ac) == DVec3::ZERO {
+    // Edges of a triangle far from the origin can round to parallel vectors.
+    if ab.cross(ac) == DVec3::ZERO && has_no_area(a, b, c) {
         return None;
     }
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
@@ -715,6 +747,29 @@ mod tests {
         let at_origin = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
         assert_eq!(at_origin.closest(o, d, 2.0).map(|hit| hit.t), Some(1.0));
         assert!(at_origin.occluded(o, d, 2.0));
+    }
+
+    #[test]
+    fn far_ray_origin_keeps_the_offsets_in_the_barycentrics() {
+        // `o - a` rounds the triangle's unit offsets away on the axes where the origin is far.
+        let h = 2.0_f32.powi(127);
+        let bvh = review_triangle([Vec3::new(-1.0, -1.0, 0.0), Vec3::new(2.0, -1.0, 0.0), Vec3::new(-1.0, 2.0, 0.0)]);
+        for (o, d, u, v) in
+            [(Vec3::splat(h), Vec3::splat(-h), 1.0 / 3.0, 1.0 / 3.0), (Vec3::new(h, -0.5, h), Vec3::new(-h, 0.0, -h), 1.0 / 3.0, 1.0 / 6.0)]
+        {
+            let hit = bvh.closest(o, d, 2.0).unwrap();
+            assert!((hit.t - 1.0).abs() < 1e-6, "{hit:?}");
+            assert!((hit.u - u).abs() < 1e-6 && (hit.v - v).abs() < 1e-6, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn nearest_keeps_triangles_whose_edges_round_to_parallel() {
+        // b - a and c - a both round to (-h, -h, 0), but the triangle has area.
+        let h = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::new(h, h, 0.0), Vec3::X, Vec3::Y]);
+        let hit = bvh.nearest(Vec3::new(1.0, 0.0, 1.0), 2.0, &|_| true).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 1.0, 0.0));
     }
 
     #[test]
