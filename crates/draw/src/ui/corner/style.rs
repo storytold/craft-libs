@@ -19,7 +19,7 @@ pub struct CornerStyle {
     pub(super) dot: f32,
     /// The pointer's reach.
     pub(super) reach: f32,
-    /// The least distance inside a corner.
+    /// The least distance inside a corner: [`CornerWidgets::INSET`](super::CornerWidgets::INSET).
     pub(super) inset: f32,
     /// The shortest side, on the screen, whose corners show widgets.
     pub(super) min_side: f32,
@@ -38,7 +38,7 @@ impl CornerStyle {
             widget: tokens.size.handle.md,
             dot: tokens.size.handle.sm,
             reach: tokens.size.hit.target,
-            inset: tokens.space.gap.stack,
+            inset: super::CornerWidgets::INSET,
             min_side: MIN_SIDE,
             fill: cx.color(tokens.color.overlay.handle_fill),
             color: cx.color(tokens.color.overlay.line),

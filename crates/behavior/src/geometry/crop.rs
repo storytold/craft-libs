@@ -148,8 +148,9 @@ impl CropBox {
         (w.is_finite() && h.is_finite()).then(|| (w.round().max(1.0), h.round().max(1.0)))
     }
 
-    /// Whether both sides are at least `min`, and never under one document unit whatever `min` says (a `min` that is
-    /// not a number counts as one unit).
+    /// Whether both sides are at least `min`, and never under one document unit whatever `min` says.
+    ///
+    /// A `min` that is not a number counts as one unit.
     pub fn size_ok(&self, min: f64) -> bool {
         let min = min.max(MIN_FRAME);
         self.rect.width() >= min && self.rect.height() >= min
@@ -544,7 +545,7 @@ const INV_PHI: f64 = 0.618_033_988_749_894_9;
 const PHI: f64 = 1.0 + INV_PHI;
 
 /// The composition guide drawn inside a crop frame, in Photoshop's menu order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum CropGuide {
@@ -727,7 +728,7 @@ fn golden_spiral() -> Vec<[f64; 2]> {
 }
 
 /// When the guide shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum GuideShow {
