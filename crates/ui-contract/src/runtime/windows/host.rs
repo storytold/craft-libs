@@ -273,8 +273,8 @@ impl WindowHost {
         // The watch may read the desktop's settings, so it is built outside the lock.
         let layouts = LayoutWatch::new(&decision);
         shared(&self.ctx, |shared| keep_root_frame(shared, decision, layouts));
-        // The views that read the frame run again.
-        crate::runtime::inputs::bump(&self.ctx, crate::runtime::inputs::Input::Shell);
+        // The views that read the root frame run again, whichever viewport's pass gives the decision.
+        crate::runtime::inputs::bump_in(&self.ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Shell);
         for command in commands {
             viewports::command(&self.ctx, ViewportId::ROOT, command);
         }

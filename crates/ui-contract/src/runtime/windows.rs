@@ -798,7 +798,7 @@ fn follow_layout(ctx: &Context, focused: bool, rtl: bool) {
     });
     if moved {
         // The frame is a window fact: the views that read it run again in this pass, a title bar that replays included.
-        crate::runtime::inputs::bump(ctx, crate::runtime::inputs::Input::Shell);
+        crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Shell);
     }
     if gained {
         crate::runtime::env::system::set_active(ctx, true);

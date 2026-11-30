@@ -121,6 +121,11 @@ pub(crate) fn bump(ctx: &Context, input: Input) {
     with(ctx, |generations| generations.gens[input as usize] += 1);
 }
 
+/// Moves the generation of `input` in `viewport`, from any viewport's pass: its value there changed.
+pub(crate) fn bump_in(ctx: &Context, viewport: egui::ViewportId, input: Input) {
+    PerViewport::<Generations>::with(ctx, viewport, |generations| generations.gens[input as usize] += 1);
+}
+
 /// Notes the value `input` has now in the running viewport, and moves its generation when it differs from the last
 /// one noted.
 pub(crate) fn observe<T: PartialEq + Send + Sync + 'static>(ctx: &Context, input: Input, value: T) {
