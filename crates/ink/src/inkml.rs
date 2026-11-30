@@ -451,6 +451,18 @@ fn element_id(el: &El) -> Option<String> {
     el.attr("xml:id").or_else(|| el.attr("id")).map(str::to_owned)
 }
 
+/// The only child of `el` named `name`. A selector that took the first of two would silently drop
+/// whatever the second holds, so a repeated container is refused.
+fn only_child<'a>(el: &'a El, name: &'a str) -> Result<Option<&'a El>, Error> {
+    let mut found = None;
+    for child in el.children(name) {
+        if found.replace(child).is_some() {
+            return Err(Error::BadValue { what: "duplicate element", value: name.to_owned() });
+        }
+    }
+    Ok(found)
+}
+
 /// Refuses any child element not named in `allowed`.
 fn only_children(allowed: &[&str], el: &El) -> Result<(), Error> {
     for child in el.elements() {
@@ -465,11 +477,11 @@ fn read_context(el: &El) -> Result<Context, Error> {
     // MS-ODRAWXML places a timestamp beside `inkSource` inside a context; it is ignored and not
     // persisted.
     only_children(&["inkml:inkSource", "inkml:timestamp"], el)?;
-    let source = el.child("inkml:inkSource").ok_or(Error::Missing("inkml:inkSource"))?;
+    let source = only_child(el, "inkml:inkSource")?.ok_or(Error::Missing("inkml:inkSource"))?;
     only_children(&["inkml:traceFormat", "inkml:channelProperties"], source)?;
-    let format = source.child("inkml:traceFormat").ok_or(Error::Missing("inkml:traceFormat"))?;
+    let format = only_child(source, "inkml:traceFormat")?.ok_or(Error::Missing("inkml:traceFormat"))?;
     only_children(&["inkml:channel"], format)?;
-    let properties = source.child("inkml:channelProperties");
+    let properties = only_child(source, "inkml:channelProperties")?;
     if let Some(properties) = properties {
         only_children(&["inkml:channelProperty"], properties)?;
         // A channel property is a leaf: anything inside it would be dropped by a save.

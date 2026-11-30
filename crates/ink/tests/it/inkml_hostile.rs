@@ -264,3 +264,26 @@ fn an_unusable_supplied_resolution_or_brush_unit_is_refused() {
     );
     assert!(matches!(read(bad_units.as_bytes(), &Limits::default()), Err(InkmlError::BadValue { what: "brush units", .. })));
 }
+
+#[test]
+fn repeated_singleton_containers_are_refused() {
+    // A second inkSource, traceFormat or channelProperties would be dropped by a save.
+    let formats = r##"<inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/>"##;
+    let properties =
+        r##"<inkml:channelProperty channel="X" name="resolution" value="100"/><inkml:channelProperty channel="Y" name="resolution" value="100"/>"##;
+    let parts = [
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat>{formats}</inkml:traceFormat></inkml:inkSource><inkml:inkSource><inkml:traceFormat>{formats}</inkml:traceFormat><payload/></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+        ),
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat>{formats}</inkml:traceFormat><inkml:traceFormat>{formats}</inkml:traceFormat></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+        ),
+        format!(
+            r##"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource><inkml:traceFormat>{formats}</inkml:traceFormat><inkml:channelProperties>{properties}</inkml:channelProperties><inkml:channelProperties>{properties}</inkml:channelProperties></inkml:inkSource></inkml:context><inkml:brush xml:id="b"/></inkml:definitions><inkml:trace contextRef="#c" brushRef="#b">!0 0</inkml:trace></inkml:ink>"##
+        ),
+    ];
+    for part in parts {
+        let error = read(part.as_bytes(), &Limits::default());
+        assert!(matches!(error, Err(InkmlError::BadValue { what: "duplicate element", .. })), "{error:?}");
+    }
+}
