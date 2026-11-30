@@ -783,6 +783,58 @@ fn custom_note_mark_stays_in_the_note() {
     }
 }
 
+/// A note's number is its `w:footnoteRef` / `w:endnoteRef` mark, a run in the note's text (ECMA-376
+/// Part 1 §17.11.13, §17.11.6). A save writes it once: in the paragraph that holds the note's
+/// reference to itself, also when that isn't the note's first paragraph (Enter pressed before the
+/// number, or a table inserted at the start of the note), and at the start of the first paragraph
+/// of a note without one.
+#[test]
+fn a_notes_number_stays_in_the_paragraph_that_holds_it() {
+    let mut d = Document::new();
+    let f = d.add_part(PartKind::Footnote, Vec::new());
+    let e = d.add_part(PartKind::Endnote, Vec::new());
+    let bare = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("No number.", CharProps::default()))]);
+    let numbered = |kind, id| {
+        let mut p = Paragraph::with_text(" The note.", CharProps::default());
+        p.insert_object(0, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+        para_block(p)
+    };
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("In a cell.", CharProps::default()))];
+    d.parts.get_mut(&f).unwrap().blocks = vec![para_block(Paragraph::new()), numbered(NoteKind::Footnote, f)];
+    d.parts.get_mut(&e).unwrap().blocks = vec![Arc::new(Block::Table(t)), numbered(NoteKind::Endnote, e)];
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, id) in [(NoteKind::Footnote, f), (NoteKind::Endnote, e), (NoteKind::Footnote, bare)] {
+        let end = p.len();
+        p.insert_object(end, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+
+    let r = rt(&d);
+    // Each paragraph of a note (in tables too): its text, and how many references to the note it holds.
+    let numbers = |id: u32| {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for b in &r.parts.get(&id).unwrap().blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                let own = p.objects.iter().filter(|o| matches!(o, InlineObject::NoteRef { id: n, .. } if *n == id)).count();
+                out.push((p.plain_text(), own));
+            });
+        }
+        out
+    };
+    let notes: Vec<u32> = paras(&r)[0]
+        .objects
+        .iter()
+        .map(|o| match o {
+            InlineObject::NoteRef { id, .. } => *id,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    assert_eq!(numbers(notes[0]), [(String::new(), 0), (" The note.".into(), 1)], "after an empty paragraph");
+    assert_eq!(numbers(notes[1]), [("In a cell.".into(), 0), (" The note.".into(), 1)], "after a table");
+    assert_eq!(numbers(notes[2]), [("No number.".into(), 1)], "a note without a number of its own");
+}
+
 /// A note read from a Word file starts with its own number (a reference to itself, from the
 /// `w:footnoteRef` mark). Saving writes that mark back exactly once, with its character style, and
 /// never as a `w:footnoteReference`; reading the saved file gives the same note again.
