@@ -432,7 +432,8 @@ fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                     overrides.values.set(look);
                 },
                 |ui| {
-                    let keys: [(&'static str, bool); 2] = if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
+                    let keys: [(&'static str, bool); 2] =
+                        if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
                     for (key, on) in keys {
                         ToggleButton::new(key, data.bind(key, on)).icon(IconId::new("eye")).icon_only().id_salt(key).show(ui);
                     }
