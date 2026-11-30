@@ -52,6 +52,20 @@ fn new_document_dialog_page_tile_cards(ui: &mut Ui, data: &mut StoryData) -> Sto
     )
 }
 
+/// The preset cards in `PresetCardLook::Glyph` (PhotoCraft's): line-art sheets on flat cards, a clipboard on the
+/// Clipboard card.
+#[story(NewDocumentDialog<'static>, covers = [], drive = Drive::Never, title = "Glyph cards")]
+fn new_document_dialog_glyph_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let opened = data.bind("open", true);
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(PresetCardLook::Glyph);
+        },
+        |ui| NewDocumentDialog::new(Bind::kept()).clipboard(PixelSize::new(1920, 1080)).opened(opened).show(ui).into(),
+    )
+}
+
 /// The preset cards in `PresetCardLook::OutlineStrong`: the outline look's page and card, the preset's name in the strong
 /// body type.
 #[story(NewDocumentDialog<'static>, covers = [], drive = Drive::Never, title = "Strong names")]
