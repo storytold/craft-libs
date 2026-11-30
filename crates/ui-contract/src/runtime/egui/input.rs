@@ -931,6 +931,19 @@ pub(crate) fn step_key_pressed(ctx: &Context) -> bool {
     ctx.input(|input| [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown].into_iter().any(|key| input.key_pressed(key)))
 }
 
+/// Removes this pass's presses of `key` with no Ctrl, Cmd or Alt held from the input events; returns whether there
+/// was one. A chord with those modifiers is a shortcut, not a line edit, and stays.
+pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {
+    ctx.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(event, Event::Key { key: pressed, pressed: true, modifiers, .. }
+                if *pressed == key && !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd && !modifiers.alt)
+        });
+        input.events.len() != before
+    })
+}
+
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was
 /// one: `Some(true)` for Tab, `Some(false)` for Shift+Tab. A Tab with Ctrl, Cmd or Alt is the window's, not the
 /// field's, and stays.

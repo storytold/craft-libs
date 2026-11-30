@@ -157,6 +157,46 @@ pub struct TextOptions {
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
     /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
+    /// Who splits and joins lines at the field's edges: the field itself, or the host of a document of lines.
+    pub breaks: LineBreaks,
+}
+
+/// Who acts on the keys that would break or join a line in a single-line text part.
+///
+/// A multi-line part breaks its own lines and ignores `Host`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreaks {
+    /// The field's own rules: Enter commits, Backspace at the start does nothing, a pasted line break becomes a space.
+    #[default]
+    Field,
+    /// The field edits one line of the host's document of lines: Enter, Backspace with the caret at the start and
+    /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
+    /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
+    Host,
+}
+
+/// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports
+/// for its host to apply. Offsets are byte offsets into the part's text, as the bound caret is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreak {
+    /// Enter: the line splits at `at`.
+    #[non_exhaustive]
+    Split {
+        /// The caret.
+        at: usize,
+    },
+    /// Backspace with the caret at the start and nothing selected: the line joins the one before it.
+    JoinPrevious,
+    /// A paste whose text holds a line break, in place of `selection`.
+    #[non_exhaustive]
+    Paste {
+        /// The pasted text, as copied.
+        text: String,
+        /// The selection the paste replaces; empty at the caret.
+        selection: std::ops::Range<usize>,
+    },
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -212,6 +252,7 @@ impl Default for TextOptions {
             escape: craft_behavior::EscapeRule::Restore,
             resting: None,
             color_ranges: None,
+            breaks: LineBreaks::Field,
         }
     }
 }

@@ -16,6 +16,7 @@ pub(crate) mod focus;
 pub(crate) mod internals;
 pub(crate) mod list;
 pub(crate) mod popup_surface;
+pub(crate) mod prompts_keys;
 
 pub(crate) mod rails;
 pub(crate) mod sections;

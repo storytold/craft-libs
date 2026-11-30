@@ -1,0 +1,338 @@
+//! The lined script through its input: the one geometry its rows, candles, marks and thumbnails share, the margin
+//! drag, select on press, drags held while the rows shrink, the take scroll and the Alt lasso.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_timeline::ui::{LinedScript, ScriptEvent, ScriptMarkInfo, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptView};
+use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
+use egui::{Modifiers, Pos2, Rect, Vec2, pos2, vec2};
+
+/// A row that wraps in every room the trials use.
+const LONG: &str = "The rain does not let up all night; she keeps the lamp lit by the window and counts the cars that pass \
+                    below until the street goes quiet and the last bus turns the corner at the end of the road.";
+
+/// What a trial keeps between passes, shared with its fixture.
+type Shared<T> = Rc<RefCell<T>>;
+
+struct Take {
+    id: u64,
+    first: usize,
+    last: usize,
+    marks: Vec<ScriptMarkInfo>,
+}
+
+struct Setup {
+    id: u64,
+    anchor: usize,
+    takes: Vec<Take>,
+}
+
+/// The caller's document: rows (text and page label), setups, the selected rows, the view and the take scroll.
+#[derive(Default)]
+struct Doc {
+    rows: Vec<(&'static str, Option<&'static str>)>,
+    setups: Vec<Setup>,
+    selected: Option<(usize, usize)>,
+    view: ScriptView,
+    take_scroll: f32,
+}
+
+impl Doc {
+    fn of(rows: &[&'static str]) -> Doc {
+        Doc { rows: rows.iter().map(|text| (*text, None)).collect(), ..Doc::default() }
+    }
+
+    fn setup(mut self, id: u64, anchor: usize, takes: Vec<Take>) -> Doc {
+        self.setups.push(Setup { id, anchor, takes });
+        self
+    }
+}
+
+fn take(id: u64, first: usize, last: usize, marks: &[(u64, usize)]) -> Take {
+    Take { id, first, last, marks: marks.iter().map(|(mark, row)| ScriptMarkInfo::new(*mark, *row)).collect() }
+}
+
+/// The caller's id of row `at`, which the row keys carry.
+fn row_id(at: usize) -> u64 {
+    100 + at as u64
+}
+
+/// A script keyed `script` over `doc` in a room `room`: every frame runs a second pass with no input, the events of
+/// every pass are kept, and a `Margins` event is applied to the view as the host does.
+fn script(doc: Doc, room: Vec2) -> (Fixture, Shared<Doc>, Shared<Vec<ScriptEvent>>) {
+    let doc = Rc::new(RefCell::new(doc));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (doc.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a second pass applies only its own input");
+        }
+        let mut doc = shown.borrow_mut();
+        let mut take_scroll = doc.take_scroll;
+        let reported = {
+            let rows: Vec<ScriptRowInfo<'_>> =
+                doc.rows.iter().enumerate().map(|(at, (text, page))| ScriptRowInfo::new(row_id(at), text).page(*page)).collect();
+            let setups: Vec<ScriptSetupInfo<'_>> = doc
+                .setups
+                .iter()
+                .map(|setup| {
+                    let takes = setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
+                    ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
+                })
+                .collect();
+            let selection = ScriptSelection::default().rows(doc.selected);
+            LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll)).view(doc.view).automation_key("script").show(ui).events
+        };
+        doc.take_scroll = take_scroll;
+        for event in &reported {
+            if let ScriptEvent::Margins(margins) = event {
+                doc.view = doc.view.margins(*margins);
+            }
+        }
+        seen.borrow_mut().extend(reported);
+    });
+    fixture.room(room);
+    fixture.settle();
+    (fixture, doc, events)
+}
+
+/// The bounds of the node keyed `key`, when the latest tree has it.
+fn rect(fixture: &Fixture, key: &str) -> Option<Rect> {
+    let tree = fixture.tree();
+    let node = *tree.find_key(key).first()?;
+    tree.bounds_of(node)
+}
+
+/// The bounds of the node keyed `key`, which the trial needs.
+fn must(fixture: &Fixture, key: &str) -> Rect {
+    rect(fixture, key).unwrap_or_else(|| panic!("{key} has a node with bounds"))
+}
+
+/// The node keyed `key` as a target pressed at `at`.
+fn target_at(fixture: &Fixture, key: &str, at: Pos2) -> Target {
+    let node = *fixture.tree().find_key(key).first().unwrap_or_else(|| panic!("{key} has a node"));
+    Target { node, rect: Rect::from_center_size(at, Vec2::ZERO) }
+}
+
+fn has(fixture: &Fixture, key: &str) -> bool {
+    !fixture.tree().find_key(key).is_empty()
+}
+
+/// How many candle segments of `take` have a node.
+fn candles(fixture: &Fixture, take: u64) -> usize {
+    let tree = fixture.tree();
+    let prefix = format!("script.take.{take}.line.");
+    tree.keys().into_iter().filter(|node| tree.key_of(*node).is_some_and(|key| key.starts_with(&prefix))).count()
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.5
+}
+
+fn same_rect(a: Rect, b: Rect) -> bool {
+    near(a.left(), b.left()) && near(a.right(), b.right()) && near(a.top(), b.top()) && near(a.bottom(), b.bottom())
+}
+
+/// Parts, paint and a host's drop target share one geometry: in a take over a wrapped first row, a take of one row and
+/// a take under leading blank rows, each candle segment spans its row, the ends sit on the coverage's ends, the take
+/// number hangs between its thumbnail and its first row, and a mark is centred on its candle and its row.
+#[trial]
+fn rows_candles_and_marks_share_one_row_geometry() {
+    struct Shape {
+        doc: Doc,
+        setup: u64,
+        take: u64,
+        rows: (usize, usize),
+        mark: (u64, usize),
+    }
+    let shapes = [
+        Shape { doc: Doc::of(&[LONG, "Short.", "Another."]).setup(1, 0, vec![take(1, 0, 1, &[(50, 0)])]), setup: 1, take: 1, rows: (0, 1), mark: (50, 0) },
+        Shape { doc: Doc::of(&["One.", "Two.", "Three."]).setup(2, 1, vec![take(2, 1, 1, &[(51, 1)])]), setup: 2, take: 2, rows: (1, 1), mark: (51, 1) },
+        Shape {
+            doc: Doc::of(&["", "", "", "INT. HOUSE - DAY", "She waits."]).setup(3, 3, vec![take(3, 3, 4, &[(52, 4)])]),
+            setup: 3,
+            take: 3,
+            rows: (3, 4),
+            mark: (52, 4),
+        },
+    ];
+    for (shape, Shape { doc, setup, take, rows: (first, last), mark: (mark, mark_row) }) in shapes.into_iter().enumerate() {
+        let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+        let line = |row: usize| must(&fixture, &format!("script.line.{}", row_id(row)));
+        let candle = |row: usize| must(&fixture, &format!("script.take.{take}.line.{}", row_id(row)));
+        for row in first..=last {
+            let (segment, line) = (candle(row), line(row));
+            assert!(near(segment.top(), line.top()) && near(segment.height(), line.height()), "shape {shape}: the candle at row {row} spans the row");
+        }
+        let top = must(&fixture, &format!("script.take.{take}.topHandle"));
+        let bottom = must(&fixture, &format!("script.take.{take}.bottomHandle"));
+        assert!(near(top.center().y, line(first).top()), "shape {shape}: the top handle sits on the first row's top");
+        assert!(near(bottom.center().y, line(last).bottom()), "shape {shape}: the bottom handle sits on the last row's bottom");
+        let number = must(&fixture, &format!("script.take.{take}.metadata"));
+        let thumbnail = must(&fixture, &format!("script.slate.{setup}.thumbnail"));
+        assert!(number.top() >= thumbnail.bottom() - 0.5, "shape {shape}: the take number lies below its thumbnail");
+        assert!(number.bottom() <= line(first).top() + 0.5, "shape {shape}: the take number lies above the first row");
+        let marked = must(&fixture, &format!("script.mark.{mark}"));
+        assert!(near(marked.center().y, line(mark_row).center().y), "shape {shape}: the mark is centred on its row");
+        assert!(near(marked.center().x, candle(mark_row).center().x), "shape {shape}: the mark is centred on its candle");
+        if shape == 0 {
+            assert!(line(0).height() > line(1).height(), "the long first row wraps, so its candle is taller than a one-line row's");
+        }
+    }
+}
+
+/// The setups are placed from the wrap margin the room gives, never the live one: a wrap-margin drag moves the page
+/// label with it and reflows the text, and every thumbnail and candle stays where it was. A click on the margin's
+/// caret with no drag changes nothing.
+#[trial]
+fn moving_a_margin_reflows_text_but_never_moves_setups() {
+    let mut doc = Doc::of(&["One.", "Two.", LONG]).setup(1, 0, vec![take(1, 0, 1, &[])]);
+    doc.rows[0].1 = Some("1");
+    let (mut fixture, doc, events) = script(doc, vec2(900.0, 500.0));
+    let keys = ["script.slate.1.thumbnail".to_owned(), format!("script.take.1.line.{}", row_id(0)), format!("script.take.1.line.{}", row_id(1))];
+    let placed: Vec<Rect> = keys.iter().map(|key| must(&fixture, key)).collect();
+    let page = must(&fixture, &format!("script.page.{}", row_id(0)));
+    let long = must(&fixture, &format!("script.line.{}", row_id(2)));
+    let caret = must(&fixture, "script.margin.right");
+
+    fixture.click_at(caret.center()).settle();
+    assert!(!events.borrow().iter().any(|event| matches!(event, ScriptEvent::Margins(_))), "a click with no drag moves no margin");
+
+    fixture.drag_at(caret.center(), vec2(-120.0, 0.0)).settle();
+    assert!(doc.borrow().view.margins.wrap.is_some(), "the drag's release reported the wrap margin");
+    assert!(must(&fixture, &format!("script.page.{}", row_id(0))).left() < page.left(), "the page label moves with the wrap margin");
+    assert!(must(&fixture, &format!("script.line.{}", row_id(2))).height() > long.height(), "a narrower text column makes a long row taller");
+    for (key, before) in keys.iter().zip(placed) {
+        assert!(same_rect(must(&fixture, key), before), "{key} stays where it was");
+    }
+}
+
+/// A Shift press on a wrapped row extends the caller's selection to it at the press, with the press's modifiers:
+/// neither a slip of the pointer before the release nor letting Shift go first changes what it reported.
+#[trial]
+fn a_shift_press_extends_rows_with_a_slip_or_an_early_shift_release() {
+    for shift_first in [false, true] {
+        let mut doc = Doc::of(&["One.", "Two.", LONG, "Four."]);
+        doc.selected = Some((0, 0));
+        let (mut fixture, _, events) = script(doc, vec2(900.0, 500.0));
+        let key = format!("script.line.{}", row_id(2));
+        let line = must(&fixture, &key);
+        // In the text, on the row's last wrapped line, left of any take column.
+        let at = pos2(line.left() + line.width() * 0.3, line.top() + line.height() * 0.8);
+        let extended = ScriptEvent::SelectRows { anchor: 0, focus: 2 };
+
+        let pressed = target_at(&fixture, &key, at);
+        fixture.hold(Modifiers::SHIFT).press(&pressed);
+        assert_eq!(*events.borrow(), vec![extended.clone()], "shift first {shift_first}: the press extends the rows, once");
+        let release = if shift_first {
+            fixture.hold(Modifiers::NONE).frame(Vec::new());
+            at
+        } else {
+            let slipped = at + vec2(3.0, 2.0);
+            fixture.frame(vec![pointer::moved(slipped)]);
+            slipped
+        };
+        fixture.release_at(release).hold(Modifiers::NONE).settle();
+        let selects: Vec<ScriptEvent> = events.borrow().iter().filter(|event| matches!(event, ScriptEvent::SelectRows { .. })).cloned().collect();
+        assert_eq!(selects, vec![extended], "shift first {shift_first}: the release reports no other selection");
+        assert!(!events.borrow().contains(&ScriptEvent::ClearRows), "shift first {shift_first}: the row took the press, not the body");
+    }
+}
+
+/// A thumbnail drag, an edge drag and a mark drag held while the caller's rows shrink below the dragged row: the passes
+/// after go on, and the release reports a row inside the rows that are left.
+#[trial]
+fn a_held_drag_stays_inside_rows_that_shrink() {
+    #[derive(Clone, Copy, Debug)]
+    enum Held {
+        Thumbnail,
+        Edge,
+        Mark,
+    }
+    for held in [Held::Thumbnail, Held::Edge, Held::Mark] {
+        let doc = Doc::of(&["Line 1.", "Line 2.", "Line 3.", "Line 4.", "Line 5.", "Line 6.", "Line 7.", "Line 8."])
+            .setup(1, 2, vec![take(1, 2, 6, &[(50, 5)])]);
+        let (mut fixture, doc, events) = script(doc, vec2(900.0, 500.0));
+        let step = must(&fixture, &format!("script.line.{}", row_id(3))).height();
+        let (from, by, mods) = match held {
+            Held::Thumbnail => (must(&fixture, "script.slate.1.thumbnail").center(), vec2(0.0, 3.0 * step), Modifiers::NONE),
+            Held::Edge => (must(&fixture, "script.take.1.bottomHandle").center(), vec2(0.0, step), Modifiers::COMMAND),
+            Held::Mark => (must(&fixture, "script.mark.50").center(), vec2(0.0, step), Modifiers::COMMAND),
+        };
+        fixture.hold(mods).drag_hold_at(from, by);
+        let left = 3;
+        doc.borrow_mut().rows.truncate(left);
+        fixture.idle(2);
+        let end = from + by + vec2(0.0, step);
+        fixture.frame(vec![pointer::moved(end)]);
+        fixture.release_at(end).hold(Modifiers::NONE).settle();
+
+        let events = events.borrow();
+        let rows: Vec<usize> = events
+            .iter()
+            .filter_map(|event| match event {
+                ScriptEvent::SelectRows { focus: row, .. }
+                | ScriptEvent::Edge { row, .. }
+                | ScriptEvent::Mark { row, .. }
+                | ScriptEvent::Setup { row, .. }
+                | ScriptEvent::ClickTake { row, .. } => Some(*row),
+                _ => None,
+            })
+            .collect();
+        assert!(rows.iter().all(|row| *row < left), "{held:?}: no event names a row past the last: {events:?}");
+        let released = events.iter().any(|event| match (held, event) {
+            (Held::Thumbnail, ScriptEvent::Setup { setup: 1, row, .. }) => *row < left,
+            (Held::Edge, ScriptEvent::Edge { take: 1, top: false, row }) => *row < left,
+            (Held::Mark, ScriptEvent::Mark { take: 1, mark: 50, row }) => *row < left,
+            _ => false,
+        });
+        assert!(released, "{held:?}: the release reports the drag at a row inside the rows: {events:?}");
+    }
+}
+
+/// The take columns a take scroll moves out of the body declare no candle, end or mark node, and a mark on a row
+/// outside its take's coverage declares none.
+#[trial]
+fn parts_left_of_the_take_scroll_have_no_node_and_marks_outside_coverage_have_none() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three.", "Four.", "Five.", "Six."]);
+    for id in 1..=12 {
+        let marks: &[(u64, usize)] = match id {
+            1 => &[(70, 0)],
+            2 => &[(60, 1), (61, 3)],
+            _ => &[],
+        };
+        doc = doc.setup(id, 0, vec![take(id, 0, 1, marks)]);
+    }
+    let (mut fixture, doc, _) = script(doc, vec2(600.0, 500.0));
+    assert!(candles(&fixture, 1) > 0 && has(&fixture, "script.take.1.topHandle") && has(&fixture, "script.mark.70"), "the first take starts in view");
+    assert!(has(&fixture, "script.mark.60"), "a mark inside its take's coverage has a node");
+    assert!(!has(&fixture, "script.mark.61"), "a mark outside its take's coverage has none");
+
+    let bar = must(&fixture, "script.takeScroll");
+    fixture.drag_at(pos2(bar.left() + 4.0, bar.center().y), vec2(bar.width(), 0.0)).settle();
+    assert!(doc.borrow().take_scroll > 0.0, "the scroll bar drag scrolled the take columns");
+    assert_eq!(candles(&fixture, 1), 0, "the scrolled-out take declares no candle");
+    assert!(!has(&fixture, "script.take.1.topHandle") && !has(&fixture, "script.take.1.bottomHandle"), "nor its ends");
+    assert!(!has(&fixture, "script.mark.70"), "nor its marks");
+    assert!(candles(&fixture, 12) > 0, "the last take scrolled into view declares its candles");
+}
+
+/// An Alt press on a thumbnail begins a lasso instead of the thumbnail's drag: the drag over two rows reports those
+/// rows and that setup, and no setup move.
+#[trial]
+fn an_alt_press_on_a_thumbnail_lassos_instead_of_dragging_it() {
+    let doc = Doc::of(&["One.", "Two.", "Three.", "Four."]).setup(1, 0, vec![take(1, 0, 2, &[])]);
+    let (mut fixture, _, events) = script(doc, vec2(900.0, 500.0));
+    let thumbnail = must(&fixture, "script.slate.1.thumbnail");
+    let second = must(&fixture, &format!("script.line.{}", row_id(1)));
+    fixture.hold(Modifiers::ALT).drag_at(thumbnail.center(), vec2(8.0, second.center().y - thumbnail.center().y));
+    fixture.hold(Modifiers::NONE).settle();
+    let events = events.borrow();
+    assert!(
+        events.iter().any(|event| matches!(event, ScriptEvent::Lasso { first: 0, last: 1, setups } if setups.contains(&1))),
+        "the lasso reports the two rows and the setup: {events:?}"
+    );
+    assert!(!events.iter().any(|event| matches!(event, ScriptEvent::Setup { .. })), "the thumbnail does not move: {events:?}");
+}

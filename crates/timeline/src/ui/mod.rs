@@ -23,6 +23,7 @@
 //! - [`markers`] has [`MarkerStrip`] and the [`MarkerDialog`].
 //! - [`overview`] has [`TimelineOverview`], the whole timeline in miniature.
 //! - [`render_queue`] has [`RenderQueueList`].
+//! - [`script`] has [`LinedScript`], rows of script text beside the setups and the takes shot for them.
 //!
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
 
@@ -38,6 +39,7 @@ pub mod preview;
 pub mod property_rows;
 pub mod render_queue;
 pub mod ruler;
+pub mod script;
 pub mod slip;
 pub mod stack;
 pub mod timecode;
@@ -79,6 +81,10 @@ pub use render_queue::{
 pub use ruler::{
     InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,
     ruler_ticks,
+};
+pub use script::{
+    LinedScript, LinedScriptOutput, LinedScriptStyle, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins,
+    ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget, ScriptView, ScriptWords,
 };
 pub use slip::{SlipFrame, SlipMonitor, SlipWords};
 pub use stack::{HeaderColumns, SOURCE_PATCH, TrackRow, TrackStack};

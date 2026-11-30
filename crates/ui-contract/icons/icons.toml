@@ -1324,6 +1324,14 @@ carbon = "curved-line--solid"  # near: plain curve without nodes
 tabler = "vector-spline"
 
 [[icon]]
+name = "zigzag"
+directional = false
+lucide = "line-squiggle"  # near: rounded waves
+phosphor = "wave-sawtooth"
+tabler = "arrow-zig-zag"  # near: arrow head
+carbon = "activity"  # near: pulse line
+
+[[icon]]
 name = "marquee_rect"
 directional = false
 lucide = "square-dashed"

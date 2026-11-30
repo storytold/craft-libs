@@ -9,7 +9,7 @@ use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing,
     Styled as _, WordSetCx as _,
 };
-use crate::primitives::{Completer, IconSpec, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
+use crate::primitives::{Completer, IconSpec, LineBreaks, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::{FieldLook, Span};
 use craft_behavior::{Codec, EditEvent, IconId, Mixed, PartKey, PlainText, Proposal, Sense};
@@ -284,6 +284,15 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     #[must_use]
     pub fn submits(mut self) -> Self {
         self.options.submits = true;
+        self
+    }
+
+    /// Who splits and joins lines at the field's edges ([`LineBreaks`]): under `Host` the single-line field edits one
+    /// line of the host's document, and Enter, Backspace at the start and a pasted line break come back as
+    /// `EditResponse::line_break` instead of editing the text.
+    #[must_use]
+    pub fn line_breaks(mut self, breaks: LineBreaks) -> Self {
+        self.options.breaks = breaks;
         self
     }
 

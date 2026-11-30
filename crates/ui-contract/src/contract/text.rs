@@ -696,8 +696,16 @@ pub(crate) fn run<C: Component>(
     // The edit menu holds the part's editing focus while it is open (`was_focused` stays true through it): key focus
     // that is with the menu is not lost until the menu is gone and focus is not back.
     let text_lost_focus = was_focused && !menu_open && (!out.focused || left_for_part);
-    cx.core.texts =
-        Some((part.key, Box::new(RecordedText { outcome, submit_mods: resolved.submit_mods, left_by_tab, tab: out.tab, caret, text_lost_focus })));
+    let recorded = RecordedText {
+        outcome,
+        submit_mods: resolved.submit_mods,
+        left_by_tab,
+        tab: out.tab,
+        caret,
+        text_lost_focus,
+        line_break: out.line_break,
+    };
+    cx.core.texts = Some((part.key, Box::new(recorded)));
     apply_events(cx, resolved.events);
     cx.core.memory.shown::<TextState>(state_id).seen = shown_copy(cx);
     cx.core.submitted |= resolved.submitted;

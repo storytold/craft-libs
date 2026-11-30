@@ -529,8 +529,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 )
                 .show_items(ui, &rows, &mut |at, _| {
                     let row = rows.row(*at, held, dress, picture);
-                    match (owner_key.as_deref(), entries[*at].key_text()) {
-                        (Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
+                    // A whole key names the row as it is, as for a menu row; else the entry's key sits under the select's.
+                    match (entries[*at].full_key_text(), owner_key.as_deref(), entries[*at].key_text()) {
+                        (Some(whole), _, _) => row.automation_key(std::sync::Arc::<str>::from(whole)),
+                        (None, Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
                         _ => row,
                     }
                 })

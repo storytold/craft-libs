@@ -216,6 +216,9 @@ pub struct StandardPrompt {
     /// The dialog's automation key, which also prefixes its footer button keys.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// The footer button keys `answer_key` names in place of `ok`, `cancel` and `alternate`.
+    // PLAN: a Vec, not the sheet's SmallVec: ui-panels has no smallvec dependency, and a prompt names one or two keys.
+    answer_keys: Vec<(PromptChoice, &'static str)>,
 }
 
 /// A prompt's title, message and answers.
@@ -253,7 +256,17 @@ impl StandardPrompt {
             can_apply: true,
             instance: None,
             automation_key: None,
+            answer_keys: Vec::new(),
         }
+    }
+
+    /// Keys the footer button of `choice` `<prompt key>.<key>` in place of `ok`, `cancel` or `alternate`, for an app
+    /// whose scripts and tests already name that button; the other buttons keep their keys.
+    #[must_use]
+    pub fn answer_key(mut self, choice: PromptChoice, key: &'static str) -> Self {
+        self.answer_keys.retain(|(named, _)| *named != choice);
+        self.answer_keys.push((choice, key));
+        self
     }
 
     /// Makes this prompt one of several of its kind, for a library feature that asks its own question beside the
@@ -534,11 +547,12 @@ impl StandardPrompt {
             .into_iter()
             .zip(&choices)
             .map(|(button, choice)| {
-                button.key(match choice {
+                let named = self.answer_keys.iter().find(|(named, _)| named == choice).map(|(_, key)| *key);
+                button.key(named.unwrap_or(match choice {
                     PromptChoice::Proceed => "ok",
                     PromptChoice::Cancel => "cancel",
                     PromptChoice::Alternate => "alternate",
-                })
+                }))
             })
             .collect();
         // The reply's own role, not `PromptChoice::role`: a kind's Proceed reply can be Destructive, and the prompt
