@@ -57,6 +57,9 @@ pub enum FieldLook {
     /// fill and edge, and the muted placeholder, which reads on the window background (`surface.background`) where
     /// the faint one does not.
     Quiet,
+    /// A field set in running text (an outline's titles and paragraphs): [`StyleCx::inline_field`](crate::style::StyleCx::inline_field)'s
+    /// look, no fill or edge at rest, and the muted placeholder, which reads on the surface under it.
+    Inline,
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.

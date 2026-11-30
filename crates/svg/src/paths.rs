@@ -533,6 +533,7 @@ pub fn import<K: Kind>(svg: &str, name: &str) -> Result<Imported<K>, Error> {
         shapes: Vec::new(),
         groups: Vec::new(),
         group_metadata_bytes: 0,
+        uncharged_groups: Vec::new(),
         clips: Vec::new(),
         clip_pieces: 0,
         segments: 0,
@@ -596,6 +597,9 @@ struct ImportContext<'a, 'input, K> {
     shapes: Vec<Shape<K>>,
     groups: Vec<Group<K>>,
     group_metadata_bytes: usize,
+    /// One entry per group: its source element until a shape first needs the group and its
+    /// metadata is copied, then `None`.
+    uncharged_groups: Vec<Option<roxmltree::Node<'a, 'input>>>,
     clips: Vec<Clip>,
     clip_pieces: usize,
     segments: usize,
@@ -603,6 +607,44 @@ struct ImportContext<'a, 'input, K> {
     selector_checks: usize,
     warnings: Vec<String>,
     dropped_warnings: usize,
+}
+
+impl<K: Kind> ImportContext<'_, '_, K> {
+    /// Copies the metadata of `group` and its ancestors the first time a shape is added to one
+    /// of them, counting it against the document-wide limit.
+    fn charge_group_metadata(&mut self, mut group: Option<usize>) -> Result<(), Error> {
+        while let Some(index) = group
+            && let Some(node) = self.uncharged_groups[index].take()
+        {
+            let bounded = |value: &str| value.chars().take(MAX_GROUP_LABEL).collect::<String>();
+            let source_id = node.attribute("id").map(bounded);
+            let label = node.attribute((INKSCAPE_NS, "label")).map(bounded).or_else(|| source_id.clone());
+            let attributes: Vec<GroupMetadata> = K::GROUP_ATTRIBUTES
+                .iter()
+                .take(MAX_GROUP_ATTRIBUTES)
+                .filter_map(|&attribute| {
+                    let value = match attribute.namespace {
+                        Some(namespace) => node.attribute((namespace, attribute.name)),
+                        None => node.attribute(attribute.name),
+                    }?;
+                    Some(GroupMetadata { attribute, value: bounded(value) })
+                })
+                .collect();
+            let bytes = source_id.as_ref().map_or(0, String::len)
+                + label.as_ref().map_or(0, String::len)
+                + attributes.iter().map(|item| item.value.len()).sum::<usize>();
+            self.group_metadata_bytes = self.group_metadata_bytes.saturating_add(bytes);
+            if self.group_metadata_bytes > MAX_GROUP_METADATA_BYTES {
+                return Err(svg_error(self.path_name, "SVG group metadata exceeds the import limit"));
+            }
+            let group_ref = &mut self.groups[index];
+            group_ref.source_id = source_id;
+            group_ref.label = label;
+            group_ref.attributes = attributes;
+            group = group_ref.parent;
+        }
+        Ok(())
+    }
 }
 
 impl<K> ImportContext<'_, '_, K> {
@@ -647,7 +689,24 @@ impl<K> ImportContext<'_, '_, K> {
     }
 }
 
+/// Imports `node`, then drops the groups it opened when its subtree added no shapes. Those
+/// groups never had their metadata copied or charged against the metadata limit.
 fn import_node<'a, 'input, K: Kind>(
+    node: roxmltree::Node<'a, 'input>,
+    inherited: ImportState<K>,
+    depth: usize,
+    context: &mut ImportContext<'a, 'input, K>,
+) -> Result<(), Error> {
+    let (groups, shapes) = (context.groups.len(), context.shapes.len());
+    import_element(node, inherited, depth, context)?;
+    if context.shapes.len() == shapes {
+        context.groups.truncate(groups);
+        context.uncharged_groups.truncate(groups);
+    }
+    Ok(())
+}
+
+fn import_element<'a, 'input, K: Kind>(
     node: roxmltree::Node<'a, 'input>,
     inherited: ImportState<K>,
     depth: usize,
@@ -706,29 +765,9 @@ fn import_node<'a, 'input, K: Kind>(
         }
     }
     if tag == "g" && !state.display_none {
-        let bounded = |value: &str| value.chars().take(MAX_GROUP_LABEL).collect::<String>();
-        let source_id = node.attribute("id").map(bounded);
-        let label = node.attribute((INKSCAPE_NS, "label")).map(bounded).or_else(|| source_id.clone());
-        let attributes: Vec<GroupMetadata> = K::GROUP_ATTRIBUTES
-            .iter()
-            .take(MAX_GROUP_ATTRIBUTES)
-            .filter_map(|&attribute| {
-                let value = match attribute.namespace {
-                    Some(namespace) => node.attribute((namespace, attribute.name)),
-                    None => node.attribute(attribute.name),
-                }?;
-                Some(GroupMetadata { attribute, value: bounded(value) })
-            })
-            .collect();
-        let bytes = source_id.as_ref().map_or(0, String::len)
-            + label.as_ref().map_or(0, String::len)
-            + attributes.iter().map(|item| item.value.len()).sum::<usize>();
-        context.group_metadata_bytes = context.group_metadata_bytes.saturating_add(bytes);
-        if context.group_metadata_bytes > MAX_GROUP_METADATA_BYTES {
-            return Err(svg_error(context.path_name, "SVG group metadata exceeds the import limit"));
-        }
         let index = context.groups.len();
-        context.groups.push(Group { parent: state.group, source_id, label, kind: state.kind.clone(), attributes });
+        context.groups.push(Group { parent: state.group, source_id: None, label: None, kind: state.kind.clone(), attributes: Vec::new() });
+        context.uncharged_groups.push(Some(node));
         state.group = Some(index);
     }
     if !state.display_none && !state.visibility_hidden {
@@ -811,6 +850,9 @@ fn import_node<'a, 'input, K: Kind>(
         context.charge_segments(&path)?;
         let transformed = transform_path(&path, state.transform);
         validate_import_path(&transformed, context.path_name)?;
+        if drawable {
+            context.charge_group_metadata(state.group)?;
+        }
         context.shapes.extend(drawable.then(|| Shape {
             path: transformed,
             kind: state.kind.clone(),
@@ -2315,6 +2357,25 @@ mod tests {
         assert_eq!(got.groups[1].parent, Some(0));
         assert!(got.groups[1].attributes.is_empty());
         assert_eq!(got.shapes.iter().map(|s| s.group).collect::<Vec<_>>(), [Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn group_metadata_limit_counts_only_groups_that_keep_shapes() {
+        let value = "v".repeat(MAX_GROUP_LABEL);
+        let group_count = MAX_GROUP_METADATA_BYTES / (3 * MAX_GROUP_LABEL) + 1;
+        let rect = r#"<rect width="2" height="3"/>"#;
+        let groups = |prefix: &str, count: usize, content: &str| {
+            (0..count).map(|i| format!(r#"<g id="{prefix}{i}{value}" data-group="{value}">{content}</g>"#)).collect::<String>()
+        };
+        let got = read(&format!(r#"<svg>{}<g id="kept">{rect}</g></svg>"#, groups("a", group_count, "")));
+        assert_eq!(got.shapes.len(), 1);
+        assert_eq!(got.groups.len(), 1);
+        assert_eq!(got.groups[0].source_id.as_deref(), Some("kept"));
+        assert_eq!(got.shapes[0].group, Some(0));
+        let got = read(&format!("<svg>{}{}</svg>", groups("a", group_count - 1, rect), groups("b", group_count, "")));
+        assert_eq!(got.shapes.len(), group_count - 1);
+        assert_eq!(got.groups.len(), group_count - 1);
+        fails(&format!("<svg>{}</svg>", groups("a", group_count, rect)), "SVG group metadata exceeds the import limit");
     }
 
     #[test]

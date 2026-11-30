@@ -338,6 +338,95 @@ fn a_pass_runs_only_the_rows_in_view() {
     assert!(painted.iter().all(|&row| row < in_view), "rows past the view ran: {painted:?}");
 }
 
+/// A short sheet, five rows of two columns, that records the rows it paints.
+struct Short {
+    rows: LineIndex,
+    columns: LineIndex,
+    painted: Rc<RefCell<BTreeSet<u32>>>,
+}
+
+impl GridModel for Short {
+    fn rows(&self) -> &LineIndex {
+        &self.rows
+    }
+
+    fn columns(&self) -> &LineIndex {
+        &self.columns
+    }
+
+    fn last_used(&self) -> CellAt<u32> {
+        CellAt::new(4, 1)
+    }
+
+    fn paint_cell(&self, ui: &mut PaintUi<'_>, rect: Rect, cell: CellAt<u32>, _zoom: f32) {
+        self.painted.borrow_mut().insert(cell.row);
+        ui.draw().text(rect, &TextRun::new(self.cell_text(cell)).elide());
+    }
+
+    fn cell_text(&self, cell: CellAt<u32>) -> String {
+        format!("{}", cell.row * 10 + cell.column)
+    }
+}
+
+/// A sheet with the natural height shows every row, though its room holds fewer, and owns no scroll: a sheet inside a
+/// scrolling dialog body (a chart's data) leaves the scrolling to the body.
+#[trial]
+fn a_sheet_with_the_natural_height_shows_every_row() {
+    const ROOM: Vec2 = Vec2::new(400.0, ROW * 2.0);
+    let painted = Rc::new(RefCell::new(BTreeSet::new()));
+    let rows = painted.clone();
+    let state = RefCell::new(GridState::new(a1(), 1.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: rows.clone() };
+        let mut shown = state.borrow().clone();
+        CellGrid::new("Sheet", &model, &mut shown).headings(false).natural_height(true).show_sheet(ui);
+        *state.borrow_mut() = shown;
+    });
+    fixture.room(ROOM).settle();
+    painted.borrow_mut().clear();
+    fixture.idle(1);
+    assert_eq!(painted.borrow().len(), 5, "every row is shown: {:?}", painted.borrow());
+}
+
+/// A sheet with the natural height in a form's custom row is measured at its full size: every row shows and a button
+/// under it stands inside the row, as in a chart's data dialog.
+#[trial]
+fn a_natural_height_sheet_in_a_custom_row_keeps_its_rows_and_what_follows() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog};
+    use std::sync::{Arc, Mutex};
+
+    const ROWS: u32 = 5;
+    let state = Arc::new(Mutex::new(GridState::new(a1(), 1.0)));
+    let mut fixture = Fixture::new(move |ui| {
+        let state = state.clone();
+        let rows = vec![
+            Param::custom("data", "Data", move |ui, _, _| {
+                Stack::new()
+                    .show(ui, |ui, _| {
+                        let model = Short { rows: LineIndex::uniform(ROW, ROWS), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        CellGrid::new("Sheet", &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
+                        Button::new("Add Row").show(ui);
+                    })
+                    .output
+            })
+            .full_width(),
+        ];
+        let mut fields = DialogFields::new();
+        ParamDialog::new("chart", "Chart", rows).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.room(Vec2::new(1000.0, 800.0)).settle();
+    let sheet = fixture.by_label("Sheet").expect("the sheet").rect;
+    let add = fixture.by_label("Add Row").expect("the button").rect;
+    assert!(sheet.height() >= ROW * ROWS as f32 && sheet.width() >= COLUMN * 4.0, "the sheet takes its full size: {sheet:?}");
+    assert!(craft_ui::testing::relations::above(sheet, add), "the button stands under the sheet: {sheet:?} over {add:?}");
+    let dialog = fixture.by_label("Chart").expect("the dialog").rect;
+    assert!(craft_ui::testing::relations::inside(add, dialog), "the button is inside the dialog: {add:?} in {dialog:?}");
+}
+
 /// Alt+Enter and Ctrl+Enter open the active cell's editor, as F2 does.
 #[trial]
 fn alt_or_ctrl_enter_opens_the_active_cell() {

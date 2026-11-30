@@ -13,6 +13,46 @@ use std::rc::Rc;
 
 const CLEAR: PartKey = PartKey::new("clear");
 
+/// Real deletions keep reaching the text part, and an empty-field request is consumed only by an opted-in field.
+#[trial]
+fn a_reporting_field_takes_backspace_only_while_empty() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let reports = Rc::new(Cell::new(0usize));
+    let enabled = Rc::new(Cell::new(true));
+    let left = Rc::new(Cell::new(false));
+    let (value, seen, option, remaining) = (text.clone(), reports.clone(), enabled.clone(), left.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = value.borrow_mut();
+        let field = TextField::new("Text", Bind::bound(&mut *text));
+        let out = if option.get() { field.reports_empty_backspace() } else { field }.show(ui);
+        let backspace = craft_behavior::Intent::delete(false, craft_behavior::Granularity::Unit);
+        if craft_ui::runtime::keys::intents_of(ui.ctx(), Some(out.response.id), false).untaken(&backspace) {
+            remaining.set(true);
+        }
+        if out.empty_backspace {
+            seen.set(seen.get() + 1);
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show the enclosing editor after an empty Backspace");
+        }
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).type_text("ab");
+    let typed = text.borrow().clone();
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().len() < typed.len(), "the first press deletes text");
+    assert_eq!(reports.get(), 0, "a deletion does not request an enclosing edit");
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().is_empty());
+    assert_eq!(reports.get(), 0, "deleting the final character is still a text edit");
+    left.set(false);
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "an empty press reports once, including a second pass inside the frame");
+    assert!(!left.get(), "the reporting field consumed the intent");
+    enabled.set(false);
+    fixture.settle();
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "the ordinary field reports nothing");
+    assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
+}
+
 /// Half a point: rects compared across passes may round apart by that much.
 const SNAP: f32 = 0.5;
 
@@ -190,6 +230,41 @@ fn a_capped_field_grows_to_its_lines_then_scrolls_with_the_caret_in_view() {
     let back = run_with(&fixture, "\n7");
     assert!(back.top() > run.top() + 1.0, "the wheel scrolls the text inside the field: {run:?} to {back:?}");
     assert!((rect.get().height() - field.height()).abs() <= SNAP, "the wheel leaves the field's height alone");
+}
+
+/// A wrapping field (`wraps`) holds one paragraph at one line and grows as its text wraps at its width, where a
+/// one-line field keeps its one line and cuts the text; Enter breaks its line.
+#[trial]
+fn a_wrapping_field_grows_from_one_line_with_its_wrapped_text() {
+    let long = "Charged particles from the sun meet the magnetic field and glow green and red high over the poles. ".repeat(3);
+    let height = |text: &str, wraps: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let (seen, text) = (rect.clone(), text.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Slide text", Bind::given(text.clone()));
+            seen.set(if wraps { field.wraps() } else { field.lines(1) }.show(ui).response.rect);
+        });
+        fixture.settle();
+        rect.get().height()
+    };
+    let (short, tall, cut) = (height("Aurora", true), height(&long, true), height(&long, false));
+    assert!(tall > 2.0 * short, "the wrapping field grows with its wrapped lines: {short} to {tall}");
+    assert!((cut - height("Aurora", false)).abs() <= SNAP, "a one-line field keeps its height: {cut}");
+
+    let text = Rc::new(RefCell::new(String::from("One")));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Slide text", Bind::bound(&mut *shown.borrow_mut())).wraps().show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    fixture.key(Key::End, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.type_text("Two");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(text.borrow().lines().count(), 2, "Enter breaks the line of a wrapping field: {:?}", text.borrow());
 }
 
 /// A multi-line field sized `Sizing::Fill` takes the room it is offered, with no regard for `max_lines` or its text's
@@ -623,4 +698,34 @@ fn a_quiet_field_placeholder_reads_on_its_fill_and_other_fields_keep_theirs() {
         assert!(ratio(quiet, fill) >= 4.5, "{mode:?}: the quiet placeholder reads at {:.2}:1 on its fill", ratio(quiet, fill));
         assert_ne!(plain, quiet, "{mode:?}: other fields keep their own placeholder colour");
     }
+}
+
+/// An inline field (an outline's line) paints no box of its own at rest, so its text reads as the text around it; a
+/// normal field paints its fill and edge, and the inline one shows its edge once it holds focus.
+#[trial]
+fn an_inline_field_paints_no_box_until_it_holds_focus() {
+    use craft_ui::style::FieldLook;
+    let boxed = |look: FieldLook, focus: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(TextField::new("Slide title", Bind::given(String::from("Aurora"))).look(look).show(ui).response.rect);
+        });
+        fixture.settle();
+        if focus {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+        }
+        let field = rect.get();
+        fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Rect(painted) => {
+                let near = (painted.rect.min - field.min).length() <= 2.0 && (painted.rect.max - field.max).length() <= 2.0;
+                near && (painted.fill.a() > 0 || (painted.stroke.width > 0.0 && painted.stroke.color.a() > 0))
+            }
+            _ => false,
+        })
+    };
+    assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
+    assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
+    assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }
