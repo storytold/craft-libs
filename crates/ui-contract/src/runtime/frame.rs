@@ -778,6 +778,24 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+/// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
+/// `owner` or one of its text runs.
+pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
+    let key = crate::runtime::egui::access::node_key(owner);
+    // The owner table is read outside the viewport record, which holds the context's data while it runs.
+    let mut targets = Vec::new();
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+        record.held.discard_reportless_text_edits(|node| {
+            targets.push(node);
+            false
+        });
+    });
+    targets.retain(|node| crate::runtime::access::text::owner_node(ctx, *node) == key);
+    if !targets.is_empty() {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_reportless_text_edits(|node| targets.contains(&node)));
+    }
+}
+
 pub(crate) fn held_reset_answers(ctx: &Context, viewport: ViewportId) -> Vec<egui::ImeResetId> {
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.reset_answers())
 }

@@ -562,6 +562,16 @@ fn splice_of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft
     }
 }
 
+/// The characters of the draft `draft` that an input method's surrounding delete keeps between the two stretches it
+/// removes: the place of the marked text while it composes, otherwise the selection (`adapter::apply_ime`).
+fn kept_range(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str) -> (usize, usize) {
+    let end = draft.chars().count();
+    if let Some(preedit) = &state.preedit {
+        return (preedit.at.min(end), preedit.at.min(end));
+    }
+    adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(anchor).min(end), caret.max(anchor).min(end)))
+}
+
 /// Applies the input method's edits to the text part's widget `widget` from before `place` among the frame's events to
 /// the draft over `shown` (the value's own text), adding the change each one makes to `changes`. `replacing`: a request
 /// at `place` replaces the text, so a later composition update is dropped as well.
@@ -584,7 +594,15 @@ fn apply_ime_before(
     let mut changed = false;
     for edit in edits {
         changes.extend(splice_of_ime(ctx, state, widget, &text, &edit));
+        let deleting = matches!(edit, EditorInput::DeleteSurrounding { .. }).then(|| (text.chars().count(), kept_range(ctx, state, widget, &text)));
         changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit]);
+        if let Some((count, (lo, _))) = deleting {
+            let (new_lo, new_hi) = kept_range(ctx, state, widget, &text);
+            let removed = count.saturating_sub(text.chars().count());
+            let before = lo.saturating_sub(new_lo).min(removed);
+            changes.extend((before > 0).then_some(Splice { start: new_lo, removed: before, inserted: 0 }));
+            changes.extend((removed > before).then_some(Splice { start: new_hi, removed: removed - before, inserted: 0 }));
+        }
     }
     if changed {
         state.draft = Some(text);
@@ -931,6 +949,8 @@ pub(crate) fn run<C: Component>(
         // Text requests queued this pass were issued for the old target, a masked field's included, which keeps no
         // report to check them against.
         while cx.core.intents.take_access_placed_where(text_access::is_text_request).is_some() {}
+        // So are the ones the key stage held for the next pass; a reportless one would reach the new target there.
+        crate::runtime::frame::discard_held_text_edits(&ctx, crate::runtime::egui::pass::current_viewport(&ctx), id);
         state = TextState::default();
     }
     state.edit_target = part.options.edit_target;
