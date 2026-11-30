@@ -581,19 +581,35 @@ fn check_balanced_straight_double_quotes(text: &str, url_spans: &[Range<usize>],
         let prev = text.get(..idx).and_then(|s| s.chars().next_back());
         let next = text.get(idx + 1..).and_then(|s| s.chars().next());
         let is_inch_candidate = prev.is_some_and(|c| c.is_ascii_digit()) && !next.is_some_and(char::is_alphabetic);
-        raw_quotes.push((idx, is_inch_candidate));
+        let is_closing_style = prev.is_some_and(|c| !c.is_whitespace())
+            && next.is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '—' | '-'));
+        let opens_immediately_before_number =
+            text.get(..idx).is_some_and(|before| before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',').ends_with('"'));
+        let followed_by_space = next.is_some_and(char::is_whitespace);
+        raw_quotes.push((idx, is_inch_candidate, is_closing_style, opens_immediately_before_number, followed_by_space));
     }
 
-    let mut remaining_non_inch = raw_quotes.iter().filter(|&&(_, is_inch)| !is_inch).count();
+    let mut suffix_closes = vec![false; raw_quotes.len()];
+    let mut next_non_inch_closes = false;
+    for i in (0..raw_quotes.len()).rev() {
+        suffix_closes[i] = next_non_inch_closes;
+        if !raw_quotes[i].1 {
+            next_non_inch_closes = raw_quotes[i].2;
+        }
+    }
+
     let mut positions = Vec::with_capacity(raw_quotes.len());
-    for (idx, is_inch_candidate) in raw_quotes {
+    for (i, &(idx, is_inch_candidate, _, opens_immediately_before_number, followed_by_space)) in raw_quotes.iter().enumerate() {
         if !is_inch_candidate {
-            remaining_non_inch -= 1;
             positions.push(idx);
             continue;
         }
         let in_open_quote = !positions.len().is_multiple_of(2);
-        if in_open_quote && remaining_non_inch.is_multiple_of(2) {
+        if !in_open_quote {
+            continue;
+        }
+        let is_nested_inch_mark = followed_by_space && !opens_immediately_before_number && suffix_closes[i];
+        if !is_nested_inch_mark {
             positions.push(idx);
         }
     }
@@ -1040,8 +1056,13 @@ mod tests {
         assert_eq!(spans(code_then_prose, &got), [(",", vec![", ".into()])]);
         assert_eq!(got[0].start, 12);
 
-        // Measurement inside a balanced quotation must not be mistaken for the closing quote.
+        // Measurement inside a balanced quotation must not be mistaken for the closing quote,
+        // and a valid closing quote after a digit must still be retained even if another quote opens later.
         assert!(check(r#"She said "The screen is 27" wide.""#, ProofLang::En).is_empty());
+        assert!(check(r#"She said "The screen is 27" wide and 32" tall.""#, ProofLang::En).is_empty());
+        let trailing_unclosed = check(r#"She wrote "2". Then she said "hello."#, ProofLang::En);
+        assert_eq!(trailing_unclosed.len(), 1, "{trailing_unclosed:?}");
+        assert_eq!(trailing_unclosed[0].start, 29);
 
         // IPv6 URL closing bracket stays in the URL span; outer prose bracket is still checked.
         assert!(check("https://[::1]", ProofLang::En).is_empty());
