@@ -360,7 +360,7 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                         // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
                         craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
                         let mut row =
-                            RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone(), chevron };
+                            RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone(), chevron, owner };
                         body(&mut row, key);
                         row.groups
                     });
@@ -458,6 +458,8 @@ pub struct RibbonRow<'a> {
     launcher: IconId,
     /// The width of an edge chevron's slot, which no group shown in a scrolling row reaches into.
     chevron: f32,
+    /// The scrolling body the groups stand in: its content's extent says whether groups run past an edge.
+    owner: Id,
 }
 
 /// What the ribbon reports for a pass.
