@@ -3,9 +3,8 @@
 
 use std::sync::Arc;
 
+use super::testkit::Pdf;
 use craft_pdf::cos::{Document, ObjRef, Object, SaveOptions, write_full, write_incremental};
-
-use crate::testkit::Pdf;
 
 const CONTENT: &[u8] = b"0 0 1 rg 10 10 30 20 re f";
 
