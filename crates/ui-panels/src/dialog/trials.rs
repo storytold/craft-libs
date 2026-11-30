@@ -752,7 +752,13 @@ fn side_buttons_keep_focus_when_the_window_height_changes() {
         assert_eq!(fixture.focused_stop(), Some(focused), "Cancel keeps its focus when the column returns");
         if leading {
             let checkbox = fixture.by_label("Preview").expect("Preview is shown");
-            fixture.click(&checkbox).settle();
+            for _ in 0..8 {
+                if crate::testing::access::focused_key(fixture.tree()) == checkbox.node {
+                    break;
+                }
+                fixture.key(Key::Tab, Modifiers::NONE).settle();
+            }
+            assert_eq!(crate::testing::access::focused_key(fixture.tree()), checkbox.node, "Tab focuses Preview");
             let focused = fixture.focused_stop().expect("Preview holds focus");
             for height in [600.0, 140.0, 600.0] {
                 fixture.window(Vec2::new(1200.0, height)).settle();
