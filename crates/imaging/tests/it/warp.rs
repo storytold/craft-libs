@@ -727,8 +727,8 @@ fn a_crossed_grid_draws_the_diagonals_between_its_corners() {
         let has = |a: Pos2, b: Pos2| {
             segments.iter().any(|(p, q)| (p.distance(a) < 0.01 && q.distance(b) < 0.01) || (p.distance(b) < 0.01 && q.distance(a) < 0.01))
         };
-        has(corner(RECT.x0, RECT.y0), corner(RECT.x1, RECT.y1)) && has(corner(RECT.x1, RECT.y0), corner(RECT.x0, RECT.y1))
+        [has(corner(RECT.x0, RECT.y0), corner(RECT.x1, RECT.y1)), has(corner(RECT.x1, RECT.y0), corner(RECT.x0, RECT.y1))]
     };
-    assert!(diagonals(true), "a crossed grid draws both diagonals");
-    assert!(!diagonals(false), "a plain grid draws none");
+    assert_eq!(diagonals(true), [true, true], "a crossed grid draws both diagonals");
+    assert_eq!(diagonals(false), [false, false], "a plain grid draws neither");
 }
