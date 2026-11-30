@@ -19,7 +19,7 @@ use craft_host::target::{Caps, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
-pub(crate) const MOVE_BAND: PartKey = PartKey::new("move_band");
+pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
 
@@ -58,7 +58,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +91,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }
@@ -213,7 +213,8 @@ fn resized_edge(before: Rect, after: Rect) -> Option<ResizeEdge> {
 }
 
 /// `rect` moved, at its size, the least distance that puts it inside `bounds`: the one keep rule for a layer's
-/// bounds, whether the user moves the layer or the host places it. On an axis where it is longer than the bounds, its
+/// bounds, whether the user moves the layer or the host places it, and the window's under the default
+/// [`DragBounds::Inside`](crate::contract::overlay::DragBounds::Inside). On an axis where it is longer than the bounds, its
 /// low edge sits on theirs.
 pub fn keep_inside(rect: Rect, bounds: Rect) -> Rect {
     let keep = |low: f32, high: f32, bounds_low: f32, bounds_high: f32| low.min(bounds_high - (high - low)).max(bounds_low) - low;
@@ -509,15 +510,18 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
+        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
+        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
+        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
         let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
-                self.mode.pressed = Some(current.rect_over(rect));
+                self.mode.pressed = Some(shown);
                 return;
             }
             PressPhase::DragStart { start, pos, .. } => {
                 // The layer host shows this pass at the step's rect already (`running_move`): the drag runs from where
                 // the layer stood at the press.
-                self.mode.began = Some(self.mode.pressed.unwrap_or_else(|| current.rect_over(rect)));
+                self.mode.began = Some(self.mode.pressed.unwrap_or(shown));
                 self.mode.restore = current.clone();
                 self.mode.held = grip;
                 (start, Some(pos), GesturePhase::Begin)

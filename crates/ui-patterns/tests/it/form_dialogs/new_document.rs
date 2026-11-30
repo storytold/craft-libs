@@ -3,7 +3,7 @@
 
 use craft_behavior::{MotionMode, PixelSize};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SaveKey, Show as _, clicked};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -543,6 +543,101 @@ fn preset_cards_in_the_page_look_paint_paper_and_no_outline() {
     assert!(!rects.iter().any(|rect| rect.stroke.width > 0.0 && above_title(&rect.rect)), "no page outline");
 }
 
+/// An app that sets `PresetCardLook::PageTile` gets each preset card on a resting tile, a veil of the scrim that
+/// darkens the dialog under it, with the page's paper on it; the selected card takes the hover fill.
+#[trial]
+fn preset_cards_in_the_page_tile_look_rest_on_a_tile() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+
+    let to_color = |[r, g, b, a]: [u8; 4]| egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let colors = Cell::new((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT));
+    let mut frames = Frames::new();
+    frames.screen(Vec2::new(1440.0, 900.0));
+    let mut options = DocumentOptions::default();
+    let mut show = |ui: &mut egui::Ui| {
+        {
+            let env = Env::of(ui);
+            let tokens = &env.tokens.tokens().color;
+            colors.set((to_color(tokens.surface.scrim.0), to_color(tokens.state.hover.0)));
+        }
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(PresetCardLook::PageTile);
+            },
+            |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(PixelSize::new(1200, 900)).show(ui)),
+        );
+    };
+    for _ in 0..30 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    let tree = frames.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|label| !label.is_empty())).collect();
+    let card_of = |selected: bool| {
+        cards.iter().find(|key| tree.selected_of(**key) == Some(selected)).and_then(|key| tree.bounds_of(*key)).expect("a visible preset card")
+    };
+    let (card, chosen) = (card_of(false), card_of(true));
+    let shapes = frames.frame_shapes(&mut show);
+    let (scrim, hover) = colors.get();
+    let rects: Vec<_> = shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let covers = |card: egui::Rect, fill: &dyn Fn(egui::Color32) -> bool| {
+        rects.iter().any(|rect| fill(rect.fill) && rect.rect.contains_rect(card.shrink(1.0)) && card.expand(1.0).contains_rect(rect.rect))
+    };
+    let veil = |fill: egui::Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
+    assert!(
+        covers(card, &veil),
+        "a veil of the scrim {scrim:?} covers the card {card:?}: {:?}",
+        rects.iter().filter(|rect| card.expand(1.0).contains_rect(rect.rect)).map(|rect| (rect.rect, rect.fill)).collect::<Vec<_>>()
+    );
+    assert!(covers(chosen, &|fill| fill == hover), "the selected card {chosen:?} takes the hover fill {hover:?}");
+    assert!(rects.iter().any(|rect| rect.fill == egui::Color32::WHITE && card.contains_rect(rect.rect)), "the paper is on the tile");
+}
+
+/// Strong preset names belong to the look an app picks: an app that sets no look keeps the outline look's body-type
+/// name, and `PresetCardLook::OutlineStrong` sets the names in the strong body type.
+#[trial]
+fn preset_names_are_strong_only_in_the_strong_look() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::testing::Frames;
+
+    let wide = PixelSize::new(1200, 900);
+    // The width of the Clipboard preset's name in the look `look` asks for; `None` sets no look, as an app that picks
+    // none does.
+    let name_width = |look: Option<PresetCardLook>| {
+        let mut frames = Frames::new();
+        frames.screen(Vec2::new(1440.0, 900.0));
+        // A fixture's context has the suite's fonts without the facts text layout reads of them, so a semibold role
+        // paints in the regular face there and both looks measure alike. Loading them as an app does (`fonts::load`)
+        // records that the semibold family exists, so the strong look's name is wider than the outline look's.
+        craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+        let mut options = DocumentOptions::default();
+        let mut show = |ui: &mut Ui| match look {
+            Some(look) => with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+            ),
+            None => drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(wide).show(ui)),
+        };
+        for _ in 0..30 {
+            frames.frame(Vec::new(), &mut show);
+        }
+        frames.texts().iter().find(|line| line.text == "Clipboard").expect("the preset title is painted").rect.width()
+    };
+    let (unset, outline, strong) = (name_width(None), name_width(Some(PresetCardLook::Outline)), name_width(Some(PresetCardLook::OutlineStrong)));
+    assert!((unset - outline).abs() < 0.5, "an app that picks no look keeps the outline look's name: {unset} against {outline}");
+    assert!(strong > outline, "the strong look sets the preset's name more strongly than the outline look: {strong} against {outline}");
+}
+
 /// A Web card turns Artboards on and a Photo card turns it off again; Artboards the user ticked stays on.
 #[trial]
 fn web_cards_turn_artboards_on_and_only_take_back_their_own() {
@@ -753,6 +848,46 @@ fn without_unmanaged_profile_there_is_no_dont_color_manage() {
     fixture.click(&row).idle(10);
     assert!(shows(&fixture, "display-p3"), "the list is open");
     assert!(!shows(&fixture, "Don't Color Manage"));
+}
+
+/// Advanced Options starts open under Background Contents; folding it hides Color Profile and Pixel Aspect Ratio and keeps
+/// the profile picked under it, and unfolding shows them again.
+#[trial]
+fn advanced_options_folds_color_profile_and_pixel_aspect_and_keeps_the_profile() {
+    let mut picked = DocumentOptions::default();
+    picked.profile = Some("display-p3".to_owned());
+    let held = Rc::new(RefCell::new(picked));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    // Without motion the fold finishes at once, rather than mid-animation when the assertions run.
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let background = fixture.by_label("Background Contents").expect("the Background Contents field").rect;
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    assert_eq!(tree.expanded_of(advanced.node), Some(true), "Advanced Options starts open");
+    assert!(background.bottom() <= advanced.rect.top(), "Advanced Options follows Background Contents");
+    assert!(fixture.by_label("Color Profile").is_some() && fixture.by_label("Pixel Aspect Ratio").is_some(), "open, it shows its fields");
+
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(false), "a click folds it");
+    assert!(fixture.by_label("Color Profile").is_none() && fixture.by_label("Pixel Aspect Ratio").is_none(), "folded, its fields are hidden");
+    assert_eq!(held.borrow().profile.as_deref(), Some("display-p3"), "folding keeps the profile");
+
+    // Past the double-click time, so the second click is a click of its own; the header is found again in case the fold
+    // moved it.
+    fixture.advance(1.0).frame(Vec::new());
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(true), "a second click unfolds it");
+    assert!(fixture.by_label("Color Profile").is_some(), "unfolded, Color Profile shows again");
+    assert!(shows(&fixture, "display-p3"), "with the profile still picked");
 }
 
 /// The names of the standard category `id`, in card order.

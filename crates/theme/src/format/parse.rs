@@ -21,6 +21,22 @@ use crate::{AppId, IconPackId, ThemeId};
 /// kept for [`write`](super::write). Every field error is reported, not
 /// only the first.
 pub fn parse(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
+    parse_with(bytes, true)
+}
+
+/// [`parse`] without the search for reference cycles, for the built-in themes. The built-in tests
+/// run [`parse`] on each of them.
+pub(crate) fn parse_builtin(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
+    parse_with(bytes, false)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread searched a parsed theme for reference cycles.
+    pub(crate) static CYCLE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn parse_with(bytes: &[u8], find_cycles: bool) -> Result<ThemeFile, FormatErrors> {
     let stop = |path: &[&str], kind| Err(FormatErrors(vec![FormatError { path: path.iter().map(|s| (*s).to_owned()).collect(), kind }]));
     if bytes.len() > MAX_THEME_BYTES {
         return stop(&[], ErrorKind::TooLarge { len: bytes.len() });
@@ -46,7 +62,10 @@ pub fn parse(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
     let mut p = Parser::new();
     let theme = p.theme(&raw);
     match theme {
+        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, raw }),
         Some(theme) if p.errors.is_empty() => {
+            #[cfg(test)]
+            CYCLE_SEARCHES.set(CYCLE_SEARCHES.get() + 1);
             let cycles = theme.reference_errors();
             if cycles.is_empty() { Ok(ThemeFile { theme, raw }) } else { Err(FormatErrors(cycles)) }
         }
@@ -530,9 +549,15 @@ impl Parser {
                         None => Some(ModePins::default()),
                     };
                     let shape = p.shape(app);
+                    let controls = p.choice(
+                        app,
+                        "controls",
+                        crate::values::ControlDerivation::Preserve,
+                        &[("distinct", crate::values::ControlDerivation::Distinct)],
+                    );
                     match (pins, high_contrast, shape) {
                         (Some(pins), Some(high_contrast), Some(shape)) => {
-                            out.insert(id, AppOverrides { pins, high_contrast, shape });
+                            out.insert(id, AppOverrides { controls, pins, high_contrast, shape });
                             true
                         }
                         _ => false,
