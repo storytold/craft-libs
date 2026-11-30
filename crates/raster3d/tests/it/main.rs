@@ -6,6 +6,7 @@ mod aux_outputs;
 mod bounds;
 mod differential;
 mod moved;
+mod opacity;
 
 /// A verbatim copy of the app's previous code, run by `differential`.
 mod reference {
