@@ -15,6 +15,34 @@ fn settings(d: &XmpData) -> Option<&str> {
     d.properties.get("lc:settings").and_then(|v| v.first()).map(String::as_str)
 }
 
+#[test]
+fn document_properties_and_existing_photoshop_namespace_round_trip() {
+    let photo = XmpNamespace { prefix: "photoshop", uri: "http://ns.adobe.com/photoshop/1.0/" };
+    let dates = XmpDocumentProperties {
+        created_at: Some("2026-11-30T05:00:00-08:00"),
+        modified_at: Some("2026-12-01T05:00:00-08:00"),
+        metadata_modified_at: Some("2026-12-02T05:00:00-08:00"),
+        format: Some("image/vnd.adobe.photoshop"),
+    };
+    let meta = Metadata { software: Some("An editor & tool".into()), ..Metadata::default() };
+    let with = XmpWrite { toolkit: "An editor", namespace: Some(photo), properties: &[("ColorMode", "3"), ("ICCProfile", "A & B")] };
+    let xml = write_xmp_with_document_properties(&meta, &with, dates);
+    assert_eq!(xml.matches("xmlns:photoshop=").count(), 1);
+    let result = parse_xmp(&xml).expect("standard document tags and caller properties parse");
+    for (key, value) in [
+        ("xmp:CreatorTool", meta.software.as_deref()),
+        ("xmp:CreateDate", dates.created_at),
+        ("xmp:ModifyDate", dates.modified_at),
+        ("xmp:MetadataDate", dates.metadata_modified_at),
+        ("dc:format", dates.format),
+        ("photoshop:ColorMode", Some("3")),
+        ("photoshop:ICCProfile", Some("A & B")),
+    ] {
+        assert_eq!(result.field(key).and_then(XmpValue::text), value, "{key}");
+    }
+    assert!(!write_xmp_with(&meta, &with).contains("xmp:CreateDate"), "existing callers do not acquire new fields");
+}
+
 fn full() -> Metadata {
     Metadata {
         // write_xmp doesn't emit regions yet, so the

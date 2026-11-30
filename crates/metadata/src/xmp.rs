@@ -34,6 +34,19 @@ pub struct XmpWrite<'a> {
     pub properties: &'a [(&'a str, &'a str)],
 }
 
+/// Optional document-lifecycle properties, separate from an image's capture date.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct XmpDocumentProperties<'a> {
+    /// ISO 8601 value for `xmp:CreateDate`.
+    pub created_at: Option<&'a str>,
+    /// ISO 8601 value for `xmp:ModifyDate`.
+    pub modified_at: Option<&'a str>,
+    /// ISO 8601 value for `xmp:MetadataDate`.
+    pub metadata_modified_at: Option<&'a str>,
+    /// Media type for `dc:format`.
+    pub format: Option<&'a str>,
+}
+
 impl Default for XmpWrite<'_> {
     fn default() -> Self {
         Self { toolkit: "craft-metadata", namespace: None, properties: &[] }
@@ -1230,6 +1243,11 @@ pub fn write_xmp(meta: &Metadata) -> String {
 
 /// Like [`write_xmp`], with the writing program's name and its own simple properties.
 pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
+    write_xmp_with_document_properties(meta, with, XmpDocumentProperties::default())
+}
+
+/// Writes standard document-lifecycle properties alongside image metadata and caller properties.
+pub fn write_xmp_with_document_properties(meta: &Metadata, with: &XmpWrite, document: XmpDocumentProperties<'_>) -> String {
     let mut simple: Vec<(&str, String)> = Vec::new();
     let mut push = |k: &'static str, v: Option<String>| {
         if let Some(v) = v {
@@ -1242,6 +1260,10 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("tiff:ImageWidth", meta.width.map(|v| v.to_string()));
     push("tiff:ImageLength", meta.height.map(|v| v.to_string()));
     push("xmp:CreatorTool", meta.software.clone());
+    push("xmp:CreateDate", document.created_at.map(str::to_owned));
+    push("xmp:ModifyDate", document.modified_at.map(str::to_owned));
+    push("xmp:MetadataDate", document.metadata_modified_at.map(str::to_owned));
+    push("dc:format", document.format.map(str::to_owned));
     push("xmp:Rating", meta.rating.map(|v| v.to_string()));
     push("xmp:Label", meta.label.clone());
     // a year or a month alone goes in `photoshop:DateCreated` only, as Lightroom writes it: Exif's
@@ -1280,10 +1302,13 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     x.push_str(&format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"{}\">\n", escape(xml_safe(with.toolkit))));
     x.push_str(" <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
     x.push_str("  <rdf:Description rdf:about=\"\"");
-    // the caller's namespace takes the place of `crs`, which is read only, as is `xmpNote`
-    let own = with.namespace.map(|n| (n.prefix, n.uri));
+    // Reuse a declared namespace when the caller supplies its exact prefix and URI.
+    // The otherwise unused CRS declaration holds one namespace not already declared.
+    let declared = |prefix| NAMESPACES.iter().find(|&&(p, _)| p == prefix && !matches!(p, "crs" | "xmpNote")).copied();
+    let own = with.namespace.map(|n| (n.prefix, n.uri)).filter(|&(p, u)| declared(p).is_none_or(|(_, known)| known == u));
+    let extra = own.filter(|&(p, _)| declared(p).is_none());
     for (p, u) in NAMESPACES.iter().skip(2).filter_map(|&ns| match ns.0 {
-        "crs" => own,
+        "crs" => extra,
         "xmpNote" => None,
         _ => Some(ns),
     }) {
