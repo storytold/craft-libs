@@ -649,7 +649,7 @@ fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
 }
 
 /// The details column: compact value fields with their unit lists after them, Height, Orientation and Artboards on one
-/// row, a name field with no caption over it, and Create and Close side by side at the column's foot.
+/// row, a name field with no caption over it, and Create and Close side by side under the column.
 #[trial]
 fn the_details_column_keeps_compact_values_and_its_buttons_at_its_foot() {
     let mut options = DocumentOptions::default();
@@ -673,7 +673,7 @@ fn the_details_column_keeps_compact_values_and_its_buttons_at_its_foot() {
     let presets = fixture.texts().iter().find(|t| t.text.starts_with("BLANK DOCUMENT PRESETS")).expect("the presets caption").rect;
     assert!(presets.right() <= details.left(), "the presets stand left of the details");
     assert!((create.top() - close.top()).abs() < 1.0, "Create and Close share a row: {create:?} {close:?}");
-    assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand in the details column");
+    assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand under the details column");
     let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }

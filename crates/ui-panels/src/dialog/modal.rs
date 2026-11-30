@@ -54,9 +54,6 @@ pub enum ButtonPlace {
     /// In a column at the cell the body keeps for them with a `FooterSlot`, as wide as the cell: the Color Picker's
     /// buttons above its second field group. The body shows exactly one slot.
     Body,
-    /// In a row at the end of the cell the body keeps for them with a `FooterSlot`, in the platform's order: New
-    /// Document's Create and Close at the foot of its details column. The body shows exactly one slot.
-    BodyRow,
 }
 
 /// A dialog on its own layer. It opens in the middle of the window, moves by its title band, scrolls its body when the
@@ -331,7 +328,7 @@ impl<'a> Dialog<'a> {
     }
 
     /// The footer's content: the closure fills the start of the buttons' line (under the buttons' column with
-    /// [`ButtonPlace::Side`] and [`ButtonPlace::Body`], before them with [`ButtonPlace::BodyRow`]), or a line of its own when there are no buttons.
+    /// [`ButtonPlace::Side`] and [`ButtonPlace::Body`]), or a line of its own when there are no buttons.
     #[must_use]
     pub fn footer(mut self, content: impl FnMut(&mut Ui, &mut FooterCx<'_, '_, '_>) + 'a) -> Self {
         let region = self.footer_region();
@@ -363,7 +360,7 @@ impl<'a> Dialog<'a> {
         match self.place {
             ButtonPlace::Foot => FOOTER,
             ButtonPlace::Side => FooterRegion::new().place(FooterPlace::EndTop),
-            ButtonPlace::Body | ButtonPlace::BodyRow => FooterRegion::new().place(FooterPlace::Body),
+            ButtonPlace::Body => FooterRegion::new().place(FooterPlace::Body),
         }
     }
 }
@@ -597,7 +594,6 @@ impl Container for Dialog<'_> {
             ButtonPlace::Foot => false,
             ButtonPlace::Side => !cx.footer_across(),
             ButtonPlace::Body => true,
-            ButtonPlace::BodyRow => false,
         };
         let shown = frame::footer_in(
             ui,

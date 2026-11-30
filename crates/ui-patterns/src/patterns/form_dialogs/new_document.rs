@@ -10,12 +10,11 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, FooterSlot, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
-    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields,
-    set_serde_field,
+    DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, serde_fields, set_serde_field,
 };
 
 use crate::contract::Show as _;
@@ -404,16 +403,9 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
             cards::show(ui, &session, values, &read, &mut left);
         });
-        // Create and Close stand at the foot of the details column, under the fields that scroll.
-        Stack::new()
-            .fill()
-            .scroll(Scroll::vertical())
-            .footer(|ui, _| {
-                let _ = FooterSlot::new().show(ui);
-            })
-            .show(ui, |ui, _| {
-                details::show(ui, &mut session, values, &read, &mut answers, &mut right);
-            });
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            details::show(ui, &mut session, values, &read, &mut answers, &mut right);
+        });
     });
 
     if let Some(tab) = left.tab.filter(|tab| *tab != session.tab) {
@@ -712,7 +704,7 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         if let Some(opening) = opening {
             dialog = dialog.opening(opening);
         }
-        dialog = dialog.button_place(ButtonPlace::BodyRow).shaped(move |dialog| {
+        dialog = dialog.shaped(move |dialog| {
             let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
             match remember {
                 Some(key) => dialog.remember(key),
