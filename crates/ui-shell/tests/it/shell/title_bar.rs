@@ -3,7 +3,8 @@
 
 use craft_host::target::{Os, ShellInfo};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::contract::{Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::layout_components::Row;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, Title, TitleBar};
@@ -1129,4 +1130,35 @@ fn the_empty_room_of_a_tab_strip_off_a_window_band_stays_the_strips() {
         assert!(run.sent.iter().all(Vec::is_empty), "{what}: the room sends no window command: {:?}", run.sent);
         assert!(run.events.contains(&DocumentTabsEvent::EmptyDoubleClick), "{what}: the strip reports the double click: {:?}", run.events);
     }
+}
+
+#[trial]
+fn a_row_that_fills_a_title_bar_stands_on_its_line() {
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+    let (bar, beside, row, inside) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| {
+            let _ = AppShell::new(WindowKey::main())
+                .title_bar(
+                    |_| None,
+                    |ui, _, _: &mut ()| {
+                        let shown = TitleBar::new().show(ui, |ui, _| {
+                            beside.set(Button::new("Beside").show(ui).response.rect);
+                            let filling = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                                inside.set(Button::new("Inside").show(ui).response.rect);
+                            });
+                            row.set(filling.output.rect);
+                        });
+                        bar.set(shown.output.response.rect);
+                    },
+                )
+                .show(ui, &mut ());
+        });
+    }
+    let (bar, beside, row, inside) = (bar.get(), beside.get(), row.get(), inside.get());
+    assert!((beside.center().y - inside.center().y).abs() < 0.5, "{inside:?} is off the line of {beside:?}");
+    assert!(row.height() <= bar.height() + 0.5, "the row {row:?} is taller than the bar {bar:?}");
 }
