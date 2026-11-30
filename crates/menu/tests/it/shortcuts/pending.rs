@@ -1,0 +1,163 @@
+//! `CellEdit::Pending`: a chord pressed into a row's shortcut cell waits there until it is accepted.
+
+use craft_keymap::{CommandRef, Platform};
+use craft_menu::shortcuts::CellEdit;
+use craft_ui::contract::Role;
+use craft_ui::testing::trial;
+use egui::{Key, Modifiers};
+
+use super::fixture::Rig;
+
+const NOTE: &str = "a note on a free function key";
+const INSTRUCTIONS: &str = "Click a shortcut and press keys";
+
+fn rig() -> Rig {
+    Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.pending_note = Some(Box::new(|_, binding| (binding.to_string() == "Shift+F8").then(|| NOTE.to_owned())));
+        options.instructions = Some(INSTRUCTIONS.to_owned());
+    })
+}
+
+/// Whether the button `label` can be clicked.
+fn enabled(rig: &Rig, label: &str) -> bool {
+    let button = rig.named(label, Role::BUTTON);
+    !rig.fixture.tree().is_disabled_key(button.node)
+}
+
+/// Whether a status or alert line contains `part`.
+fn says(rig: &Rig, part: &str) -> bool {
+    [Role::STATUS, Role::ALERT].into_iter().any(|role| !rig.names_with(role, part).is_empty())
+}
+
+/// Opens Save's shortcut cell and presses `key` into it.
+fn press_into_save(rig: &mut Rig, modifiers: Modifiers, key: Key) {
+    rig.click("Save: Ctrl+S");
+    rig.press(modifiers, key);
+}
+
+#[trial]
+fn a_pressed_chord_waits_in_the_cell_until_enter() {
+    let mut rig = rig();
+    let original = rig.bindings("file.save");
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    assert_eq!(rig.bindings("file.save"), original, "the chord only fills the cell");
+    assert!(rig.shared.borrow().state.is_recording(), "the cell stays open");
+
+    rig.press(Modifiers::NONE, Key::F12);
+    rig.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(rig.bindings("file.save"), ["F12"], "the last chord pressed is committed");
+    assert!(!rig.shared.borrow().state.is_recording());
+}
+
+#[trial]
+fn escape_puts_the_cell_back_and_keeps_the_dialog_open() {
+    let mut rig = rig();
+    let original = rig.bindings("file.save");
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert_eq!(rig.bindings("file.save"), original);
+    assert!(rig.is_open());
+    assert!(!rig.shared.borrow().state.is_recording());
+}
+
+#[trial]
+fn enter_and_escape_are_never_recorded() {
+    for modifiers in [Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT] {
+        for key in [Key::Enter, Key::Escape] {
+            let mut rig = rig();
+            let original = rig.bindings("file.save");
+            press_into_save(&mut rig, modifiers, key);
+            assert_eq!(rig.bindings("file.save"), original, "{modifiers:?} {key:?}");
+            assert!(rig.is_open(), "{modifiers:?} {key:?}");
+        }
+    }
+}
+
+#[trial]
+fn accept_commits_and_can_be_pressed_only_while_a_cell_is_open() {
+    let mut rig = rig();
+    assert!(!enabled(&rig, "Accept"), "nothing to accept with no cell open");
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    assert!(enabled(&rig, "Accept"));
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.save"), ["F11"]);
+    assert!(!enabled(&rig, "Accept"));
+}
+
+#[trial]
+fn a_chord_in_use_is_named_and_accept_takes_it_from_its_holder() {
+    let mut rig = rig();
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    assert!(says(&rig, "is used by Save"), "the warning names the holder");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "the holder keeps it while it waits");
+
+    rig.click("Accept");
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"]);
+    assert!(rig.bindings("file.save").is_empty(), "taken from Save");
+}
+
+#[trial]
+fn accept_and_go_to_conflict_commits_and_selects_the_holder() {
+    let mut rig = rig();
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    rig.click("Accept and Go to Conflict");
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"]);
+    let shared = rig.shared.borrow();
+    assert_eq!(shared.state.snapshot(&shared.km).unwrap().selected, Some(CommandRef::from("file.save")));
+}
+
+#[trial]
+fn undo_changes_drops_the_waiting_chord() {
+    let mut rig = rig();
+    let (save, export) = (rig.bindings("file.save"), rig.bindings("file.export"));
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    rig.click("Undo Changes");
+    assert_eq!(rig.bindings("file.save"), save);
+    assert_eq!(rig.bindings("file.export"), export);
+    assert!(!enabled(&rig, "Accept"), "the cell closed");
+}
+
+#[trial]
+fn opening_another_cell_commits_the_waiting_chord() {
+    let mut rig = rig();
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    rig.click("Export…: Ctrl+E");
+    assert_eq!(rig.bindings("file.save"), ["F11"], "committed where it was pressed");
+    assert!(rig.shared.borrow().state.is_recording(), "the other cell opened");
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert_eq!(rig.bindings("file.export"), ["Cmd+E"]);
+}
+
+#[trial]
+fn ok_commits_the_waiting_chord() {
+    let mut rig = rig();
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    rig.click("OK");
+    assert_eq!(rig.bindings("file.save"), ["F11"]);
+    assert!(!rig.is_open());
+}
+
+#[trial]
+fn the_app_note_shows_for_a_free_chord_only_while_it_waits() {
+    let mut rig = rig();
+    press_into_save(&mut rig, Modifiers::NONE, Key::F8);
+    assert!(!says(&rig, NOTE), "the app's rule left F8 alone");
+    rig.press(Modifiers::SHIFT, Key::F8);
+    assert!(says(&rig, NOTE));
+    rig.click("Undo Changes");
+    assert!(!says(&rig, NOTE));
+}
+
+#[trial]
+fn the_instructions_show_only_while_no_cell_is_open() {
+    let mut rig = rig();
+    assert!(rig.has(INSTRUCTIONS));
+    press_into_save(&mut rig, Modifiers::NONE, Key::F11);
+    assert!(!rig.has(INSTRUCTIONS));
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(rig.has(INSTRUCTIONS));
+}
