@@ -651,7 +651,7 @@ fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
 /// The details column: compact value fields with their unit lists after them, Height, Orientation and Artboards on one
 /// row, a name field with no caption over it, and Create and Close side by side under the column.
 #[trial]
-fn the_details_column_keeps_compact_values_and_its_buttons_at_its_foot() {
+fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     let mut options = DocumentOptions::default();
     let mut fixture = Fixture::new(move |ui| {
         let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
