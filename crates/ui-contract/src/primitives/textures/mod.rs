@@ -155,7 +155,7 @@ impl TextureCache {
     /// Drops every texture of the context; the next request loads again.
     pub fn clear(ctx: &Context) {
         memory::with(ctx, |loaded: &mut Loaded| loaded.handles.clear());
-        Self::packed_store(ctx).clear(ctx);
+        Self::packed_store(ctx).purge(ctx);
     }
 
     /// Packed icon atlas store: small icons share 512×512 (1 MiB) pages instead of allocating

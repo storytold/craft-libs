@@ -742,6 +742,14 @@ impl<K: TextureKey> TextureStore<K> {
         });
     }
 
+    /// Removes all entries and releases packed atlas page handles instead of keeping them for reuse.
+    pub(super) fn purge(&self, ctx: &Context) {
+        self.clear(ctx);
+        self.with(ctx, |inner| {
+            inner.pages.clear();
+        });
+    }
+
     /// Whether this frame's upload allowance has room for one more upload of `bytes`: fewer than `uploads_per_pass`
     /// uploads and at most `upload_bytes_per_pass` bytes so far, counting `bytes`. The first upload of a frame is
     /// always allowed, so an image larger than the byte allowance still lands. A loader asks before each put and
