@@ -200,8 +200,9 @@ impl Outcome for TimecodeFieldOutput {
 /// A time as text: Premiere's timecode field, as wide as the widest time its display writes.
 ///
 /// - Click (or Tab) to type: the text is selected, and Left or Right on it start from its last digit; Enter or a click
-///   away commits through [`parse_time`] relative to the current value; Esc cancels; both end the edit and give up the focus. A time that does not parse commits nothing, keeps its text and the focus, and is reported on
-///   [`TimecodeFieldOutput::error`].
+///   away commits through [`parse_time`] relative to the current value; Esc cancels; both end the edit and give up the focus. A time that does not parse commits nothing and keeps its
+///   text: Enter keeps the focus too, and a click away leaves the text marked as no time. Either is reported on
+///   [`TimecodeFieldOutput::error`] until the text is a time or Esc puts the value back.
 /// - A drag on the field while it is not in edit, or on its side label, scrubs one frame per point, Shift ten, as a
 ///   gesture of `EditEvent<Tick>`s; a click without a drag edits, and in edit a drag selects text.
 /// - Never before `min` (the sequence start). One Tab stop; Up and Down step one frame, Shift ten.
@@ -233,6 +234,7 @@ impl<'a> TimecodeField<'a> {
         options.select_on_focus = true;
         options.submits = true;
         options.enter_leaves = true;
+        options.keeps_rejected = true;
         options.steps_value = true;
         options.arrows_from_end = true;
         TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), options }.label(label)

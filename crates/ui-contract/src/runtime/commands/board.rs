@@ -2344,15 +2344,6 @@ pub(crate) fn begin(ctx: &Context) {
                     None => (None, None),
                 };
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
-                if std::thread::current().name().is_some_and(|name| name.ends_with("keyboard_shortcuts_dialog_assigns_live_and_cancel_restores")) {
-                    eprintln!(
-                        "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: press {:?} typing {typing} scopes {:?} tap {:?} focused {:?}",
-                        key,
-                        keys.scopes,
-                        tap.as_ref().map(|tap| tap.command.key_text().into_owned()),
-                        focus::focused_rec(ctx).map(|rec| (rec.stop.id, rec.stop.root)),
-                    );
-                }
                 match (hold, tap) {
                     (Some((key, hold)), tap) => {
                         // The wait fires the tap or the hold for this key in a later event or pass: a host that reads

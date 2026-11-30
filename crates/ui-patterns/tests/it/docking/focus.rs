@@ -1,11 +1,12 @@
-//! The host's focus request: `DockArea::focus` moves key focus to the first stop in the body of the panel it names that
-//! is not a text entry, else to the group that shows it, as a press on the group's empty body does.
+//! The host's focus request: `DockArea::focus` moves key focus to the default stop in the body of the panel it names,
+//! else to the body's first stop that is not a text entry, else to the group that shows it, as a press on the group's
+//! empty body does.
 
 use super::Numbered;
 use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Node, SplitSize, Workspace};
 use craft_behavior::{Axis, PartKey};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, Show as _, Tracked, clicked};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, Tracked, clicked};
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, trial};
@@ -145,10 +146,12 @@ fn request_reaches_the_play_body(root: Node<usize>, other: &str) {
     assert!(plays.get() > 0, "Space reaches the control in 0's body");
 }
 
-/// Panel 0's body is a search field, then a Play button when `play` is set; the field's text is shared.
+/// Panel 0's body is a search field, then a Play button when `play` is set; the field's text is shared. With `snaps`
+/// a Snap button comes before Play, and Play is the body's default stop.
 struct SearchBody {
     search: Rc<RefCell<String>>,
     play: Option<Rc<Cell<u32>>>,
+    snaps: Option<Rc<Cell<u32>>>,
 }
 
 impl DockPanels<usize> for SearchBody {
@@ -157,8 +160,14 @@ impl DockPanels<usize> for SearchBody {
             return;
         }
         TextField::new("Search", Bind::bound(&mut *self.search.borrow_mut())).show(ui);
+        if let Some(snaps) = &self.snaps
+            && clicked(&Button::new("Snap").show(ui))
+        {
+            snaps.set(snaps.get() + 1);
+        }
+        let play = if self.snaps.is_some() { Button::new("Play").default_stop() } else { Button::new("Play") };
         if let Some(plays) = &self.play
-            && clicked(&Button::new("Play").show(ui))
+            && clicked(&play.show(ui))
         {
             plays.set(plays.get() + 1);
         }
@@ -166,15 +175,16 @@ impl DockPanels<usize> for SearchBody {
 }
 
 /// The host's focus request for panel 0, whose body is a search field and, with `play`, a Play button after it: the
-/// fixture after the request, the field's text and the button's activations.
-fn request_into_search_body(play: bool) -> (Fixture, Rc<RefCell<String>>, Rc<Cell<u32>>) {
+/// fixture after the request, the field's text and the button's activations. With `snaps`, a Snap button sits between
+/// them and Play is the body's default stop.
+fn request_into_search_body(play: bool, snaps: Option<Rc<Cell<u32>>>) -> (Fixture, Rc<RefCell<String>>, Rc<Cell<u32>>) {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
     let (request, search, plays) = (Rc::new(Cell::new(None)), Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
     let (asked, specs) = (Rc::clone(&request), Tracked::new(Numbered));
     let (typed, played) = (Rc::clone(&search), play.then(|| Rc::clone(&plays)));
     let mut fixture = Fixture::new(move |ui| {
-        let mut panels = SearchBody { search: Rc::clone(&typed), play: played.clone() };
+        let mut panels = SearchBody { search: Rc::clone(&typed), play: played.clone(), snaps: snaps.clone() };
         let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
         if let Some(panel) = asked.take() {
             area = area.focus(panel);
@@ -192,17 +202,29 @@ fn request_into_search_body(play: bool) -> (Fixture, Rc<RefCell<String>>, Rc<Cel
 /// the panel's search field, where Paste and the panel's keys went into the field (FilmCraft's Project panel).
 #[trial]
 fn the_hosts_focus_request_passes_over_a_text_entry_in_the_body() {
-    let (mut fixture, search, plays) = request_into_search_body(true);
+    let (mut fixture, search, plays) = request_into_search_body(true, None);
     fixture.key(Key::Space, Modifiers::NONE).idle(1);
     assert!(plays.get() > 0, "Space reaches the Play button after the field");
     assert!(search.borrow().is_empty(), "nothing goes into the field: {:?}", search.borrow());
+}
+
+/// The host's request lands on the body's default stop, past the stops before it: Space reaches Play, not the Snap
+/// button ahead of it. Guards against a panel focus that took the first toolbar toggle over the area the panel's keys
+/// belong to (FilmCraft's Timeline, whose Space plays and Left steps in the track area under its toolbar).
+#[trial]
+fn the_hosts_focus_request_lands_on_the_bodys_default_stop() {
+    let snaps = Rc::new(Cell::new(0));
+    let (mut fixture, _, plays) = request_into_search_body(true, Some(Rc::clone(&snaps)));
+    fixture.key(Key::Space, Modifiers::NONE).idle(1);
+    assert!(plays.get() > 0, "Space reaches the default Play button");
+    assert_eq!(snaps.get(), 0, "the Snap button before it is passed over");
 }
 
 /// A body whose only stop is a text entry leaves the request's focus on the group's stop: typed text does not reach
 /// the field.
 #[trial]
 fn the_hosts_focus_request_leaves_a_text_entry_only_body_to_the_groups_stop() {
-    let (mut fixture, search, _) = request_into_search_body(false);
+    let (mut fixture, search, _) = request_into_search_body(false, None);
     assert!(fixture.focused_stop().is_some(), "the request focuses the group's stop");
     fixture.type_text("x").idle(1);
     assert!(search.borrow().is_empty(), "typed text does not reach the field: {:?}", search.borrow());
