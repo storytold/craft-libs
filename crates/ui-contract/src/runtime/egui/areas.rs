@@ -157,6 +157,15 @@ pub(crate) fn above_modal_layer(ctx: &Context, layer: LayerId) -> bool {
     ctx.memory(|memory| memory.is_above_modal_layer(layer))
 }
 
+/// Whether `layer` is `owner` or one of its transformed sublayers at any depth: the pointer over a transformed body
+/// (a zoomed graph's nodes) is over the component that owns the body.
+pub(crate) fn within_layer(ctx: &Context, layer: LayerId, owner: LayerId) -> bool {
+    std::iter::successors(Some(layer), |at| ctx.memory(|memory| memory.areas().parent_layer(*at))).take(MAX_SUBLAYER_DEPTH).any(|at| at == owner)
+}
+
+/// The deepest chain of transformed bodies `within_layer` walks, so a stale parent record that loops ends the walk.
+const MAX_SUBLAYER_DEPTH: usize = 16;
+
 /// The layer of a transformed body: a sublayer of `parent` in the parent's order, named by `root`.
 pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
     LayerId::new(parent.order, crate::runtime::memory::sub(root, "body_layer"))
