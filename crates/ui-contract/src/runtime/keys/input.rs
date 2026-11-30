@@ -935,10 +935,9 @@ fn note_pressed(pressed: &mut Vec<(Key, Option<Key>)>, raw: &egui::Event, event:
 fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize> {
     match (input.physical, input.typed) {
         (Some(physical), _) => pressed.iter().position(|(held, _)| *held == physical),
-        (None, Some(typed)) => pressed
-            .iter()
-            .position(|(_, held_typed)| *held_typed == Some(typed))
-            .or_else(|| pressed.iter().position(|(held, _)| *held == typed)),
+        (None, Some(typed)) => {
+            pressed.iter().position(|(_, held_typed)| *held_typed == Some(typed)).or_else(|| pressed.iter().position(|(held, _)| *held == typed))
+        }
         (None, None) => None,
     }
 }
