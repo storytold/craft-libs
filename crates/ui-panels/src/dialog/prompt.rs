@@ -13,6 +13,7 @@ use crate::runtime::focus::Initial;
 use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
 use craft_behavior::{IconId, Mixed};
+use craft_host::{AlertAnswer, AlertButton, AlertId, AlertRole, NativeAlert};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -150,6 +151,112 @@ fn default_answer(answers: &[FooterButton]) -> Option<usize> {
 }
 
 type Below<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// Where a prompt stands with the platform's own alert: the ticket of the alert it asked for, or that it draws itself
+/// for this opening (the alert could not show), and the pass that last asked, so a state left from an earlier opening
+/// is dropped.
+#[derive(Clone, Copy, Default)]
+struct NativeState {
+    asked: Option<AlertId>,
+    drawn: bool,
+    pass: u64,
+}
+
+/// The pass's outcome of the platform's own alert, where the app's file service shows one (`Files::alert`; on Linux
+/// and the BSDs, zenity's message box). `None` draws the prompt instead: the service shows no alert (none on this
+/// platform or none installed, a scripted service, the web), a native alert cannot carry the prompt (a list of lines,
+/// a details section, the caller's own content such as Apply to All, an unavailable answer, an Escape answer other
+/// than Cancel, buttons it cannot place), or the alert could not show. The alert carries the title, the message, the
+/// tone line, paragraphs and note as text under it, and each answer on a button placed by its role: Enter's answer as
+/// the default, Cancel as the one Escape and closing give. While it waits the prompt draws nothing.
+fn native_alert(
+    ui: &mut Ui,
+    title: &Label,
+    message: &Label,
+    answers: &[FooterButton],
+    extras: &Extras<'_>,
+    keys: (Option<usize>, Option<usize>),
+) -> Option<PromptOutput> {
+    let (escape_at, enter_at) = keys;
+    let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel);
+    if answers.is_empty()
+        || answers.iter().any(|answer| !answer.is_enabled())
+        || (answers.len() > 1 && escape_at != cancel_at)
+        || !extras.lines.is_empty()
+        || extras.details.is_some()
+        || extras.below.is_some()
+    {
+        return None;
+    }
+    let env = Env::of(ui);
+    let view = env.view();
+    let host = view.host()?.clone();
+    let question = view.resolve(message).as_str().to_owned();
+    let ctx = ui.ctx().clone();
+    let key = ui.scope_id().with(("native alert", &question));
+    let pass = ctx.cumulative_pass_nr();
+    let state = crate::runtime::memory::with_session(&ctx, key, |state: &mut NativeState| {
+        if pass > state.pass + 2 {
+            *state = NativeState::default();
+        }
+        state.pass = pass;
+        *state
+    });
+    if state.drawn {
+        return None;
+    }
+    let set = |change: &dyn Fn(&mut NativeState)| crate::runtime::memory::with_session(&ctx, key, |state: &mut NativeState| change(state));
+    let id = match state.asked {
+        Some(id) => id,
+        None => {
+            let informative: Vec<String> = extras
+                .tone
+                .iter()
+                .map(|(_, text)| text)
+                .chain(&extras.paragraphs)
+                .chain(&extras.note)
+                .map(|text| view.resolve(text).as_str().trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .collect();
+            let buttons = answers
+                .iter()
+                .enumerate()
+                .map(|(at, answer)| {
+                    let role = match answer.role() {
+                        _ if Some(at) == enter_at => AlertRole::Default,
+                        DialogRole::Cancel => AlertRole::Cancel,
+                        DialogRole::Destructive => AlertRole::Destructive,
+                        _ => AlertRole::Other,
+                    };
+                    AlertButton::new(view.resolve(answer.label()).as_str(), role)
+                })
+                .collect();
+            let alert = NativeAlert::new(question, informative.join("\n\n"), buttons).title(view.resolve(title).as_str());
+            match host.files().alert(alert) {
+                Some(id) => {
+                    set(&|state| state.asked = Some(id));
+                    id
+                }
+                None => {
+                    set(&|state| state.drawn = true);
+                    return None;
+                }
+            }
+        }
+    };
+    let waiting = |ui: &mut Ui| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+    match host.files().take_alert(id) {
+        None => Some(PromptOutput { response: waiting(ui), closed: None, picked: None }),
+        Some(AlertAnswer::Button(at)) if at < answers.len() => {
+            set(&|state| *state = NativeState::default());
+            Some(PromptOutput { response: waiting(ui), closed: Some(CloseReason::Activated), picked: Some(at) })
+        }
+        Some(_) => {
+            set(&|state| state.drawn = true);
+            None
+        }
+    }
+}
 
 /// What a prompt shows under its message, in this order: a tone line, paragraphs, a list of lines, a collapsible
 /// section, and the caller's own content.
@@ -309,6 +416,13 @@ impl<'a> Prompt<'a> {
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
         let Prompt { title, message, answers, extras, icon, open, escape, alert, layer_role } = self;
         let (escape_at, enter_at) = (escape_answer(&answers, escape), default_answer(&answers));
+        // The platform's own alert, where the app's file service shows one and it can carry the prompt; drawn below
+        // everywhere else, and always for a job's progress window.
+        if layer_role != LayerRole::Progress
+            && let Some(output) = native_alert(ui, &title, &message, &answers, &extras, (escape_at, enter_at))
+        {
+            return output;
+        }
         // With no available default answer (none, or a blocked one) focus stays off the buttons: landing on the first
         // other one would let Enter answer with it (Discard under a blocked Recover, Cancel in a job window).
         let initial = if enter_at.is_some() { Initial::Default } else { Initial::Keep };

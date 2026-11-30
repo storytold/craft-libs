@@ -1421,3 +1421,114 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
 }
 
+/// A file service that shows "native" alerts by recording them and answers each with `answer` once it has been polled
+/// twice, as a box the user answers a moment later; without native alerts it answers `None`, as a scripted service
+/// does.
+struct NativeAlerts {
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    asked: std::sync::Mutex<Vec<craft_host::NativeAlert>>,
+    polls: std::sync::atomic::AtomicUsize,
+    files: craft_host::NoPickFiles,
+}
+
+impl craft_host::Files for NativeAlerts {
+    fn pick(&self, request: craft_host::PickRequest) -> craft_host::PickId {
+        self.files.pick(request)
+    }
+    fn take_answer(&self, id: craft_host::PickId) -> Option<craft_host::Picked> {
+        self.files.take_answer(id)
+    }
+    fn forget(&self, id: craft_host::PickId) {
+        self.files.forget(id);
+    }
+    fn pending_pick(&self) -> Option<craft_host::PendingPick> {
+        self.files.pending_pick()
+    }
+    fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft_host::FileError> {
+        self.files.read(path)
+    }
+    fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft_host::WriteIntent) -> Result<bool, craft_host::FileError> {
+        self.files.write(path, bytes, intent)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
+        self.files.last_folder(purpose)
+    }
+    fn save(&self, request: craft_host::PickRequest, bytes: Vec<u8>) -> craft_host::PickId {
+        self.files.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        false
+    }
+    fn browser_saves(&self) -> bool {
+        false
+    }
+    fn alert(&self, alert: craft_host::NativeAlert) -> Option<craft_host::AlertId> {
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.push(alert);
+        self.native.then(|| craft_host::AlertId(asked.len() as u64))
+    }
+    fn take_alert(&self, _: craft_host::AlertId) -> Option<craft_host::AlertAnswer> {
+        (self.polls.fetch_add(1, Ordering::Relaxed) >= 2).then_some(self.answer)
+    }
+}
+
+/// What the unsaved-changes question asked of a file service with or without native alerts, whether it was drawn
+/// while the alert waited, what it answered and whether it was drawn at the end.
+fn ask_unsaved_natively(
+    native: bool,
+    answer: craft_host::AlertAnswer,
+    remaining: usize,
+) -> (Vec<craft_host::NativeAlert>, bool, Option<CloseAnswer>, bool) {
+    let service = Arc::new(NativeAlerts {
+        native,
+        answer,
+        asked: std::sync::Mutex::new(Vec::new()),
+        polls: std::sync::atomic::AtomicUsize::new(0),
+        files: craft_host::NoPickFiles::default(),
+    });
+    let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+    let host_service = Arc::new(craft_host::Host::builder(app).files(service.clone()).build());
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&dialogs);
+    fixture.host(host_service).os(Os::Linux);
+    dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").remaining(remaining));
+    fixture.idle(1);
+    let drawn_while_waiting = !fixture.by_role(Role::ALERT_DIALOG).is_empty();
+    fixture.idle(6);
+    let answered = dialogs.borrow_mut().take::<UnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
+    let drawn = !fixture.by_role(Role::ALERT_DIALOG).is_empty();
+    let asked = service.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    (asked, drawn_while_waiting, answered, drawn)
+}
+
+/// The unsaved-changes question shows as the platform's own alert where the app's file service shows one (on Linux,
+/// zenity's box): it asks with its title and question and each answer on a button placed by its role (Save the
+/// default, Cancel the one Escape and closing give), draws nothing while the alert waits, and takes the alert's answer
+/// as its own. A service without native alerts and an alert that could not show get the drawn question, and so does
+/// Apply to All, which the box cannot carry.
+#[trial]
+fn the_unsaved_question_asks_the_platforms_own_alert() {
+    use craft_host::{AlertAnswer, AlertRole};
+    let (asked, drawn_while_waiting, _, _) = ask_unsaved_natively(true, AlertAnswer::Button(2), 1);
+    let question = asked.first().expect("the question asks for the platform's alert");
+    assert_eq!(question.title, "Unsaved changes", "the title heads the alert");
+    assert!(question.message.contains("poster.psd"), "the question is the alert's message: {question:?}");
+    let roles: Vec<(&str, AlertRole)> = question.buttons.iter().map(|button| (button.label.as_str(), button.role)).collect();
+    assert_eq!(roles, [("Don't Save", AlertRole::Other), ("Cancel", AlertRole::Cancel), ("Save", AlertRole::Default)], "each answer with its role");
+    assert!(!drawn_while_waiting, "nothing is drawn while the platform's alert waits");
+    for (at, expected) in [(0, CloseAnswer::DontSave), (1, CloseAnswer::Cancel), (2, CloseAnswer::Save)] {
+        let (_, _, answered, drawn) = ask_unsaved_natively(true, AlertAnswer::Button(at), 1);
+        assert_eq!(answered, Some(expected), "the alert's button {at} answers {expected:?}");
+        assert!(!drawn, "the question is never drawn beside the alert");
+    }
+    let drawn_cases = [
+        (false, AlertAnswer::Button(2), 1, "a service without native alerts"),
+        (true, AlertAnswer::Unavailable, 1, "an alert that could not show"),
+        (true, AlertAnswer::Button(2), 3, "Apply to All"),
+    ];
+    for (native, answer, remaining, case) in drawn_cases {
+        let (_, _, answered, drawn) = ask_unsaved_natively(native, answer, remaining);
+        assert!(answered.is_none() && drawn, "{case}: the question is drawn and waits for its own answer");
+    }
+}
