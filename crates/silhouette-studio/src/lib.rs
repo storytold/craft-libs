@@ -2,8 +2,8 @@
 //! `.studio3` (header `silhouette05;`).
 //!
 //! It reads every object's outline (open and closed paths, lines and Bézier curves, compound
-//! paths, text as outlines), each outline's line colour, the groups objects belong to and the page size. Coordinates are
-//! millimetres from the page's top-left corner, y down, as the file stores them. Fills, layers
+//! paths, text as outlines), each outline's line and fill colours, the groups objects belong to and the page size. Coordinates are
+//! millimetres from the page's top-left corner, y down, as the file stores them. Layers
 //! and cut settings are not read.
 //!
 //! The layout comes from differential analysis of documents drawn and saved in Silhouette
@@ -67,6 +67,8 @@ pub struct Shape {
     pub path: BezPath,
     /// The object's line colour (R, G, B), when its style record was found.
     pub line_color: Option<[u8; 3]>,
+    /// The object's fill colour (R, G, B), if the style record contains it.
+    pub fill_color: Option<[u8; 3]>,
     /// The innermost group holding the object: an index into [`Imported::group_parents`].
     pub group: Option<usize>,
 }
@@ -144,18 +146,31 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
             warnings.push(format!("skipped a path at byte {at}: coordinates out of range"));
             continue;
         }
-        shapes.push(Shape { path: bez, line_color: line_color_before(body, style_from, at), group: None });
-        starts.push(at);
+        shapes.push(Shape {
+            path: bez,
+            line_color: line_color_before(body, style_from, at),
+            fill_color: fill_color_before(body, style_from, at),
+            group: None,
+        });
+        starts.push((at, path.end));
         style_from = path.end;
     }
     if budget.get() == 0 {
         return Err(bad("too much data that only looks like outlines"));
     }
     let spans = group_spans(body, &root);
-    for (shape, &at) in shapes.iter_mut().zip(&starts) {
-        shape.group = enclosing(&spans, (at, at + 1), None);
-    }
-    let group_parents = spans.iter().enumerate().map(|(i, &span)| enclosing(&spans, span, Some(i))).collect();
+    let group_parents = match spans.and_then(|spans| group_memberships(&spans, &starts)) {
+        Some((parents, members)) => {
+            for (shape, group) in shapes.iter_mut().zip(members) {
+                shape.group = group;
+            }
+            parents
+        }
+        None => {
+            warnings.push("group records could not be read consistently; outlines retained".to_string());
+            Vec::new()
+        }
+    };
     Ok(Imported { version, page_mm: page_size(body, &root), shapes, group_parents, warnings })
 }
 
@@ -168,7 +183,7 @@ const GROUP_SEARCH_BUDGET: usize = 64 * 1024 * 1024;
 /// counting itself) holds its members' records and ends shortly after its type name,
 /// length-prefixed "Group". Found by saving the same two rectangles ungrouped and grouped in
 /// Silhouette Studio 5.0.556 and comparing the bytes.
-fn group_spans(d: &[u8], root: &Block) -> Vec<(usize, usize)> {
+fn group_spans(d: &[u8], root: &Block) -> Option<Vec<(usize, usize)>> {
     const NAME: &[u8] = b"\x05\x00\x00\x00Group";
     let window = d.get(root.start..root.end).unwrap_or_default();
     let mut spans = Vec::new();
@@ -178,7 +193,7 @@ fn group_spans(d: &[u8], root: &Block) -> Vec<(usize, usize)> {
         let name = root.start + offset + rel;
         offset += rel + 1;
         if spans.len() >= MAX_GROUPS || budget == 0 {
-            break;
+            return None;
         }
         // The nearest record start before the name whose record ends just after it.
         let mut start = name;
@@ -186,7 +201,7 @@ fn group_spans(d: &[u8], root: &Block) -> Vec<(usize, usize)> {
             start -= 1;
             budget -= 1;
             if let Some(b) = block(d, start)
-                && b.end > name
+                && b.end >= name + NAME.len()
                 && b.end <= name.saturating_add(512)
                 && b.end <= root.end
             {
@@ -195,18 +210,47 @@ fn group_spans(d: &[u8], root: &Block) -> Vec<(usize, usize)> {
             }
         }
     }
+    if budget == 0 {
+        return None;
+    }
     spans.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    spans
+    spans.dedup();
+    Some(spans)
 }
 
-/// The smallest span, other than `skip`, that holds `start..end` and is not that span itself.
-fn enclosing(spans: &[(usize, usize)], (start, end): (usize, usize), skip: Option<usize>) -> Option<usize> {
-    spans
-        .iter()
-        .enumerate()
-        .filter(|&(i, &(s, e))| Some(i) != skip && s <= start && end <= e && (s, e) != (start, end))
-        .min_by_key(|&(_, &(s, e))| e - s)
-        .map(|(i, _)| i)
+/// Resolve laminar group records and sorted outline intervals by a forward sweep.
+/// Crossing group intervals are not a tree; don't infer metadata from them.
+fn group_memberships(spans: &[(usize, usize)], outlines: &[(usize, usize)]) -> Option<(Vec<Option<usize>>, Vec<Option<usize>>)> {
+    let mut parents = Vec::with_capacity(spans.len());
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        while stack.last().is_some_and(|&j| spans[j].1 <= start) {
+            stack.pop();
+        }
+        if stack.last().is_some_and(|&j| spans[j].1 < end) {
+            return None;
+        }
+        parents.push(stack.last().copied());
+        stack.push(i);
+    }
+
+    stack.clear();
+    let mut next = 0usize;
+    let mut members = Vec::with_capacity(outlines.len());
+    for &(start, end) in outlines {
+        while let Some(&(group_start, _)) = spans.get(next).filter(|s| s.0 <= start) {
+            while stack.last().is_some_and(|&j| spans[j].1 <= group_start) {
+                stack.pop();
+            }
+            stack.push(next);
+            next += 1;
+        }
+        while stack.last().is_some_and(|&j| spans[j].1 < end) {
+            stack.pop();
+        }
+        members.push(stack.last().copied());
+    }
+    Some((parents, members))
 }
 
 /// `.studio3`: the header is a table of little-endian u64 section lengths; the
@@ -472,13 +516,59 @@ mod tests {
         let mut d = b"silhouette04;".to_vec();
         d.extend(block(&root_payload));
         let root = super::block(&d, MAGIC_LEN).unwrap();
-        let spans = group_spans(&d, &root);
+        let spans = group_spans(&d, &root).unwrap();
         assert_eq!(spans.len(), 1);
         let (s, e) = spans[0];
         assert_eq!(e - s, group.len());
-        assert_eq!(enclosing(&spans, (s + 6, s + 7), None), Some(0));
-        assert_eq!(enclosing(&spans, (e + 1, e + 2), None), None);
-        assert_eq!(enclosing(&spans, (s, e), Some(0)), None, "a group is not its own parent");
+        let (parents, members) = group_memberships(&spans, &[(s + 6, s + 7), (e + 1, e + 2)]).unwrap();
+        assert_eq!(parents, vec![None], "a group is not its own parent");
+        assert_eq!(members, vec![Some(0), None]);
+    }
+
+    #[test]
+    fn nested_groups_keep_innermost_members_and_outer_parent() {
+        let spans = [(10, 100), (15, 35), (50, 90), (60, 80), (120, 140)];
+        let outlines = [(12, 14), (20, 30), (40, 45), (65, 70), (110, 115), (125, 130)];
+        let (parents, members) = group_memberships(&spans, &outlines).unwrap();
+        assert_eq!(parents, vec![None, Some(0), Some(0), Some(2), None]);
+        assert_eq!(members, vec![Some(0), Some(1), Some(0), Some(3), None, Some(4)]);
+    }
+
+    /// The tail of a style record as `.studio3` files store it: the cap and join names, then
+    /// the fill flag and, with a fill, R, G, B, A as f32.
+    fn style_tail(fill: Option<[f32; 4]>) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        out.push(1);
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        match fill {
+            Some(rgba) => {
+                out.push(1);
+                for v in rgba {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            None => out.extend_from_slice(&[0; 17]),
+        }
+        out
+    }
+
+    #[test]
+    fn fill_colours_come_from_the_style_records_tail() {
+        // The floats a blue fill (#1B7CB8) was saved with.
+        let blue = style_tail(Some([0.105_882_354, 0.486_274_5, 0.721_568_64, 1.0]));
+        assert_eq!(fill_color_before(&blue, 0, blue.len()), Some([0x1B, 0x7C, 0xB8]));
+        let none = style_tail(None);
+        assert_eq!(fill_color_before(&none, 0, none.len()), None);
+        // The last record before the outline wins; a bad float is no fill.
+        let mut both = style_tail(Some([1.0, 0.0, 0.0, 1.0]));
+        both.extend(style_tail(None));
+        assert_eq!(fill_color_before(&both, 0, both.len()), None);
+        let wild = style_tail(Some([f32::NAN, 0.0, 0.0, 1.0]));
+        assert_eq!(fill_color_before(&wild, 0, wild.len()), None);
+        assert_eq!(fill_color_before(&blue, 0, 10), None, "the window ends before the flag");
     }
 
     fn block(payload: &[u8]) -> Vec<u8> {
