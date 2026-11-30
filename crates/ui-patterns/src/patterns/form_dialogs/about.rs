@@ -479,12 +479,16 @@ impl Shown<'_> {
         let (words, writer) = (self.words, self.writer);
         let list: &[Contributor] = &self.credits.contributors;
         let mut work = view.borrow().clone();
+        // The controls are keyed `about.credits.*`, beside the tabs' `about.tab.*`.
         let names = [
-            Entry::new(NameMode::Username, words.username.clone()),
-            Entry::new(NameMode::DisplayName, words.display_name.clone()),
-            Entry::new(NameMode::RealName, words.real_name.clone()),
+            Entry::new(NameMode::Username, words.username.clone()).full_key("about.credits.names.username"),
+            Entry::new(NameMode::DisplayName, words.display_name.clone()).full_key("about.credits.names.displayName"),
+            Entry::new(NameMode::RealName, words.real_name.clone()).full_key("about.credits.names.realName"),
         ];
-        let views = [Entry::new(false, words.grab_bag.clone()), Entry::new(true, words.table.clone())];
+        let views = [
+            Entry::new(false, words.grab_bag.clone()).full_key("about.credits.grabBag"),
+            Entry::new(true, words.table.clone()).full_key("about.credits.table"),
+        ];
         let sorts: Vec<Entry<ContributorSort>> = ContributorSort::ALL.iter().map(|key| Entry::new(*key, key.labels(words).0.clone())).collect();
         Stack::new().show(ui, |ui, _| {
             Row::new().wrap(true).show(ui, |ui, _| {
@@ -493,12 +497,12 @@ impl Shown<'_> {
                 Divider::vertical().show(ui);
                 Text::new(words.sort.clone()).show(ui);
                 let before = work.sort;
-                Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).show(ui);
+                Select::new(words.sort.clone(), Bind::bound(&mut work.sort), &sorts).automation_key("about.credits.sort").show(ui);
                 if work.sort != before {
                     work.descending = !work.sort.default_ascending();
                 }
                 let icon = IconId::new(if work.descending { "chevron_down" } else { "chevron_up" });
-                if clicked(&IconButton::new(icon).label(words.reverse.clone()).show(ui)) {
+                if clicked(&IconButton::new(icon).label(words.reverse.clone()).automation_key("about.credits.reverse").show(ui)) {
                     work.descending = !work.descending;
                 }
                 Divider::vertical().show(ui);

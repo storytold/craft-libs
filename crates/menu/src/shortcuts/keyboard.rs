@@ -77,6 +77,16 @@ impl Mod {
             Mod::Shift => "⇧",
         }
     }
+
+    /// The modifier's word in automation keys, the same on every platform.
+    fn key_word(self) -> &'static str {
+        match self {
+            Mod::Cmd => "Cmd",
+            Mod::Ctrl => "Ctrl",
+            Mod::Alt => "Alt",
+            Mod::Shift => "Shift",
+        }
+    }
 }
 
 /// A keycap: a key, a modifier, a key the dialog does not bind (Caps Lock, Win), or a gap.
@@ -349,6 +359,8 @@ struct KeyCaps {
     #[common]
     common: craft_ui::contract::Common,
     caps: Vec<CapView>,
+    /// The dialog's automation key, which the caps' keys sit under.
+    keys: Option<std::sync::Arc<str>>,
     key: Option<Key>,
     toggled: Option<Mod>,
 }
@@ -356,7 +368,7 @@ struct KeyCaps {
 impl KeyCaps {
     /// The keycaps of an empty layout, for the registry's style measurements.
     fn sample() -> Self {
-        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), key: None, toggled: None }
+        KeyCaps { common: craft_ui::contract::Common::new(), caps: Vec::new(), keys: None, key: None, toggled: None }
     }
 
     fn unit(rect: Rect) -> f32 {
@@ -448,10 +460,24 @@ impl Component for KeyCaps {
     }
 
     fn access(&self, access: &mut Access, _cx: &Cx<'_, Self>) {
+        let mut mods_seen: Vec<Mod> = Vec::new();
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
+            // `<dialog>.key.<Key>` and `<dialog>.mod.<Mod>`; a modifier's second cap, on the right, adds `.right`.
+            let tail = match view.cap {
+                Cap::Key(key) => Some(format!("key.{}", key.name())),
+                Cap::Mod(m) => {
+                    let right = mods_seen.contains(&m);
+                    mods_seen.push(m);
+                    Some(format!("mod.{}{}", m.key_word(), if right { ".right" } else { "" }))
+                }
+                _ => None,
+            };
             let node = access.node(Self::part(at, view), Role::BUTTON);
             node.name = Name::Text(view.name.clone());
             node.description = Some(view.description.clone());
+            if let (Some(dialog), Some(tail)) = (&self.keys, tail) {
+                node.full_key(craft_ui::runtime::access::part_key(dialog, &tail));
+            }
         }
     }
 
@@ -674,6 +700,7 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                 let caps = KeyCaps {
                     common: craft_ui::contract::Common::new(),
                     caps: cap_views(env, &state.keyboard, &index.1, mods),
+                    keys: env.key.clone(),
                     key: None,
                     toggled: None,
                 };
