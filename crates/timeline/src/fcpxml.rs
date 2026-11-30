@@ -402,9 +402,12 @@ impl<'a> Imp<'a, '_, '_> {
         let src = child(n, "media-rep").and_then(|m| m.attribute("src")).or_else(|| n.attribute("src"));
         let fmt = n.attribute("format").and_then(|f| self.formats.get(f)).copied();
         let mut has_video = flag(n, "hasVideo").unwrap_or(false);
-        let has_audio = flag(n, "hasAudio").unwrap_or(false);
+        let mut has_audio = flag(n, "hasAudio").unwrap_or(false);
         if !has_video && !has_audio {
-            has_video = kind_from_ext(src.unwrap_or(&name)) != MediaKind::AudioOnly;
+            // An asset with neither flag is guessed from its extension; audio must then be set too,
+            // or the clip has no kind and drops off the timeline.
+            has_audio = kind_from_ext(src.unwrap_or(&name)) == MediaKind::AudioOnly;
+            has_video = !has_audio;
         }
         let start = attr_time(n, "start").unwrap_or(Tick::ZERO);
         let rate = fmt.map(|f| f.0).unwrap_or_default();
