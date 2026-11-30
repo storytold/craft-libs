@@ -66,15 +66,8 @@ fn swipe(fixture: &mut Fixture, per_frame: f32, pause: f64) {
 #[trial]
 fn a_touchpad_glide_stops_in_the_pass_the_edge_clamp_leaves_the_view_where_it_was() {
     let (mut fixture, view) = glide_rig(true);
-    let start = view.get();
     swipe(&mut fixture, 30.0, 0.0);
     let lifted = view.get().center.x;
-    eprintln!(
-        "DIAG a_touchpad_glide_stops_in_the_pass_the_edge_clamp_leaves_the_view_where_it_was: start x {} width {} zoom {}, lifted x {lifted}",
-        start.center.x,
-        start.rect.width(),
-        start.zoom
-    );
     fixture.frame(vec![]);
     let mut last = view.get().center.x;
     assert!(last > lifted, "a fast lift glides on over later passes: {lifted} -> {last}");
@@ -900,6 +893,78 @@ fn a_canvas_runs_the_view_commands_its_app_queues_before_the_fired_ones_and_repo
 }
 
 #[trial]
+fn a_zoom_command_keeps_the_middle_and_only_user_input_reports_zoomed() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+    let queue = Rc::new(RefCell::new(Vec::<ViewRequest>::new()));
+    let passes = Rc::new(RefCell::new(Vec::<(CanvasView, bool)>::new()));
+    let (shown, asked, seen) = (Rc::clone(&view), Rc::clone(&queue), Rc::clone(&passes));
+    let mut options = NavigationOptions::default();
+    options.animated_zoom = false;
+    options.overscroll = true;
+    let mut fixture = Fixture::new(move |ui| {
+        // A queue belongs to the pass that receives it, as do the frame's pointer events.
+        let requests = std::mem::take(&mut *asked.borrow_mut());
+        let given = shown.get();
+        let output =
+            Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).navigation(options).queued(&requests).show(ui, |_, _| {}).output;
+        let next = output.view.unwrap_or(given);
+        shown.set(next);
+        seen.borrow_mut().push((next, output.zoomed));
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the zoom command trial runs each frame twice");
+        }
+    });
+    fixture.settle();
+    assert!(passes.borrow().iter().all(|(_, zoomed)| !zoomed), "the first fit reports no user zoom");
+    for command in [ViewCommands::ZoomIn, ViewCommands::ZoomIn, ViewCommands::ZoomOut] {
+        let before = view.get();
+        let middle = before.to_doc(before.rect.center());
+        passes.borrow_mut().clear();
+        queue.borrow_mut().push(ViewRequest::Command(command));
+        fixture.frame(vec![]);
+        let after = view.get();
+        assert!(
+            if command == ViewCommands::ZoomIn { after.zoom > before.zoom } else { after.zoom < before.zoom },
+            "the requested command changes the zoom"
+        );
+        assert!(after.to_screen(middle).distance(after.rect.center()) < 0.5, "the middle document point stays at the middle of the view");
+        assert!(passes.borrow().iter().any(|(_, zoomed)| *zoomed), "the command reports a zoom in its own pass");
+        assert!(passes.borrow().last().is_some_and(|(_, zoomed)| !zoomed), "the second pass reports no repeated zoom");
+        assert!(passes.borrow().iter().all(|(view, _)| view.zoom == after.zoom), "the command applies only once in the frame");
+    }
+    let before = view.get();
+    passes.borrow_mut().clear();
+    queue.borrow_mut().extend([ViewRequest::Command(ViewCommands::ZoomIn), ViewRequest::Command(ViewCommands::ZoomOut)]);
+    fixture.frame(vec![]);
+    assert_eq!(view.get().zoom, before.zoom, "opposite commands can return to the starting rung");
+    assert!(passes.borrow().iter().any(|(_, zoomed)| *zoomed), "a net-zero sequence still contains a user zoom");
+    passes.borrow_mut().clear();
+    queue.borrow_mut().push(ViewRequest::Place(ViewCommands::FitOnScreen));
+    fixture.frame(vec![]);
+    assert!(passes.borrow().iter().all(|(_, zoomed)| !zoomed), "placing a view reports no user zoom");
+
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::ALT,
+    };
+    for event in [wheel, egui::Event::Zoom(1.2)] {
+        let before = view.get();
+        passes.borrow_mut().clear();
+        fixture.frame(vec![event]);
+        assert!(view.get().zoom != before.zoom, "the pointer input zooms through the canvas's wheel path");
+        assert!(passes.borrow().iter().any(|(_, zoomed)| *zoomed), "wheel and pinch zooms report their own input pass");
+        assert!(passes.borrow().last().is_some_and(|(_, zoomed)| !zoomed), "a second pass repeats no wheel or pinch zoom");
+    }
+    passes.borrow_mut().clear();
+    fixture.room(Vec2::new(700.0, 500.0)).frame(vec![]);
+    assert!(passes.borrow().iter().all(|(_, zoomed)| !zoomed), "a changed canvas rect reports no user zoom");
+}
+
+#[trial]
 fn a_wheel_zoom_keeps_the_point_under_the_pointer_where_an_app_widget_covers_the_body() {
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
     let shown = Rc::clone(&view);
@@ -1049,6 +1114,20 @@ fn pinch_and_rotation_follow_the_gesture_options_and_the_flip() {
     let five: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![egui::Event::Rotate(5.0_f32.to_radians())]];
     let (_, wrapped) = gestured(navigation(true, true, true), 178.0, false, five);
     assert!(wrapped > -180.0 && wrapped <= 180.0 && (wrapped + 177.0).abs() < 0.05, "178° turned 5° more is -177°: {wrapped}");
+}
+
+/// Zoom with Trackpad Pinch off refuses the pinch but not the wheel under the zoom modifier, which the input layer
+/// hands over as a zoom factor like a pinch's: a slide show that refuses pinch still zooms with Ctrl+wheel.
+#[trial]
+fn the_zoom_modifier_wheel_zooms_with_trackpad_pinch_off() {
+    for held in [Modifiers::CTRL, Modifiers::COMMAND] {
+        let wheel: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![line_event(4.0, held)]];
+        let (before, after) = views_after(navigation(false, true, false), 0.0, false, held, wheel);
+        assert!(after.zoom > before.zoom, "{held:?} + wheel zooms in with pinch off: {} -> {}", before.zoom, after.zoom);
+        let pinch: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![egui::Event::Zoom(1.2)]];
+        let (before, after) = views_after(navigation(false, true, false), 0.0, false, Modifiers::NONE, pinch);
+        assert!((after.zoom / before.zoom - 1.0).abs() < 1e-4, "the pinch stays refused");
+    }
 }
 
 #[trial]
