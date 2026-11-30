@@ -1360,14 +1360,20 @@ fn the_popup_layout_keeps_the_filters_behind_one_button() {
     fx.settle();
     open(&mut fx);
     assert!(!present(&fx, "Font Technology"), "the chips wait in the popover");
-    let button = fx.by_label("Filter").expect("the one filter button");
-    fx.click(&button);
+    let button = fx.by_label("Filter").expect("the one filter button").rect;
+    fx.click_at(button.center());
     fx.settle();
     assert!(present(&fx, "Font Technology"), "the filter button opens the chips");
     let favorites = fx.by_label("Show favorite fonts").expect("the favorites chip");
     fx.click(&favorites);
     fx.settle();
     assert!(filters.borrow().favorites, "the chip writes the shared filters");
+    let opener = fx.by_label("Filter").expect("the filter button again");
+    fx.click(&opener);
+    fx.settle();
+    assert_eq!(fx.by_role(craft_ui::runtime::access::Role::DIALOG).len(), 0, "the opener closes the popover and the release does not reopen it");
+    fx.settle();
+    assert_eq!(fx.by_role(craft_ui::runtime::access::Role::DIALOG).len(), 0, "the closed popover stays closed");
 }
 
 /// The class column is a list of options: a class narrows the list, All Classes brings every family back.

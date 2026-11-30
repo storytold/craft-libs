@@ -676,7 +676,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let button = IconButton::new(IconSpec::svg(IconId::new("funnel")))
                         .label(words.filter.clone())
                         .selected(filters.any())
-                        .popup(PopupKind::Menu)
+                        .popup(PopupKind::Dialog)
                         .show(ui);
                     if clicked(&button) {
                         filter_open = !filter_open;
