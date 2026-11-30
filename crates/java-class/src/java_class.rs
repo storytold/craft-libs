@@ -878,7 +878,9 @@ impl ClassFile {
             // multianewarray class, dims
             operand = format!("{}, {}", operand, i.int.unwrap_or(0));
         }
-        let mut s = if operand.is_empty() { i.name.to_string() } else { format!("{} {}", i.name, operand) };
+        // `wide` is a prefix in the bytes but part of the mnemonic when shown, as in javap.
+        let mnemonic = if i.wide { format!("{}_w", i.name) } else { i.name.to_string() };
+        let mut s = if operand.is_empty() { mnemonic } else { format!("{mnemonic} {operand}") };
         if let Some(sw) = &i.switch {
             let cases: Vec<String> = sw.pairs.iter().take(32).map(|(k, t)| format!("{k} -> {t}")).collect();
             s.push_str(&format!("  # default -> {}; {}", sw.default, cases.join(", ")));
@@ -1052,6 +1054,53 @@ mod tests {
         let cf = parse(&bytes).unwrap();
         assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
         cf
+    }
+
+    /// A minimal class with one `static void w()` whose code is made only of `wide` forms.
+    fn wide_class() -> ClassFile {
+        let utf8 = |s: &str| {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(s.as_bytes());
+            bytes
+        };
+        let pool = [utf8("sample/Wide"), vec![7, 0, 1], utf8("java/lang/Object"), vec![7, 0, 3], utf8("w"), utf8("()V"), utf8("Code")];
+        // wide iload 300; wide iinc 300, 1; return
+        let code = [0xc4, 0x15, 0x01, 0x2c, 0xc4, 0x84, 0x01, 0x2c, 0x00, 0x01, 0xb1];
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 8];
+        bytes.extend(pool.into_iter().flatten());
+        // public/super, this, super, no interfaces or fields, one method.
+        bytes.extend_from_slice(&[0, 0x21, 0, 2, 0, 4, 0, 0, 0, 0, 0, 1]);
+        for word in [9u16, 5, 6, 1, 7] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.extend_from_slice(&(12u32 + code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 1, 0x2d]); // max_stack 1, max_locals 301
+        bytes.extend_from_slice(&(code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&code);
+        bytes.extend_from_slice(&[0, 0, 0, 0]); // exception table and nested attributes
+        bytes.extend_from_slice(&[0, 0]); // class attributes
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        cf
+    }
+
+    #[test]
+    fn formatted_text_tells_a_wide_instruction_from_its_narrow_form() {
+        let cf = wide_class();
+        let code = &cf.methods[0].code.as_ref().unwrap().bytecode;
+        let (ins, complete) = java_ops::decode(code, 100);
+        assert!(complete, "{ins:?}");
+        assert_eq!((ins.len(), ins.iter().filter(|i| i.wide).count()), (3, 2), "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        // The operand is kept, and the mnemonic names the widened form javap prints.
+        assert!(text[0].contains("iload_w") && text[0].ends_with("300"), "{text:?}");
+        assert!(text[1].contains("iinc_w") && text[1].ends_with("300, 1"), "{text:?}");
+        // A narrow instruction with the same local must not render the same way.
+        let narrow_iload = cf.format_insn(&java_ops::decode_one(&[0x15, 0x01], 0).unwrap());
+        let narrow_iinc = cf.format_insn(&java_ops::decode_one(&[0x84, 0x01, 0x01], 0).unwrap());
+        assert_ne!(text[0], narrow_iload, "wide and narrow iload render alike");
+        assert_ne!(text[1], narrow_iinc, "wide and narrow iinc render alike");
     }
 
     #[test]
