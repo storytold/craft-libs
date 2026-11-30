@@ -295,8 +295,9 @@ impl Outcome for ParamDialogOutput {
 ///   `preview_on` (on the canvas, or as the picture it hands to `preview`), the unfiltered picture while `comparing`
 ///   (the Preview check box held down). Drag pans the picture, the zoom buttons scale it. The
 ///   [`layout`](ParamDialog::layout) places the pane and the buttons.
-/// - Footer: extra buttons with `stays_open(true)` report `ParamDialogOutput::action`; closing extras accept with
-///   their id in `ParamResult::button`. Custom row requests share the action channel.
+/// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
+///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. Custom row
+///   requests share the action channel.
 ///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
 /// - Tabs: with [`tabs`](ParamDialog::tabs) a `TabStrip` shows the tab titles and the shown tab's rows; the dialog's
 ///   own `params` are the shared rows, above the strip or under the tab's rows ([`SharedRows`]). Every tab's values
@@ -422,8 +423,9 @@ pub struct ParamDialog<'a> {
     /// passes (`Sampler::pass_canvas_gesture`): the app centres the pane on the point under it.
     #[prop]
     canvas: Option<egui::Id>,
-    /// Extra footer buttons after OK and Cancel, each an id and a button. A button with `stays_open(true)` reports
-    /// an action; a closing button accepts the values and names itself in `ParamResult::button`.
+    /// Extra footer buttons after OK and Cancel, each an id and a button. A button keeps the dialog open and reports
+    /// an action. An `Alternative` button without `stays_open(true)` closes, accepts the values and names itself in
+    /// `ParamResult::button`.
     #[prop]
     extra_buttons: Vec<(String, FooterButton)>,
     /// The patterns the dialog's [`ParamKind::Pattern`] rows offer. A hosted dialog's build gives a source over
@@ -672,6 +674,7 @@ impl<'a> ParamDialog<'a> {
             held,
             host_notes,
         } = self;
+        let extra_buttons: Vec<(String, FooterButton)> = extra_buttons.into_iter().map(|(id, button)| (id, extra_button(button))).collect();
         let env = Env::of(ui);
         let layout = layout.unwrap_or_else(|| env.view().get::<DialogLayout>().0);
         let preview_label = env.words::<FormDialogWords>().preview.clone();
@@ -1086,6 +1089,12 @@ pub enum ResetPick {
 /// Whether an extra button accepts values rather than cancelling or reporting an action.
 pub(super) fn accepts_button(button: &FooterButton) -> bool {
     button.role() != DialogRole::Cancel && button.closes()
+}
+
+/// An extra footer button as a form dialog shows it: it keeps the dialog open, except an `Alternative` without
+/// `stays_open(true)`, which closes and accepts the values.
+pub(super) fn extra_button(button: FooterButton) -> FooterButton {
+    if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
 }
 
 /// The two footer buttons of a dialog whose Cancel turns into Reset while Alt is held. Reset restores the values from

@@ -94,6 +94,59 @@ fn an_accepting_extra_button_closes_with_the_values_and_names_itself() {
     }
 }
 
+fn extra_form(fields: &mut DialogFields, role: DialogRole) -> ParamDialog<'_> {
+    ParamDialog::new("copy", "Move", Param::parse_list(SPEC))
+        .values(Bind::bound(fields))
+        .extra_buttons(vec![("copy".to_owned(), FooterButton::new("Copy", role))])
+}
+
+fn other_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Other)
+}
+
+fn accept_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    extra_form(fields, DialogRole::Accept)
+}
+
+/// An extra button that does not set `stays_open` keeps the dialog open and reports its id as an action, whether its
+/// role is `Other` or `Accept`; only an `Alternative` extra closes.
+#[trial]
+fn an_extra_button_without_stays_open_keeps_the_dialog_open_and_reports_an_action() {
+    let forms: [fn(&mut DialogFields) -> ParamDialog<'_>; 2] = [other_extra_form, accept_extra_form];
+    for form in forms {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "copy", DialogFields::new(), form));
+        fixture.settle();
+        for press in 0..2 {
+            let copy = fixture.by_label("Copy").expect("the extra button");
+            fixture.click(&copy).settle();
+            assert!(host.borrow().is_open::<HostedParamDialog>(), "press {press} keeps the dialog open");
+            let action = on_dialog(&host, HostedParamDialog::take_action).flatten();
+            assert_eq!(action.as_deref(), Some("copy"), "press {press} is reported by its id");
+        }
+    }
+
+    let (picked, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+    let (picks, ended) = (Rc::clone(&picked), Rc::clone(&closed));
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Find Fonts").extra_buttons([FooterButton::new("Find", DialogRole::Other)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            true
+        });
+        picks.borrow_mut().extend(shown.picked);
+        if shown.closed.is_some() {
+            ended.set(true);
+        }
+    });
+    fixture.idle(10);
+    let find = fixture.by_label("Find").expect("the form's extra button");
+    fixture.click(&find).idle(4);
+    assert_eq!(*picked.borrow(), [2], "the form reports the extra's pick");
+    assert!(!closed.get(), "the form's extra keeps it open");
+}
+
 // A slider drag is one step and a check box click another: Undo takes them back one by one, Redo brings the drag
 // back.
 #[trial]
