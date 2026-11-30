@@ -34,7 +34,8 @@ pub enum ChoiceLook {
     /// `accent.strong` with a white `text.on_strong` mark: VectorCraft's.
     Strong,
     /// No on fill: the sunken well in both states, edged with `line.control_edge` as a field is, and the mark in
-    /// `text.normal`, so the mark alone tells the state: FilmCraft's.
+    /// `text.normal`, so the mark alone tells the state; a switch's track lights in `text.normal` while on, under a knob
+    /// of the panel's colour that is ringed while off: FilmCraft's.
     Well,
 }
 
@@ -49,6 +50,19 @@ fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
     if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
         let edge = if well_only { field_edge(cx) } else { outline(cx).on(on_fill(cx).off) };
         let edge = edge.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+        look = look.border(edge, cx.tokens.stroke.medium);
+    }
+    look
+}
+
+/// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,
+/// and filled with the mark's ink while on, so the track itself shows the state as production's switches did.
+fn lit_track(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
+    use crate::style::{Flags, SurfaceKind, SurfaceLook};
+    let ink = mark(cx).off;
+    let mut look = SurfaceLook::new(well(cx).on(ink)).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
+    if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
+        let edge = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
         look = look.border(edge, cx.tokens.stroke.medium);
     }
     look
