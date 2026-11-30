@@ -5,13 +5,14 @@ use std::hash::Hash;
 use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
+use craft_ui::contract::MemoProps;
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Env, Label, with_env};
+use craft_ui::runtime::env::{Env, EnvValue, Label, with_env};
 use craft_ui::runtime::memory::key_salt;
 use craft_ui::style::TypeRole;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
@@ -184,6 +185,11 @@ struct TitleRoom {
     launcher: IconId,
 }
 
+/// The bottom edge of the ribbon row a control stands in, which a gallery's list hangs below, clear of every control
+/// in the row; `None` outside a ribbon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, EnvValue, MemoProps)]
+pub(crate) struct RowBottom(pub(crate) Option<f32>);
+
 impl RibbonRow<'_> {
     /// Adds `group` to the row, at the level the row's fit gives it; `add` fills its content.
     ///
@@ -218,6 +224,7 @@ impl RibbonRow<'_> {
                     overrides.values.set(level);
                     overrides.values.set(ControlPlace::Ribbon);
                     overrides.values.set(room.icons);
+                    overrides.values.set(RowBottom(Some(view.max.y)));
                 },
                 |ui| group.unit(ui, id, &mut add, level, &room),
             );

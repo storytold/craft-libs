@@ -9,6 +9,7 @@ use std::hash::Hash;
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, NavShape, PartKey, Roving, Selection, SelectionChange, Sense};
 use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
+use craft_ui::contract::overlay::Anchor;
 use craft_ui::contract::{
     Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
     Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
@@ -25,6 +26,7 @@ use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
 use super::GroupLevel;
+use super::group::RowBottom;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -663,8 +665,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let popup = cx.popup("more");
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
+        // In a ribbon row the list hangs from the More column, below the row, clear of the captions of the taller controls
+        // beside the gallery.
+        let overlay = match cx.env.get::<RowBottom>().0 {
+            Some(bottom) if self.column.is_positive() => {
+                Overlay::popover().anchor(Anchor::Rect(self.column.with_max_y(self.column.max.y.max(bottom))))
+            }
+            _ => Overlay::popover(),
+        };
         let more = &mut self.more;
-        let shown = ui.show(popup, Overlay::popover(), |ui, body_cx| match more {
+        let shown = ui.show(popup, overlay, |ui, body_cx| match more {
             GalleryMore::Body(body) => {
                 (**body)(ui, body_cx);
                 GridResult::default()
