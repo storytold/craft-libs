@@ -558,7 +558,7 @@ impl<'a> Canvas<'a> {
             let rect = cx.response.rect;
             let held = ctx.input(|input| {
                 let pointer = &input.pointer;
-                (pointer.button_down(PointerButton::Middle) && pointer.press_origin().is_some_and(|origin| rect.contains(origin)))
+                (pointer.button_down(egui::PointerButton::Middle) && pointer.press_origin().is_some_and(|origin| rect.contains(origin)))
                     .then(|| pointer.delta())
             });
             if let Some(delta) = held.filter(|delta| *delta != Vec2::ZERO) {
