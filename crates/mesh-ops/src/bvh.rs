@@ -441,7 +441,9 @@ impl Bvh {
             t
         };
         let max_dist = f64::from(max_dist);
-        let (mut best_d2, mut best) = (max_dist * max_dist, None);
+        let cutoff = max_dist * max_dist;
+        let (mut best_d2, mut best) = (cutoff, None);
+        let mut best_distance: Option<TriangleDistance> = None;
         let mut stack = Stack::default();
         stack.push((0, down(box_d2(root))));
         while let Some((ni, d)) = stack.pop() {
@@ -455,8 +457,14 @@ impl Bvh {
                     let corners = [tri[0].as_dvec3(), tri[1].as_dvec3(), tri[2].as_dvec3()];
                     let (offset, u, v, distance) = closest_on_triangle(pd, corners);
                     let dd = offset.length_squared();
-                    if distance.less_than(best_d2) {
-                        best_d2 = best_d2.min(dd);
+                    // A defined candidate nearer than an incumbent inside the cutoff is inside it too.
+                    let nearer = match &best_distance {
+                        Some(incumbent) => distance.is_defined() && distance.nearer_than(incumbent),
+                        None => distance.less_than(cutoff),
+                    };
+                    if nearer {
+                        best_d2 = cutoff.min(distance.upper_bound());
+                        best_distance = Some(distance);
                         best = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
                     }
                 }
@@ -521,8 +529,66 @@ enum TriangleDistance {
 }
 
 impl TriangleDistance {
+    fn is_defined(&self) -> bool {
+        match self {
+            Self::Vertex(offset) => offset.is_finite(),
+            Self::Exact { numerator, denominator } => {
+                numerator.sign().is_finite() && numerator.sign() >= 0.0 && denominator.sign().is_finite() && denominator.sign() > 0.0
+            }
+        }
+    }
+
+    fn fraction(&self) -> (TriangleExpansion, TriangleExpansion) {
+        match self {
+            Self::Vertex(offset) => {
+                let x = offset.to_array().map(TriangleExpansion::scalar);
+                (x[0].mul(&x[0]).add(&x[1].mul(&x[1])).add(&x[2].mul(&x[2])), TriangleExpansion::scalar(1.0))
+            }
+            Self::Exact { numerator, denominator } => (numerator.clone(), denominator.clone()),
+        }
+    }
+
+    fn nearer_than(&self, rhs: &Self) -> bool {
+        // Clearly separated bounds decide without the exact products.
+        let ((lo, hi), (rhs_lo, rhs_hi)) = (self.bounds(), rhs.bounds());
+        if hi < rhs_lo {
+            return true;
+        }
+        if lo > rhs_hi {
+            return false;
+        }
+        let (a, b) = self.fraction();
+        let (c, d) = rhs.fraction();
+        TriangleExpansion::product_difference_sign(&a, &d, &c, &b) < 0.0
+    }
+
+    /// Lower and upper bounds on the squared distance.
+    fn bounds(&self) -> (f64, f64) {
+        if let Self::Vertex(offset) = self {
+            let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+            for v in offset.to_array() {
+                let s = v * v;
+                lo = (lo + s.next_down()).next_down().max(0.0);
+                hi = (hi + s.next_up()).next_up();
+            }
+            return (lo, hi);
+        }
+        let (numerator, denominator) = self.fraction();
+        let n_lo = numerator.terms().fold(0.0, |sum, term| (sum + term).next_down());
+        let d_hi = denominator.terms().fold(0.0, |sum, term| (sum + term).next_up());
+        let lo = if d_hi > 0.0 && n_lo > 0.0 { (n_lo / d_hi).next_down().max(0.0) } else { 0.0 };
+        (lo, self.upper_bound())
+    }
+
+    fn upper_bound(&self) -> f64 {
+        let (numerator, denominator) = self.fraction();
+        let n = numerator.terms().fold(0.0, |sum, term| (sum + term).next_up());
+        let d = denominator.terms().fold(0.0, |sum, term| (sum + term).next_down());
+        if d > 0.0 { (n / d).next_up() } else { f64::INFINITY }
+    }
+
     fn less_than(&self, limit: f64) -> bool {
-        if limit.is_nan() || limit <= 0.0 {
+        if !self.is_defined() || limit.is_nan() || limit <= 0.0 {
             return false;
         }
         if limit == f64::INFINITY {
@@ -677,7 +743,7 @@ fn closest_on_triangle_exact(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64, Trian
         (q, weights[1].quotient(&denominator), weights[2].quotient(&denominator), TriangleDistance::Exact { numerator, denominator })
     };
     let vc = d1.mul(&d4).sub(&d3.mul(&d2));
-    if vc.sign() <= 0.0 && d1.sign() >= 0.0 && d3.sign() <= 0.0 {
+    if vc.sign() <= 0.0 && d1.sign() >= 0.0 && d3.sign() <= 0.0 && d1.sub(&d3).sign() > 0.0 {
         return point([TriangleExpansion::default().sub(&d3), d1, TriangleExpansion::default()], &ap);
     }
     let (d5, d6) = (dot(&ab, &cp), dot(&ac, &cp));
@@ -686,11 +752,11 @@ fn closest_on_triangle_exact(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64, Trian
         return vertex(&cp, 0.0, 1.0);
     }
     let vb = d5.mul(&d2).sub(&d1.mul(&d6));
-    if vb.sign() <= 0.0 && d2.sign() >= 0.0 && d6.sign() <= 0.0 {
+    if vb.sign() <= 0.0 && d2.sign() >= 0.0 && d6.sign() <= 0.0 && d2.sub(&d6).sign() > 0.0 {
         return point([TriangleExpansion::default().sub(&d6), TriangleExpansion::default(), d2], &ap);
     }
     let va = d3.mul(&d6).sub(&d5.mul(&d4));
-    if va.sign() <= 0.0 && d43.sign() >= 0.0 && d56.sign() >= 0.0 {
+    if va.sign() <= 0.0 && d43.sign() >= 0.0 && d56.sign() >= 0.0 && d43.add(&d56).sign() > 0.0 {
         return point([TriangleExpansion::default(), d56, d43], &bp);
     }
     point([va, vb, vc], &ap)
@@ -706,6 +772,48 @@ struct TriangleExpansion {
 }
 
 impl TriangleExpansion {
+    fn product_difference_sign(a: &Self, b: &Self, c: &Self, d: &Self) -> f64 {
+        // Products are accumulated in exponent bins. Each bin uses exact mantissa products.
+        // The accumulated expansion is scaled upward between bins, preserving tiny remainders.
+        // Input terms are normal f64 values from coordinate products of degree at most six.
+        let mut products = Vec::new();
+        for (left, right, sign) in [(a, b, 1.0), (c, d, -1.0)] {
+            for x in left.terms().filter(|&x| x != 0.0) {
+                for y in right.terms().filter(|&y| y != 0.0) {
+                    let parts = |v: f64| {
+                        let bits = v.to_bits();
+                        let mantissa = f64::from_bits((bits & !(0x7ff_u64 << 52)) | (1023_u64 << 52));
+                        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+                        (mantissa, exponent)
+                    };
+                    let ((x, ex), (y, ey)) = (parts(x), parts(y));
+                    products.push((ex + ey, x * sign, y));
+                }
+            }
+        }
+        let Some(high) = products.iter().map(|p| p.0.div_euclid(256)).max() else { return 0.0 };
+        let low = products.iter().map(|p| p.0.div_euclid(256)).min().unwrap_or(high);
+        let mut bins = vec![Self::default(); (high - low + 1) as usize];
+        let bound = products.len() as f64 * 8.0;
+        for (exponent, x, y) in products {
+            let bin = &mut bins[(exponent.div_euclid(256) - low) as usize];
+            let scale = 2.0_f64.powi(exponent.rem_euclid(256));
+            let product = x * y;
+            bin.push(x.mul_add(y, -product) * scale);
+            bin.push(product * scale);
+        }
+        let scale = Self::scalar(2.0_f64.powi(256));
+        let mut sum = Self::default();
+        for bin in bins.iter().rev() {
+            sum = sum.mul(&scale).add(bin);
+            // Every product in the remaining bins is smaller than twice the current bin's unit.
+            if sum.sign().abs() > bound {
+                return sum.sign();
+            }
+        }
+        sum.sign()
+    }
+
     fn terms(&self) -> impl Iterator<Item = f64> + '_ {
         self.inline[..self.len.min(self.inline.len())].iter().copied().chain(self.spill.iter().copied())
     }
@@ -961,6 +1069,56 @@ mod tests {
             assert!(distance.less_than(limit), "exponent = {exponent}");
             assert!(!distance.less_than(limit.next_down()), "exponent = {exponent}");
         }
+    }
+
+    #[test]
+    fn nearest_point_compares_against_the_exact_incumbent() {
+        let x = 2.0_f32.powi(28);
+        for exact in [false, true] {
+            for heights in [[3.0, 3.5], [3.5, 3.0]] {
+                let mut mesh = Mesh::default();
+                for y in heights {
+                    let first = mesh.positions.len() as u32;
+                    let a = Vec3::new(x, y, 0.0);
+                    let edges = if exact { [Vec3::Y, Vec3::Z] } else { [Vec3::Y + Vec3::Z, Vec3::Y - Vec3::Z] };
+                    mesh.positions.extend([a, a + edges[0], a + edges[1]]);
+                    mesh.indices.extend([first, first + 1, first + 2]);
+                }
+                let hit = Bvh::new(&mesh).nearest(Vec3::ZERO, f32::INFINITY, &|_| true).unwrap();
+                assert_eq!(hit.tri, u32::from(heights[0] > heights[1]), "exact = {exact}, heights = {heights:?}");
+            }
+        }
+        for s in [f32::from_bits(1), 2.0_f32.powi(120)] {
+            for depths in [[s, 2.0 * s], [2.0 * s, s]] {
+                let mut mesh = Mesh::default();
+                for z in depths {
+                    let first = mesh.positions.len() as u32;
+                    mesh.positions.extend([Vec3::new(0.0, 0.0, z), Vec3::new(4.0 * s, 0.0, z), Vec3::new(0.0, 4.0 * s, z)]);
+                    mesh.indices.extend([first, first + 1, first + 2]);
+                }
+                let hit = Bvh::new(&mesh).nearest(Vec3::new(s, s, 0.0), f32::INFINITY, &|_| true).unwrap();
+                assert_eq!(hit.tri, u32::from(depths[0] > depths[1]), "s = {s}, depths = {depths:?}");
+                assert_eq!(hit.t, s);
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_point_handles_collapsed_edges_with_an_infinite_cutoff() {
+        let p = Vec3::new(0.5, 1.0, 0.0);
+        for corners in [[Vec3::ZERO, Vec3::ZERO, Vec3::X], [Vec3::ZERO, Vec3::X, Vec3::ZERO], [Vec3::X, Vec3::ZERO, Vec3::ZERO], [Vec3::ZERO; 3]] {
+            for cutoff in [2.0, f32::INFINITY] {
+                let hit = review_triangle(corners).nearest(p, cutoff, &|_| true).unwrap();
+                assert!(hit.t.is_finite() && hit.u.is_finite() && hit.v.is_finite(), "{corners:?}: {hit:?}");
+                let q = corners[0] * (1.0 - hit.u - hit.v) + corners[1] * hit.u + corners[2] * hit.v;
+                let expected = if corners == [Vec3::ZERO; 3] { Vec3::ZERO } else { Vec3::X * 0.5 };
+                assert!((q - expected).length() < 1e-6, "{corners:?}: {q}");
+                assert!((hit.t - (p - expected).length()).abs() < 1e-6, "{corners:?}: {hit:?}");
+            }
+        }
+        assert!(!TriangleDistance::Vertex(DVec3::NAN).less_than(f64::INFINITY));
+        let undefined = TriangleDistance::Exact { numerator: TriangleExpansion::default(), denominator: TriangleExpansion::default() };
+        assert!(!undefined.less_than(f64::INFINITY));
     }
 
     #[test]
