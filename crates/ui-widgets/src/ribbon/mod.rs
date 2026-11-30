@@ -203,7 +203,14 @@ impl<'a> Ribbon<'a> {
                     add(ui)
                 };
                 if overflow {
-                    egui::ScrollArea::horizontal().id_salt("craft_ribbon_row").max_height(inner_rect.height()).show(ui, row).inner
+                    egui::ScrollArea::horizontal()
+                        .id_salt("craft_ribbon_row")
+                        // Narrower than egui's 64-point floor, so a narrow body can scroll to the
+                        // row's trailing edge instead of stopping short of it.
+                        .min_scrolled_width(0.0)
+                        .max_height(inner_rect.height())
+                        .show(ui, row)
+                        .inner
                 } else {
                     row(ui)
                 }

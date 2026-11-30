@@ -359,7 +359,9 @@ fn field(
     if edit.lost_focus() && !press_in_popup {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
-        } else if edited && buf != shown {
+        } else if (edited || edit.changed()) && buf != shown {
+            // `edit.changed()` covers Enter (or any focus surrender) in the same frame as the edit:
+            // the buffer is already the new text, but the saved `edited` flag is a frame behind.
             committed = Some(buf.clone());
             open = false;
         }

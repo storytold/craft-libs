@@ -229,3 +229,26 @@ fn an_untouched_field_keeps_the_value_the_caller_changed() {
     assert!(!changed, "an untouched field commits nothing");
     assert_eq!(size, Some(24.0), "the caller's newer value stands");
 }
+
+/// Enter in the same frame as the edit still commits: the TextEdit reports the change and
+/// surrenders focus in that one pass, so the commit decision has to read the change, not only the
+/// flag saved by an earlier pass.
+#[test]
+fn enter_in_the_same_frame_as_the_edit_commits_it() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(field), click(field, true)]);
+    run(&ctx, &mut family, &mut size, vec![click(field, false)]);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut changed = false;
+    for events in [vec![egui::Event::Text("4".into()), enter], vec![]] {
+        let (r, _) = run(&ctx, &mut family, &mut size, events);
+        changed |= r.size_changed;
+    }
+    assert!(changed, "Enter commits the edit made in the same frame");
+    assert_ne!(size, Some(11.0), "the typed size reached the caller");
+}

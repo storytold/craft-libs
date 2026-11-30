@@ -361,17 +361,25 @@ fn assistive_technology_offers_only_the_actions_the_value_can_take() {
     assert!(high.supports_action(Action::Decrement), "the upper end can still fall");
 }
 
-/// In a wrapping parent the track and its field stay on one row: the field does not drop to the
-/// next line when the remaining width fits the track but not the field.
+/// In a wrapping parent the track and its field stay on one row, and a slider that does not fit the
+/// rest of the row moves to the next one whole instead of overflowing the parent from a sliver.
 #[test]
 fn a_wrapping_parent_keeps_the_track_and_field_on_one_row() {
     let ctx = Context::default();
     let style = SliderStyle::from_visuals(&egui::Visuals::light());
     let mut v = 1.0;
     let mut rect = None;
-    let mut out = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(150.0, 200.0))), ..Default::default() }, |ui| {
-        ui.horizontal_wrapped(|ui| rect = Some(Slider::new(&mut v, 0.5..=2.0, "Speed", &style).width(110.0).editable(2, "×").show(ui).rect));
+    let mut row = Rect::NOTHING;
+    let mut out = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240.0, 200.0))), ..Default::default() }, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            row = ui.max_rect();
+            ui.add_space(100.0);
+            rect = Some(Slider::new(&mut v, 0.5..=2.0, "Speed", &style).width(110.0).editable(2, "×").show(ui).rect);
+        });
     });
     out.textures_delta.clear();
-    assert!(rect.unwrap().height() <= HEIGHT + 4.0, "one row: {:?}", rect);
+    let rect = rect.unwrap();
+    assert!(rect.height() <= HEIGHT + 4.0, "one row: {rect:?}");
+    assert!(rect.right() <= row.right() + 0.01, "inside the parent: {rect:?} in {row:?}");
+    assert!(rect.top() >= row.top() + HEIGHT / 2.0, "the whole slider moved to the next row: {rect:?}");
 }

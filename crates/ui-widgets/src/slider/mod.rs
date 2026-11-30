@@ -191,11 +191,40 @@ impl<'a> Slider<'a> {
     pub fn show(self, ui: &mut Ui) -> Response {
         // The track and its value field stay on one row, whatever the surrounding layout: a vertical
         // parent, or a wrapping one that would otherwise move the field to the next line.
-        let parent_wraps = ui.layout().main_wrap();
-        if self.field.is_some() && (!ui.layout().is_horizontal() || parent_wraps) {
-            return ui.horizontal(|ui| self.show_row(ui)).inner;
+        if let Some((decimals, suffix)) = self.field {
+            let parent_wraps = ui.layout().main_wrap();
+            if !ui.layout().is_horizontal() || parent_wraps {
+                if parent_wraps && self.cursor_is_mid_row(ui) {
+                    // The row is measured as a whole: starting in the sliver this row has left
+                    // would overflow the parent even when the slider fits the next row. A wrapping
+                    // layout reports the full row as available, so the room left is measured from
+                    // the cursor to the row's right edge.
+                    let track = self.width.max(2.0 * THUMB_RADIUS + 4.0);
+                    let needed = track + ui.spacing().item_spacing.x + self.field_width(ui, decimals, suffix);
+                    let remaining = ui.max_rect().right() - ui.cursor().min.x;
+                    if needed > remaining {
+                        ui.end_row();
+                    }
+                }
+                return ui.horizontal(|ui| self.show_row(ui)).inner;
+            }
         }
         self.show_row(ui)
+    }
+
+    /// Whether something is already placed on the wrapping layout's current row.
+    fn cursor_is_mid_row(&self, ui: &Ui) -> bool {
+        ui.cursor().min.x > ui.max_rect().left() + 0.5
+    }
+
+    /// The value field's width: the widest end of the range in its own format, plus its padding.
+    fn field_width(&self, ui: &mut Ui, decimals: usize, suffix: &str) -> f32 {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let widest = [*self.range.start(), *self.range.end()]
+            .iter()
+            .map(|v| ui.fonts_mut(|f| f.layout_no_wrap(self.text(*v, decimals, suffix), font.clone(), Color32::WHITE).size().x))
+            .fold(0.0f32, f32::max);
+        widest + 2.0 * ui.spacing().button_padding.x + 4.0
     }
 
     fn show_row(self, ui: &mut Ui) -> Response {
@@ -346,17 +375,13 @@ impl<'a> Slider<'a> {
 
         if let Some((decimals, suffix)) = self.field {
             // A fixed width (the wider end of the range), so the field never resizes.
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let widest = [*self.range.start(), *self.range.end()]
-                .iter()
-                .map(|v| ui.fonts_mut(|f| f.layout_no_wrap(self.text(*v, decimals, suffix), font.clone(), Color32::WHITE).size().x))
-                .fold(0.0f32, f32::max);
+            let field_width = self.field_width(ui, decimals, suffix);
             let suffix_owned = suffix.to_string();
             let typed_suffix = suffix.trim().to_string();
             let range = self.range.clone();
             let mut v = *self.value;
             let field = ui.add_sized(
-                vec2(widest + 2.0 * ui.spacing().button_padding.x + 4.0, HEIGHT),
+                vec2(field_width, HEIGHT),
                 egui::DragValue::new(&mut v)
                     .range(range)
                     // Typing a long number must not widen the fixed-size field: the text scrolls
