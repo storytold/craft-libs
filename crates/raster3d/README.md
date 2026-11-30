@@ -144,7 +144,8 @@ lights' outer cones are over 1.40 radians wide, where resolve blocks hold more t
 subsamples, where shadows-only materials do not receive shadows, where fragments under discarded
 opaque pixels leave the depth range, where blended casters have no base texture, where
 opaque-mode and masked casters have an opacity below 0.5, where casters reach within 1 unit of
-light-space depth of a spot or point light, where an encoded color is negative, and where a
+light-space depth of a spot or point light, where an inverse-square point or spot light's radius is
+between 0 and 1, where an encoded color is negative, and where a
 texture is sampled between large finite texels of opposite signs. Halfway between red values of
 `3e38` and `−3e38`, for example, the sampler here returns red 0 and EffectCraft's interpolation
 overflows `f32`.
@@ -198,6 +199,10 @@ Changes from those files:
 - A spot light whose outer cone's half angle plus 0.05 radians is over 1.45 radians gets six maps,
   as a point light does. EffectCraft gave it one map 1.45 radians wide, so receivers in the rest
   of the cone were not shadowed.
+- An inverse-square point or spot light whose radius is between 0 and 1 takes a radius of 1 for both
+  its full-strength plateau and its falloff, so its distance factor never exceeds 1. EffectCraft kept
+  the plateau at the radius and divided 1 by the distance beyond it, so a fragment between the radius
+  and 1 unit from the light took more than the light's full strength.
 - A resolve block of more than 2^24 subsamples is averaged in `f64`. EffectCraft's `f32` count of
   covered subsamples stopped at 2^24, which raised the mean depth.
 - A clipped corner whose `1/w` overflows `f32` (a clip transform scaled near `f32`'s smallest
