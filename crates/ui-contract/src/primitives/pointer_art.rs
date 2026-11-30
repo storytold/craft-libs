@@ -43,10 +43,10 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
     use craft_behavior::PointerGlyph;
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome
-        && matches!(cursor, PaintedCursor::Arrow { .. } | PaintedCursor::Hand | PaintedCursor::Crosshair | PaintedCursor::PointerTool { .. });
+        && matches!(cursor, PaintedCursor::Arrow { .. } | PaintedCursor::Hand | PaintedCursor::Crosshair | PaintedCursor::Tool { .. } | PaintedCursor::PointerTool { .. });
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
     let (fill, halo) = if monochrome {
-        if cross { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+        if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
     } else {
         (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo))
     };
@@ -77,7 +77,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
-            let side = env.tokens.size.icon.md;
+            let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             tool(&pen, icon, *hotspot, *badge, side);
         }
