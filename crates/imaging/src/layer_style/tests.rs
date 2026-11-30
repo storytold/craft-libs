@@ -103,6 +103,18 @@ fn shadow_drag_cuts_the_angle_fraction_off() {
     assert_eq!(ShadowDrag::begin(120.0, 0.0).moved([21.5, -22.6]).map(|(angle, _)| angle), Some(-134.0));
 }
 
+// A press without movement keeps the angle it started from, though the offset's round trip through
+// sin/cos and atan2 lands a hair under some whole angles.
+#[trial]
+fn shadow_press_without_movement_keeps_the_angle() {
+    for angle in (0..=180).map(f64::from) {
+        for distance in (1..=40).map(f64::from) {
+            let moved = ShadowDrag::begin(angle, distance).moved([0.0, 0.0]).map(|(a, _)| a);
+            assert_eq!(moved, Some(angle), "{angle}° {distance} px");
+        }
+    }
+}
+
 // An instance without angle and distance starts the drag from the spec's defaults, not from 120°
 // and 0.
 

@@ -22,7 +22,7 @@ impl ShadowDrag {
     /// the start offset plus `total`; the distance is its length rounded to a whole pixel and
     /// clamped to 0..=30000; the angle `atan2(oy, −ox)` with its fraction cut off, as the
     /// reference application does (photocraft#14894: 133.6° gives 133°), or the start angle while
-    /// the new offset is shorter than 0.5 px. An angle below 0°, which the reference was not
+    /// the pointer has not moved or the new offset is shorter than 0.5 px. An angle below 0°, which the reference was not
     /// measured at, still rounds to the nearest degree. `None` when the result is not finite.
     pub fn moved(self, total: [f64; 2]) -> Option<(f64, f64)> {
         // pc: crates/ui-egui/src/dialogs/layer_style.rs:517-527 `drag_shadow`.
@@ -32,7 +32,11 @@ impl ShadowDrag {
         if !d.is_finite() {
             return None;
         }
-        let angle = if d >= 0.5 { whole_degrees(oy.atan2(-ox).to_degrees()) } else { self.start_angle };
+        // Without movement the offset's round trip through sin/cos and atan2 can land just under the
+        // start angle (119.99999999999999 for 120°), which cutting the fraction off would turn into
+        // a degree less.
+        let still = total == [0.0, 0.0];
+        let angle = if d >= 0.5 && !still { whole_degrees(oy.atan2(-ox).to_degrees()) } else { self.start_angle };
         Some((angle, d.round().clamp(0.0, 30000.0)))
     }
 }
