@@ -112,9 +112,8 @@ impl WindowSystem for SystemWindows {
         {
             // Physical pixels whatever this thread's DPI awareness.
             let at = winsafe::GetPhysicalCursorPos().ok()?;
-            let dpi = winsafe::HWND::WindowFromPhysicalPoint(at)?.GetDpiForWindow();
-            // 0 is an invalid window; 96 DPI is a scale of 1.
-            let scale = (dpi > 0).then(|| dpi as f32 / 96.0)?;
+            // 96 DPI is a scale of 1.
+            let scale = craft_win32::dpi_at(at)? as f32 / 96.0;
             Some([at.x as f32 / scale, at.y as f32 / scale])
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]

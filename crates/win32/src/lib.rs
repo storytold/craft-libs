@@ -1,5 +1,6 @@
-//! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, and
-//! making a window handle from its raw value. Windows only; the crate is empty elsewhere.
+//! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
+//! window handle from its raw value, and the DPI under a point through functions looked up at run time. Windows only;
+//! the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -9,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
@@ -72,4 +74,64 @@ extern "system" fn procedure(window: w::HWND, message: co::WM, wparam: usize, lp
         let _ = window.RemoveWindowSubclass(procedure, SUBCLASS_ID);
     }
     result
+}
+
+/// `GetDpiForWindow` (user32, Windows 10 1607 and later).
+type DpiForWindow = unsafe extern "system" fn(window: *mut c_void) -> u32;
+/// `GetDpiForMonitor` (shcore, Windows 8.1 and later).
+type DpiForMonitor = unsafe extern "system" fn(monitor: *mut c_void, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+
+/// Looked up at run time: a static import of a function the system lacks stops the exe from loading at all.
+static DPI_FOR_WINDOW: LazyLock<Option<DpiForWindow>> = LazyLock::new(|| {
+    let user32 = w::HINSTANCE::GetModuleHandle(Some("user32.dll")).ok()?;
+    let found = user32.GetProcAddress("GetDpiForWindow").ok()?;
+    // SAFETY: the address is user32's `GetDpiForWindow`, whose signature is `DpiForWindow`; user32 is linked into
+    // the exe, so it stays loaded for the life of the process.
+    Some(unsafe { transmute::<*const c_void, DpiForWindow>(found) })
+});
+
+static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
+    let shcore = w::HINSTANCE::LoadLibrary("shcore.dll").ok()?;
+    let found = shcore.GetProcAddress("GetDpiForMonitor").ok()?;
+    // The pointer must outlive this function, so shcore stays loaded for the life of the process.
+    std::mem::forget(shcore);
+    // SAFETY: the address is shcore's `GetDpiForMonitor`, whose signature is `DpiForMonitor`, and the library is
+    // never freed.
+    Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
+});
+
+/// The DPI of the window under the physical point `at`: the window's own where the system tells it (Windows 10 1607
+/// and later), else that of the monitor `at` is on (Windows 8.1), else 96. `None` when no window is under `at`.
+pub fn dpi_at(at: w::POINT) -> Option<u32> {
+    let window = w::HWND::WindowFromPhysicalPoint(at)?;
+    let dpi = match *DPI_FOR_WINDOW {
+        // SAFETY: the function only reads the handle, which the system validates (0 for an invalid window).
+        Some(dpi_for_window) => unsafe { dpi_for_window(window.ptr()) },
+        None => monitor_dpi(at).unwrap_or(96),
+    };
+    // 0 is an invalid window.
+    (dpi > 0).then_some(dpi)
+}
+
+/// The effective DPI of the monitor nearest the physical point `at`, where the system tells it (Windows 8.1 and
+/// later).
+fn monitor_dpi(at: w::POINT) -> Option<u32> {
+    let dpi_for_monitor = (*DPI_FOR_MONITOR)?;
+    let monitor = w::HMONITOR::MonitorFromPoint(at, co::MONITOR::DEFAULTTONEAREST);
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: `x` and `y` are live locals the function writes; 0 is `MDT_EFFECTIVE_DPI`; the system validates the
+    // monitor handle.
+    let result = unsafe { dpi_for_monitor(monitor.ptr(), 0, &mut x, &mut y) };
+    (result >= 0 && x > 0).then_some(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Windows 8.1 fallback finds shcore's function and reads a real monitor, so a wrong name or signature shows.
+    #[test]
+    fn a_monitor_tells_its_dpi() {
+        assert!(monitor_dpi(w::POINT::with(0, 0)).is_some_and(|dpi| dpi > 0));
+    }
 }
