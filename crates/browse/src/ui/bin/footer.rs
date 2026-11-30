@@ -63,9 +63,10 @@ pub(super) fn footer<K: TextureKey>(
         let segmented = if let Some(key) = super::key(prefix, "view") { segmented.automation_key(key) } else { segmented };
         segmented.show(ui);
         // The zoom reaches the bin's state only through the slider's events, so the slider is given it: a host that
-        // keeps its own zoom until the drag commits does not change it under the drag.
+        // keeps its own zoom until the drag commits does not change it under the drag. The track stands alone: the zoom
+        // keys step the size.
         let slider =
-            ThumbnailSlider::new(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom).enabled(view != BinView::List || list_thumb_zoom);
+            ThumbnailSlider::bare(words.thumb_size.clone(), Bind::given(state.settings.zoom), zoom).enabled(view != BinView::List || list_thumb_zoom);
         let slider = if let Some(key) = super::key(prefix, "iconSize") { slider.automation_key(key) } else { slider };
         slider.show(ui)
     });

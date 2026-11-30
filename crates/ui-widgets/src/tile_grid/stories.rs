@@ -9,7 +9,7 @@ use crate::list::{ThumbAspect, ToggleState};
 use crate::runtime::env::Message;
 use crate::style::DataColor;
 use crate::testing::pictures::StoryPictures;
-use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{IconId, Mixed};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -251,6 +251,12 @@ fn thumbnail_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(ThumbnailSlider<'static>, covers = [], drive = Drive::Custom(larger))]
 fn thumbnail_slider_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ThumbnailSlider::new("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
+}
+
+/// `ThumbnailSlider::bare`: the track alone, as a media bin's footer shows it. Its thumb drags the size.
+#[story(ThumbnailSlider<'static>, covers = [], drive = Drive::DragChild(Grip::new(crate::value_drag::Slider::THUMB)))]
+fn thumbnail_slider_bare(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ThumbnailSlider::bare("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
 }
 
 #[story(ThumbnailSlider<'static>, covers = [Mixed], drive = Drive::Never)]
