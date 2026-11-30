@@ -1580,7 +1580,6 @@ impl Component for LinedScript<'_> {
     const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
     const SINGLE_VALUE: bool = true;
     const BINDS_VIEW: bool = true;
-    const WHEEL_STEPS: bool = false;
     type Style = LinedScriptStyle;
     type Output = LinedScriptOutput;
 
