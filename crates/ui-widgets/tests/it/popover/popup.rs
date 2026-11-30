@@ -156,7 +156,8 @@ fn a_popup_list_with_short_rows_fits_its_wide_opener() {
     assert!(row.left() >= popup.left() && row.right() <= popup.right(), "the row stays inside the popup: {row:?} {popup:?}");
 }
 
-/// A document field's options start at its edge, so the selection fills the field's width.
+/// A document field's options start at its edge. While the list scrolls, the row stops at the floating scroll bar, so
+/// the selection fill does not run under the bar at the field's end.
 #[trial]
 fn a_document_popup_list_aligns_its_rows_with_the_opener() {
     let mut open = true;
@@ -170,7 +171,11 @@ fn a_document_popup_list_aligns_its_rows_with_the_opener() {
     fixture.room(Vec2::new(600.0, 400.0)).settle();
     let opener = fixture.by_label("Open").expect("the opener").rect;
     let row = fixture.by_label(&row(0)).expect("a row").rect;
-    assert!((row.left() - opener.left()).abs() <= 1.0 && (row.right() - opener.right()).abs() <= 1.0, "row {row:?}, opener {opener:?}");
+    assert!((row.left() - opener.left()).abs() <= 1.0, "the row starts at the opener's edge: {row:?}, opener {opener:?}");
+    assert!(
+        row.right() < opener.right() - 1.0 && row.right() > opener.center().x,
+        "the row ends clear of the scroll bar and still covers most of the opener: {row:?}, opener {opener:?}"
+    );
 }
 
 /// A popover's content stands `space.pad.regular` in from every edge of its surface, as a panel's does.

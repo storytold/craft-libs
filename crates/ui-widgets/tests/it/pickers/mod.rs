@@ -2,6 +2,7 @@
 
 pub(crate) mod combo_list;
 pub(crate) mod date;
+pub(crate) mod dropdown_bar;
 pub(crate) mod icon_picker;
 pub(crate) mod select_arrow;
 pub(crate) mod select_disabled_owner;

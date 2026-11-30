@@ -34,6 +34,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.scrolls && self.content.y > view.height()
     }
 
+    /// The rows' rect `view`, or that rect less the scroll bar's track when `clear` and the bar shows.
+    pub(super) fn row_band(&self, view: Rect, thickness: f32, rtl: bool, clear: bool) -> Rect {
+        if clear { self.clear_of_bar(view, thickness, rtl) } else { view }
+    }
+
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
     pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
         if !self.shows_bar(view) {
@@ -109,6 +114,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
     }
+}
+
+/// `row` cut to `band` along x, keeping its own y range.
+pub(super) fn within_band(row: Rect, band: Rect) -> Rect {
+    Rect::from_x_y_ranges(row.min.x.max(band.min.x)..=row.max.x.min(band.max.x), row.y_range())
+}
+
+/// `rect` cut to `band` when `inset`, otherwise unchanged.
+pub(super) fn fit_to_band(rect: Rect, band: Rect, inset: bool) -> Rect {
+    if inset { within_band(rect, band) } else { rect }
 }
 
 /// The scroll bar's track of `thickness` along the end edge of the rows' rect `view` (its left edge under right-to-left).
