@@ -487,9 +487,13 @@ impl Component for WarpGrid<'_> {
         let armed = self.split.is_some();
         let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::TAKE_FOCUS };
         for index in Self::points(mesh) {
-            // The reach is measured from where the pointer acts (half a pixel up and left of it), so the circle
-            // sits half a pixel down and right of the point.
-            let at = space.view.to_screen(mesh.points[index] - space.view.pointer_offset());
+            // The reach is measured from where the pointer acts (half a document pixel up and left of it), so the
+            // circle sits that far down and right of the point: half a screen point at 100 %, where it was measured. Above
+            // 100 % half a document pixel grows past the marker (16 points at 3200 %), so the shift stays at most half a
+            // point there and the circle keeps covering the marker; a drag still lands the point where the pointer acts.
+            let shift = space.view.map_vec(-space.view.pointer_offset());
+            let shift = Vec2::new(shift.x.clamp(-0.5, 0.5), shift.y.clamp(-0.5, 0.5));
+            let at = space.view.to_screen(mesh.points[index]) + shift;
             let reach = cx.style.reach;
             let shape = match self.reach_map.as_ref().and_then(|map| reach_ellipse(&space.view, at, reach, (map.0)(mesh.points[index]))) {
                 Some(ellipse) => HitShape::Polygon(ellipse),

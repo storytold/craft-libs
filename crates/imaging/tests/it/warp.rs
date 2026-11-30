@@ -754,3 +754,37 @@ fn a_split_beside_a_slanted_line_is_measured_across_it() {
         assert_eq!(h.size().0, if inserted { 3 } else { 2 }, "{beside} beside: {:?}", h.mesh().us);
     }
 }
+
+/// At 3200 % half a document pixel is 16 points, more than a point's reach: a press on the marker still takes the
+/// point (the reach keeps covering what is drawn), and the drag lands it half a document pixel up and left of the
+/// pointer as at 100 %.
+#[trial]
+fn at_a_high_zoom_a_press_on_a_points_marker_takes_it() {
+    let edit = Rc::new(Cell::new(None::<WarpEdit>));
+    let mesh = Rc::new(RefCell::new(WarpMesh::identity(RECT, 1, 1)));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let shown = (Rc::clone(&view), Rc::clone(&edit), Rc::clone(&mesh));
+    let mut fixture = Fixture::new(move |ui| {
+        let (view, edit, mesh) = &shown;
+        let room = ui.available_rect_before_wrap();
+        let shown_view = CanvasView::new(room, Point::new(RECT.x1, RECT.y1), 32.0);
+        view.set(Some(shown_view));
+        let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
+            let mut held = mesh.borrow_mut();
+            WarpGrid::new("Warp", Bind::bound(&mut *held), RECT).show_at(ui, body.rect)
+        });
+        if let Some(output) = canvas.inner
+            && output.edit.is_some()
+        {
+            edit.set(output.edit);
+        }
+    });
+    fixture.settle();
+    let v = view.get().expect("drawn");
+    let marker = v.to_screen(Point::new(RECT.x1, RECT.y1));
+    drag_frames(&mut fixture, marker, marker + Vec2::new(64.0, 32.0));
+    assert!(matches!(edit.get(), Some(WarpEdit::Point { index: 15, .. })), "{:?}", edit.get());
+    let landed = mesh.borrow().points[15];
+    let want = Point::new(RECT.x1 + 2.0 - 0.5, RECT.y1 + 1.0 - 0.5);
+    assert!(landed.distance(want) < 1e-3, "{landed:?}, want {want:?}");
+}
