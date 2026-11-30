@@ -2,9 +2,9 @@
 //! `.studio3` (header `silhouette05;`).
 //!
 //! It reads every object's outline (open and closed paths, lines and Bézier curves, compound
-//! paths, text as outlines), each outline's line colour, each text object's characters, font
+//! paths, text as outlines), each outline's line and fill colours, each text object's characters, font
 //! and size, and the page size. Coordinates are
-//! millimetres from the page's top-left corner, y down, as the file stores them. Fills, layers
+//! millimetres from the page's top-left corner, y down, as the file stores them. Layers
 //! and cut settings are not read.
 //!
 //! The layout comes from differential analysis of documents drawn and saved in Silhouette
@@ -68,6 +68,8 @@ pub struct Shape {
     pub path: BezPath,
     /// The object's line colour (R, G, B), when its style record was found.
     pub line_color: Option<[u8; 3]>,
+    /// The object's fill colour (R, G, B), if the style record contains it.
+    pub fill_color: Option<[u8; 3]>,
     /// When the outline is a letter of a text object: an index into [`Imported::texts`].
     pub text: Option<usize>,
 }
@@ -159,23 +161,24 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
             warnings.push(format!("skipped a path at byte {at}: coordinates out of range"));
             continue;
         }
-        shapes.push(Shape { path: bez, line_color: line_color_before(body, style_from, at), text: None });
+        shapes.push(Shape {
+            path: bez,
+            line_color: line_color_before(body, style_from, at),
+            fill_color: fill_color_before(body, style_from, at),
+            text: None,
+        });
         starts.push((style_from, at));
         style_from = path.end;
     }
     if budget.get() == 0 {
         return Err(bad("too much data that only looks like outlines"));
     }
-    let records = glyph_records(body, &root);
+    let records = glyph_records(body, &root)?;
     let (texts, owners) = build_texts(body, &records);
     for (shape, &(from, at)) in shapes.iter_mut().zip(&starts) {
         // The letter's record comes just before its outline.
-        shape.text = records
-            .iter()
-            .zip(&owners)
-            .rev()
-            .find(|(r, _)| r.at >= from && r.at < at)
-            .and_then(|(r, owner)| (r.code != 0).then_some(*owner).flatten());
+        shape.text =
+            records.partition_point(|r| r.at < at).checked_sub(1).filter(|&i| records[i].at >= from && records[i].code != 0).and_then(|i| owners[i]);
     }
     Ok(Imported { version, page_mm: page_size(body, &root), shapes, texts, warnings })
 }
@@ -196,12 +199,12 @@ struct GlyphRecord {
     y_mm: f32,
 }
 
-fn glyph_records(d: &[u8], root: &Block) -> Vec<GlyphRecord> {
+fn glyph_records(d: &[u8], root: &Block) -> Result<Vec<GlyphRecord>, Error> {
     const LEAD: [u8; 21] = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut out = Vec::new();
     let end = root.end.min(d.len());
     let mut at = root.start + LEAD.len();
-    while at + 28 <= end && out.len() < MAX_GLYPHS {
+    while at + 28 <= end {
         if d.get(at - LEAD.len()..at) == Some(LEAD.as_slice())
             && let (Some(code), Some(size), Some(zero), Some(x), Some(zero2), Some(size2), Some(y)) =
                 (u32_at(d, at), f32_at(d, at + 4), f32_at(d, at + 8), f32_at(d, at + 12), f32_at(d, at + 16), f32_at(d, at + 20), f32_at(d, at + 24))
@@ -217,6 +220,9 @@ fn glyph_records(d: &[u8], root: &Block) -> Vec<GlyphRecord> {
                 && y.abs() <= limit
                 && (code == 0 || char::from_u32(code).is_some_and(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')));
             if plausible {
+                if out.len() == MAX_GLYPHS {
+                    return Err(Error::Malformed("more than the supported number of glyph records".to_string()));
+                }
                 out.push(GlyphRecord { at, code, size_mm: size, x_mm: x, y_mm: y });
                 at += 28;
                 continue;
@@ -224,7 +230,7 @@ fn glyph_records(d: &[u8], root: &Block) -> Vec<GlyphRecord> {
         }
         at += 1;
     }
-    out
+    Ok(out)
 }
 
 /// Text objects from their records: each object's record (code 0) starts one, its letters
@@ -261,8 +267,11 @@ fn font_name_before(d: &[u8], at: usize) -> Option<String> {
     let from = at.saturating_sub(160);
     (from..at.saturating_sub(5)).rev().find_map(|p| {
         let n = usize::try_from(u32_at(d, p)?).ok()?;
+        if !(1..=64).contains(&n) {
+            return None;
+        }
         let name = d.get(p + 4..p + 4 + n)?;
-        ((1..=64).contains(&n) && p + 4 + n <= at && name.iter().all(|b| (0x20..0x7f).contains(b)) && name.iter().any(u8::is_ascii_alphabetic))
+        (p + 4 + n <= at && name.iter().all(|b| (0x20..0x7f).contains(b)) && name.iter().any(u8::is_ascii_alphabetic))
             .then(|| String::from_utf8_lossy(name).into_owned())
     })
 }
@@ -542,7 +551,7 @@ mod tests {
         let mut d = b"silhouette04;".to_vec();
         d.extend(block(&payload));
         let root = super::block(&d, MAGIC_LEN).unwrap();
-        let records = glyph_records(&d, &root);
+        let records = glyph_records(&d, &root).unwrap();
         assert_eq!(records.len(), 4);
         let (texts, owners) = build_texts(&d, &records);
         assert_eq!(texts.len(), 1);
@@ -550,6 +559,43 @@ mod tests {
         assert_eq!(texts[0].font.as_deref(), Some("Arial"));
         assert!((texts[0].size_mm - 25.4).abs() < 1e-4 && (texts[0].x_mm - 67.9).abs() < 1e-4);
         assert_eq!(owners, [Some(0); 4]);
+    }
+
+    /// The tail of a style record as `.studio3` files store it: the cap and join names, then
+    /// the fill flag and, with a fill, R, G, B, A as f32.
+    fn style_tail(fill: Option<[f32; 4]>) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        out.push(1);
+        out.extend_from_slice(&7u32.to_le_bytes());
+        out.extend_from_slice(b"rounded");
+        match fill {
+            Some(rgba) => {
+                out.push(1);
+                for v in rgba {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            None => out.extend_from_slice(&[0; 17]),
+        }
+        out
+    }
+
+    #[test]
+    fn fill_colours_come_from_the_style_records_tail() {
+        // The floats a blue fill (#1B7CB8) was saved with.
+        let blue = style_tail(Some([0.105_882_354, 0.486_274_5, 0.721_568_64, 1.0]));
+        assert_eq!(fill_color_before(&blue, 0, blue.len()), Some([0x1B, 0x7C, 0xB8]));
+        let none = style_tail(None);
+        assert_eq!(fill_color_before(&none, 0, none.len()), None);
+        // The last record before the outline wins; a bad float is no fill.
+        let mut both = style_tail(Some([1.0, 0.0, 0.0, 1.0]));
+        both.extend(style_tail(None));
+        assert_eq!(fill_color_before(&both, 0, both.len()), None);
+        let wild = style_tail(Some([f32::NAN, 0.0, 0.0, 1.0]));
+        assert_eq!(fill_color_before(&wild, 0, wild.len()), None);
+        assert_eq!(fill_color_before(&blue, 0, 10), None, "the window ends before the flag");
     }
 
     fn block(payload: &[u8]) -> Vec<u8> {
