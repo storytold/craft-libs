@@ -203,7 +203,9 @@ fn tile_inline_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// picture's bottom edge from its end corner, beside a text badge in the top corner.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_plate_badges(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let glyph = |icon: &str, tip: &str| TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(icon)), Tone::Neutral, Some(tip.into()));
+    let glyph = |icon: &'static str, tip: &'static str| {
+        TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(icon)), Tone::Neutral, Some(tip.into()))
+    };
     Tile::new("Interview_Camera_B_take_03.mov")
         .caption(CaptionPlace::BelowInline)
         .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))

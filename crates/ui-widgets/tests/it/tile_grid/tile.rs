@@ -577,8 +577,8 @@ fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
 }
 
 /// Corner badges never cover the tile's edge or one another: at every width each badge shown lies inside the tile and
-/// apart from the others, and one that would leave the picture is left out. On plates (`BadgeLook::Plate`) the badges
-/// of a corner run along the picture's edge, so at a card's width they share one row.
+/// apart from the others, and one that would leave the picture or touch another corner's is left out. On plates
+/// (`BadgeLook::Plate`) the badges of a corner run along the picture's edge, so on a card they all show, in one row.
 #[trial]
 fn corner_badges_stay_inside_the_tile_and_apart() {
     use craft_behavior::IconId;
@@ -628,12 +628,10 @@ fn corner_badges_stay_inside_the_tile_and_apart() {
                     assert!(!overlap(a, b), "{look:?} at {width}: {part} {a:?} and {other} {b:?} overlap");
                 }
             }
-            if width >= 240.0 {
-                assert_eq!(shown.len(), PARTS.len(), "{look:?}: a card this wide shows every badge");
-                if look == BadgeLook::Plate {
-                    let row = |part: &str| shown.iter().find(|(p, _)| *p == part).map(|(_, rect)| rect.center().y);
-                    assert_eq!(row("video"), row("audio"), "plates of one corner share a row");
-                }
+            if width >= 240.0 && look == BadgeLook::Plate {
+                assert_eq!(shown.len(), PARTS.len(), "a card this wide shows every plate");
+                let row = |part: &str| shown.iter().find(|(p, _)| *p == part).map(|(_, rect)| rect.center().y);
+                assert_eq!(row("video"), row("audio"), "plates of one corner share a row");
             }
         }
     }

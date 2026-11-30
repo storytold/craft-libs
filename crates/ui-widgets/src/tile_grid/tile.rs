@@ -825,7 +825,9 @@ impl<'a> Tile<'a> {
             };
             let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top), self.badge_look);
             for (at, rect) in members.into_iter().zip(rects) {
-                pills[at] = rect;
+                // A badge that would touch one of an earlier corner on a small picture is left out.
+                let clear = !pills.iter().any(|placed| placed.is_positive() && placed.intersects(rect));
+                pills[at] = if clear { rect } else { Rect::NOTHING };
             }
         }
         Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, swatch, check, pills, actions }
@@ -967,9 +969,6 @@ impl Component for Tile<'_> {
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
         let plate = c(colors.surface.scrim);
         let on_bar = |ink: StyleColor, side: f32| IconLook::new(side, Stateful::new(ink)).on(Stateful::new(plate));
-        // A plate's glyph reads against the scrim it sits on, in every theme.
-        let [r, g, b, _] = colors.surface.scrim.0;
-        let plate_ink = cx.icon_ink_on(DataColor::new(Color32::from_rgb(r, g, b)));
         TileStyle {
             surface,
             metrics: Metrics::new()
@@ -996,7 +995,7 @@ impl Component for Tile<'_> {
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
             face: IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken)),
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
-            plate_icon: on_bar(plate_ink, tokens.size.icon.glyph_sm),
+            plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
             dim: c(colors.surface.scrim.faded(DIM_VEIL)),
