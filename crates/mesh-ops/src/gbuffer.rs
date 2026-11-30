@@ -460,7 +460,14 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let [a, b, c] = mesh.tri(t as usize)?;
     let b0 = 1.0 - b1 - b2;
     let p = |v: &[Vec3]| -> Option<Vec3> { Some(*v.get(a)? * b0 + *v.get(b)? * b1 + *v.get(c)? * b2) };
-    let pos = p(&mesh.positions)?;
+    // Positions are interpolated in `f64` with the same three `f32` weights, and the weighted sum
+    // is divided by the weights' sum, which rounding in `f32` can move off one. A weight the
+    // rasterizer took as zero stays zero and each product is exact, so finite corners and
+    // nonnegative weights give a finite position.
+    let w = DVec3::new(f64::from(b0), f64::from(b1), f64::from(b2));
+    let weighted = mesh.positions.get(a)?.as_dvec3() * w.x + mesh.positions.get(b)?.as_dvec3() * w.y + mesh.positions.get(c)?.as_dvec3() * w.z;
+    let sum = w.element_sum();
+    let pos = if sum != 0.0 { weighted / sum } else { weighted }.as_vec3();
     let raw_nrm = p(&mesh.normals)?;
     let (nrm, raw_nrm) = raw_nrm.try_normalize().map_or((Vec3::Y, Vec3::Y), |n| (n, raw_nrm));
     // In `f64` the edges between any two finite `f32` positions and their cross product neither
@@ -891,6 +898,26 @@ mod tests {
         assert!(b1 >= 0.0 && b2 >= 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
         let s = g.surface(&m, 0).unwrap();
         assert!(s.pos.is_finite(), "{:?}", s.pos);
+    }
+
+    #[test]
+    fn shared_max_coordinate_stays_finite_when_f32_weights_sum_past_one() {
+        // `1.0 - 2^-25` rounds to 1.0 in `f32`, so the three `f32` weights sum past one and an
+        // `f32` interpolation of x = f32::MAX overflows.
+        let mut m = mesh_with_uvs([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        m.positions = vec![Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0), Vec3::new(f32::MAX, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 2.0_f32.powi(-25), 0.5).unwrap();
+        assert_eq!(s.pos.x, f32::MAX, "{:?}", s.pos);
+        // A hit projected onto the edge from vertex 1 to vertex 2 keeps vertex 0's weight zero.
+        m.positions = vec![Vec3::new(-f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0), Vec3::new(f32::MAX, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 2.0_f32.powi(-25), 1.0).unwrap();
+        assert_eq!(s.pos.x, f32::MAX, "{:?}", s.pos);
+        // Large contributions that cancel leave the small third one.
+        let big = 2.0_f32.powi(60);
+        m.positions = vec![Vec3::new(-0.2 * big, 0.0, 0.0), Vec3::new(0.6 * big, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0)];
+        let s = surface_at(&m, 0, 0.2, 0.2).unwrap();
+        let expected = (-0.2_f32 * big) as f64 * f64::from(1.0_f32 - 0.2 - 0.2) + (0.6_f32 * big) as f64 * 0.2_f32 as f64 + 0.2_f32 as f64;
+        assert!(expected > 0.1 && (f64::from(s.pos.x) - expected).abs() < 1e-3, "{:?} {expected}", s.pos);
     }
 
     #[test]
