@@ -73,7 +73,7 @@ fn value_of(fixture: &Fixture, target: &Target) -> String {
 }
 
 /// The Angle row has a degree field beside the dial (#16346): a typed angle is held and the dial follows it, a typed
-/// angle past the range is held to it, and a dial drag shows in the field.
+/// fraction is held whole, a typed angle past the range is held to it, and a dial drag shows in the field.
 #[trial]
 fn pattern_fill_angle_takes_a_typed_degree_and_keeps_the_dial_in_step() {
     let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
@@ -90,6 +90,10 @@ fn pattern_fill_angle_takes_a_typed_degree_and_keeps_the_dial_in_step() {
     assert_eq!(held.borrow().angle, 45.0, "the typed angle is held");
     let dial = fixture.by_role(Role::SLIDER).remove(0);
     assert_ne!(value_of(&fixture, &dial), dial_before, "the dial follows the typed angle");
+
+    type_angle(&mut fixture, "30.6");
+    let typed = held.borrow().angle;
+    assert_eq!(typed, typed.round(), "a typed fraction is held as the whole degree the field shows");
 
     type_angle(&mut fixture, "500");
     assert_eq!(held.borrow().angle, 180.0, "a typed angle past the range is held to its end");

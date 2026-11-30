@@ -145,6 +145,7 @@ impl<'a> PatternFillEditor<'a> {
                                     .events;
                                 let typed = NumberField::new(words.angle.clone(), Bind::given(Some(current.angle)))
                                     .codec(NumberCodec::new(units.reader(Some(UnitKind::Degrees)), ANGLE_DECIMALS))
+                                    .commit_decimals(ANGLE_DECIMALS)
                                     .unit_kind(UnitKind::Degrees)
                                     .range(ANGLE_RANGE)
                                     .id_salt("field")
@@ -158,9 +159,14 @@ impl<'a> PatternFillEditor<'a> {
                     .inner
                     .flatten();
                 let clamped = |v: f64| v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
+                // Both edits start from `current`, so when the dial moves in the pass the typed field commits (a click
+                // on the dial ends the typing), the dial, the later action, wins.
                 if let Some((dial, typed)) = angle {
-                    take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
-                    take(typed.map(|v| edited(&current, |o| o.angle = clamped(v.unwrap_or(current.angle)))));
+                    if dial.is_empty() {
+                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v.unwrap_or(current.angle)))));
+                    } else {
+                        take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
+                    }
                 }
                 let scale = Field::new(words.scale.clone())
                     .id_salt("scale")
