@@ -516,18 +516,34 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(2);
 /// refuse: a nonzero exit is an error carrying what it wrote to standard error. A launcher still running after `wait`
 /// has started the application, so the launch is a success and the launcher is reaped off the caller's thread once it
 /// ends, leaving no zombie. Its standard error is read on a thread of its own, so a browser that keeps logging can't
-/// fill the pipe and stall the launcher; only its start is kept for the message ([`read_diagnostic`]).
+/// fill the pipe and stall the launcher; only its start is kept for the message ([`read_diagnostic`]). After a nonzero
+/// exit the message uses what was kept within [`DIAGNOSTIC_WAIT`]: a process the launcher handed the pipe to can hold
+/// it open, and the reader goes on draining it in the background.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Result<()> {
     let mut child = command.stderr(Stdio::piped()).spawn()?;
-    let errors = child.stderr.take().map(|stderr| std::thread::spawn(move || read_diagnostic(stderr)));
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    // The reader drops `done` once it reaches the end of the pipe, so the caller can wait for that without joining it.
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    match child.stderr.take() {
+        Some(stderr) => {
+            let kept = Arc::clone(&kept);
+            std::thread::spawn(move || {
+                read_diagnostic(stderr, &kept);
+                drop(done);
+            });
+        }
+        None => drop(done),
+    }
     let started = Instant::now();
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
-                // It exited, which closed its standard error; the reader has its message by now.
-                let why = errors.and_then(|errors| errors.join().ok()).unwrap_or_default();
+                // It exited, which normally closed its standard error. A process it handed the pipe to can keep the pipe
+                // open, so wait at most DIAGNOSTIC_WAIT and use what has been kept by then.
+                let _ = finished.recv_timeout(DIAGNOSTIC_WAIT);
+                let why = kept.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let why = String::from_utf8_lossy(&why);
                 let why = why.trim();
                 return Err(std::io::Error::other(if why.is_empty() { status.to_string() } else { why.to_owned() }));
@@ -547,17 +563,32 @@ pub(crate) fn run_launcher(mut command: Command, wait: Duration) -> std::io::Res
 /// Most of a launcher's standard error kept for its refusal message. A refusal is a line or two; a browser that keeps
 /// logging is not held in memory.
 #[cfg(not(target_arch = "wasm32"))]
-const DIAGNOSTIC_LIMIT: u64 = 4096;
+const DIAGNOSTIC_LIMIT: usize = 4096;
 
-/// Reads a launcher's standard error to its end, keeping the first [`DIAGNOSTIC_LIMIT`] bytes and discarding the rest.
-/// The pipe is drained until it closes, so the launcher never blocks on a full pipe, and the memory held stays bounded.
+/// How long, after a launcher exits in error, its message may wait for standard error to reach the end of the pipe.
+/// Normally the pipe has already closed. A process the launcher started can keep it open; past this wait the message
+/// is the part [`read_diagnostic`] has kept so far, decoded lossily (a character cut by the limit shows as U+FFFD).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_diagnostic(mut stderr: impl std::io::Read) -> Vec<u8> {
-    use std::io::Read as _;
-    let mut kept = Vec::new();
-    let _ = stderr.by_ref().take(DIAGNOSTIC_LIMIT).read_to_end(&mut kept);
-    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-    kept
+const DIAGNOSTIC_WAIT: Duration = Duration::from_millis(500);
+
+/// Reads a launcher's standard error to its end, appending the first [`DIAGNOSTIC_LIMIT`] bytes to `kept` and discarding
+/// the rest. The pipe is drained until it closes, so the launcher never blocks on a full pipe, and the memory held stays
+/// bounded. `kept` is locked only while a chunk is appended, so the caller can read it at any time while this runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_diagnostic(mut stderr: impl std::io::Read, kept: &Mutex<Vec<u8>>) {
+    let mut chunk = [0u8; 1024];
+    loop {
+        match stderr.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                let room = DIAGNOSTIC_LIMIT.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// `open` returns once Launch Services has the request, so the brief wait in [`run_launcher`] reports an app it can't

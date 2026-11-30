@@ -198,10 +198,172 @@ fn a_launcher_that_refuses_is_reported_with_its_message() {
 #[test]
 fn a_launchers_standard_error_keeps_its_refusal_and_not_its_log() {
     use crate::open::read_diagnostic;
-    assert_eq!(read_diagnostic(&b"nope"[..]), b"nope".to_vec());
+    use std::sync::Mutex;
+    let kept_of = |log: &[u8]| {
+        let kept = Mutex::new(Vec::new());
+        read_diagnostic(log, &kept);
+        kept.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    assert_eq!(kept_of(&b"nope"[..]), b"nope".to_vec());
     let log = vec![b'x'; 1 << 20];
-    let kept = read_diagnostic(&log[..]);
+    let kept = kept_of(&log[..]);
     assert!(!kept.is_empty() && kept.len() < log.len(), "kept {} of {}", kept.len(), log.len());
+}
+
+/// A launcher that exits in error while a process it started still holds its standard error open is reported with what
+/// it wrote, and it is reported while that process is still running: the process only lets go of the pipe once the
+/// test releases it, after the launcher has answered.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refusing_launcher_is_reported_while_a_child_still_holds_its_pipe() {
+    use crate::open::run_launcher;
+    use craft_testkit::deadline::with_deadline;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// How long the child may take to start, and to answer the release, before the fixture stops it.
+    const CHILD_WAIT: Duration = Duration::from_secs(10);
+    /// How often the fixture looks for the child's files.
+    const POLL: Duration = Duration::from_millis(10);
+
+    /// Waits up to `limit` for `path` to appear.
+    fn appears(path: &Path, limit: Duration) -> bool {
+        let started = Instant::now();
+        while !path.exists() {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
+    }
+
+    /// The child that holds the launcher's pipe open: it records its process id, waits for `release`, then creates
+    /// `gone` and exits.
+    ///
+    /// [`stop`](Self::stop) writes the release and waits for `gone`, so the folder holding the signal is not removed
+    /// under a child that has not seen it yet; a child that does not answer within `CHILD_WAIT` is stopped by the id
+    /// it recorded. The guard runs on every exit from the test, a panic and the deadline included.
+    #[derive(Clone)]
+    struct Release {
+        release: PathBuf,
+        gone: PathBuf,
+        pid: PathBuf,
+        /// Set once the child has been stopped, so a clone dropped later does not wait for it again.
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl Release {
+        fn new(dir: &Path) -> Release {
+            Release { release: dir.join("release"), gone: dir.join("gone"), pid: dir.join("pid"), stopped: Arc::default() }
+        }
+
+        /// Whether the child has recorded its process id, so it has started and holds the pipe.
+        fn started(&self) -> bool {
+            appears(&self.pid, CHILD_WAIT)
+        }
+
+        /// Releases the child and waits for its acknowledgement; a child that does not answer is stopped by the id it
+        /// recorded.
+        fn stop(&self) {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = std::fs::write(&self.release, b"");
+            if !appears(&self.gone, CHILD_WAIT) {
+                self.kill();
+            }
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+
+        /// Stops the child by the process id it recorded: `taskkill` with its process tree on Windows, `kill -KILL`
+        /// elsewhere.
+        fn kill(&self) {
+            let Ok(text) = std::fs::read_to_string(&self.pid) else { return };
+            let Ok(pid) = text.trim().parse::<u32>() else { return };
+            let pid = pid.to_string();
+            let mut stop;
+            #[cfg(windows)]
+            {
+                stop = Command::new("taskkill");
+                stop.args(["/PID", &pid, "/T", "/F"]);
+            }
+            #[cfg(not(windows))]
+            {
+                stop = Command::new("kill");
+                stop.args(["-KILL", &pid]);
+            }
+            // Its report on a child that has ended already is not the test's business.
+            let _ = stop.stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    // A space, an apostrophe and a character outside ASCII in the folder name, so the quoting and the encoding of the
+    // script path are exercised on every platform.
+    let temp = crate::temp::TempDir::new("craft launcher's pipe \u{fc}-").unwrap();
+    let release = Release::new(temp.path());
+    #[cfg(windows)]
+    let script = temp.path().join("hold.ps1");
+    // Declared after `temp`, so the signal stays until the child has answered, however the test exits.
+    let _release = release.clone();
+    // The deadline only ends a hang: without the fix the launcher waits for the pipe to close, which can only happen
+    // after the release below, so the test never reaches it.
+    with_deadline(Duration::from_secs(30), "a refusing launcher with a child holding its pipe", move || {
+        #[cfg(windows)]
+        let refuses = {
+            use std::os::windows::process::CommandExt as _;
+
+            /// `path` as a PowerShell single-quoted literal, with each `'` in it written `''`.
+            fn powershell_literal(path: &Path) -> String {
+                format!("'{}'", path.to_string_lossy().replace('\'', "''"))
+            }
+
+            // The BOM makes Windows PowerShell read the script as UTF-8, so a folder name outside ASCII reaches the
+            // paths intact. `$PID` is the child's own id, which the fixture stops it by when it does not answer the
+            // release.
+            let body = format!(
+                "\u{feff}$PID | Set-Content -NoNewline -LiteralPath {}\r\nwhile (-not (Test-Path -LiteralPath {})) {{ Start-Sleep -Milliseconds 50 }}\r\nSet-Content -NoNewline -LiteralPath {} -Value ''\r\n",
+                powershell_literal(&release.pid),
+                powershell_literal(&release.release),
+                powershell_literal(&release.gone)
+            );
+            std::fs::write(&script, body).unwrap();
+            // `/S` makes cmd drop only the outer quotes, so the quoted script path reaches `start` intact. The empty
+            // title comes first, because `start` would read a quoted first argument as the window title.
+            let mut command = Command::new("cmd");
+            command.raw_arg(format!(
+                "/S /C \"start \"\" /B powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" & echo nope 1>&2 & exit 3\"",
+                script.display()
+            ));
+            command
+        };
+        #[cfg(not(windows))]
+        let refuses = {
+            // The launcher records the background child's id before it exits, so the fixture can stop the child even
+            // when the release is not seen.
+            let mut command = Command::new("sh");
+            command
+                .args(["-c", "(until [ -e \"$1\" ]; do sleep 0.05; done; touch \"$2\") & echo $! > \"$3\"; echo nope >&2; exit 3", "sh"])
+                .arg(&release.release)
+                .arg(&release.gone)
+                .arg(&release.pid);
+            command
+        };
+        let error = run_launcher(refuses, Duration::from_secs(60)).unwrap_err();
+        assert!(error.to_string().contains("nope"), "{error}");
+        assert!(release.started(), "the child should have started, holding the pipe");
+        assert!(!release.gone.exists(), "the child should still hold the pipe when the launcher answers");
+        release.stop();
+    });
 }
 
 /// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
