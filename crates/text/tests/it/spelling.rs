@@ -18,6 +18,21 @@ fn items() -> Vec<SpellingItem> {
 }
 
 #[trial]
+fn only_the_current_item_with_a_language_shows_its_label() {
+    let mut listed = items();
+    listed[0] = listed[0].clone().language_label("Language: German");
+    let mut dialog = CheckSpellingDialog::new(listed);
+    let mut fixture = Fixture::new(move |ui| {
+        dialog.show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Language: German").is_some());
+    let ignore = fixture.by_label("Ignore").expect("the Ignore button");
+    fixture.click(&ignore).settle();
+    assert!(fixture.by_label("Language: German").is_none(), "the next item has no language label");
+}
+
+#[trial]
 fn ignore_reports_its_item_and_restart_shows_the_first_item() {
     let dialog = Rc::new(RefCell::new(CheckSpellingDialog::new(items())));
     let shown = dialog.clone();
