@@ -214,6 +214,9 @@ pub struct WhisperRecognizer {
     /// Carries the resampling phase across [`Recognizer::feed`] blocks, so the retained audio does
     /// not depend on where the host divides its captures.
     resampler: StreamResampler,
+    /// The 16 kHz samples the accepted audio is exactly worth, including fractions of a sample;
+    /// a rate change compares it with what has been produced to carry the difference.
+    exact_output: f64,
     queue: VecDeque<Segment>,
     status: Status,
     started: bool,
@@ -228,6 +231,7 @@ impl WhisperRecognizer {
             engine: None,
             buffer: Vec::new(),
             resampler: StreamResampler::new(TARGET_RATE),
+            exact_output: 0.0,
             queue: VecDeque::new(),
             status: Status::idle(),
             started: false,
@@ -283,10 +287,8 @@ impl WhisperRecognizer {
             }
         };
         let seconds = self.buffer.len() as f64 / f64::from(TARGET_RATE);
-        if seconds > 0.0 {
-            // Only the retained window was decoded, so the line starts where that window does;
-            // a stream shorter than the window starts at zero.
-            self.queue.push_back(Segment::final_line(window_start(seconds), seconds, text));
+        if let Some(line) = final_line_for(seconds, text) {
+            self.queue.push_back(line);
         }
         Ok(())
     }
@@ -300,6 +302,7 @@ impl Recognizer for WhisperRecognizer {
                 self.engine = Some(engine);
                 self.buffer.clear();
                 self.resampler = StreamResampler::new(TARGET_RATE);
+                self.exact_output = 0.0;
                 self.queue.clear();
                 self.started = true;
                 self.status = Status::running(crate::WHISPER_TINY_ID, self.language.clone());
@@ -330,9 +333,14 @@ impl Recognizer for WhisperRecognizer {
         let mut resampler = self.resampler.clone();
         let mut mono = Vec::new();
         if resampler.from_rate() != audio.sample_rate {
-            // A new rate ends the old stream: release what it owes before starting over.
+            // A new rate ends the run: release what it owes, then start the next run past the
+            // input its last sample already covered. Carrying that fraction keeps the stream's
+            // clock honest when rates change often instead of rounding up on every change.
             resampler.flush(&mut mono)?;
-            resampler = StreamResampler::new(audio.sample_rate);
+            let produced = (self.buffer.len() + mono.len()) as f64;
+            let excess = (produced - self.exact_output).clamp(0.0, 1.0);
+            let offset = excess * f64::from(audio.sample_rate) / f64::from(TARGET_RATE);
+            resampler = StreamResampler::at(audio.sample_rate, offset);
         }
         resampler.push(&audio.mono(), &mut mono)?;
         // The cap covers what a later flush will append, so an accepted block cannot overflow it.
@@ -340,6 +348,7 @@ impl Recognizer for WhisperRecognizer {
         self.check_samples(total)?;
         self.buffer.append(&mut mono);
         self.resampler = resampler;
+        self.exact_output += audio.frames() as f64 / f64::from(audio.sample_rate) * f64::from(TARGET_RATE);
         Ok(())
     }
 
@@ -376,6 +385,18 @@ fn window(audio: &[f32]) -> Vec<f32> {
         *slot = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     }
     pcm
+}
+
+/// The line a decoded window earns, or `None` when there is nothing to show: a window with no
+/// samples and an empty transcript are silence, and the protocol reports no line for silence.
+/// Only the retained window is decoded, so the line starts where that window does; a stream
+/// shorter than the window starts at zero.
+fn final_line_for(seconds: f64, text: String) -> Option<Segment> {
+    let text = text.trim();
+    if seconds <= 0.0 || text.is_empty() {
+        return None;
+    }
+    Some(Segment::final_line(window_start(seconds), seconds, text))
 }
 
 /// Where the decoded window starts in the stream: the last [`N_SAMPLES`] of `seconds`, and zero
@@ -647,8 +668,8 @@ mod tests {
     #[test]
     fn a_rate_change_flushes_the_previous_stream_first() {
         let mut recognizer = running(Limits::default());
-        recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).unwrap_or(());
-        recognizer.feed(&AudioBuffer::new(vec![0.5], TARGET_RATE, 1)).unwrap_or(());
+        recognizer.feed(&AudioBuffer::new(vec![0.25], 8_000, 1)).expect("the 8 kHz block is accepted");
+        recognizer.feed(&AudioBuffer::new(vec![0.5], TARGET_RATE, 1)).expect("the 16 kHz block is accepted");
         assert_eq!(recognizer.resampler.from_rate(), TARGET_RATE);
         assert_eq!(recognizer.buffer, vec![0.25, 0.25, 0.5], "the 8 kHz stream's two samples are kept, then the 16 kHz one");
     }
@@ -698,6 +719,27 @@ mod tests {
         assert!(no_speech_probability(&row, &[4]) < 0.01, "a masked token is near zero");
         assert_eq!(no_speech_probability(&row, &[]), 0.0);
         assert_eq!(no_speech_probability(&[f32::NAN; 4], &[1]), 0.0, "a row with no usable logits has no probability");
+    }
+
+    #[test]
+    fn a_silent_window_earns_no_final_line() {
+        assert_eq!(final_line_for(1.0, "   ".into()), None, "an empty transcript is silence");
+        assert_eq!(final_line_for(0.0, "hello".into()), None, "a window with no samples reports nothing");
+        assert_eq!(final_line_for(60.0, " hello ".into()), Some(Segment::final_line(30.0, 60.0, "hello")));
+        assert_eq!(final_line_for(20.0, "hello".into()), Some(Segment::final_line(0.0, 20.0, "hello")));
+    }
+
+    #[test]
+    fn alternating_rates_keep_the_stream_clock() {
+        let mut recognizer = running(Limits::default());
+        let mut accepted = 0.0;
+        for _ in 0..16_000 {
+            recognizer.feed(&AudioBuffer::new(vec![0.1], 48_000, 1)).expect("the 48 kHz frame is accepted");
+            recognizer.feed(&AudioBuffer::new(vec![0.1], 32_000, 1)).expect("the 32 kHz frame is accepted");
+            accepted += 1.0 / 48_000.0 + 1.0 / 32_000.0;
+        }
+        let reported = recognizer.buffer.len() as f64 / f64::from(TARGET_RATE);
+        assert!((reported - accepted).abs() < 0.001, "the clock ({reported} s) follows the accepted audio ({accepted} s)");
     }
 
     #[test]

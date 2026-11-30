@@ -22,10 +22,13 @@ recognizer.finish()?;
   `end`, `text` and the `final` flag (written `r#final` in Rust, because `final` is a reserved
   keyword); a partial line is still changing, a final line replaces it. Segments keep at most 500
   characters' newest text and drop control characters and bidi overrides.
-- `AudioBuffer` is interleaved `f32`; `validate` rejects a zero or oversized sample rate, a zero
-  or oversized channel count, a partial frame, more than 57,600,000 samples (230,400,000 bytes),
-  or more than an hour of audio. `mono()` averages channels, `mono_16k()` resamples linearly to
-  16 kHz. Non-finite samples become silence and every sample is clamped to `-1.0..=1.0`.
+- `AudioBuffer` is interleaved `f32`; `validate` checks the caller's `Limits` and rejects a zero
+  or oversized sample rate, a zero or oversized channel count and a partial frame. The default
+  limits allow 57,600,000 samples (230,400,000 bytes) and an hour of audio; a caller that raises
+  them gets what it asks for. `mono()` averages channels, `mono_16k()` resamples linearly to
+  16 kHz. Non-finite samples become silence and every sample is clamped to `-1.0..=1.0`. The
+  streaming resampler a recognizer uses keeps its own hard bound (`MAX_SAMPLES`) on the 16 kHz
+  output it will produce, whatever `Limits` say.
 - `ModelManifest` is data: id, name, repository, revision, SPDX licence, source URL and one entry
   per file with its byte size, SHA-256 and HTTPS URL. `validate` bounds every field; file names
   are one safe, portable (ASCII, no trailing period or space) path component, and URLs must be

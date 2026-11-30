@@ -237,6 +237,15 @@ impl StreamResampler {
         StreamResampler { from, next: 0.0, previous: None, taken: 0 }
     }
 
+    /// A resampler that starts `offset` input samples into its first block. A rate change uses
+    /// this to carry the fraction of an output sample the previous run over-produced, so a stream
+    /// that alternates rates does not gain a sample per run.
+    pub fn at(from: u32, offset: f64) -> Self {
+        let mut resampler = StreamResampler::new(from);
+        resampler.next = if offset.is_finite() { offset.max(0.0) } else { 0.0 };
+        resampler
+    }
+
     /// The input rate this resampler holds the phase for.
     pub fn from_rate(&self) -> u32 {
         self.from

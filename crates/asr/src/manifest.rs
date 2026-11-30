@@ -36,6 +36,13 @@ pub const MAX_FILE_BYTES: u64 = 1 << 30;
 pub const MAX_FILES: usize = 64;
 /// The longest id, name, repo, revision or licence string a manifest may carry.
 pub const MAX_FIELD_CHARS: usize = 256;
+/// The device names Windows reserves as file names, with or without an extension (`CON.bin` and
+/// `nul.txt` are the console and the null device, not files).
+const RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+    "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// The hosts a model file or its source page may come from. A manifest (or a sidecar a user can
 /// edit) is checked before a URL is used: HTTPS only, and only the model hub this crate names.
 pub const ALLOWED_MODEL_HOSTS: &[&str] = &["huggingface.co", "hf.co"];
@@ -123,9 +130,10 @@ impl ModelFile {
     /// The name when it is one portable, safe path component; `None` for `..`, separators, an
     /// absolute path, a hidden file, an over-long name, a name Windows would normalize (a trailing
     /// period or space, which `manifest.json.` would turn into the sidecar's name), a character
-    /// Windows reserves (`? * " < > |`), or a name outside ASCII — `ä.bin` and `Ä.bin` are one
-    /// file on a case-insensitive filesystem, and a normalization alias is one file on macOS, so
-    /// only ASCII names are portable.
+    /// Windows reserves (`? * " < > |`), a Windows device name (`CON`, `NUL`, `LPT1` … even with an
+    /// extension), or a name outside ASCII — `ä.bin` and `Ä.bin` are one file on a
+    /// case-insensitive filesystem, and a normalization alias is one file on macOS, so only ASCII
+    /// names are portable.
     pub fn safe_name(&self) -> Option<&str> {
         let name = self.name.as_str();
         let ok = !name.is_empty()
@@ -134,7 +142,8 @@ impl ModelFile {
             && !name.starts_with('.')
             && !name.contains(['/', '\\', ':', '?', '*', '"', '<', '>', '|'])
             && !name.ends_with(['.', ' '])
-            && !name.chars().any(|c| c.is_control());
+            && !name.chars().any(|c| c.is_control())
+            && !RESERVED_DEVICE_NAMES.iter().any(|device| name.split('.').next().unwrap_or(name).eq_ignore_ascii_case(device));
         ok.then_some(name)
     }
 
@@ -675,6 +684,11 @@ mod tests {
             "a<b",
             "a>b",
             "a|b",
+            "CON.bin",
+            "nul.txt",
+            "LPT1.txt",
+            "COM9.dat",
+            "aux",
         ] {
             let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
             manifest.files[0].name = name.into();
