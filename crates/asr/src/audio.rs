@@ -237,9 +237,10 @@ impl StreamResampler {
         StreamResampler { from, next: 0.0, previous: None, taken: 0 }
     }
 
-    /// A resampler that starts `offset` input samples into its first block. A rate change uses
-    /// this to carry the fraction of an output sample the previous run over-produced, so a stream
-    /// that alternates rates does not gain a sample per run.
+    /// A resampler that starts `offset` input samples into its first block, at any rate including
+    /// [`TARGET_RATE`]. A rate change uses this to carry the fraction of an output sample the
+    /// previous run over-produced, so a stream that alternates rates does not gain a sample per
+    /// run.
     pub fn at(from: u32, offset: f64) -> Self {
         let mut resampler = StreamResampler::new(from);
         resampler.next = if offset.is_finite() { offset.max(0.0) } else { 0.0 };
@@ -263,13 +264,16 @@ impl StreamResampler {
         }
         let base = self.taken as f64;
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
-        if self.from == TARGET_RATE {
+        if self.from == TARGET_RATE && self.next <= base {
+            // Same rate and no carried offset: the samples already are the output. The phase still
+            // advances, so a later flush owes nothing for this block.
             let needed = out.len().saturating_add(samples.len());
             if needed > MAX_SAMPLES {
                 return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
             }
             out.extend(samples.iter().copied().map(clean));
             self.taken = self.taken.saturating_add(samples.len() as u64);
+            self.next = self.taken as f64;
             self.previous = samples.last().copied().map(clean);
             return Ok(());
         }
@@ -343,7 +347,7 @@ impl StreamResampler {
     /// The samples a finished stream still owes, as a float, so a hostile ratio is refused rather
     /// than truncated into a length to allocate.
     fn remaining(&self) -> f64 {
-        if self.from == 0 || self.from == TARGET_RATE || self.taken == 0 {
+        if self.from == 0 || self.taken == 0 {
             return 0.0;
         }
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
@@ -519,6 +523,25 @@ mod tests {
         let mut room = vec![0.0f32; MAX_SAMPLES - divided - 1];
         assert!(resampler.push(&block, &mut room).is_ok(), "the same block fits when there is room");
         assert_eq!(room.len(), MAX_SAMPLES);
+    }
+
+    #[test]
+    fn a_same_rate_offset_shifts_the_first_output() {
+        // A 16 kHz run that starts half a sample in: its first output lies between the samples.
+        let mut shifted = StreamResampler::at(TARGET_RATE, 0.5);
+        let mut out = Vec::new();
+        assert!(shifted.push(&[0.0, 1.0], &mut out).is_ok());
+        assert_eq!(out, vec![0.5], "the offset is honored at 16 kHz");
+        assert_eq!(shifted.pending(), 1, "the last sample is still owed");
+        assert!(shifted.flush(&mut out).is_ok());
+        assert_eq!(out, vec![0.5, 1.0]);
+
+        // Without an offset the same input passes through and owes nothing.
+        let mut plain = StreamResampler::new(TARGET_RATE);
+        let mut passthrough = Vec::new();
+        assert!(plain.push(&[0.0, 1.0], &mut passthrough).is_ok());
+        assert_eq!(passthrough, vec![0.0, 1.0]);
+        assert_eq!(plain.pending(), 0);
     }
 
     #[test]

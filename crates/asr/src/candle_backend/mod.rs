@@ -730,6 +730,19 @@ mod tests {
     }
 
     #[test]
+    fn alternating_rates_into_sixteen_kilohertz_keep_the_clock() {
+        let mut recognizer = running(Limits::default());
+        let mut accepted = 0.0;
+        for _ in 0..16_000 {
+            recognizer.feed(&AudioBuffer::new(vec![0.1], 32_000, 1)).expect("the 32 kHz frame is accepted");
+            recognizer.feed(&AudioBuffer::new(vec![0.1], TARGET_RATE, 1)).expect("the 16 kHz frame is accepted");
+            accepted += 1.0 / 32_000.0 + 1.0 / f64::from(TARGET_RATE);
+        }
+        let reported = recognizer.buffer.len() as f64 / f64::from(TARGET_RATE);
+        assert!((reported - accepted).abs() < 0.001, "the clock ({reported} s) follows the accepted audio ({accepted} s)");
+    }
+
+    #[test]
     fn alternating_rates_keep_the_stream_clock() {
         let mut recognizer = running(Limits::default());
         let mut accepted = 0.0;
