@@ -43,3 +43,17 @@ pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id) {
 pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>) {
     crate::runtime::drag::show_mark(ctx, over.map(crate::contract::DropMark::Into));
 }
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_dialog_opens_on_its_owners_monitor() {
+    use egui::{Rect, pos2, vec2};
+
+    let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+    let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+    let size = vec2(600.0, 480.0);
+    let place = |saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), saved);
+    assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
+    assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
+    assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
+}
