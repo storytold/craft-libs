@@ -1265,7 +1265,8 @@ fn run_pass(
             let top = moved.center.y * moved.zoom - vh / 2.0;
             // Each spread owns the nearest half of the gap to the next.
             let next = scroll_rows.partition_point(|r| r.start <= top).saturating_sub(1);
-            let index = if next + 1 < scroll_rows.len() && top > scroll_rows[next].start + scroll_rows[next].overflow + vh / 2.0 { next + 1 } else { next };
+            let index =
+                if next + 1 < scroll_rows.len() && top > scroll_rows[next].start + scroll_rows[next].overflow + vh / 2.0 { next + 1 } else { next };
             let row = &scroll_rows[index];
             let fraction = if row.overflow > 0.0 { ((top - row.start) / row.overflow).clamp(0.0, 1.0) } else { 0.0 };
             (row, fraction, top)
