@@ -41,6 +41,26 @@ fn icon_links_leave_room_for_their_visible_labels() {
     assert!(long.width() > short.width(), "the icon link must show its label");
 }
 
+/// Each built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field, so a script opens a
+/// tab by its key; the key names the tab with that title.
+#[trial]
+fn each_built_in_tab_is_keyed_by_its_name_and_opens_by_its_key() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for (key, title) in [("about.tab.about", "About"), ("about.tab.contributors", "Contributors"), ("about.tab.models", "Models")] {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        let tab = fixture.by_label(title).unwrap_or_else(|| panic!("the {title} tab"));
+        assert_eq!(found[0], tab.node, "{key} names the {title} tab");
+    }
+    assert!(fixture.by_label("@bob").is_none(), "the dialog opens on About");
+    let contributors = fixture.by_label("Contributors").expect("the Contributors tab");
+    fixture.click(&contributors).idle(6);
+    assert!(fixture.by_label("@bob").is_some(), "the Contributors tab shows its grab bag");
+}
+
 #[trial]
 fn a_click_on_a_name_in_the_grab_bag_reports_its_profile() {
     let mut fixture = Fixture::new(move |ui| {

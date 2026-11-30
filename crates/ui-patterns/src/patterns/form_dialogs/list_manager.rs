@@ -61,12 +61,31 @@ pub struct ListManagerEntry {
     /// The text the name box takes when the entry is selected, when it differs from the listed `name` ("Preset" for
     /// a row listed "1. Preset").
     pub edit_name: Option<String>,
+    /// The tail of the row's key under the dialog's `automation_key`, when the host names it (`preset.5` keys the row
+    /// `<key>.preset.5`); `None` keys it `<key>.row.<index>`.
+    pub key_tail: Option<String>,
 }
 
 impl ListManagerEntry {
     /// An entry with the app's `id` and a `name`, with no detail, no description and kind 0.
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
-        ListManagerEntry { id: id.into(), name: name.into(), detail: None, description: Label::default(), kind: 0, edit_name: None }
+        ListManagerEntry {
+            id: id.into(),
+            name: name.into(),
+            detail: None,
+            description: Label::default(),
+            kind: 0,
+            edit_name: None,
+            key_tail: None,
+        }
+    }
+
+    /// Names the tail of the row's key under the dialog's `automation_key` (`preset.5` keys the row
+    /// `<key>.preset.5`), in place of `row.<index>`, so a host keeps its own row keys.
+    #[must_use]
+    pub fn key_tail(mut self, tail: impl Into<String>) -> Self {
+        self.key_tail = Some(tail.into());
+        self
     }
 
     /// The text the name box takes when the entry is selected (default: the entry's `name`), for a row whose listed
@@ -773,7 +792,10 @@ impl<'a> ListManager<'a> {
                             let entry = &entries[*at];
                             let row = ListRow::new(entry.name.clone());
                             let row = match &automation_key {
-                                Some(key) => row.automation_key(crate::runtime::access::part_key(key, &format!("row.{at}"))),
+                                Some(key) => {
+                                    let tail = entry.key_tail.clone().unwrap_or_else(|| format!("row.{at}"));
+                                    row.automation_key(crate::runtime::access::part_key(key, &tail))
+                                }
                                 None => row,
                             };
                             match &entry.detail {

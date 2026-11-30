@@ -16,6 +16,7 @@ use craft_behavior::{Flow, Metrics, NavMove, NavOutline, NavShape, NavState, Nav
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
+use std::sync::Arc;
 
 /// A word of the run: its text on its fill.
 const WORD: PartKey = PartKey::new("word");
@@ -131,12 +132,16 @@ pub struct WordRun<'a, K: Value + 'static> {
     /// Sets the current word, whose text uses the accent ink.
     #[prop(optional)]
     current: Option<K>,
+    /// Keys each word `<prefix>.<word key>` as a whole, not under the run's key: a host that splits one list of words
+    /// over several runs (a transcript's paragraphs) keeps one key per word across them.
+    #[prop(into)]
+    word_keys: Option<Arc<str>>,
 }
 
 impl<'a, K: Value + 'static> WordRun<'a, K> {
     /// A run named `label` of `words`; the picked span of words is `range`.
     pub fn new(label: impl Into<Label>, words: &'a [RunWord<K>], range: Bind<'a, Option<WordRange<K>>>) -> Self {
-        WordRun { common: Common::new(), words, range, picked: None, current: None }.label(label)
+        WordRun { common: Common::new(), words, range, picked: None, current: None, word_keys: None }.label(label)
     }
 
     fn part(at: usize) -> PartRef {
@@ -417,12 +422,15 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
     }
 
     /// Each word is an option named by its text, at its place in the run; the picked one is selected. Under the run's
-    /// automation key a word is `<run key>.word.<word key>`.
+    /// automation key a word is `<run key>.word.<word key>`; with `word_keys` it is `<prefix>.<word key>`.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         let count = self.words.len();
         for (at, word) in self.words.iter().enumerate() {
             let node = access.node(Self::part(at), Role::LIST_BOX_OPTION);
-            node.automation_key(&format!("word.{}", word.key));
+            match &self.word_keys {
+                Some(prefix) => node.full_key(format!("{prefix}.{}", word.key)),
+                None => node.automation_key(&format!("word.{}", word.key)),
+            };
             node.name = Name::Text(word.text.clone());
             node.position = Some(SetPosition::new(at).of(count));
         }

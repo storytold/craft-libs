@@ -387,7 +387,12 @@ impl Shown<'_> {
         };
         let out =
             TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
-                Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()))
+                let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
+                // A built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field.
+                match TAB_NAMES.iter().find(|(known, _)| known == key) {
+                    Some((_, name)) => tab.automation_key(format!("about.tab.{name}")),
+                    None => tab,
+                }
             });
         for event in out.response.events {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
