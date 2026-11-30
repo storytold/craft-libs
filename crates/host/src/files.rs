@@ -485,9 +485,11 @@ struct ScriptState {
 
 impl ScriptState {
     /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose. `checked`
-    /// counts only for a request with a check box and an answer with paths.
+    /// counts only for an Open request with a check box and an answer with paths, as with
+    /// `FileService`.
     fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked, checked: bool) {
-        if checked && request.check_box.is_some() && !picked.paths().is_empty() {
+        let open = matches!(request.kind, PickKind::Open | PickKind::OpenMany);
+        if checked && open && request.check_box.is_some() && !picked.paths().is_empty() {
             self.checked.insert(id);
         }
         if let Some(bytes) = self.saves.remove(&id)

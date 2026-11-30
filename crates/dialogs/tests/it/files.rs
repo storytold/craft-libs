@@ -159,8 +159,8 @@ fn an_open_check_box_answers_whether_it_was_ticked() {
     assert_eq!(checked_answer(open_many, Answer::Checked(many.clone())), (Picked::Paths(many), true), "several files, ticked");
 }
 
-/// The scripted service of app tests answers the check box as queued, and reads it once; plain
-/// `take_answer` reads the same paths.
+/// The scripted service of app tests answers an Open picker's check box as queued, and reads it
+/// once; plain `take_answer` reads the same paths. A Folder or Save answer reads unticked.
 #[trial]
 fn scripted_files_answer_the_check_box() {
     use craft_host::ScriptedFiles;
@@ -176,6 +176,16 @@ fn scripted_files_answer_the_check_box() {
     assert_eq!(files.take_answer_checked(plain), Some((Picked::Paths(one.clone()), false)));
     assert_eq!(files.take_answer_checked(unasked), Some((Picked::Paths(one.clone()), false)), "no box asked for");
     assert_eq!(files.requests()[0].check_box.as_deref(), Some("Image Sequence"));
+
+    // A Folder or Save picker shows no check box, so its answer reads unticked even when queued ticked.
+    let folder = paths(&["frames"]);
+    let saved = Picked::Saved { path: PathBuf::from("out.png"), file_type: None };
+    files.queue_checked(Picked::Paths(folder.clone()));
+    files.queue_checked(saved.clone());
+    let picked_folder = files.pick(PickRequest::folder("document").check_box("Image Sequence"));
+    let picked_save = files.pick(PickRequest::save("document").check_box("Image Sequence"));
+    assert_eq!(files.take_answer_checked(picked_folder), Some((Picked::Paths(folder), false)), "a Folder answer");
+    assert_eq!(files.take_answer_checked(picked_save), Some((saved, false)), "a Save answer");
 
     let held = ScriptedFiles::held();
     let id = held.pick(PickRequest::open("document").check_box("Image Sequence"));
