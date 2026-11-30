@@ -155,6 +155,18 @@ fn picked_color(rgb: [f64; 3]) -> Result<Capture, ScreenError> {
     Ok(Capture::Color(rgb.map(|v| v as f32)))
 }
 
+/// The browser EyeDropper's `sRGBHex` answer, `#rrggbb`, as sRGB, 0 to 1 each. `None` for any other text.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "browser")))]
+fn eyedropper_color(hex: &str) -> Option<[f32; 3]> {
+    let digits = hex.strip_prefix('#')?;
+    // `from_str_radix` accepts a leading '+', so require plain hex digits first.
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| digits.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()).map(|v| f32::from(v) / 255.0);
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
 /// The colour in the portal's `PickColor` answer, a `(ddd)` structure; `None` for a value of another shape.
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 fn portal_color(value: &zbus::zvariant::Value<'_>) -> Option<[f64; 3]> {
@@ -592,8 +604,7 @@ mod backend {
 /// future executor is needed.
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 mod web {
-    use super::{Arc, AtomicBool, Capture, CaptureHandle, Ordering, ScreenError, Wake};
-    use craft_theme::Srgba;
+    use super::{Arc, AtomicBool, Capture, CaptureHandle, Ordering, ScreenError, Wake, eyedropper_color};
     use js_sys::{Array, Function, Object, Promise, Reflect};
     use std::sync::mpsc::Sender;
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -687,8 +698,8 @@ mod web {
         if field(entry, "status").as_string().as_deref() == Some("fulfilled") {
             return field(&field(entry, "value"), "sRGBHex")
                 .as_string()
-                .and_then(|hex| Srgba::from_hex(&hex))
-                .map(|c| Capture::Color([c.r, c.g, c.b]))
+                .and_then(|hex| eyedropper_color(&hex))
+                .map(Capture::Color)
                 .ok_or_else(|| ScreenError::Failed("the browser eyedropper returned an invalid color".into()));
         }
         let reason = field(entry, "reason");
@@ -744,6 +755,16 @@ mod tests {
         // Truncated buffers and oversized strides fail.
         assert!(unpack_rgba(&[0; 3], 1, 1, 4, [0, 1, 2, 3], false, true).is_err());
         assert!(checked_stride(1, 1, usize::MAX).is_err());
+    }
+
+    /// The EyeDropper's `#rrggbb` reads as its three channels, either case; any other text gives no colour.
+    #[test]
+    fn eyedropper_hex_reads_as_its_channels() {
+        assert_eq!(eyedropper_color("#ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(eyedropper_color("#00FFaa"), Some([0.0, 1.0, 170.0 / 255.0]));
+        for text in ["ff8000", "#f80", "#ff8000ff", "#ff80", "#ff800g", "#+f8000", "# ff8000", "", "#", "#ff8000 "] {
+            assert_eq!(eyedropper_color(text), None, "{text:?}");
+        }
     }
 
     /// A `color` of another shape than `(ddd)` (a structure with fewer, other or more fields, a string, an array)
