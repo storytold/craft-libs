@@ -19,13 +19,14 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 ///
 /// The formats before the first bitmap in `mimes` are read now. When `holds_bitmap` says the clipboard has a
 /// bitmap, the returned closure opens a backend with `fresh` and reads `mimes` from that bitmap on, so the decode
-/// runs on the thread that calls the closure. Otherwise the formats after the bitmap are read the same way.
+/// runs on the thread that calls the closure. Otherwise the formats after the bitmap are read the same way. An error
+/// from `holds_bitmap` (no clipboard backend opens) is the read's error.
 #[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     backend: &mut B,
     mimes: &[&str],
     limit: u64,
-    mut holds_bitmap: impl FnMut(&mut B, &str) -> bool,
+    mut holds_bitmap: impl FnMut(&mut B, &str) -> Result<bool, ClipboardError>,
     fresh: impl FnOnce() -> B + Send + 'static,
 ) -> Result<Option<LaterRead>, ClipboardError> {
     let mut start = 0;
@@ -33,7 +34,7 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
         if let Some(flavor) = backend.read(&mimes[start..at], limit)? {
             return Ok(Some(Box::new(move || Some(flavor))));
         }
-        if holds_bitmap(backend, mimes[at]) {
+        if holds_bitmap(backend, mimes[at])? {
             let rest: Vec<String> = mimes[at..].iter().map(|&mime| mime.to_owned()).collect();
             return Ok(Some(Box::new(move || {
                 let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -312,9 +313,20 @@ impl ClipboardBackend for SystemClipboard {
         offer::has(&mut self.offer, mimes)
     }
 
-    // arboard's get_image decodes the whole bitmap and copies it, so a bitmap is read in the closure.
+    // arboard's get_image decodes the whole bitmap and copies it, so a bitmap is read in the closure. The bitmap
+    // check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
+    // `unreadable`.
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
-        read_later_deferring_bitmaps(self, mimes, limit, |clipboard, mime| offer::has(&mut clipboard.offer, &[mime]), SystemClipboard::new)
+        read_later_deferring_bitmaps(
+            self,
+            mimes,
+            limit,
+            |clipboard, mime| {
+                clipboard.open()?;
+                Ok(offer::has(&mut clipboard.offer, &[mime]))
+            },
+            SystemClipboard::new,
+        )
     }
 
     fn formats(&mut self) -> Vec<String> {
