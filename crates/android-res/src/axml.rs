@@ -216,7 +216,10 @@ fn cesu8_to_string(bytes: &[u8]) -> String {
                 i += 3;
                 continue;
             }
-            if let Some(c) = char::from_u32(cp) {
+            // Below U+0800 the 3-byte form is overlong; leave it to the replacement path.
+            if cp >= 0x800
+                && let Some(c) = char::from_u32(cp)
+            {
                 out.push(c);
                 i += 3;
                 continue;
@@ -228,7 +231,10 @@ fn cesu8_to_string(bytes: &[u8]) -> String {
                 | ((bytes[i + 1] & 0x3f) as u32) << 12
                 | ((bytes[i + 2] & 0x3f) as u32) << 6
                 | (bytes[i + 3] & 0x3f) as u32;
-            if let Some(c) = char::from_u32(cp) {
+            // Below U+10000 the 4-byte form is overlong; leave it to the replacement path.
+            if cp >= 0x10000
+                && let Some(c) = char::from_u32(cp)
+            {
                 out.push(c);
                 i += 4;
                 continue;
@@ -823,6 +829,25 @@ mod tests {
         let pool = StringPool::parse(&data, 0).unwrap();
         assert_eq!(pool.get(0), Some("a😀b"));
         assert_eq!(pool.get(0).map(str::chars).map(Iterator::count), Some(3));
+    }
+
+    #[test]
+    fn overlong_utf8_pool_sequences_decode_to_replacement_characters() {
+        // Overlong 3-byte (E0 80 80) and 4-byte (F0 80 80 80) forms of U+0000 are invalid UTF-8;
+        // each byte becomes U+FFFD, as `String::from_utf8_lossy` does, instead of a NUL.
+        let r = '\u{fffd}';
+        for overlong in [&b"\xe0\x80\x80"[..], b"\xe0\x9f\xbf", b"\xf0\x80\x80\x80", b"\xf0\x8f\xbf\xbf"] {
+            let bytes = [b"a", overlong, b"b"].concat();
+            let want: String = std::iter::once('a').chain(std::iter::repeat_n(r, overlong.len())).chain(std::iter::once('b')).collect();
+            assert_eq!(cesu8_to_string(&bytes), want, "{overlong:02x?}");
+            assert_eq!(cesu8_to_string(&bytes), String::from_utf8_lossy(&bytes), "{overlong:02x?}");
+        }
+        // Through the pool: the overlong form never yields a NUL.
+        let data = pool_with_offsets(&[0], b"\x05\x05a\xe0\x80\x80b\x00");
+        let pool = StringPool::parse(&data, 0).unwrap();
+        assert_eq!(pool.get(0), Some("a\u{fffd}\u{fffd}\u{fffd}b"));
+        // The shortest 3-byte and 4-byte forms and CESU-8 surrogate pairs still decode.
+        assert_eq!(cesu8_to_string(b"\xe0\xa0\x80\xf0\x90\x80\x80\xed\xa0\xbd\xed\xb8\x80"), "\u{800}\u{10000}\u{1f600}");
     }
 
     #[test]
