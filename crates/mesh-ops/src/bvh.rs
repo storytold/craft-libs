@@ -65,8 +65,8 @@ impl NearestSearch {
             None => distance.less_than(self.cutoff),
         };
         if nearer {
+            self.best = Some(Hit { t: nearest_t(offset, &distance), tri: orig, u: u as f32, v: v as f32 });
             self.best_distance = Some(distance);
-            self.best = Some(Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
         }
     }
 
@@ -454,7 +454,9 @@ impl Bvh {
                 + (f32::MIN_POSITIVE * (1.0 + e2.abs().element_sum()).next_up()).next_up())
             .next_up();
             let tt = numerator * inv;
-            if !tt.is_finite() || !n_error.is_finite() || numerator.abs() <= n_error {
+            // A product among the two smallest subnormals may have rounded across 2^-150 or
+            // 3 * 2^-150, the midpoints next to the smallest subnormal.
+            if !tt.is_finite() || !n_error.is_finite() || numerator.abs() <= n_error || tt.abs() <= f32::from_bits(2) {
                 return Self::hit_tri_wide(t, o, d);
             }
             // The f64 product of two f32 values is exact. The residual includes both
@@ -515,6 +517,11 @@ impl Bvh {
         let inv = 1.0 / det;
         let (tt, u, v) = (numerator * inv, un * inv, vn * inv);
         let distance = tt as f32;
+        // Among the smallest subnormals a rounded quotient can round across 2^-150 or 3 * 2^-150,
+        // so the exact path rounds it once.
+        if distance.abs() <= f32::from_bits(2) {
+            return Self::hit_tri_exact([a, b, c], o, d);
+        }
         let residual = tt.mul_add(-det, numerator).abs().next_up();
         let denominator = (det.abs() - det_error).next_down();
         let error = ((n_error + (tt.abs() * det_error).next_up()).next_up() + residual).next_up();
@@ -528,10 +535,11 @@ impl Bvh {
     /// ray parallel to the plane and any other gives the hit with each quotient rounded once.
     fn hit_tri_exact(t: [DVec3; 3], o: DVec3, d: DVec3) -> Option<(f32, f32, f32, f32)> {
         let (det, u, v, numerator) = Self::ray_parameters_exact(t, o, d)?;
-        let (u, v, tt) = (u.quotient(&det), v.quotient(&det), numerator.quotient(&det));
-        let distance = tt as f32;
+        let (u, v) = (u.quotient(&det), v.quotient(&det));
+        let sign = TriangleExpansion::scalar(det.sign().signum());
+        let distance = positive_quotient_f32(&numerator.mul(&sign), &det.mul(&sign))?;
         let t_err = (distance.next_up() - distance).max(distance - distance.next_down());
-        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32, t_err))
+        distance.is_finite().then_some((distance, u as f32, v as f32, t_err))
     }
 
     /// The exact ray parameter of a hit on `t` as a numerator over a positive denominator, or
@@ -610,10 +618,8 @@ impl Bvh {
                                     continue;
                                 }
                             }
-                            t = numerator.quotient(&denominator) as f32;
-                            if t <= 0.0 {
-                                continue;
-                            }
+                            let Some(exact) = positive_quotient_f32(&numerator, &denominator) else { continue };
+                            t = exact;
                             t_err = (t.next_up() - t).max(t - t.next_down());
                         }
                         if !filter(orig) {
@@ -809,7 +815,7 @@ impl Bvh {
             #[cfg(test)]
             EXACT_FALLBACKS.with(|n| n.set(n.get() + 1));
             let (offset, u, v, distance) = exact.unwrap_or_else(|| closest_on_triangle(pd, corners));
-            distance.less_than(cutoff).then(|| Hit { t: offset.length_squared().sqrt() as f32, tri: orig, u: u as f32, v: v as f32 })
+            distance.less_than(cutoff).then(|| Hit { t: nearest_t(offset, &distance), tri: orig, u: u as f32, v: v as f32 })
         };
         if count == 1 {
             let (i, orig, _, hi) = contenders[0];
@@ -1738,6 +1744,58 @@ impl DistanceBounds {
         let t = single_f32(lo / widen, hi * widen)?;
         Some(Hit { t, tri, u, v })
     }
+}
+
+/// `numerator / denominator` rounded once to f32 for a positive `denominator`, or `None` when
+/// the quotient rounds to zero or is negative. A quotient of exactly 2^-150 rounds to zero.
+fn positive_quotient_f32(numerator: &TriangleExpansion, denominator: &TriangleExpansion) -> Option<f32> {
+    let q = numerator.quotient(denominator);
+    let mut t = q as f32;
+    // The f64 quotient is within a few units in the last place of the exact one, so it can land
+    // on or across an f32 rounding midpoint. Near one, the exact quotient decides.
+    let overflow_midpoint = f64::from(f32::MAX) + 2.0_f64.powi(103);
+    let above = if t == f32::MAX { overflow_midpoint } else { (f64::from(t) + f64::from(t.next_up())) / 2.0 };
+    let below = if t == f32::INFINITY { overflow_midpoint } else { (f64::from(t.next_down()) + f64::from(t)) / 2.0 };
+    let near = |midpoint: f64| midpoint.is_finite() && (q - midpoint).abs() <= midpoint.abs() * 2.0_f64.powi(-48);
+    let (midpoint, neighbor) = if near(above) {
+        (above, t.next_up())
+    } else if near(below) {
+        (below, t.next_down())
+    } else {
+        return (t > 0.0).then_some(t);
+    };
+    let side = exact_side_of(numerator, denominator, midpoint);
+    // A quotient on the midpoint rounds to the neighbor whose last bit is zero.
+    if side * (f64::from(neighbor) - f64::from(t)) > 0.0 || (side == 0.0 && neighbor.to_bits() & 1 == 0) {
+        t = neighbor;
+    }
+    (t > 0.0).then_some(t)
+}
+
+/// The sign of `numerator / denominator - midpoint` for a positive `denominator` and a normal
+/// f64 `midpoint`. The midpoint is split into an integer and a power of two, and the power of
+/// two scales whichever side keeps every term away from underflow.
+fn exact_side_of(numerator: &TriangleExpansion, denominator: &TriangleExpansion, midpoint: f64) -> f64 {
+    let exponent = ((midpoint.to_bits() >> 52) & 0x7ff) as i32 - 1075;
+    let integer = TriangleExpansion::scalar(midpoint * 2.0_f64.powi(-exponent));
+    let scale = TriangleExpansion::scalar(2.0_f64.powi(exponent.abs()));
+    if exponent < 0 {
+        numerator.mul(&scale).sub(&denominator.mul(&integer)).sign()
+    } else {
+        numerator.sub(&denominator.mul(&integer).mul(&scale)).sign()
+    }
+}
+
+/// The length of `offset` in f32. A length that f64 rounds to f32::MAX or past it is decided
+/// by the exact squared distance: lengths below f32::MAX + 2^103, the midpoint to 2^128, round
+/// to f32::MAX, and the midpoint itself and longer lengths round to infinity.
+fn nearest_t(offset: DVec3, distance: &TriangleDistance) -> f32 {
+    let t = offset.length_squared().sqrt() as f32;
+    if t < f32::MAX {
+        return t;
+    }
+    let midpoint = f64::from(f32::MAX) + 2.0_f64.powi(103);
+    if distance.less_than(midpoint * midpoint) { f32::MAX } else { f32::INFINITY }
 }
 
 /// The f32 that every value in `[lo, hi]` rounds to, if there is one.
@@ -2770,6 +2828,93 @@ mod tests {
         let hit = bvh.nearest(Vec3::new(0.25, 0.25, 1e20), 2e20, &|_| true).unwrap();
         assert!((hit.t / 1e20 - 1.0).abs() < 1e-6, "t = {}", hit.t);
         assert!(bvh.nearest(Vec3::new(0.25, 0.25, 1e20), 9e19, &|_| true).is_none());
+    }
+
+    #[test]
+    fn nearest_distances_just_below_the_f32_overflow_midpoint_round_to_max() {
+        // The midpoint between f32::MAX and 2^128 is f32::MAX + 2^103. The nearest point lies
+        // inside edge AB, a little closer than the midpoint, while f64 rounds the offset's x
+        // component to the midpoint itself.
+        let a = Vec3::new(-2.0_f32.powi(103), 0.0, 0.0);
+        let b = Vec3::new(-2.0_f32.powi(103) + 2.0_f32.powi(79), 2.0_f32.powi(127), 0.0);
+        let p = Vec3::new(f32::MAX, 0.0, 0.0);
+        let hit = review_triangle([a, b, a + Vec3::Z]).nearest(p, f32::INFINITY, &|_| true);
+        assert_eq!(hit.map(|h| h.t), Some(f32::MAX));
+        // With B above A the distance is exactly the midpoint, which rounds to infinity.
+        let b = Vec3::new(a.x, 2.0_f32.powi(127), 0.0);
+        assert!(review_triangle([a, b, a + Vec3::Z]).nearest(p, f32::INFINITY, &|_| true).is_none());
+    }
+
+    #[test]
+    fn exact_quotients_round_once_at_f32_midpoints() {
+        let quotient = |terms: &[f64]| {
+            let numerator = terms.iter().fold(TriangleExpansion::default(), |sum, &x| sum.add(&TriangleExpansion::scalar(x)));
+            positive_quotient_f32(&numerator, &TriangleExpansion::scalar(1.0))
+        };
+        let (tiny, half) = (f32::from_bits(1), 2.0_f64.powi(-150));
+        assert_eq!(quotient(&[half]), None);
+        assert_eq!(quotient(&[half, 2.0_f64.powi(-300)]), Some(tiny));
+        assert_eq!(quotient(&[3.0 * half]), Some(f32::from_bits(2)));
+        assert_eq!(quotient(&[3.0 * half, -(2.0_f64.powi(-300))]), Some(tiny));
+        // f64 rounds these sums to f32::MAX + 2^103, the midpoint to 2^128.
+        let midpoint = f64::from(f32::MAX) + 2.0_f64.powi(103);
+        assert_eq!(quotient(&[midpoint]), Some(f32::INFINITY));
+        assert_eq!(quotient(&[midpoint, -1.0]), Some(f32::MAX));
+        assert_eq!(quotient(&[midpoint, 1.0]), Some(f32::INFINITY));
+    }
+
+    #[test]
+    fn ray_distances_near_half_the_smallest_subnormal_round_like_f32() {
+        // An axis ray onto the plane z = 0 hits at |o.z| / d.z = 2k / m * 2^-150, with
+        // d.z = m * 2^104 and o.z = -k * 2^-45. Distances above 2^-150 round to the smallest
+        // subnormal; 2^-150 itself rounds to zero, so it is a miss.
+        let check = |tri: [Vec3; 3], o: Vec3, d: Vec3, above: bool, case: &str| {
+            let corners = tri.map(|v| v.as_dvec3());
+            for (path, hit) in [
+                ("hit_tri", Bvh::hit_tri(&tri, o, d)),
+                ("hit_tri_wide", Bvh::hit_tri_wide(&tri, o, d)),
+                ("hit_tri_exact", Bvh::hit_tri_exact(corners, o.as_dvec3(), d.as_dvec3())),
+            ] {
+                assert_eq!(hit.is_some(), above, "{path}: {case}");
+                if let Some(hit) = hit {
+                    assert!(hit.0 >= f32::from_bits(1), "{path}: {case}, t = {}", hit.0);
+                }
+            }
+        };
+        let s = 0.125_f32;
+        let tri = [Vec3::new(-s, -s, 0.0), Vec3::new(s, -s, 0.0), Vec3::new(0.0, s, 0.0)];
+        for m in (1_u32 << 24) - 64..1 << 24 {
+            for k in m / 2 - 2..=m / 2 + 2 {
+                let d = Vec3::new(0.0, 0.0, m as f32 * 2.0_f32.powi(104));
+                let o = Vec3::new(0.0, 0.0, -(k as f32) * 2.0_f32.powi(-45));
+                check(tri, o, d, 2 * u64::from(k) > u64::from(m), &format!("m = {m}, k = {k}"));
+            }
+        }
+        // A plane tilted by 2^-46 over x = 1 puts the hit at (2^-23 + 2^-86) * 2^-127. f64
+        // rounds the distance numerator to 2^-23 and the quotient to 2^-150.
+        let z = 2.0_f32.powi(-23);
+        let o = Vec3::new(2.0_f32.powi(-40), 2.0_f32.powi(-40), 0.0);
+        let d = Vec3::new(0.0, 0.0, 2.0_f32.powi(127));
+        let tilted = [Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 0.0, z + 2.0_f32.powi(-46)), Vec3::new(0.0, 1.0, z)];
+        check(tilted, o, d, true, "tilted plane");
+        // A cutoff of the smallest subnormal sends the hit through the exact comparison.
+        let tiny = f32::from_bits(1);
+        assert_eq!(review_triangle(tilted).closest(o, d, tiny).map(|h| h.t), Some(tiny));
+        assert_eq!(review_triangle(tilted).closest(o, d, f32::MAX).map(|h| h.t), Some(tiny));
+        // A level plane puts the hit at 2^-150 exactly.
+        let level = [Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 0.0, z), Vec3::new(0.0, 1.0, z)];
+        check(level, o, d, false, "level plane");
+        assert!(review_triangle(level).closest(o, d, tiny).is_none());
+        // A hit just below 3 * 2^-150, the midpoint above the smallest subnormal, which f64
+        // rounds to the midpoint.
+        let z = 3.0 * 2.0_f32.powi(-23);
+        let below = [Vec3::new(0.0, 0.0, z), Vec3::new(0.23, 0.0, z - 2.0_f32.powi(-45)), Vec3::new(0.0, 1.0, z)];
+        let o = Vec3::new(2.0_f32.powi(-40), 0.25, 0.0);
+        let corners = below.map(|v| v.as_dvec3());
+        for hit in [Bvh::hit_tri(&below, o, d), Bvh::hit_tri_wide(&below, o, d), Bvh::hit_tri_exact(corners, o.as_dvec3(), d.as_dvec3())] {
+            assert_eq!(hit.map(|h| h.0), Some(tiny));
+        }
+        assert_eq!(review_triangle(below).closest(o, d, f32::MAX).map(|h| h.t), Some(tiny));
     }
 
     #[test]
