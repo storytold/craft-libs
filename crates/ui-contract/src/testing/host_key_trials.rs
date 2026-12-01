@@ -1,5 +1,7 @@
 //! Trials of the keys and presses a host's own egui widgets keep while the runtime is installed on the whole window.
 
+#![allow(clippy::expect_used, reason = "trial code: clippy.toml allows expect in tests, and trials are compiled into the library")]
+
 use crate::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, ShowContainer as _};
 use crate::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, NavCommand, QuitCommand, Scope, TypingRule,
@@ -18,7 +20,7 @@ use crate::testing::input::{key_press, key_reached, slop};
 use crate::testing::pointer::{self, moved, press, release};
 use crate::testing::sensing::{self, ProbeRoot};
 use crate::testing::{Frames, trial};
-use craft_behavior::{EditCommand, Input, Intent, Metrics, Sense};
+use craft_behavior::{EditCommand, EditorInput, Input, Intent, Metrics, Sense};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Response, Ui, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -51,6 +53,62 @@ fn seen(host: &RefCell<Host>) -> (Vec<Key>, usize) {
 /// A press of `key` and its release, in one frame: a second press with no release between is a repeat.
 fn press_key(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), key: Key) {
     frames.frame(vec![key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)], &mut *show);
+}
+
+/// Measuring before a real run must leave its arrival intact; a discarded pass must not replay it.
+#[trial]
+fn an_own_stop_arrival_is_consumed_once_without_consuming_held_focus_facts() {
+    let stop = named_id("arrival button");
+    let arrivals = Cell::new(0);
+    let measured = Cell::new(0);
+    let repeated = Cell::new(0);
+    let rerun = Cell::new(false);
+    let passes = Cell::new(0);
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        passes.set(passes.get() + 1);
+        rect.set(widget(ui, stop));
+        crate::testing::focus::press_shape(ui, rect.get(), Sense::CLICK | Sense::TAKE_FOCUS, stop);
+        register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Pointer)));
+        crate::runtime::measure::run(ui.ctx(), || {
+            if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+                measured.set(measured.get() + 1);
+            }
+        });
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            arrivals.set(arrivals.get() + 1);
+        }
+        if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
+            repeated.set(repeated.get() + 1);
+        }
+        if rerun.take() {
+            crate::runtime::frame::discard_pass(ui.ctx(), "arrival trial");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let before = passes.get();
+    request(&frames.ctx, FocusTarget::Id(stop));
+    rerun.set(true);
+    frames.frame(Vec::new(), &mut show);
+    assert!(passes.get() > before + 1, "the arrival frame reruns a pass");
+    assert_eq!(arrivals.get(), 1, "the request is delivered in its input pass once");
+    assert_eq!((measured.get(), repeated.get()), (0, 0), "measurement and repeated reads consume nothing");
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "consumption keeps the focused stop");
+    let focused = crate::runtime::focus::focused_rec(&frames.ctx).expect("the requested stop keeps focus");
+    assert_eq!(
+        crate::runtime::focus::origin(&frames.ctx, &focused),
+        Some(crate::runtime::focus::FocusOrigin::Request),
+        "the held origin remains available"
+    );
+    frames.idle(2, &mut show);
+    assert_eq!(arrivals.get(), 1, "held focus emits no further event");
+    crate::runtime::egui::focus::surrender(&frames.ctx, stop);
+    frames.frame(Vec::new(), &mut show);
+    let at = rect.get().center();
+    click_focus(&mut frames, &mut show, at);
+    assert!(crate::runtime::focus::is_focused(&frames.ctx, stop), "the pointer reaches the stop");
+    assert_eq!(arrivals.get(), 1, "a pointer arrival is not a keyboard or request arrival");
 }
 
 #[trial]
@@ -380,6 +438,52 @@ fn an_app_editor_s_reset_asked_at_the_press_on_it_while_a_framework_field_compos
     assert_eq!(editor.borrow().reset, None, "the completion of its request reaches the editor");
     frames.frame(vec![Event::Ime(ImeEvent::Commit("X".to_owned()))], &mut show);
     assert_eq!(editor.borrow().text, "X", "the field's late commit is fenced and the editor takes the commit after the completion");
+}
+
+/// The app's editor asks for its own reset while a framework field keeps the focus and composes, so the field's
+/// composition is interrupted and fenced on the app's request. When the late commit, the completion and a new commit
+/// arrive in one frame, the field receives only the commit after the completion.
+#[trial]
+fn an_app_editor_s_reset_completing_while_a_framework_field_keeps_the_focus_drops_the_late_commit_before_it() {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&edits);
+    let editor = Rc::new(RefCell::new(fixture::ResettingEditor::default()));
+    let held = Rc::clone(&editor);
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 30.0));
+    let framework = named_id("framework field");
+    let mut show = move |ui: &mut Ui| {
+        let field = widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Text)).text());
+        log.borrow_mut().extend(ime::take(ui.ctx(), framework, false));
+        ime::note_caret(ui.ctx(), framework, field, field, false);
+        fixture::host_resetting_ime_editor(ui, host_editor_id(), rect, &mut held.borrow_mut());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(framework));
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the framework field composes");
+    editor.borrow_mut().ask = true;
+    frames.frame(Vec::new(), &mut show);
+    let own = editor.borrow().reset;
+    assert!(own.is_some(), "the editor asked for its own reset");
+    let ime = frames.ime().cloned();
+    assert!(ime.as_ref().is_some_and(|ime| ime.owner == framework && ime.interrupt), "the request interrupts the field's composition");
+    let Some(own) = own else { return };
+    edits.borrow_mut().clear();
+    frames.frame(
+        vec![
+            Event::Ime(ImeEvent::Commit("Q".to_owned())),
+            Event::ImeResetCompleted { request_id: own },
+            Event::Ime(ImeEvent::Commit("X".to_owned())),
+        ],
+        &mut show,
+    );
+    assert_eq!(frames.ime().map(|ime| ime.owner), Some(framework), "the field keeps the IME");
+    let texts: Vec<_> =
+        edits.borrow().iter().filter_map(|edit| if let EditorInput::Text(text) = edit { Some(text.to_string()) } else { None }).collect();
+    assert_eq!(texts, ["X"], "the late commit before the completion is fenced, and the commit after it reaches the field");
 }
 
 #[trial]

@@ -65,11 +65,11 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         return;
     }
     sets::show(ui, env, state);
-    let browsing = state.review.is_none();
-    Stack::new().enabled(browsing).show(ui, |ui, cx| header::show(ui, cx, now, env, state));
-    if !browsing {
+    if state.review.is_some() {
+        // The review takes the header's room too: a short window keeps the review's buttons in view.
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
     } else {
+        Stack::new().show(ui, |ui, cx| header::show(ui, cx, now, env, state));
         let idle = state.prompt.is_none();
         Stack::new().fill().enabled(idle).show(ui, |ui, cx| middle(ui, cx, now, env, state));
     }

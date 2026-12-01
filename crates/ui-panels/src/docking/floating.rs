@@ -22,6 +22,7 @@ use crate::display::Icon;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
@@ -44,6 +45,18 @@ pub(crate) fn title_row(tokens: &UiTokens) -> f32 {
 /// The actions a floating group's title row shows unless `actions` says otherwise: Close alone, as a floating panel's
 /// title bar has beside its double arrow; the menu opens from the band.
 const ACTIONS: [HeaderAction; 1] = [HeaderAction::Close];
+
+/// The frame around a floating dock group. An app chooses the palette frame for its tool windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum FloatingGroupLook {
+    /// The theme's floating window corners and shadow.
+    #[default]
+    Window,
+    /// A square palette with a small shadow.
+    Palette,
+}
 
 /// The style of a floating group: the surface and padding come from the container, and the ring from the theme.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -213,7 +226,18 @@ pub struct FloatingGroupOutput {
     pub resize: Vec<(ResizeEdge, Rect, Id)>,
     /// Where `files` were dropped, in the group's layer space, when the drop session knew the pointer.
     pub files_at: Option<Pos2>,
+    /// A move of the group's window is still running after this pass: its `Begin` has been reported in `placed`, and
+    /// its `Commit` or `Cancel` has not. The passes between two steps report no `placed`.
+    pub moving: bool,
 }
+
+/// Whether a move of the group's window is running: set by its `Begin` and `Update` steps, cleared by its `Commit`
+/// or `Cancel` and by any step of a resize.
+#[derive(Clone, Copy, Default)]
+struct WindowMoving(bool);
+
+/// The memory slot of [`WindowMoving`] under the group's id.
+const GESTURE: &str = "window_gesture";
 
 impl Outcome for FloatingGroupOutput {
     type Value = NoValue;
@@ -450,7 +474,12 @@ impl<'a> FloatingGroup<'a> {
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
         // The window's lower corners: its body ends at the window's foot and sides.
-        let window = UiTokens::corner(env.tokens.shape.radius.window);
+        let kind = match env.get::<FloatingGroupLook>() {
+            FloatingGroupLook::Window => SurfaceKind::Floating,
+            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
+        };
+        self.props.surface = Some(kind);
+        let window = StyleCx::of_env(ui.ctx(), &env).surface(kind).radius;
         let lower = egui::CornerRadius { nw: 0, ne: 0, sw: window.sw, se: window.se };
         let rounded = self.rounded_body;
         // A group in an OS window runs its body in the window's own pass; one that fell back to a layer, or an
@@ -592,7 +621,7 @@ impl Component for FloatingGroup<'_> {
     /// The double arrow, over the title row's surface.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.rounded_body {
-            ui.draw().surface_edge(cx.rect, SurfaceKind::Floating);
+            ui.draw().surface_edge(cx.rect, self.props.surface.unwrap_or(SurfaceKind::Floating));
         }
         let Some(column) = self.column.filter(|_| self.chevron_declared) else { return };
         paint_chevron(ui, column.edge, column.arrow, column.collapsed.is_none(), cx.flow.is_rtl(), &cx.words::<DockWords>());
@@ -619,6 +648,11 @@ impl Component for FloatingGroup<'_> {
         // A dock window's band double click collapses or expands its column, as a dock column's bar does.
         let collapsed = self.column.map(|column| column.collapsed.is_some());
         let iconic = collapsed.filter(|_| self.chevron || self.toggled).map(|collapsed| !collapsed);
+        let gesture = &mut cx.core.memory.shown::<WindowMoving>(sub(cx.core.id, GESTURE)).0;
+        if let Some(change) = self.placed {
+            *gesture = change.kind == PlacementKind::Move && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
+        }
+        let moving = *gesture;
         let output = FloatingGroupOutput {
             response: cx.response.clone(),
             placed: self.placed,
@@ -632,6 +666,7 @@ impl Component for FloatingGroup<'_> {
             grip: cx.move_band(),
             resize: cx.resize_grips(),
             files_at: self.files_at,
+            moving,
         };
         native::raise(&cx.core.ctx, &output, self.raise);
         native::fade(&cx.core.ctx, &output);

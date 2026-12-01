@@ -159,6 +159,28 @@ fn text_field_width_chars(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
+const PARAGRAPH: &str = "Aurora forms where charged particles from the sun meet the magnetic field and the upper air, so the sky glows \
+                         green and red high over the poles.";
+
+/// Inline fields set in running text, as an outline shows a slide: a title in a larger role with its placeholder while
+/// empty, and a paragraph that wraps at the field's width and grows with it. No box shows until a field has focus.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::style::{FieldLook, TypeRole};
+    let ((title, title_at), (body, body_at)) = data.pair_at(("title", String::new()), ("body", PARAGRAPH.to_owned()));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let title = TextField::new("Slide title", title_at.bind(&mut *title))
+            .placeholder("Slide title")
+            .look(FieldLook::Inline)
+            .role(TypeRole::BodyLarge)
+            .sizing(Sizing::FillWidth)
+            .show(ui);
+        TextField::new("Slide text", body_at.bind(&mut *body)).look(FieldLook::Inline).wraps().sizing(Sizing::FillWidth).show(ui);
+        title
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
 const NOTES: &str = "Shot list\nGolden hour, wide\nDetail of the hands\nThe crowd at the gate\nClosing frame on the sign";
 
 /// A multi-line field that grows to four lines and then scrolls, and one that fills its room, both over one text and
@@ -185,6 +207,21 @@ fn text_field_tab_reports(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             *last = String::from(if forward { "Tab" } else { "Shift+Tab" });
         }
         Text::new(format!("Last key: {last}")).shade(Shade::Muted).show(ui);
+        field
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
+/// The readout counts Backspace presses after the text has been deleted.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_reports_empty_backspace(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((text, text_at), (reports, _)) = data.pair_at(("text", "ab".to_owned()), ("empty Backspace", 0usize));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let field = TextField::new("Text", text_at.bind(&mut *text)).reports_empty_backspace().show(ui);
+        if field.empty_backspace {
+            *reports += 1;
+        }
+        Text::new(format!("Empty Backspace: {reports}")).shade(Shade::Muted).show(ui);
         field
     });
     shown.inner.map(StoryOutput::from).unwrap_or_default()

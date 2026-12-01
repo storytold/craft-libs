@@ -18,6 +18,9 @@ pub(crate) struct Folded {
     pub inner: Id,
     /// The inner component's value text.
     pub value: Option<String>,
+    /// The inner component, or the text part it shows, is disabled: a request that acts on the owner's node reaches
+    /// no one.
+    pub disabled: bool,
 }
 
 fn owner_slot(inner: Id) -> Id {
