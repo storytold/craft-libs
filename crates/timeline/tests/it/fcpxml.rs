@@ -38,6 +38,28 @@ fn audio_files_without_media_characteristics_import_as_audio() {
     }
 }
 
+/// An explicit `hasAudio="0"` is not overridden by the audio extension guess, unlike an omitted flag.
+#[trial]
+fn explicit_has_audio_false_is_not_inferred_from_the_extension() {
+    let doc = |flag: &str| {
+        format!(
+            r#"<fcpxml version="1.10"><resources>
+          <format id="r1" frameDuration="1/24s" width="1920" height="1080"/>
+          <asset id="r2" name="Audio" src="file:///Media/test.wav" duration="1s"{flag}/>
+        </resources><library><event><project name="P"><sequence format="r1"><spine>
+          <asset-clip ref="r2" offset="0s" start="0s" duration="1s"/>
+        </spine></sequence></project></event></library></fcpxml>"#
+        )
+    };
+    let audio_clips = |xml: String| {
+        let (imported, _) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        let sequence = imported.project.sequence(only_seq(&imported)).unwrap();
+        sequence.audio_tracks.iter().map(|track| track.items.len()).sum::<usize>()
+    };
+    assert_eq!(audio_clips(doc("")), 1, "an omitted audio flag is inferred from .wav");
+    assert_eq!(audio_clips(doc(r#" hasAudio="0""#)), 0, "an explicit false audio flag is kept");
+}
+
 fn ft(n: i64) -> String {
     format!("{}/24000s", n * 1001)
 }
