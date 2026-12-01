@@ -107,11 +107,11 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
                     warn(&mut idx.warnings, || format!("line {}: a timestamp before any id line was skipped", n + 1));
                     continue;
                 };
-                let Some(entry) = parse_entry(value) else { return Err(syntax(n, "timestamp is not HH:MM:SS:mmm, filepos: hex")) };
                 if entries == MAX_ENTRIES {
                     warn(&mut idx.warnings, || format!("more than {MAX_ENTRIES} entries: the rest were skipped"));
                     break;
                 }
+                let Some(entry) = parse_entry(value) else { return Err(syntax(n, "timestamp is not HH:MM:SS:mmm, filepos: hex")) };
                 entries += 1;
                 stream.entries.push(entry);
             }

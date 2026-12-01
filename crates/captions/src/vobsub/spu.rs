@@ -169,16 +169,19 @@ fn finish(unit: &[u8], table: usize, state: State) -> Result<Spu> {
     }
     let w = usize::from(width);
     let h = usize::from(height);
-    let data = unit.get(..table).ok_or(Error::Invalid("control sequence table offset"))?;
-    let fields = [(usize::from(top), h.div_ceil(2)), (usize::from(bottom), h / 2)];
-    for &(offset, lines) in &fields {
+    let (top, bottom) = (usize::from(top), usize::from(bottom));
+    // Each field's data runs to the other field's, when that starts after it, or to the table.
+    let end_of = |start: usize, other: usize| if other > start { other } else { table };
+    let fields = [(top, end_of(top, bottom), h.div_ceil(2)), (bottom, end_of(bottom, top), h / 2)];
+    for &(offset, end, lines) in &fields {
         // Every line takes at least a byte, so the field's data must hold as many bytes as lines.
-        if lines > 0 && (offset < HEADER_SIZE || lines > table.saturating_sub(offset)) {
+        if lines > 0 && (offset < HEADER_SIZE || lines > end.saturating_sub(offset)) {
             return Err(Error::Invalid("pixel data address"));
         }
     }
     let mut pixels = vec![0u8; count];
-    for (first, &(offset, lines)) in fields.iter().enumerate() {
+    for (first, &(offset, end, lines)) in fields.iter().enumerate() {
+        let data = unit.get(..end).ok_or(Error::Invalid("pixel data address"))?;
         decode_field(data, offset, first, lines, w, &mut pixels)?;
     }
     Ok(Spu { x: x1, y: y1, width, height, pixels, colors: state.colors, contrast: state.contrast, forced: state.forced, start, stop: state.stop })

@@ -245,6 +245,38 @@ timestamp: 00:00:02:000, filepos: 000000000
 }
 
 #[test]
+fn entries_whose_unit_is_missing_do_not_take_a_later_entrys_unit() {
+    let (a, b) = (spu(0, 0, 16, 4, 33), spu(8, 8, 16, 4, 34));
+    let (a_bytes, b_bytes) = (encode_spu(&a).expect("encodes"), encode_spu(&b).expect("encodes"));
+    let (sub, positions) = craft_captions::vobsub::write_sub(&[(0, ms(1000), &a_bytes), (0, ms(3000), &b_bytes)]).expect("writes");
+    assert_eq!(positions, [0, 2048]);
+    // Two entries point inside the first pack, where no unit starts; the third owns the second unit.
+    let idx = "# VobSub index file, v7 (do not modify this line!)
+size: 720x480
+id: en, index: 0
+        timestamp: 00:00:01:000, filepos: 000000400
+timestamp: 00:00:02:000, filepos: 000000400
+        timestamp: 00:00:03:000, filepos: 000000800
+";
+    let read = read_pair(idx.as_bytes(), &sub).expect("reads");
+    let pictures: Vec<(Tick, &Spu)> = read.streams[0].pictures.iter().map(|p| (p.time, &p.spu)).collect();
+    assert_eq!(pictures, [(ms(3000), &b)], "{:?}", read.warnings);
+    assert_eq!(read.warnings.len(), 2);
+}
+
+#[test]
+fn a_field_that_runs_short_does_not_borrow_the_next_fields_data() {
+    // Eight pixels of value 1 on two lines: one byte per field, the top field's then the bottom's.
+    let unit = Spu { pixels: vec![1; 16], ..spu(0, 0, 8, 2, 35) };
+    let mut bytes = encode_spu(&unit).expect("encodes");
+    assert_eq!(&bytes[4..6], &[0x21, 0x21]);
+    assert_eq!(decode_spu(&bytes).expect("decodes"), unit);
+    // Two one-pixel runs: the top line then needs more than its field holds.
+    bytes[4] = 0x55;
+    assert!(matches!(decode_spu(&bytes), Err(Error::Truncated(_))));
+}
+
+#[test]
 fn hostile_units_and_pairs_never_panic() {
     let unit = encode_spu(&spu(3, 4, 40, 9, 11)).expect("encodes");
     craft_media_testkit::hostile::hammer("vobsub unit", &unit, 20_000, |d| {
