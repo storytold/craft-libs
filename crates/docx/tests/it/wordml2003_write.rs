@@ -21,6 +21,27 @@ fn paras(doc: &Document) -> Vec<&Paragraph> {
     doc.body.iter().filter_map(|b| b.as_para()).collect()
 }
 
+#[test]
+fn word_2003_xml_uses_its_own_section_break_spellings() {
+    use craft_wordmodel::section::SectionStart;
+
+    for (start, spelling) in [
+        (SectionStart::NextPage, "next-page"),
+        (SectionStart::NextColumn, "next-column"),
+        (SectionStart::OddPage, "odd-page"),
+        (SectionStart::EvenPage, "even-page"),
+        (SectionStart::Continuous, "continuous"),
+    ] {
+        let mut doc = Document::new();
+        doc.body.push(para_block(Paragraph::with_text("Section", CharProps::default())));
+        doc.last_section.start = start;
+        let xml = write_wordml2003(&doc).unwrap();
+        assert!(std::str::from_utf8(&xml).unwrap().contains(&format!(r#"<w:type w:val="{spelling}"/>"#)));
+        let reopened = read_xml(&xml).unwrap();
+        assert_eq!(reopened.last_section.start, start);
+    }
+}
+
 fn part_text(doc: &Document, id: Option<u32>) -> String {
     id.and_then(|i| doc.parts.get(&i))
         .map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"))
