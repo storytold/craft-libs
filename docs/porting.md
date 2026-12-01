@@ -128,7 +128,7 @@ The old app is the visual reference, but not automatically right: judge each dif
 | Part | Library (`craft_automation`) | App |
 |---|---|---|
 | Command-line values | `args::ControlOptions`, `EnvNames` | Parses its own flags and calls `ControlOptions::resolve` |
-| Transport | `server::listen`, `server::serve`, `ControlClient` | Calls `listen` (or `serve` on a listener it bound earlier), keeps the `Listening` and owns the `ControlChannel` |
+| Transport | `server::listen`, `server::serve`, `server::listen_with`, `server::serve_with`, `ServerLimits`, `ControlClient` | Calls `listen` (or `serve` on a listener it bound earlier), supplies `ServerLimits` to the `_with` forms for app-specific caps, keeps the `Listening` and owns the `ControlChannel` |
 | Request queue, replies | `ControlChannel`, `Reply`, `result_reply` | Runs each request and returns a `Reply` |
 | Input methods | `synthetic::input_method`, or one by one `synthetic::Click` (a point, or a node of the access tree by `id` or `label` as its `target`), `Focus`, `KeyPress`, `Move::from_params`, `Drag`: the checked parameters of `ui.click`, `ui.focus`, `ui.key`, `ui.move`, `ui.drag` and the other input methods | Dispatches the method names to them and replies `Reply::AfterInput` |
 | Widget tree | `access::inspect` (`ui.inspect`'s widget list), `access::resolve` (the one node an `id` or `label` names), read from the tree `server::serve` has the window host keep | Adds its own fields to `ui.inspect`'s reply |
@@ -167,6 +167,10 @@ if let Some(port) = options.port {
     app.control_server = Some(listening);
 }
 ```
+
+An app whose requests carry files calls `serve_with` or `listen_with` with `ServerLimits::default().max_request(request_bytes).max_response(reply_bytes)`. Both byte caps include the newline. Before authentication, lines stay capped at `security::MAX_REQUEST_BYTES`, even when the app allows larger authenticated requests. An oversized reply becomes a bounded error with the same id; if the error cannot fit either, the connection closes without a reply.
+
+A CLI client can opt into `ControlOptions::resolve_tokens(flags, &names)` before passing the resolved token fields to `security::client_token`. Each flag suppresses its own environment lookup; blank variables are unset and file paths keep their OS representation. This resolver preserves the supplied port and its source without looking up the port environment variable, so server configuration cannot supply or invalidate the client's destination. `resolve` and `from_env` retain server-port resolution.
 
 Each frame, in the logic phase, the app runs the queued requests. In the UI phase of a real pass it issues due screenshots; in the logic phase it collects finished ones (PhotoCraft's `crates/ui-egui/src/app/control.rs` on the `spike/framework-sample` branch is a complete example).
 

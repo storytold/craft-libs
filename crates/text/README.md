@@ -17,7 +17,7 @@ plain text and a language and return what layout needs before it shapes and plac
 | `ui::editor` | `ui` | `TextEditor` and `TextEditorTool`: the text editor on a canvas over a `TextEditorHost`; input methods through craft-ui's `Composer`. Caret and underline sizes are the `text_editor.*` tokens |
 | `ui::character` | `ui` | `CharacterControls` and `ParagraphControls`: Photoshop's Character and Paragraph panels |
 | `ui::style_panel` | `ui` | `TextStylesPanel`: the Character Styles and Paragraph Styles panels |
-| `ui::spelling` | `ui` | `CheckSpellingDialog` and the user's words as a settings section |
+| `ui::spelling` | `ui` | `CheckSpellingDialog`: repeated-word deletion, layer or document scope, a caption note and modal or modeless display; the user's words as a settings section |
 | `ui::ruler`, `ui::tabs_dialog`, `ui::notes`, `ui::columns`, `ui::hyperlink` | `ui` | The paged-text controls: the text ruler, Tabs dialog, notes editor, Columns and Hyperlink dialogs |
 | `ui::find` | `ui` and `find` | The find bar and Find and Replace |
 | | `font-picker` | The Character controls' family field is craft-font-manager's font picker |
