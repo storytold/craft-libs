@@ -235,8 +235,10 @@ impl Momentary {
             FirePhase::Release => {
                 self.held = None;
                 // The pass settles the release ([`settle_tap`](Self::settle_tap)): its modifiers can still end the tap.
-                // Cmd, Ctrl or Alt that the release itself carries ends it too, though let go before the pass.
-                let joined = mods.cmd || mods.ctrl || mods.alt;
+                // Cmd, Ctrl or Alt that the release itself carries ends it too, though let go before the pass, and so
+                // does Shift when it turns the Hand into Rotate View.
+                let rotates = mods.shift && self.shift == MomentaryShift::RotateView;
+                let joined = mods.cmd || mods.ctrl || mods.alt || rotates;
                 self.tap = match self.tap {
                     Tap::Armed(tap) if hand && !joined => Tap::Ending(tap),
                     Tap::Pressed if hand && !joined => Tap::Released,
