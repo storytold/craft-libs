@@ -70,6 +70,21 @@ impl HeldInput {
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
+
+    /// The events that wait for the next frame.
+    pub(crate) fn waiting(&self) -> Vec<Event> {
+        self.events.iter().map(|arrived| arrived.event.clone()).collect()
+    }
+
+    /// Removes one contiguous run of waiting events equal to `run`; a no-op when the run does not wait.
+    pub(crate) fn remove_run(&mut self, run: &[Event]) {
+        if run.is_empty() || run.len() > self.events.len() {
+            return;
+        }
+        if let Some(at) = self.events.windows(run.len()).position(|window| window.iter().map(|arrived| &arrived.event).eq(run)) {
+            self.events.drain(at..at + run.len());
+        }
+    }
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press

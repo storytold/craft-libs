@@ -286,6 +286,9 @@ struct Flight {
     until: Option<f64>,
     /// What was held before the step: the state again when the step is withdrawn.
     before: Held,
+    /// The one-press rule (H0) or the key stage held every event of the step back for the next frame: the pass it
+    /// entered ran only the user's input, and the step's pass is the one that gets it.
+    held_back: bool,
 }
 
 #[derive(Default)]
@@ -334,7 +337,7 @@ impl Injected {
     fn settle(&mut self, passes: &[(ViewportId, u64)]) {
         for (viewport, nr) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none())
+                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !flight.held_back)
             {
                 lane.flight = None;
             }
@@ -395,6 +398,24 @@ fn retarget(injected: &mut Injected, viewport: ViewportId, pass_nr: u64, focused
     }
 }
 
+/// After the one-press rule (H0) and the key stage of `viewport`'s input hook: whether they held every event of the step
+/// entered for the coming pass back for the next frame, `waiting` being what waits for it. Such a step does not act in
+/// the coming pass ([`in_pass`] is false there, and its pen reading is not read); it stays in flight, and the pass of
+/// the frame that gets it is its pass.
+pub(crate) fn note_held_back(ctx: &Context, viewport: ViewportId, waiting: &[Event]) {
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    Service::<Injected>::run(ctx, |injected| {
+        if let Some(flight) = injected.lanes.get_mut(&viewport).and_then(|lane| lane.flight.as_mut()).filter(|flight| flight.pass == pass_nr) {
+            flight.held_back = contains_run(waiting, &flight.step.events);
+        }
+    });
+}
+
+/// Whether `events` hold one contiguous run equal to `run`, which has an event.
+fn contains_run(events: &[Event], run: &[Event]) -> bool {
+    !run.is_empty() && run.len() <= events.len() && events.windows(run.len()).any(|window| window == run)
+}
+
 /// Removes one contiguous run equal to `step` from `events` (the integration preserves events of a pass it
 /// skipped). A no-op when the run is not present.
 fn remove_event_run(events: &mut Vec<Event>, step: &[Event]) {
@@ -452,6 +473,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
                 // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it.
                 if flight.step.events.iter().any(|event| held.contains(event)) {
                     flight.pass = pass_nr;
+                    flight.held_back = false;
                     return !lane.queue.is_empty();
                 }
                 lane.flight = None;
@@ -474,7 +496,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             let before = held.clone();
             held.apply(&step);
             lane.running = Some(step.request);
-            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before });
+            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before, held_back: false });
             lane.entered = Some(frame);
             return !lane.queue.is_empty();
         }
@@ -818,11 +840,17 @@ fn with_running<R>(ctx: &Context, f: impl FnOnce(Option<&Step>) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
     let nr = pass::pass_nr(ctx, viewport);
     Service::<Injected>::run(ctx, |injected| {
-        f(injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).filter(|flight| flight.pass == nr).map(|flight| &flight.step))
+        f(injected
+            .lanes
+            .get(&viewport)
+            .and_then(|lane| lane.flight.as_ref())
+            .filter(|flight| flight.pass == nr && !flight.held_back)
+            .map(|flight| &flight.step))
     })
 }
 
-/// Whether the running pass's input carries an injected step: the pass acts for an automation client.
+/// Whether the running pass's input carries an injected step: the pass acts for an automation client. A step the
+/// one-press rule held back whole behind the user's press does not count: that pass runs only the user's input.
 pub(crate) fn in_pass(ctx: &Context) -> bool {
     with_running(ctx, |step| step.is_some())
 }
@@ -850,18 +878,30 @@ pub(crate) fn withdraw(ctx: &Context, viewport: ViewportId) {
     });
 }
 
-/// Drops every queue and step in flight, and the keys held with no event; true when anything was pending. The buttons
-/// and keys the delivered steps hold stay held until a release.
+/// Drops every queue and step in flight, and the keys held with no event; true when anything was pending. A step in
+/// flight that the one-press rule held back behind the user's press leaves what waits for the next frame, so it never
+/// arrives, and what was held before it is held again. The buttons and keys the delivered steps hold stay held until a
+/// release.
 pub(crate) fn cancel(ctx: &Context) -> bool {
-    Service::<Injected>::run(ctx, |injected| {
+    let (pending, held_back) = Service::<Injected>::run(ctx, |injected| {
         let pending = injected.lanes.values().any(|lane| lane.flight.is_some() || !lane.queue.is_empty());
-        injected.lanes.clear();
+        let mut held_back = Vec::new();
+        for (viewport, lane) in injected.lanes.drain() {
+            if let Some(flight) = lane.flight.filter(|flight| flight.held_back) {
+                injected.held.insert(viewport, flight.before);
+                held_back.push((viewport, flight.step.events));
+            }
+        }
         injected.gone = None;
         for held in injected.held.values_mut() {
             held.silent.clear();
         }
-        pending
-    })
+        (pending, held_back)
+    });
+    for (viewport, events) in held_back {
+        crate::runtime::frame::drop_held(ctx, viewport, &events);
+    }
+    pending
 }
 
 /// Ends the injection session of the context: drops every queue and step in flight ([`cancel`]), queues the release of

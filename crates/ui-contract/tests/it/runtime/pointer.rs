@@ -526,6 +526,102 @@ fn an_injected_step_held_behind_a_press_arrives_in_an_injected_pass() {
     assert_eq!(carrying, [true], "one pass carries the text, and it is the client's: {log:?}");
 }
 
+/// What one pass saw while queued injected moves ran into a press of the user's.
+#[derive(Debug)]
+struct QueuePass {
+    /// The pass's input has a primary press.
+    pressed: bool,
+    /// How many of the injected moves (y = 250) its input has.
+    injected_moves: usize,
+    /// `injected_pass` read in the pass.
+    injected: bool,
+}
+
+/// The y of the injected moves; the user presses elsewhere.
+const QUEUED_Y: f32 = 250.0;
+
+/// Queues `count` injected moves along y = [`QUEUED_Y`] and runs one idle frame, so the first runs and the rest wait.
+fn queue_moves(frames: &mut Frames, count: u16, show: &mut impl FnMut(&mut Ui)) {
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    let host = WindowHost::of(&frames.ctx);
+    for i in 0..count {
+        let at = Pos2::new(20.0 + f32::from(i) * 12.0, QUEUED_Y);
+        host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(at, craft_keymap::Mods::NONE, None));
+    }
+    frames.idle(1, show);
+}
+
+/// What `ctx`'s running pass sees of the queue, as [`QueuePass`].
+fn queue_pass(ctx: &egui::Context) -> QueuePass {
+    let (pressed, injected_moves) = ctx.input(|input| {
+        let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        let moves = input.events.iter().filter(|event| matches!(event, egui::Event::PointerMoved(at) if (at.y - QUEUED_Y).abs() < 0.5)).count();
+        (pressed, moves)
+    });
+    QueuePass { pressed, injected_moves, injected: craft_ui::runtime::windows::WindowHost::of(ctx).injected_pass() }
+}
+
+/// The user presses in a frame whose input also takes the next of a queue of injected moves. The one-press rule holds
+/// the injected move back behind the press, so the pass that runs the press runs only the user's input: it does not
+/// act for the automation client (`injected_pass` false). The held move arrives in the next frame, whose pass does.
+/// The app asks whether the input is idle at each pass end, as a control channel does; that does not end the held
+/// step's flight before it ran.
+#[trial]
+fn a_user_press_in_a_frame_with_a_held_back_injected_step_is_the_users() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        sink.borrow_mut().push(queue_pass(&ctx));
+        craft_ui::runtime::windows::WindowHost::of(&ctx).injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    assert!(!log[press].injected, "the pass of the user's press acts for no client: {log:?}");
+    assert_eq!(log[press].injected_moves, 0, "the injected move waits behind the press: {log:?}");
+    let next = log.get(press + 1).expect("a pass follows the press");
+    assert!(next.injected && next.injected_moves == 1, "the held move arrives in the next pass, which is the client's: {log:?}");
+}
+
+/// The application cancels injected input when the user's press starts a gesture. The injected move the one-press rule
+/// held back behind that press goes with the queue: it never arrives, and no later pass acts for the client.
+#[trial]
+fn a_cancel_drops_the_injected_step_held_back_behind_a_press() {
+    let log: Rc<RefCell<Vec<QueuePass>>> = Rc::default();
+    let sink = log.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let pass = queue_pass(&ctx);
+        let host = craft_ui::runtime::windows::WindowHost::of(&ctx);
+        if pass.pressed {
+            host.cancel_injected();
+        }
+        sink.borrow_mut().push(pass);
+        host.injected_idle_at_pass_end();
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    queue_moves(&mut frames, 6, &mut show);
+    log.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], &mut show);
+    frames.frame(vec![pointer::moved(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(4.0, 0.0))], &mut show);
+    frames.idle(3, &mut show);
+    let log = log.borrow();
+    let press = log.iter().position(|pass| pass.pressed).expect("a pass ran the press");
+    let after = log.get(press..).unwrap_or_default();
+    assert!(after.iter().all(|pass| pass.injected_moves == 0 && !pass.injected), "no injected move arrives after the cancel: {log:?}");
+    assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
+}
+
 fn downs(phases: &[PressPhase]) -> usize {
     phases.iter().filter(|phase| matches!(phase, PressPhase::Down { .. })).count()
 }

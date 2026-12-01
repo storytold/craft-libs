@@ -197,7 +197,9 @@ impl WindowHost {
         injected::caps_lock(&self.ctx)
     }
 
-    /// Whether the running pass's input carries injected input: what it triggers acts for an automation client.
+    /// Whether the running pass's input carries injected input: what it triggers acts for an automation client. A pass
+    /// whose injected step the one-press rule held back whole, behind a press of the user's in the same frame, carries
+    /// only the user's input and reads false; the step acts in the next frame's pass, which reads true.
     pub fn injected_pass(&self) -> bool {
         injected::in_pass(&self.ctx)
     }
@@ -287,7 +289,9 @@ impl WindowHost {
     }
 
     /// Drops every injected queue and step in flight, and the keys [`inject_hold`](Self::inject_hold) holds; true
-    /// when anything was pending.
+    /// when anything was pending. A step the one-press rule held back behind the user's press is dropped too: it does
+    /// not arrive in the next frame. Called when the user's own gesture starts, it keeps queued automation input out
+    /// of that gesture.
     pub fn cancel_injected(&self) -> bool {
         injected::cancel(&self.ctx)
     }
