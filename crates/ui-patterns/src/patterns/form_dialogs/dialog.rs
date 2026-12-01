@@ -603,7 +603,9 @@ impl<'a> ParamDialog<'a> {
                 )
         };
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);
-        let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).collect();
+        // A choice row's colour option keeps its colour with the choice.
+        let picked = params.iter().filter(|param| kept(param)).filter_map(Param::picked_color_key);
+        let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).chain(picked).collect();
         let mut values = fields.clone();
         // A color with opacity stored as four integers (`[1, 0, 0, 1]`, opaque red) reads back as a grid.
         for param in params {
@@ -2033,10 +2035,13 @@ pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str,
 }
 
 /// `set_param_field`'s write of `value` under `field` when the row has no set-time rule: the row's own key, its
-/// unit, a Files row's keys or a custom row's companion (`companion`), each checked with `Param::accepts`.
+/// unit, a choice row's colour key, a Files row's keys or a custom row's companion (`companion`), each checked with
+/// `Param::accepts`.
 fn write_param_field(param: &Param, fields: &mut DialogFields, field: &str, value: Value, companion: bool) -> Result<(), String> {
     let writes = if companion {
         Some(vec![(field.to_owned(), (!value.is_null()).then_some(FieldValue::Json(value.clone())))])
+    } else if param.picked_color_key() == Some(field) {
+        read_value(&ParamKind::color(None), value.clone()).map(|read| vec![(field.to_owned(), Some(read))])
     } else if param.key != field {
         value.as_str().map(|unit| vec![(field.to_owned(), Some(FieldValue::Text(unit.to_owned())))])
     } else if matches!(param.kind, ParamKind::Files { .. }) {
