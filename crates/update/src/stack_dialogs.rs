@@ -16,6 +16,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
 use egui::{ColorImage, Context, Ui};
 
 use crate::app::App;
@@ -139,12 +140,16 @@ impl Subject {
                     Text::new(self.name.chars().next().map_or_else(|| "A".to_owned(), String::from)).show(ui);
                 }
             }
+            // The name with its developer after it on one line, the versions under them in the monospace face, as the
+            // ArtCraft updater set its head.
             Stack::new().show(ui, |ui, _| {
-                Text::new(self.name).show(ui);
-                if let Some(app) = self.app {
-                    Text::new(words.by_developer.fill(&[("developer", app.developer)])).shade(Shade::Muted).show(ui);
-                }
-                Text::new(version_line.to_owned()).shade(Shade::Muted).show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Text::new(self.name).role(TypeRole::Title).show(ui);
+                    if let Some(app) = self.app {
+                        Text::new(words.by_developer.fill(&[("developer", app.developer)])).shade(Shade::Muted).show(ui);
+                    }
+                });
+                Text::new(version_line.to_owned()).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
             });
         });
     }
