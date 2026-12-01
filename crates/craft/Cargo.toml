@@ -239,6 +239,7 @@ craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
+craft-udf = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -998,6 +999,8 @@ timeline-xml = ["timeline", "craft-timeline/xml"]
 
 tracked = ["dep:craft-tracked"]
 tracked-serde = ["tracked", "craft-tracked/serde"]
+
+udf = ["dep:craft-udf"]
 
 ui-app = ["ui", "craft-ui/app"]
 ui-cloud = ["ui", "craft-ui/cloud"]
