@@ -120,4 +120,4 @@ The reader (`hpgl/read.rs`, `hpgl/plot.rs`) and its tests are VectorCraft's
 dotCooCoo, as of commit `cd1388444831995b6438e98a5699c6b54752e2d8` (MIT OR Apache-2.0), with
 VectorCraft's document types taken out. The state types at the top of `hpgl/plot.rs` (`Stroke`,
 `LinePattern`, `FillRule`, `LineCap`, `LineJoin`) are the ones already here (#2295);
-`LinePattern` gains VectorCraft's `adaptive`.
+Adaptive dash information is recorded on the imported `Shape`, keeping existing `LinePattern` literals compatible.

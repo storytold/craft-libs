@@ -167,18 +167,26 @@ fn rectangles_wedges_and_polygons_fill_and_edge() {
 fn line_types_become_dash_patterns() {
     let dash = |s: &str| plot(s).shapes[0].stroke.as_ref().and_then(|s| s.dash.clone());
     // A 10 mm pattern of line type 2 is 5 mm on, 5 mm off.
-    let d = dash("IN;SP1;LT2,10,1;PD0,0,4000,0;").expect("dashed");
-    assert!(d.pattern.iter().all(|v| (v - 5.0 * MM).abs() < 1e-9) && d.pattern.len() == 2 && !d.adaptive, "{d:?}");
+    let artwork = plot("IN;SP1;LT2,10,1;PD0,0,4000,0;");
+    let shape = &artwork.shapes[0];
+    assert!(!shape.adaptive_dash);
+    let d = shape.stroke.as_ref().and_then(|s| s.dash.as_ref()).expect("dashed");
+    assert!(d.pattern.iter().all(|v| (v - 5.0 * MM).abs() < 1e-9) && d.pattern.len() == 2, "{d:?}");
     // The default length is 4% of the P1-P2 diagonal; IP sets P1 and P2.
     let d = dash("IN;IP0,0,3000,4000;SP1;LT3;PD0,0,4000,0;").expect("dashed");
     assert!((d.pattern[0] - 140.0).abs() < 1e-9 && (d.pattern[1] - 60.0).abs() < 1e-9, "{d:?}");
     // Adaptive types stretch to each line; a zero length is a dot one plotter unit long.
-    let d = dash("IN;SP1;LT-4,10,1;PD0,0,4000,0;").expect("dashed");
-    assert!(d.adaptive && (d.pattern[2] - 1.0).abs() < 1e-12, "{d:?}");
-    // UL redefines a type; LT; draws solid and LT99 gives the type back.
+    let artwork = plot("IN;SP1;LT-4,10,1;PD0,0,4000,0;");
+    let shape = &artwork.shapes[0];
+    let d = shape.stroke.as_ref().and_then(|s| s.dash.as_ref()).expect("dashed");
+    assert!(shape.adaptive_dash && (d.pattern[2] - 1.0).abs() < 1e-12, "{d:?}");
+    // UL redefines a type; LT draws solid and LT99 restores the type only at its saved position.
     let d = plot("IN;SP1;UL2,1,3;LT2,10,1;PD0,0,4000,0;PU;LT;PD0,100,4000,100;PU;LT99;PD0,200,4000,200;");
     let dashes: Vec<bool> = d.shapes.iter().map(|s| s.stroke.as_ref().is_some_and(|s| s.dash.is_some())).collect();
-    assert_eq!(dashes, [true, false, true]);
+    assert_eq!(dashes, [true, false, false]);
+    let returned = plot("IN;SP1;UL2,1,3;LT2,10,1;PD0,0,4000,0;PU;LT;PD0,100,4000,100;PU4000,0;LT99;PD0,200,4000,200;");
+    let restored: Vec<bool> = returned.shapes.iter().map(|s| s.stroke.as_ref().is_some_and(|s| s.dash.is_some())).collect();
+    assert_eq!(restored, [true, false, true]);
     let p = &d.shapes[0].stroke.as_ref().and_then(|s| s.dash.as_ref()).expect("dashed").pattern;
     assert!((p[0] - 2.5 * MM).abs() < 1e-9 && (p[1] - 7.5 * MM).abs() < 1e-9, "{p:?}");
     // Line type 0 draws a dot at each point.
@@ -284,6 +292,8 @@ fn only_plot_files_are_taken_for_hpgl() {
     let caption = "artwork ".repeat(600);
     let metadata = format!("IN;CO\"{caption}\";IN;");
     assert!(is_hpgl(metadata.as_bytes()), "a long document comment may cross the probe boundary");
+    let metadata = format!("IN;{}CO\"caption\";", " ".repeat(4092));
+    assert!(is_hpgl(metadata.as_bytes()), "a metadata mnemonic may cross the probe boundary");
     for f in [
         &b"IN;SP1;PU0,0;PD100,100;"[..],
         b"in;sp1;pu0,0;pd100,100;",

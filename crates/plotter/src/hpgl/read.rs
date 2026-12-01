@@ -60,7 +60,7 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
     let mut any_known = false;
     for n in 0..8 {
         let Some(op) = lex.op(true) else {
-            return n > 0 && any_known && lex.done();
+            return n > 0 && any_known && (lex.done() || (truncated && lex.incomplete_probe_mnemonic()));
         };
         if n == 0 {
             let end = lex.pos().saturating_sub(2).saturating_add(4096);

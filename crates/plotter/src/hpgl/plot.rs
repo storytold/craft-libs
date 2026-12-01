@@ -106,9 +106,6 @@ pub struct LinePattern {
     pub pattern: Vec<f64>,
     /// How far into the pattern each line starts.
     pub offset: f64,
-    /// The pattern stretches to fit each line, half its first dash at each end (adaptive line
-    /// types).
-    pub adaptive: bool,
 }
 
 impl LinePattern {
@@ -116,7 +113,7 @@ impl LinePattern {
     /// `length`. A pen-down stretch of zero is a dot, a vector one plotter unit long that the gap
     /// after it gives up. An odd count repeats with its last pen-down stretch running into the
     /// first one, which the pattern then starts within.
-    fn new(percent: &[f64], length: f64, adaptive: bool) -> Self {
+    fn new(percent: &[f64], length: f64) -> Self {
         let mut pattern: Vec<f64> = percent.iter().map(|p| p / 100.0 * length).collect();
         for pair in pattern.chunks_mut(2) {
             if let [dash, rest @ ..] = pair
@@ -142,7 +139,7 @@ impl LinePattern {
                 }
             }
         }
-        Self { pattern, offset, adaptive }
+        Self { pattern, offset }
     }
 }
 
@@ -152,6 +149,8 @@ pub struct Shape {
     pub path: BezPath,
     pub fill: Option<([u8; 3], FillRule)>,
     pub stroke: Option<Stroke>,
+    /// Whether this artwork stroke's dash pattern adapts to each line.
+    pub adaptive_dash: bool,
     /// The pen SP selected when it was drawn (1 before any SP; 0 or less: no pen).
     pub pen: i64,
     /// The RO angle in force when it was drawn (0, 90, 180 or 270): the path is already turned
@@ -318,7 +317,7 @@ pub(super) struct Plot {
     relative_widths: bool,
     // Line and fill attributes.
     line_type: Option<i32>,
-    saved_line_type: Option<i32>,
+    saved_line_type: Option<(i32, Point)>,
     pattern: f64,
     pattern_mm: bool,
     user_types: [Option<Vec<f64>>; 8],
@@ -515,8 +514,8 @@ impl Plot {
             let index = k.unsigned_abs().clamp(1, 8) as usize - 1;
             let length = if self.pattern_mm { self.pattern * PLU_PER_MM } else { self.pattern / 100.0 * self.diagonal() };
             match &self.user_types[index] {
-                Some(pct) => LinePattern::new(pct, length, k < 0),
-                None => LinePattern::new(LINE_TYPES[index], length, k < 0),
+                Some(pct) => LinePattern::new(pct, length),
+                None => LinePattern::new(LINE_TYPES[index], length),
             }
         });
         Some(Stroke { color: self.color(i), width, cap: self.cap, join: self.join, miter: self.miter, dash })
@@ -552,6 +551,7 @@ impl Plot {
 
     fn push(&mut self, mut shape: Shape) {
         (shape.pen, shape.ro) = (self.pen.unwrap_or(1), self.ro);
+        shape.adaptive_dash = shape.stroke.as_ref().is_some_and(|s| s.dash.is_some()) && self.line_type.is_some_and(|k| k < 0);
         if shape.path.elements().len() < 2 {
             return;
         }
@@ -582,7 +582,7 @@ impl Plot {
             }
             els.push(PathEl::ClosePath);
         }
-        self.push(Shape { path: BezPath::from_vec(els), fill: None, stroke: Some(run.stroke), pen: 0, ro: 0 });
+        self.push(Shape { path: BezPath::from_vec(els), fill: None, stroke: Some(run.stroke), adaptive_dash: false, pen: 0, ro: 0 });
     }
 
     /// A dot (a vector one plotter unit long) at `at`, drawn with the selected pen.
@@ -595,7 +595,7 @@ impl Plot {
         let mut path = BezPath::new();
         path.move_to(at);
         path.line_to(at + Vec2::new(1.0, 0.0));
-        self.push(Shape { path, fill: None, stroke: Some(stroke), pen: 0, ro: 0 });
+        self.push(Shape { path, fill: None, stroke: Some(stroke), adaptive_dash: false, pen: 0, ro: 0 });
     }
 
     /// The pen moves from `a` along `pieces` (where the art lies), drawing when `down`; in polygon
@@ -762,7 +762,7 @@ impl Plot {
         }
         let Some(c) = self.fill_color() else { return };
         let Some(path) = self.buffer.as_ref().map(|b| b.fill.clone()) else { return };
-        self.push(Shape { path, fill: Some((c, rule)), stroke: None, pen: 0, ro: 0 });
+        self.push(Shape { path, fill: Some((c, rule)), stroke: None, adaptive_dash: false, pen: 0, ro: 0 });
     }
 
     /// EP: the pen-down edges of the polygon buffer stroked (counted as FP's are).
@@ -774,7 +774,7 @@ impl Plot {
         }
         let Some(stroke) = self.stroke() else { return };
         let Some(path) = self.buffer.as_ref().map(|b| b.edge.clone()) else { return };
-        self.push(Shape { path, fill: None, stroke: Some(stroke), pen: 0, ro: 0 });
+        self.push(Shape { path, fill: None, stroke: Some(stroke), adaptive_dash: false, pen: 0, ro: 0 });
     }
 
     // ---------- instructions ----------
@@ -919,16 +919,19 @@ impl Plot {
                 let n = lex.numbers(&mut v);
                 self.flush();
                 if n == 0 {
-                    if self.line_type.is_some() {
-                        self.saved_line_type = self.line_type;
+                    if let Some(kind) = self.line_type {
+                        self.saved_line_type = Some((kind, self.dev(self.pos)));
                     }
                     self.line_type = None;
                     return;
                 }
                 let k = v[0].round().clamp(-100.0, 100.0) as i32;
                 if k == 99 {
-                    if self.line_type.is_none() {
-                        self.line_type = self.saved_line_type;
+                    if self.line_type.is_none()
+                        && let Some((kind, position)) = self.saved_line_type
+                        && (self.dev(self.pos) - position).hypot() <= 1e-9
+                    {
+                        self.line_type = Some(kind);
                     }
                     return;
                 }
@@ -1108,7 +1111,7 @@ impl Plot {
                 if self.spend(path.elements().len())
                     && let Some(stroke) = self.stroke()
                 {
-                    self.push(Shape { path, fill: None, stroke: Some(stroke), pen: 0, ro: 0 });
+                    self.push(Shape { path, fill: None, stroke: Some(stroke), adaptive_dash: false, pen: 0, ro: 0 });
                 }
             }
             _ => {}
@@ -1314,11 +1317,9 @@ impl Plot {
     fn polyline_encoded(&mut self, lex: &mut Lexer) {
         let mut st = Pe::default();
         let (mut rect, mut corner) = (false, false);
-        while let Some(item) = lex.pe(&mut st) {
-            // Reading stops once the budget is spent, so the rest of PE needn't be decoded.
-            if self.full {
-                break;
-            }
+        while !self.full
+            && let Some(item) = lex.pe(&mut st)
+        {
             match item {
                 PeItem::Pen(n) => {
                     if self.poly.is_none() {

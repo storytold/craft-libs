@@ -68,6 +68,11 @@ impl<'a> Lexer<'a> {
         self.b = &self.b[..end.min(self.b.len())];
     }
 
+    /// An artificial probe boundary may split a two-letter instruction after its first letter.
+    pub(super) fn incomplete_probe_mnemonic(&self) -> bool {
+        self.b.len().saturating_sub(self.at) == 1 && self.peek().is_some_and(|c| c.is_ascii_alphabetic())
+    }
+
     /// Whether everything has been read.
     pub fn done(&self) -> bool {
         self.at >= self.b.len()
