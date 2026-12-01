@@ -202,6 +202,26 @@ fn key_equivalents_become_one_key_tap() {
     );
 }
 
+/// Each key-up is one press's release: two ⌘Z in one poll, with ⌘S between them, are two whole
+/// taps in the order they came, and a key-up of Z the window delivered is the first one's only.
+#[trial]
+fn two_taps_of_a_key_in_one_frame_keep_their_own_releases() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let tap = |k: Key| [key(k, true, cmd), key(k, false, cmd)];
+
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S")), Event::Key(chord("Cmd+Z"))]);
+    let seen = through(&mut menu, &mut frames, vec![]);
+    assert_eq!(seen, [tap(Key::Z), tap(Key::S), tap(Key::Z)].concat());
+
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z"))]);
+    let delivered = key(Key::Z, false, Modifiers::COMMAND);
+    let seen = through(&mut menu, &mut frames, vec![delivered.clone()]);
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered], tap(Key::Z).to_vec()].concat());
+}
+
 /// #3895: ⌘Z twice, each through the menu with no key-up of Z reaching egui, as AppKit and
 /// egui-winit deliver it: both are presses, not a press and a repeat, and Z is not held after
 /// either. With the press alone the runtime kept Z held, so the second ⌘Z was a repeat and undid
