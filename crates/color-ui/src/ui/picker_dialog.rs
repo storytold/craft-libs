@@ -35,7 +35,7 @@ use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use egui::{Context, Id, Ui};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -346,11 +346,12 @@ impl TabbedBody<'_> {
         Stack::new().show(ui, |ui, _| {
             let tabs = [(ColorPickerTab::Standard, words.standard_tab.clone()), (ColorPickerTab::Custom, words.custom_tab.clone())];
             let source = keyed(&tabs[..], |tab: &(ColorPickerTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-            let out = TabStrip::new(self.title.clone()).kind(TabKind::Text).shown(memory.tab).natural_height(true).show_items(
-                ui,
-                &source,
-                &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone())),
-            );
+            let out =
+                TabStrip::new(self.title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(memory.tab).natural_height(true).show_items(
+                    ui,
+                    &source,
+                    &mut |key, _| Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone())),
+                );
             for event in out.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(picked) = keys.last()

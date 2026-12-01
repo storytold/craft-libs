@@ -93,7 +93,7 @@ pub struct DockConfig {
     /// `line.border` frame expanded columns show, so one rule parts a dock from the canvas; the flyouts of those columns
     /// stand square on the panel surface with that frame and no shadow ([`Flyout::docked`](super::Flyout::docked)):
     /// VectorCraft 0.24's dock.
-    /// Off: a `space.gap.tight` gap of the window's background parts them.
+    /// Off: a `size.pane.gap` gap of the window's background parts them.
     pub flush_docks: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
