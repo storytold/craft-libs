@@ -754,6 +754,55 @@ mod tests {
     }
 
     #[test]
+    fn overlap_count_does_not_depend_on_triangle_order() {
+        // A shared horizontal edge just below the only center: the short triangle holds the
+        // center inside, and the tall one holds it only within the inside test's tolerance.
+        let d = 2.0f32.powi(-22);
+        let uv = vec![Vec2::new(0.0, 0.5 + d), Vec2::new(1.0, 0.5 + d), Vec2::new(0.5, 0.375), Vec2::new(0.5, 1.0)];
+        for indices in [vec![0, 1, 2, 1, 0, 3], vec![1, 0, 3, 0, 1, 2]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO; 4], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        }
+        // A 2×2 grid of quads with a corner on a texel center, one stacked copy of a quad half,
+        // and a triangle across the grid: every rotation and reversal of the listing gives the
+        // same count.
+        let mut uv = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                uv.push(Vec2::new(x as f32 * 0.5, y as f32 * 0.5));
+            }
+        }
+        uv.extend([Vec2::new(0.1, 0.2), Vec2::new(0.9, 0.3), Vec2::new(0.4, 0.95)]);
+        let mut tris: Vec<[u32; 3]> = Vec::new();
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                let (a, b, c, e) = (y * 3 + x, y * 3 + x + 1, y * 3 + x + 4, y * 3 + x + 3);
+                tris.extend([[a, b, c], [a, c, e]]);
+            }
+        }
+        // At 5×5 the grid's middle vertex (0.5, 0.5) lies on the center of texel (2, 2).
+        let count = |order: &[[u32; 3]]| {
+            let indices = order.iter().flatten().copied().collect();
+            let m = Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv.clone(), indices, "m").unwrap();
+            UvGBuffer::new(&m, 0, 5, 5).unwrap().overlaps
+        };
+        let grid = tris.clone();
+        tris.extend([[0, 1, 4], [9, 10, 11]]);
+        let expected = count(&tris);
+        assert!(expected > 0);
+        for k in 0..tris.len() {
+            for (all, want) in [(&tris, expected), (&grid, 0)] {
+                let mut order = all.clone();
+                order.rotate_left(k % all.len());
+                assert_eq!(count(&order), want, "rotated by {k}");
+                order.reverse();
+                assert_eq!(count(&order), want, "rotated by {k} and reversed");
+            }
+        }
+    }
+
+    #[test]
     fn stacked_boundaries_use_uvs_scaled_in_f64() {
         let uv = vec![Vec2::new(0.375, 0.375), Vec2::new(0.55, 0.55), Vec2::new(0.6, 0.25)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
