@@ -8,12 +8,13 @@ use std::rc::Rc;
 use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
-    DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerStrip, MarkerWords, RangeGrab, RulerLook,
-    SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+    DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
+    RangeGrab, RulerLook, SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks, show_ruler_with_markers,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
@@ -581,6 +582,51 @@ fn a_secondary_press_reports_its_marker_on_each_held_pass() {
         assert!(outputs.iter().all(|target| *target == Some(MarkerId(9))), "every output of pass {pass} reports the marker: {held:?}");
     }
     strip.fixture.frame(vec![pointer::secondary(at, false)]);
+}
+
+/// Under `MarkerPlacement::InRuler` the flags stand in the ruler: a flag's hit area reaches over the work-area bar's top
+/// edge, and a double click where they overlap opens the marker and leaves the work area alone, as production's did.
+#[trial]
+fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
+    let markers = vec![Marker { id: MarkerId(7), start: secs(5.0), name: "Review".into(), ..Marker::default() }];
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let work = Rc::new(RefCell::new(Vec::new()));
+    let (kept, seen) = (edits.clone(), work.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut playhead = Tick::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(MarkerPlacement::InRuler);
+            },
+            |ui| {
+                let format = TimeFormat::timecode(FrameRate::FPS_30);
+                TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+                    let strip = MarkerStrip::new("Markers", &markers).automation_key("markers");
+                    let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead))
+                        .work_area(TimeRange::from_bounds(secs(2.0), secs(10.0)))
+                        .automation_key("ruler");
+                    let (strip, ruler) = show_ruler_with_markers(ui, strip, ruler);
+                    kept.borrow_mut().extend(strip.edits);
+                    seen.borrow_mut().extend(ruler.work_area);
+                });
+            },
+        );
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let tree = fixture.tree();
+    let flag = tree.bounds_of(tree.find_key("markers.marker.7")[0]).expect("the flag's bounds");
+    let bar = tree.bounds_of(tree.find_key("ruler.workBar")[0]).expect("the bar's bounds");
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    assert!(ruler.contains_rect(flag), "the flag stands in the ruler: {flag:?} in {ruler:?}");
+    assert!(flag.intersects(bar), "the flag's hit area reaches over the bar: {flag:?} and {bar:?}");
+    let at = pos2(flag.center().x, flag.bottom() - 0.5);
+    assert!(bar.contains(at), "the point is over both");
+    fixture.click_at(at);
+    fixture.click_at(at);
+    assert!(edits.borrow().contains(&MarkerEdit::Open(MarkerId(7))), "the double click opens the marker: {:?}", edits.borrow());
+    assert!(work.borrow().is_empty(), "the bar under it takes nothing: {:?}", work.borrow());
 }
 
 impl Strip {

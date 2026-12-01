@@ -242,7 +242,8 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
         if !self.area.contains(at) {
             return None;
         }
-        let row = self.rows.iter().find(|row| row.rect.y_range().contains(at.y));
+        // A row's part inside its pane: one scrolled out of it lies under the ruler, the divider or the other pane.
+        let row = self.rows.iter().find(|row| row.visible.height() > 0.0 && row.visible.y_range().contains(at.y));
         let new_track = if row.is_none() { self.new_track_at(at.y) } else { None };
         let lane_left = row.map_or_else(|| self.lane_left(), |row| row.lane_left);
         let time = self.snapped(self.axis.tick_at(at.x, lane_left).max(Tick::ZERO));
