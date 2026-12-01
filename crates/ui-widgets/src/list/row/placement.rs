@@ -54,6 +54,12 @@ pub(super) struct Sizes {
     pub(super) handle: f32,
 }
 
+/// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
+pub(crate) fn chip_column_width(cx: &StyleCx<'_>) -> f32 {
+    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false);
+    sizes.icon + sizes.gap
+}
+
 impl Sizes {
     pub(super) fn of(cx: &StyleCx<'_>, role: TypeRole, rows: RowHeight, sub_row: bool) -> Sizes {
         let (control, tokens) = (cx.control(), cx.tokens);
@@ -540,9 +546,12 @@ impl ListRow<'_> {
         let disclosure = if self.keeps_disclosure() { sizes.icon } else { 0.0 };
         let marker = if self.clipped { sizes.icon } else { 0.0 };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
-        let chip_width = if self.label_chip.is_some() { sizes.icon + sizes.gap } else { 0.0 };
+        // A table's leading label column holds the chip at the cell's start, before the indent, in every row; else the
+        // chip leads the label after the indent.
+        let chip_room = if self.chip_column || self.label_chip.is_some() { sizes.icon + sizes.gap } else { 0.0 };
+        let (lead_chip, chip_width) = if self.chip_column { (chip_room, 0.0) } else { (0.0, chip_room) };
         let column = disclosure + marker + check + chip_width;
-        let base = sizes.pad;
+        let base = sizes.pad + lead_chip;
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
         let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
@@ -593,7 +602,8 @@ impl ListRow<'_> {
         let disclosure_rect = self.group.is_some().then(|| inner.span(column_start, disclosure));
         let marker_rect = (marker > 0.0).then(|| inner.span(column_start + disclosure, marker));
         let check_rect = (check > 0.0).then(|| inner.span(column_start + disclosure + marker, sizes.icon));
-        let chip = self.label_chip.as_ref().map(|_| inner.span(column_start + disclosure + marker + check, sizes.icon));
+        let chip_at = if self.chip_column { sizes.pad } else { column_start + disclosure + marker + check };
+        let chip = self.label_chip.as_ref().map(|_| inner.span(chip_at, sizes.icon));
         let mut at = leading_start;
         let (mut icon, mut first, mut extras) = (None, None, Vec::new());
         match leading {

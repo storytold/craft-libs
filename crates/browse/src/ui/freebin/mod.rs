@@ -122,7 +122,7 @@ impl FreeBinStyle {
 /// A collection of cards at stored positions. A card without a position takes the next free cell of a flow, and with
 /// `flow_all` every card does.
 ///
-/// The picture side is `zoom` times the card thumbnail side and pictures are `aspect` wide over high, as for
+/// The picture side is `zoom` times the bin's `card_size`, else the card thumbnail side, and pictures are `aspect` wide over high, as for
 /// `TileGrid`. Dragging a selected card moves the selection and the stacks of its cards; the output reports the new
 /// positions when the drag ends, and Escape leaves the cards where the host has them.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -143,6 +143,10 @@ pub struct FreeBin<'a, K: TextureKey + 'static> {
     /// The picture side as a multiple of the card thumbnail side; 1 is the card thumbnail.
     #[prop(quantity = "zoom factor")]
     zoom: f32,
+    /// The picture side of every card at zoom 1, for a host whose bin sets its own card size; without it the card
+    /// thumbnail. One size for the whole bin.
+    #[prop(quantity = "points")]
+    card_size: Option<f32>,
     /// The width of a card's picture over its height.
     #[prop(quantity = "aspect ratio")]
     aspect: f32,
@@ -189,6 +193,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             selection: None,
             reveal: None,
             zoom: 1.0,
+            card_size: None,
             aspect: 1.0,
             snap: None,
             placement: FreePlacement::View,
@@ -229,7 +234,8 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
         let style = FreeBinStyle::build(cx, self.caption);
         let scale = self.position_scale();
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
-        let cell = style.card(style.thumb * self.zoom.max(f32::EPSILON), aspect);
+        let side = self.card_size.filter(|side| side.is_finite() && *side > 0.0).unwrap_or(style.thumb);
+        let cell = style.card(side * self.zoom.max(f32::EPSILON), aspect);
         let columns = (((width - style.gap) / (cell.x + style.gap)).floor() as usize).max(1);
         let stored: HashMap<&K, &FreeformCard<K>> =
             if self.flow_all { HashMap::new() } else { self.cards.iter().map(|card| (&card.key, card)).collect() };

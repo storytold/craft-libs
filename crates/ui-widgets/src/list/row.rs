@@ -40,6 +40,7 @@ pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
+pub(crate) use placement::chip_column_width;
 pub use placement::{TreeLeaves, tree_steps};
 pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
@@ -503,6 +504,10 @@ pub struct ListRow<'a> {
     pub(super) lead: Option<LeadColumn<'a>>,
     pub(super) label_field: Option<Hosted<'a>>,
     pub(super) label_chip: Option<(craft_theme::Srgba, Label)>,
+    /// The label chip stands in a column of its own at the label cell's start, before the tree indent, and a row
+    /// without a chip keeps that column's room: a table's leading label column (`Table::label_chips`).
+    #[prop(flag)]
+    pub(super) chip_column: bool,
     pub(super) cell_swatches: Vec<(ColumnKey, craft_theme::Srgba)>,
     /// The detail line's digits take tabular figures.
     #[prop(flag)]
@@ -654,6 +659,7 @@ impl<'a> ListRow<'a> {
             lead: None,
             label_field: None,
             label_chip: None,
+            chip_column: false,
             cell_swatches: Vec::new(),
             detail_tabular: false,
             detail_tone: Tone::Neutral,

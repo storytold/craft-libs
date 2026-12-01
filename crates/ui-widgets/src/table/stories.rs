@@ -202,6 +202,25 @@ fn thumbnails_following_zoom(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A leading label column: the colour labels of some files stand in a column at the rows' start, before the tree
+/// indent of the files inside a folder; rows without a label keep its room and the Name header indents past it.
+#[story(Table<'static, usize>, covers = [], drive = Drive::Never)]
+fn leading_label_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = files(5);
+    let labels = [Some(("Violet", craft_theme::Srgba::rgb(0.55, 0.35, 0.85))), None, Some(("Iris", craft_theme::Srgba::rgb(0.35, 0.45, 0.9)))];
+    Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .label_chip_column(NAME)
+        .show_items(ui, &Files(&rows), &mut |key, icx| {
+            let row = ListRow::new(rows[*key].name.clone()).cells(icx.cells()).depth(usize::from(*key > 0 && *key < 4));
+            let row = if *key == 0 { row.group(true) } else { row };
+            match labels.get(*key).copied().flatten() {
+                Some((name, color)) => row.label_chip(color, name),
+                None => row,
+            }
+        })
+        .into()
+}
+
 #[story(Table<'static, usize>, covers = [One], drive = Drive::Never)]
 fn table_one(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     table(ui, data, files(1), None, false, false, Selection::default())

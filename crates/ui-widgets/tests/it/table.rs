@@ -723,3 +723,34 @@ fn a_dragged_column_width_stays_through_sideways_scrolling() {
     assert!((returned.left() - start).abs() < 0.5, "scrolling back reaches the start");
     assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
 }
+
+/// A table's leading label column: every row's label chip stands at the row's start before the tree indent, a row
+/// without a chip keeps the chip's room, the label column's header indents past the chips, and each chip keeps its
+/// accessible name.
+#[trial]
+fn a_leading_label_column_keeps_the_chips_at_the_row_start_and_indents_the_header_past_them() {
+    const ROWS: [(&str, usize, Option<&str>); 3] = [("Footage", 0, Some("Violet")), ("Desert.mp4", 1, Some("Iris")), ("Audio", 0, None)];
+    let violet = craft_theme::Srgba::rgb(0.5, 0.3, 0.8);
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(4.0))];
+        let keys: Vec<usize> = (0..ROWS.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::new("Files", columns).label_chip_column(NAME).show_items(ui, &source, &mut |key, icx| {
+            let (name, depth, label) = ROWS[*key];
+            let row = ListRow::new(name).cells(icx.cells()).depth(depth);
+            match label {
+                Some(label) => row.label_chip(violet, label),
+                None => row,
+            }
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let chip = |name: &str| fixture.by_label(name).expect("the chip keeps its accessible name").rect;
+    let (top, child) = (chip("Violet"), chip("Iris"));
+    assert!((top.left() - child.left()).abs() < 0.5, "the chips stand in one column whatever the depth: {top:?} {child:?}");
+    let (footage, desert, audio) = (painted(&fixture, "Footage"), painted(&fixture, "Desert.mp4"), painted(&fixture, "Audio"));
+    assert!(desert.left() > footage.left(), "the child's name is indented");
+    assert!(top.right() <= footage.left(), "the chip leads the name");
+    assert!((audio.left() - footage.left()).abs() < 0.5, "a row without a chip keeps its room: {audio:?} {footage:?}");
+    assert!(painted(&fixture, "Name").left() >= top.right(), "the header indents past the chips");
+}

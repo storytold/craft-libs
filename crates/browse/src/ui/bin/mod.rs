@@ -469,6 +469,8 @@ pub(super) struct ViewIn<'a, K: TextureKey, M: ?Sized> {
     pub header_commands: &'a [CommandRef],
     pub list_thumb_zoom: bool,
     pub grid: Option<f32>,
+    /// The Freeform view's picture side at zoom 1, one size for the whole bin.
+    pub card_size: Option<f32>,
     pub placement: FreePlacement,
     pub prefix: Option<&'a str>,
     pub item_key: Option<&'a dyn Fn(&K) -> String>,
@@ -580,6 +582,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     header_commands: Vec<CommandRef>,
     list_thumb_zoom: bool,
     grid: Option<f32>,
+    card_size: Option<f32>,
     placement: FreePlacement,
     prefix: Option<Arc<str>>,
     item_key: Option<ItemKeyFn<'a, K>>,
@@ -616,6 +619,7 @@ where
             header_commands: Vec::new(),
             list_thumb_zoom: false,
             grid: None,
+            card_size: None,
             placement: FreePlacement::View,
             prefix: None,
             item_key: None,
@@ -746,6 +750,13 @@ where
         self
     }
 
+    /// The Freeform view's card size: every card's picture side at zoom 1, in points, as the host's setting has it;
+    /// without it the card thumbnail.
+    pub fn freeform_card_size(mut self, side: Option<f32>) -> Self {
+        self.card_size = side;
+        self
+    }
+
     /// The units of the Freeform view's card positions.
     pub fn freeform_placement(mut self, placement: FreePlacement) -> Self {
         self.placement = placement;
@@ -851,6 +862,7 @@ where
             header_commands,
             list_thumb_zoom,
             grid,
+            card_size,
             placement,
             prefix,
             item_key,
@@ -989,6 +1001,7 @@ where
                         header_commands: &header_commands,
                         list_thumb_zoom,
                         grid,
+                        card_size,
                         placement,
                         prefix: prefix.as_deref(),
                         item_key: item_key.as_deref(),
