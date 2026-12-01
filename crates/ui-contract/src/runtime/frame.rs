@@ -3,7 +3,7 @@
 use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
 use crate::runtime::egui::{clipboard, pass, scale, style};
-use crate::runtime::env::{AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
+use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
@@ -502,12 +502,13 @@ fn frame_hit(ctx: &Context) -> HitSizes {
 pub(crate) struct RootInput {
     pub(crate) wheel: WheelSpeed,
     pub(crate) alt_codes: AltCodePages,
+    pub(crate) alt_code_keys: AltCodeKeys,
     pub(crate) ctrl_wheel_pinch: bool,
 }
 
 impl RootInput {
     fn of(root: &RootEnv) -> Self {
-        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
+        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, alt_code_keys: root.alt_code_keys, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
     }
 }
 
@@ -818,7 +819,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
     Arrived::into_input(events, input);
-    // H3b: a press outside the top menu family goes no further than the menu's dismissal.
+    // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
@@ -904,7 +905,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     cursor::end_pass(&ctx);
     commands::end(&ctx);
     access::end_live_pass(&ctx);
-    crate::runtime::egui::access::order_children(&ctx);
+    let written = crate::runtime::egui::access::order_children(&ctx);
     let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
@@ -913,6 +914,8 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
+    // The layers are ordered for the pass now, a dialog that first showed in it included.
+    crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
@@ -923,6 +926,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     layout_memory::end_hook(&ctx);
     motion::end_pass(&ctx);
     windows::end(&ctx);
+    pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]

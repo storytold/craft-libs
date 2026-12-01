@@ -3,7 +3,7 @@
 
 use craft_behavior::MotionMode;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SaveKey, Show as _, clicked};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -605,10 +605,10 @@ fn recent_items_heads_recent_and_lays_four_cards_to_a_row() {
             assert!(!shows(&fixture, "HDTV 1080p"), "no default card next to recent documents");
         } else {
             assert!(shows(&fixture, "BLANK DOCUMENT PRESETS (8)"), "six recent documents and the two defaults");
-            assert_eq!(first_row, 3, "three cards to a row without the option");
+            assert!(first_row >= 3, "the preset cards fill the row without the option: {rects:?}");
         }
     }
-    // The four cards take about the room of three, so the dialog keeps its width from tab to tab.
+    // Either way the cards fill the same pane, so the rows span about the same width from tab to tab.
     assert!((spans[1] - spans[0]).abs() <= spans[0] * 0.15, "row spans {spans:?}");
 }
 
@@ -646,6 +646,37 @@ fn the_new_document_layout_places_presets_and_details_below_the_tabs() {
     assert!((mode.top() - depth.top()).abs() < 1.0, "color mode and depth share a row");
     assert!(mode.right() <= depth.left(), "depth follows color mode");
     assert!(save.bottom() <= create.top(), "Save Preset is above the footer");
+}
+
+/// The details column: compact value fields with their unit lists after them, Height, Orientation and Artboards on one
+/// row, a name field with no caption over it, and Create and Close side by side under the column.
+#[trial]
+fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let (width, unit) = (rect(&fixture, "Width"), rect(&fixture, "Width Unit"));
+    assert!(width.width() < unit.width(), "the width's number is narrower than its unit list: {width:?} {unit:?}");
+    assert!(width.right() <= unit.left(), "the unit list follows the number: {width:?} {unit:?}");
+    let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
+    assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
+    assert!(height.right() <= artboards.left(), "Artboards follows Height");
+    assert!(!shows(&fixture, "Name"), "the name field has no caption");
+    assert!(fixture.by_label("Name").is_some(), "the name field keeps its name");
+
+    let details = rect(&fixture, "Preset Details");
+    // The painted words: the title band's close box carries no text.
+    let word = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|t| t.text == text).unwrap_or_else(|| panic!("{text} is painted")).rect;
+    let (create, close) = (word(&fixture, "Create"), word(&fixture, "Close"));
+    let presets = fixture.texts().iter().find(|t| t.text.starts_with("BLANK DOCUMENT PRESETS")).expect("the presets caption").rect;
+    assert!(presets.right() <= details.left(), "the presets stand left of the details");
+    assert!((create.top() - close.top()).abs() < 1.0, "Create and Close share a row: {create:?} {close:?}");
+    assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand under the details column");
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
 /// The fields run Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect Ratio; the
@@ -735,6 +766,46 @@ fn without_unmanaged_profile_there_is_no_dont_color_manage() {
     fixture.click(&row).idle(10);
     assert!(shows(&fixture, "display-p3"), "the list is open");
     assert!(!shows(&fixture, "Don't Color Manage"));
+}
+
+/// Advanced Options starts open under Background Contents; folding it hides Color Profile and Pixel Aspect Ratio and keeps
+/// the profile picked under it, and unfolding shows them again.
+#[trial]
+fn advanced_options_folds_color_profile_and_pixel_aspect_and_keeps_the_profile() {
+    let mut picked = DocumentOptions::default();
+    picked.profile = Some("display-p3".to_owned());
+    let held = Rc::new(RefCell::new(picked));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    // Without motion the fold finishes at once, rather than mid-animation when the assertions run.
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let background = fixture.by_label("Background Contents").expect("the Background Contents field").rect;
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    assert_eq!(tree.expanded_of(advanced.node), Some(true), "Advanced Options starts open");
+    assert!(background.bottom() <= advanced.rect.top(), "Advanced Options follows Background Contents");
+    assert!(fixture.by_label("Color Profile").is_some() && fixture.by_label("Pixel Aspect Ratio").is_some(), "open, it shows its fields");
+
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(false), "a click folds it");
+    assert!(fixture.by_label("Color Profile").is_none() && fixture.by_label("Pixel Aspect Ratio").is_none(), "folded, its fields are hidden");
+    assert_eq!(held.borrow().profile.as_deref(), Some("display-p3"), "folding keeps the profile");
+
+    // Past the double-click time, so the second click is a click of its own; the header is found again in case the fold
+    // moved it.
+    fixture.advance(1.0).frame(Vec::new());
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(true), "a second click unfolds it");
+    assert!(fixture.by_label("Color Profile").is_some(), "unfolded, Color Profile shows again");
+    assert!(shows(&fixture, "display-p3"), "with the profile still picked");
 }
 
 /// The names of the standard category `id`, in card order.
@@ -827,7 +898,7 @@ fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
 }
 
-/// The preset cards fill the left column's width, and each card's title and size line are painted whole and centred
+/// The preset cards fill the left pane's width, and each card's title and size line are painted whole and centred
 /// under the page outline.
 #[trial]
 fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
@@ -839,7 +910,7 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let column_gap = Rc::new(Cell::new(0.0f32));
     let shared = Rc::clone(&column_gap);
     let mut fixture = Fixture::new(move |ui| {
-        shared.set(Gap::Row.points(ui));
+        shared.set(Gap::Section.points(ui));
         let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
@@ -852,7 +923,9 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
     let details = fixture.by_label("Preset Details").expect("the details column").rect;
     let column_end = details.left() - column_gap.get();
     let last = first_row.last().expect("a row has cards").rect;
-    assert!((column_end - last.right()).abs() <= 1.0, "the row's last card ends at the left column's end ({column_end}): {last:?}");
+    // The cards stand in the sunken pane's padding, so the row ends a pad short of the column, far less than a card.
+    let slack = column_end - last.right();
+    assert!(slack >= 0.0 && slack < last.width() / 4.0, "the row's last card ends near the left column's end ({column_end}): {last:?}");
     for card in &first_row {
         let lines: Vec<_> = fixture.texts().iter().filter(|text| card.rect.contains_rect(text.rect)).collect();
         assert!(lines.iter().any(|text| text.text.contains('\u{d7}')), "the card shows its size line: {:?}", card.rect);
