@@ -1139,6 +1139,16 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         edit.push(event);
     }
 
+    // The collapsed column shows the panel named by its flyout binding. Activating a tab in
+    // the underlying layout alone leaves the flyout displaying the previously opened panel.
+    if report.flyout.is_empty()
+        && let (Some(open_panel), Some(picked)) = (&open, &report.picked)
+        && open_panel != picked
+        && current.layout().place(open_panel).and_then(|at| current.layout().group(&at)).is_some_and(|group| group.panels.contains(picked))
+    {
+        let label = Arc::from(body.words::<DockWords>().panels.as_str());
+        report.flyout.push(EditEvent::set(Mixed::Same(open.clone()), Some(picked.clone()), label, None));
+    }
     let mut shown = open;
     for event in report.flyout.drain(..) {
         match flyout.as_mut() {
@@ -1387,7 +1397,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The group's size goes on the drag here, outside the view, whose measuring runs see no size; so does the
         // press, which a floating rail's window keeps under the pointer when it is dropped on empty room.
         if let Some(&press) = sent.first() {
-            drag::amend::<GroupDrag<P>>(ui.ctx(), |drag| {
+            let ctx = ui.ctx();
+            let viewport = ctx.viewport_id();
+            let host = WindowHost::of(ctx);
+            // The floating layout and its drop target are in the main window's coordinates.
+            let press = if viewport != ViewportId::ROOT
+                && let Some(palette) = host.facts(viewport)
+                && let Some(main) = host.facts(ViewportId::ROOT)
+            {
+                let local = ctx.layer_transform_to_global(ui.layer_id()).map_or(press, |to_viewport| to_viewport * press);
+                local + (palette.inner.min - main.inner.min)
+            } else {
+                press
+            };
+            drag::amend::<GroupDrag<P>>(ctx, |drag| {
                 drag.source = Some(size);
                 drag.press = Some(press);
             });
