@@ -77,8 +77,11 @@
   },
   "apps": {
     "filmcraft": {
+      "light": {
+        "accent.soft": "#e8e5fa"
+      },
       "dark": {
-        "accent.soft": "#2f6bdf2e",
+        "accent.soft": "#202b40",
         "accent.solid": "#2f6bdf",
         "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
