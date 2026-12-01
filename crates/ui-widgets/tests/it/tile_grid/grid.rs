@@ -42,6 +42,34 @@ fn a_marquee_selects_the_tiles_it_sweeps() {
     assert!(!selected.items.contains(&2));
 }
 
+/// A marquee held over the tiles shows its rectangle: a shape spans the swept rectangle, which no tile does.
+#[craft_ui::testing::trial]
+fn a_held_marquee_draws_its_rectangle_over_the_tiles() {
+    let selection = Rc::new(RefCell::new(craft_behavior::Selection::<usize>::default()));
+    let held = selection.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut selected = held.borrow_mut();
+        let _ = TileGrid::new("Library")
+            .marquee(true)
+            .selection(Bind::bound(&mut *selected))
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first tile").rect;
+    let second = fixture.by_label("Tile 1").expect("second tile").rect;
+    let from = first.left_top() - Vec2::splat(2.0);
+    let to = second.center() + Vec2::new(3.3, 2.7);
+    let swept = Rect::from_two_pos(from, to);
+    let mut drawn = false;
+    fixture.drag_at_pausing(from, to - from, |fixture| {
+        fixture.frame(Vec::new());
+        drawn = fixture.shape_bounds().iter().any(|bounds| bounds.expand(3.0).contains_rect(swept) && swept.expand(3.0).contains_rect(*bounds));
+    });
+    assert!(drawn, "no shape spans the held marquee's rectangle");
+}
+
 #[craft_ui::testing::trial]
 fn escape_mid_drag_puts_the_thumbnail_slider_back() {
     let value = Rc::new(Cell::new(1.0));

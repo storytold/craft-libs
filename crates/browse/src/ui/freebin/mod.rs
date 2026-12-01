@@ -21,7 +21,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::primitives::{GridInk, GridLines};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, StyleCx};
 use craft_ui::tile_grid::{Around, CaptionPlace, Tile, TilePartEvent};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -97,6 +97,8 @@ pub struct FreeBinStyle {
     around: Around,
     /// The space between flowed cards and from the view's edges.
     gap: f32,
+    /// The grid lines: a quiet separator on the view's surface, under the cards, not an overlay grid over a picture.
+    grid: DataColor,
 }
 
 impl FreeBinStyle {
@@ -107,6 +109,7 @@ impl FreeBinStyle {
             thumb: cx.tokens.size.thumb.card,
             around: Tile::around_picture(cx, caption, false),
             gap: cx.tokens.space.gap.inline,
+            grid: DataColor::new(cx.color(cx.tokens.color.line.divider).egui()),
         }
     }
 
@@ -368,7 +371,7 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
         if let Some(step) = self.grid.filter(|step| step.is_finite() && *step > 0.0) {
             let spacing = Vec2::splat(step * self.position_scale());
             let grid = GridLines::screen(cx.rect, spacing, cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
-            ui.content_painter(cx).grid_lines(&grid, &GridInk::new());
+            ui.content_painter(cx).grid_lines(&grid, &GridInk::new().major(cx.style.grid));
         }
     }
 

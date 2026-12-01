@@ -51,7 +51,16 @@ where
     } = input;
     let (entries, _) = entries_of(model, state, collator);
     let searching = !state.search.trim().is_empty();
-    let shown = Cards::new(model, entries);
+    let mut shown = Cards::new(model, entries);
+    // Cards paint in display order: a stack's first card comes after the rest, so it lies on top with its count.
+    if !searching {
+        let mut order: Vec<usize> = (0..shown.keys.len()).collect();
+        order.sort_by_key(|at| stack_led_by(cards, &shown.keys[*at]).is_some());
+        shown = Cards {
+            keys: order.iter().map(|at| shown.keys[*at].clone()).collect(),
+            names: order.iter().map(|at| shown.names[*at].clone()).collect(),
+        };
+    }
     let mods = craft_ui::runtime::pointer::mods(ui.ctx());
     if let Some(key) = rename {
         request_rename(ui.ctx(), id, &key);
