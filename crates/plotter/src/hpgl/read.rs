@@ -22,8 +22,8 @@ pub enum ReadError {
 
 /// Does `bytes` start like an HP-GL file? After any printer escapes and PJL lines (however long),
 /// it must hold nothing but instructions the reader knows, the first one of those a plot file
-/// starts with, up to the eighth instruction; none starting more than 4 KB past the first is
-/// checked, though the text of one starting before may reach further. Their parameters must be
+/// starts with, up to the eighth instruction or the first 4 KiB of instruction data, whichever
+/// comes first. Their parameters must be
 /// numbers, but for quoted comments, picture names and messages and the text, characters and encoded data of LB, BL,
 /// WD, DT, SM and PE; IN, BP and DF give back the default label terminator. An instruction the reader doesn't know counts when its numbers end with a
 /// semicolon.
@@ -56,17 +56,16 @@ pub fn read(bytes: &[u8]) -> Result<Drawing, ReadError> {
 fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
     let mut lex = Lexer::new(bytes);
     let mut terminator = ETX;
-    let mut first = 0;
+    let mut truncated = false;
     let mut any_known = false;
     for n in 0..8 {
-        if n > 0 && lex.pos() > first + 4096 {
-            return any_known;
-        }
         let Some(op) = lex.op(true) else {
             return n > 0 && any_known && lex.done();
         };
         if n == 0 {
-            first = lex.pos();
+            let end = lex.pos().saturating_sub(2).saturating_add(4096);
+            truncated = end < bytes.len();
+            lex.limit_probe(end);
         }
         if strict && n == 0 && !FIRST.contains(&op) {
             return false;
@@ -76,7 +75,7 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
         match &op {
             b"CO" => {
                 if !lex.comment() {
-                    return false;
+                    return truncated && lex.done() && any_known;
                 }
             }
             b"LB" | b"BL" | b"WD" => lex.label(terminator),
@@ -108,7 +107,7 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
             // when numbers and a semicolon follow it.
             _ => {
                 if !lex.closed_params() {
-                    return false;
+                    return truncated && lex.done() && any_known;
                 }
             }
         }

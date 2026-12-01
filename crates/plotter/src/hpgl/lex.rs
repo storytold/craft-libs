@@ -63,6 +63,11 @@ impl<'a> Lexer<'a> {
         self.b.get(self.at).copied()
     }
 
+    /// Restrict a format probe to the given absolute byte boundary; playback uses the full input.
+    pub(super) fn limit_probe(&mut self, end: usize) {
+        self.b = &self.b[..end.min(self.b.len())];
+    }
+
     /// Whether everything has been read.
     pub fn done(&self) -> bool {
         self.at >= self.b.len()

@@ -281,6 +281,9 @@ fn only_plot_files_are_taken_for_hpgl() {
     let metadata = br#"BP1,"Example artwork";MG"Preview";IN;"#;
     assert!(is_hpgl(metadata));
     assert!(read(metadata).is_ok());
+    let caption = "artwork ".repeat(600);
+    let metadata = format!("IN;CO\"{caption}\";IN;");
+    assert!(is_hpgl(metadata.as_bytes()), "a long document comment may cross the probe boundary");
     for f in [
         &b"IN;SP1;PU0,0;PD100,100;"[..],
         b"in;sp1;pu0,0;pd100,100;",
