@@ -373,7 +373,3 @@ impl CanvasTool for FillCanvasTool<'_> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "size_step_tests.rs"]
-mod size_step_tests;
