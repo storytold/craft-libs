@@ -1,7 +1,7 @@
 //! The begin hook's routing: key presses, shortcuts and AccessKit requests to the intents of their owners.
 
 use super::input::chrome_toggle_of;
-use super::{Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Routed, Shortcuts, Source, Taken, current, scalar, with};
+use super::{Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcuts, Source, Taken, current, scalar, with};
 use crate::runtime::commands::{self, ClipContent, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
 use crate::runtime::focus::{self, StopRec};
@@ -209,7 +209,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;
         }
-        push(&mut routed, focused, Intent::Cancel, false);
+        let source = Some(Source { place: escape.place, shift: false });
+        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, horizontal: false, source });
         cancel_mods = Some(escape.mods);
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
@@ -250,9 +251,19 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             }
         }
     }
-    for request in &batch.access {
+    // A release goes to the stop focused when it arrived: an AccessKit request before it may have moved focus.
+    let (mut released, mut release_to) = (0, focused);
+    for (request, place) in &batch.access {
+        released += route_releases(batch.releases.get(released..).unwrap_or_default(), Some(*place), release_to, &mut routed);
+        let before = lengths(&routed);
         route_access(ctx, request, &nodes, &mut routed, &mut activated, &scalar_rows, press_captured);
+        stamp_since(&mut routed, &before, Source { place: *place, shift: false });
+        if released < batch.releases.len() {
+            release_to = focus::focused_rec(ctx).map(|rec| rec.stop.id);
+        }
     }
+    route_releases(batch.releases.get(released..).unwrap_or_default(), None, release_to, &mut routed);
+    sort_release_readers(&mut routed);
     current(ctx, |stage| {
         stage.scalar_rows = scalar_rows;
         stage.scalar_rows.clear();
@@ -316,6 +327,42 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
     routed.entry(target).or_default().items.push(Item { intent, horizontal, source: None });
+}
+
+/// Routes the releases of `releases` that arrived before the event at `until` (all of them when `None`) to the focused
+/// stop `focused`. Returns how many releases it went through.
+fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<Id>, routed: &mut HashMap<Option<Id>, Routed>) -> usize {
+    let count = releases.iter().take_while(|release| until.is_none_or(|until| release.place < until)).count();
+    let Some(focused) = focused.filter(|_| count > 0) else { return count };
+    let items = &mut routed.entry(Some(focused)).or_default().items;
+    for release in releases.iter().take(count) {
+        let source = Some(Source { place: release.place, shift: false });
+        items.push(Item { intent: Intent::release(release.key, release.pointer), horizontal: false, source });
+    }
+    count
+}
+
+/// Puts the intents of each stop that took a release in the order their events arrived, AccessKit ones included.
+/// Intents of no one event (a queued edit) keep their order after them.
+fn sort_release_readers(routed: &mut HashMap<Option<Id>, Routed>) {
+    for routed in routed.values_mut().filter(|routed| routed.items.iter().any(|item| matches!(item.intent, Intent::Release { .. }))) {
+        routed.items.sort_by_key(|item| item.source.map_or(usize::MAX, |source| source.place));
+    }
+}
+
+/// How many intents are routed to each target so far.
+fn lengths(routed: &HashMap<Option<Id>, Routed>) -> HashMap<Option<Id>, usize> {
+    routed.iter().map(|(id, routed)| (*id, routed.items.len())).collect()
+}
+
+/// Gives the intents routed since `before` (each target's count of intents then) the AccessKit request `source` they
+/// came from, so a release reads in order with them.
+fn stamp_since(routed: &mut HashMap<Option<Id>, Routed>, before: &HashMap<Option<Id>, usize>, source: Source) {
+    for (id, routed) in routed.iter_mut() {
+        for item in routed.items.iter_mut().skip(before.get(id).copied().unwrap_or(0)) {
+            item.source.get_or_insert(source);
+        }
+    }
 }
 
 /// Gives the intents routed so far without a source the press or text `source` they came from: routing stamps each
@@ -1077,6 +1124,9 @@ fn route_access(
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
         focus::request_now(ctx, target);
     }
+    if matches!(request.kind(), ActionKind::Click) {
+        routed.entry(owner).or_default().access_click = Some(node.part);
+    }
     if matches!(request.kind(), ActionKind::Increment | ActionKind::Decrement)
         && (node.part.is_none() || node.focusable)
         && let Some(row) = scalar_rows.iter().find(|row| node.owner == row.slider || Some(node.owner) == row.editor)
@@ -1112,8 +1162,11 @@ fn route_access(
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
         },
-        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && !node.focusable => {
-            push(routed, owner, Intent::Access(request.request(node.part)), false)
+        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && (node.numeric || !node.focusable) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let Some(part) = node.part.filter(|_| node.numeric && node.focusable) {
+                routed.entry(owner).or_default().numeric_parts.push(part);
+            }
         }
         ActionKind::Increment => push(routed, owner, Intent::Move(NavMove::Forward, MoveMods::PLAIN), false),
         ActionKind::Decrement => push(routed, owner, Intent::Move(NavMove::Back, MoveMods::PLAIN), false),

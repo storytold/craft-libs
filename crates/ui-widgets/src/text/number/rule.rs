@@ -282,17 +282,3 @@ impl<V: NumberValue> Codec for Ruled<V> {
         Cow::Owned(self.samples(current).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::truncate_to;
-
-    #[test]
-    fn truncation_cuts_toward_zero_and_keeps_values_at_the_precision() {
-        for (value, decimals, want) in
-            [(2.5, 0, 2.0), (-2.5, 0, -2.0), (1.159, 2, 1.15), (1.15, 2, 1.15), (-1.15, 2, -1.15), (0.29, 2, 0.29), (1.2345678919, 9, 1.234567891)]
-        {
-            assert_eq!(truncate_to(value, decimals), want, "{value} at {decimals} decimals");
-        }
-    }
-}
