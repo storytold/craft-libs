@@ -35,6 +35,7 @@ craft_ui::words! {
         replace_with: "find.replaceWith" = "Replace with:";
         match_case: "find.matchCase" = "Match case";
         whole_words: "find.wholeWords" = "Whole words";
+        find_whole_words_only: "find.findWholeWordsOnly" = "Find whole words only";
         use_wildcards: "find.useWildcards" = "Use wildcards";
         search_options: "find.searchOptions" = "Search Options";
         match_prefix: "find.matchPrefix" = "Match prefix";

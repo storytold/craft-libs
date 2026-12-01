@@ -905,7 +905,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     cursor::end_pass(&ctx);
     commands::end(&ctx);
     access::end_live_pass(&ctx);
-    crate::runtime::egui::access::order_children(&ctx);
+    let written = crate::runtime::egui::access::order_children(&ctx);
     let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
@@ -914,6 +914,8 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
+    // The layers are ordered for the pass now, a dialog that first showed in it included.
+    crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
@@ -924,6 +926,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     layout_memory::end_hook(&ctx);
     motion::end_pass(&ctx);
     windows::end(&ctx);
+    pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]

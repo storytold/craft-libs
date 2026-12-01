@@ -292,6 +292,34 @@ fn a_painted_pointer_is_drawn_in_the_cursor_colour() {
     }
 }
 
+/// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand.
+#[trial]
+fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
+    use craft_ui::primitives::DrawingCursorLook;
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(DrawingCursorLook::Monochrome);
+    frames.root(root);
+    for cursor in [
+        PaintedCursor::arrow(false),
+        PaintedCursor::arrow(true),
+        PaintedCursor::Hand,
+        PaintedCursor::Crosshair,
+        PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
+    ] {
+        let image = painted(&mut frames, cursor.clone()).image.unwrap();
+        let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
+        assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{cursor:?} has a coloured pixel");
+        assert!(pixels().any(|p| p[0] < 30 && p[3] > 200));
+        assert!(pixels().any(|p| p[0] > 225 && p[3] > 200));
+        if cursor == PaintedCursor::Crosshair {
+            let [x, y] = image.hotspot;
+            assert_eq!(alpha(&image, x, y), 0);
+            assert!(alpha(&image, x + 10, y) > 200 && alpha(&image, x, y + 10) > 200);
+        }
+    }
+}
+
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
 /// scale makes a new one; a frame whose winner is a system cursor, or that asks for nothing, clears it (egui keeps an
 /// image until it is replaced).
