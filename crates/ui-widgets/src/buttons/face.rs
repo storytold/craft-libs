@@ -424,7 +424,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         ink.off.rest = cx.color(rest);
     }
     IconFace {
-        surface: on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
+        surface: on_surface(cx, &off, on).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
         metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
@@ -447,6 +447,13 @@ pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
     let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
     let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high
+/// and at least as wide, its letter a small control's gap from each side, as audio editors draw a strip's M, S and R.
+pub(super) fn tile_metrics(cx: &StyleCx<'_>) -> Metrics {
+    let small = cx.control_of(craft_theme::ControlSize::Sm);
+    Metrics::new().padding(Insets::horizontal(small.gap)).min_size(Vec2::splat(small.height)).gap(small.gap)
 }
 
 /// The icon face of an icon-only switch lit in a status `tone` (a transport's Record under `SwitchTones::Status`): no
