@@ -4,6 +4,8 @@
 mod common;
 #[cfg(feature = "isobmff")]
 mod decoded_entry;
+#[cfg(feature = "flv")]
+mod flv;
 #[cfg(feature = "isobmff")]
 mod fragment_cut;
 #[cfg(feature = "isobmff")]
