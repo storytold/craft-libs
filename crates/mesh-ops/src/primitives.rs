@@ -260,15 +260,34 @@ pub fn preview_orb() -> Mesh {
     let mut m = b.into_mesh("Preview");
     // Normals from the triangles: the panel walls are too steep for the sphere's directions
     m.compute_normals();
-    // Body and base both run U around the vertical axis, so the tangent is that direction (a
-    // fraction of the cost of the general tangent pass on this many triangles)
+    // Body and base both run U around the vertical axis, at a constant rate per grid column. The
+    // base is a surface of revolution, so its tangent is the direction around the axis (a fraction
+    // of the cost of the general tangent pass on this many triangles). The body's radius changes
+    // with longitude, so its tangent is the central difference of its positions along a grid row;
+    // both seam columns use the columns on either side of the seam. The pole rows, where the row
+    // has no length, use the direction around the axis.
+    let cols = ROWS * 2;
+    let body_vertices = (ROWS + 1) * (cols + 1);
+    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
     m.tangents = m
         .positions
         .iter()
         .zip(&m.normals)
-        .map(|(p, n)| {
-            let around = Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
-            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(1.0)
+        .enumerate()
+        .map(|(k, (p, n))| {
+            let (i, j) = (k / (cols + 1), k % (cols + 1));
+            let along_u = if k < body_vertices && i > 0 && i < ROWS {
+                let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
+                let row = i * (cols + 1);
+                m.positions[row + next] - m.positions[row + prev]
+            } else {
+                around(*p)
+            };
+            (along_u - *n * n.dot(along_u))
+                .try_normalize()
+                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .unwrap_or_else(|| n.any_orthonormal_vector())
+                .extend(1.0)
         })
         .collect();
     m
@@ -701,7 +720,8 @@ mod tests {
     }
 
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
-    /// and the UV mapping is not mirrored (tangent handedness +1).
+    /// tangent frames are unit length and perpendicular to their normals, and the UV mapping is
+    /// not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
         m.validate().unwrap();
         let mut bad = 0;
@@ -720,8 +740,55 @@ mod tests {
         for uv in &m.uvs {
             assert!((0.0..=max_u).contains(&uv.x) && (0.0..=1.0).contains(&uv.y), "{uv:?}");
         }
+        for (index, tangent) in m.tangents.iter().enumerate() {
+            let normal = m.normals[index];
+            assert!(tangent.truncate().is_finite(), "{tangent:?}");
+            assert!((tangent.truncate().length() - 1.0).abs() < 1e-3, "{tangent:?}");
+            assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
+            assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
+        }
         let mirrored = m.tangents.iter().filter(|t| t.w < 0.0).count();
         assert!(mirrored * 50 < m.tangents.len().max(1), "{mirrored} mirrored tangents");
+        // glTF UVs run v down the image, and the bitangent `cross(N, T) * w` points up it.
+        let (mut opposed, mut tested) = (0, 0);
+        for &[a, b, c] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let (d1, d2) = (m.uvs[b].as_dvec2() - m.uvs[a].as_dvec2(), m.uvs[c].as_dvec2() - m.uvs[a].as_dvec2());
+            let determinant = d1.perp_dot(d2);
+            if determinant == 0.0 {
+                continue;
+            }
+            let (e1, e2) = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3(), m.positions[c].as_dvec3() - m.positions[a].as_dvec3());
+            let Some(increasing_v) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
+            for vertex in [a, b, c] {
+                let tangent = m.tangents[vertex];
+                let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
+                tested += 1;
+                let alignment = reconstructed.dot(-increasing_v);
+                assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
+                opposed += usize::from(alignment < 0.0);
+            }
+        }
+        assert!(tested > 0);
+        assert!(opposed * 50 < tested, "{opposed} bitangents point down the image");
+    }
+
+    #[test]
+    fn check_rejects_invalid_tangent_frames() {
+        let mesh = cube(2.0).unwrap();
+        for tangent in [
+            Vec3::ZERO.extend(1.0),
+            (mesh.tangents[0].truncate() * 0.5).extend(mesh.tangents[0].w),
+            mesh.normals[0].extend(mesh.tangents[0].w),
+            Vec3::splat(f32::NAN).extend(1.0),
+            Vec3::splat(f32::INFINITY).extend(1.0),
+            mesh.tangents[0].truncate().extend(0.0),
+            mesh.tangents[0].truncate().extend(f32::NAN),
+        ] {
+            let mut invalid = mesh.clone();
+            invalid.tangents[0] = tangent;
+            assert!(std::panic::catch_unwind(|| check(&invalid, 1.0)).is_err(), "{tangent:?}");
+        }
     }
 
     #[test]
@@ -749,6 +816,62 @@ mod tests {
         let rim = (1.0 - ORB_CUT * ORB_CUT).sqrt() / ORB_CUT;
         let (dome, valley) = (front_depth(0.2), front_depth(rim * ORB_PANEL_VALLEY));
         assert!(dome > ORB_CUT && valley < ORB_CUT - 0.05, "dome {dome}, valley {valley}");
+    }
+
+    #[test]
+    fn preview_orb_tangents_follow_u_on_the_flat_back_face() {
+        let m = preview_orb();
+        let mut reference = m.clone();
+        reference.compute_tangents();
+        // Inside the flat back face, away from its rim blend and the slot, the general tangent
+        // pass follows the direction in which U grows on the deformed surface
+        let mut checked = 0;
+        for (k, (p, n)) in m.positions.iter().zip(&m.normals).enumerate() {
+            if n.dot(-Vec3::Z) < 0.99999 || p.z > -ORB_CUT + 1e-4 || Vec2::new(p.x, p.y).length() > 0.4 || (p.y + 0.03).abs() < 0.12 {
+                continue;
+            }
+            let (t, r) = (m.tangents[k], reference.tangents[k]);
+            assert!(t.truncate().dot(r.truncate()) > 0.9999, "vertex {k} at {p:?}: tangent {t:?}, surface tangent {r:?}");
+            assert_eq!(t.w, r.w, "vertex {k} at {p:?}: handedness");
+            checked += 1;
+        }
+        assert!(checked > 1000, "only {checked} back face vertices checked");
+    }
+
+    #[test]
+    fn cylinder_caps_share_the_side_rim_samples() {
+        let bits = |p: Vec3| p.to_array().map(f32::to_bits);
+        for segs in [3, 5, 6, 7, 8, 11, 13, 17, 31, 64, 100, 257] {
+            let m = cylinder(1.0, 2.0, segs);
+            let side: Vec<Vec3> = (0..m.positions.len()).filter(|&i| m.normals[i].y.abs() < 1e-4).map(|i| m.positions[i]).collect();
+            let rim = (0..m.positions.len()).filter(|&i| m.normals[i].y.abs() > 0.99 && Vec2::new(m.positions[i].x, m.positions[i].z).length() > 0.5);
+            for i in rim {
+                let p = m.positions[i];
+                assert!(side.iter().any(|&s| bits(s) == bits(p)), "segs {segs}: cap rim vertex {p:?} is not bit-identical to a side rim sample");
+            }
+            // Every side edge along a rim has a cap edge with the same end positions.
+            let edges = |cap: bool| {
+                let mut out = std::collections::HashSet::new();
+                for t in m.indices.as_chunks::<3>().0 {
+                    let is_cap = m.normals[t[0] as usize].y.abs() > 0.99;
+                    if is_cap != cap {
+                        continue;
+                    }
+                    for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        let (pa, pb) = (m.positions[a as usize], m.positions[b as usize]);
+                        let on_rim = |p: Vec3| p.y.abs() == 1.0 && Vec2::new(p.x, p.z).length() > 0.5;
+                        if on_rim(pa) && on_rim(pb) && pa.y == pb.y {
+                            let (ka, kb) = (bits(pa), bits(pb));
+                            out.insert(if ka < kb { (ka, kb) } else { (kb, ka) });
+                        }
+                    }
+                }
+                out
+            };
+            let (side_edges, cap_edges) = (edges(false), edges(true));
+            assert_eq!(side_edges.len(), 2 * segs, "segs {segs}: side rim edges");
+            assert!(side_edges.is_subset(&cap_edges), "segs {segs}: a side rim edge has no cap edge with the same end positions");
+        }
     }
 
     #[test]

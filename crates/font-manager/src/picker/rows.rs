@@ -286,7 +286,9 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 
 /// The filter toggles above the list: the class column's collapse button, variable fonts, favourites and similar
 /// fonts, and Clear All.
-fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, words: &FontPickerWords) {
+/// The `Toolbar` filter row: the class column, Variable, Favorites and Similar toggles, a Script select when the host
+/// offers scripts, and Clear All.
+fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
         let (icon, label) = if *hide_classes { ("chevrons_right", &words.show_classes) } else { ("chevrons_left", &words.hide_classes) };
         ToggleButton::new(label.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
@@ -297,6 +299,18 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
         ToggleButton::new(words.similar.clone(), Bind::bound(&mut similar)).icon(IconId::new("font_similar")).icon_only().show(ui);
         if similar != filters.similar.is_some() {
             filters.similar = similar.then(|| current.to_owned());
+        }
+        if !scripts.is_empty() {
+            let entries: Vec<Entry<Option<FontScript>>> = std::iter::once(Entry::new(None, words.all_scripts.clone()))
+                .chain(scripts.iter().map(|s| Entry::new(Some(*s), script_label(*s, words))))
+                .collect();
+            // A kept script this host does not offer still narrows the list: the closed select names it.
+            let unlisted = filters.script.filter(|s| !scripts.contains(s));
+            let mut select = Select::new(words.script_filter.clone(), Bind::bound(&mut filters.script), &entries);
+            if let Some(kept) = unlisted {
+                select = select.unlisted_label(script_label(kept, words));
+            }
+            select.show(ui);
         }
         let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
         if clicked(&clear) {
@@ -350,6 +364,15 @@ fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
         FontScript::EastAsian => words.script_east_asian.clone(),
         FontScript::Japanese => words.script_japanese.clone(),
         FontScript::Thai => words.script_thai.clone(),
+        FontScript::Devanagari => words.script_devanagari.clone(),
+        FontScript::Bengali => words.script_bengali.clone(),
+        FontScript::Gurmukhi => words.script_gurmukhi.clone(),
+        FontScript::Gujarati => words.script_gujarati.clone(),
+        FontScript::Odia => words.script_odia.clone(),
+        FontScript::Tamil => words.script_tamil.clone(),
+        FontScript::Telugu => words.script_telugu.clone(),
+        FontScript::Kannada => words.script_kannada.clone(),
+        FontScript::Malayalam => words.script_malayalam.clone(),
     }
 }
 
@@ -658,7 +681,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let choices = PreviewChoices { size: &mut preview_size, texts, chosen, key: &mut sample_key };
                     filter_chips(ui, filters, choices, sets, scripts, &words);
                 } else {
-                    filter_bar(ui, filters, &mut hide_classes, &family, &words);
+                    filter_bar(ui, filters, &mut hide_classes, &family, scripts, &words);
                 }
                 Divider::horizontal().show(ui);
             }

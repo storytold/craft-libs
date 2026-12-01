@@ -69,7 +69,8 @@ impl Outcome for UnitSelectOutput {
 ///
 /// Content-sized (`Sizing::Content`), the field is one number cell wide and the select as wide as its longest unit,
 /// as a compact form's rows show them (Image Size); otherwise the field takes a field's width and the select the room
-/// after it.
+/// after it, or with [`cell_number`](UnitSelect::cell_number) the field is one number cell wide and the select takes
+/// the rest (New Document's Width and Resolution).
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component]
 pub struct UnitSelect<'a> {
@@ -87,6 +88,9 @@ pub struct UnitSelect<'a> {
     /// Whether the number field takes edits; the unit select stays as the component's own enabled state leaves it.
     #[prop]
     number_enabled: Option<bool>,
+    /// The number field is one number cell wide at every sizing, and the select takes the room after it.
+    #[prop]
+    cell_number: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
@@ -104,6 +108,7 @@ impl<'a> UnitSelect<'a> {
             range: None,
             unit_label: None,
             number_enabled: None,
+            cell_number: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
         }
@@ -159,7 +164,7 @@ impl Component for UnitSelect<'_> {
         let mut select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
         let number = cx.child("number", &mut number, Proposal::Ideal);
         let select = cx.child("unit", &mut select, Proposal::Ideal);
-        Vec2::new(number_width(cx.resolved, cx.style) + cx.gap() + select.x, number.y.max(select.y))
+        Vec2::new(number_width(cx.resolved, cx.style, self.cell_number) + cx.gap() + select.x, number.y.max(select.y))
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Option<f64>>> {
@@ -171,7 +176,7 @@ impl Component for UnitSelect<'_> {
     /// is adopted as the component's own.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let group = cx.label();
-        let (number_rect, select_rect) = arrange(cx.rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style));
+        let (number_rect, select_rect) = arrange(cx.rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
         let flow = Flow::new(cx.rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
         let kind = match self.unit.reborrow().get() {
@@ -198,9 +203,10 @@ fn sized<'s>(select: Select<'s, UnitKind>, resolved: &Resolved<'_>) -> Select<'s
     if resolved.sizing() == Some(Sizing::Content) { select.sizing(Sizing::Content) } else { select }
 }
 
-/// The width of the number field: one number cell in a content-sized unit select, a field's width otherwise.
-fn number_width(resolved: &Resolved<'_>, style: &UnitSelectStyle) -> f32 {
-    if resolved.sizing() == Some(Sizing::Content) { style.cell } else { style.number }
+/// The width of the number field: one number cell in a content-sized unit select or with `cell`, a field's width
+/// otherwise.
+fn number_width(resolved: &Resolved<'_>, style: &UnitSelectStyle, cell: bool) -> f32 {
+    if cell || resolved.sizing() == Some(Sizing::Content) { style.cell } else { style.number }
 }
 
 /// The number field's and the select's rects in a room of `size`, in logical coordinates from the start edge: the

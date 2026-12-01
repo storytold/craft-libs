@@ -5,6 +5,7 @@ use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Entry, Overlay, Props as _, Role, Show as _, Trigger};
 use craft_ui::form::{SliderField, SliderFieldLayout};
 use craft_ui::pickers::Select;
+use craft_ui::runtime::env::{LengthUnits, UnitKind};
 use craft_ui::runtime::focus::{FocusTarget, Initial, KeyUse, host_canvas, request};
 use craft_ui::runtime::overlay::{OpenFilter, any_open};
 use craft_ui::testing::focus::{AccessActionKind, key_release};
@@ -306,6 +307,25 @@ fn scalar_policy_numeric_child_accessibility_delegates_one_composite_edit() {
     close(rig.scene.borrow().values[0][0], 0.05);
     rig.fixture.access(AccessActionKind::Decrement, &target).settle();
     close(rig.scene.borrow().values[0][0], 0.01);
+}
+
+/// A length field over points that shows inches, on a 12 pt step, declares the policy's 36 pt amount as half an inch,
+/// and its increment moves the stored value by 36 pt.
+#[trial]
+fn scalar_policy_length_numeric_child_declares_the_amount_in_the_shown_unit() {
+    let value = Rc::new(RefCell::new(72.0));
+    let held = Rc::clone(&value);
+    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        let policy = ScalarKeyPolicy::new(36.0).trigger(ScalarKeyTrigger::HoveredOrFocused);
+        SliderField::new("Depth", Bind::bound(&mut *value), 0.0..=720.0).step(12.0).lengths(lengths).key_policy(policy).show_at(ui, ROWS[0]);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let target = fixture.by_role(Role::SPIN_BUTTON)[0];
+    close(fixture.tree().numeric_of(target.node).expect("numeric child").step.expect("step"), 0.5);
+    fixture.access(AccessActionKind::Increment, &target).settle();
+    close(*value.borrow(), 108.0);
 }
 
 #[trial]

@@ -176,6 +176,8 @@ pub(crate) struct Facts {
     /// The components whose memory owners registered in the run (`memory::register_owner`): a replay needs their
     /// shown-tier state still kept (`memory::ended_since`).
     pub(crate) owners: Vec<egui::Id>,
+    /// Owners registered by a shown run, excluding measurement-only registrations.
+    pub(crate) owner_registrations: Vec<egui::Id>,
     /// The components that take the AccessKit requests on the nodes the run registered (`note_node_owner`): a request
     /// routed to one of them is routed into the run, though the component is no egui widget (a collection's row).
     pub(crate) node_owners: Vec<egui::Id>,
@@ -237,6 +239,7 @@ impl Held {
 /// What one real run of a region added to its pass.
 pub(crate) struct Record {
     pub(crate) focus: Transcript,
+    owner_batch: crate::runtime::memory::OwnerBatch,
     pub(crate) journal: Vec<Entry>,
     egui: egui::PassRecords,
     /// The egui widgets of the run.
@@ -263,6 +266,14 @@ impl Record {
 /// Whether a record is open around the running code.
 pub(crate) fn recording(ctx: &Context) -> bool {
     any_open() && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty())
+}
+
+/// How many records are open around the running code.
+pub(crate) fn depth(ctx: &Context) -> usize {
+    if !any_open() {
+        return 0;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.len())
 }
 
 /// Opens a record around the real run of a region, which `close` ends. A run inside an open label scope cannot be
@@ -312,6 +323,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.blocked |= open.facts.blocked;
             outer.facts.discards |= open.facts.discards;
             outer.facts.owners.extend(open.facts.owners.iter().copied());
+            outer.facts.owner_registrations.extend(open.facts.owner_registrations.iter().copied());
             outer.facts.node_owners.extend(open.facts.node_owners.iter().copied());
             outer.facts.layout_keeps.extend(open.facts.layout_keeps.iter().copied());
             outer.facts.derived_keeps.extend(open.facts.derived_keeps.iter().copied());
@@ -333,6 +345,10 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
     let egui = ctx.pass_records_since(&open.egui);
     let mut facts = open.facts;
     // Every measure of an entry keeps it again: the record keeps each one once.
+    facts.owners.sort_unstable_by_key(|id| id.value());
+    facts.owners.dedup();
+    facts.owner_registrations.sort_unstable_by_key(|id| id.value());
+    facts.owner_registrations.dedup();
     facts.layout_keeps.sort_unstable_by_key(|id| id.value());
     facts.layout_keeps.dedup();
     facts.derived_keeps.sort_unstable_by_key(|id| id.value());
@@ -353,7 +369,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
         facts.inputs.insert(Input::Focus);
         facts.inputs.insert(Input::Sent);
     }
-    Record { focus, journal, widgets, held, egui, facts }
+    Record { focus, journal, widgets, held, egui, facts, owner_batch: Default::default() }
 }
 
 #[cfg(feature = "testing")]
@@ -410,6 +426,9 @@ impl Record {
                 only(&run.facts.reads, &self.facts.reads)
             ));
         }
+        if self.facts.owner_registrations != run.facts.owner_registrations {
+            found.push(format!("memory owners: left {:?} / right {:?}", self.facts.owner_registrations, run.facts.owner_registrations));
+        }
         if self.facts.inputs != run.facts.inputs {
             let list = |inputs: Inputs| Input::ALL.into_iter().filter(|input| inputs.contains(*input)).collect::<Vec<_>>();
             found.push(format!("inputs: left {:?} / right {:?}", list(self.facts.inputs), list(run.facts.inputs)));
@@ -445,6 +464,12 @@ fn min_wake(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 /// every journal entry move by the one shift (`Shift`). The focus transcript holds no place: a stop's place is its
 /// root widget's rect, which egui's records move.
 pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
+    let owner_recording = journaling(ctx);
+    if shift.is_none() {
+        crate::runtime::memory::retain_owners(ctx, &record.owner_batch, &record.facts.owner_registrations);
+    } else {
+        crate::runtime::memory::register_owners(ctx, &record.facts.owner_registrations);
+    }
     ctx.replay_pass_records(&record.egui, shift);
     focus::replay(ctx, &record.focus);
     // The records open around the replay hold its journal at the place it replays at, as a run there would have noted
@@ -468,6 +493,10 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), at - frame::clock(ctx));
     }
     with_open(ctx, |facts| {
+        facts.owners.extend(record.facts.owners.iter().copied());
+        if owner_recording {
+            facts.owner_registrations.extend(record.facts.owner_registrations.iter().copied());
+        }
         facts.layout_keeps.extend(record.facts.layout_keeps.iter().copied());
         facts.derived_keeps.extend(record.facts.derived_keeps.iter().copied());
         facts.reads.extend(record.facts.reads.iter().copied());
@@ -531,6 +560,28 @@ where
             }
         });
     }
+}
+
+/// Where the journal of the running pass ends now, when a record is open: the mark [`withdraw`] takes the entries made
+/// since from.
+pub(crate) fn mark(ctx: &Context) -> Option<usize> {
+    recording(ctx).then(|| pass_state::with::<Recorder, _>(ctx, |recorder| recorder.journal.len()))
+}
+
+/// Takes back the entries of the call `again` (as [`journal`] takes it, with arguments of type `A`) that the open
+/// records noted since `from` (a [`mark`]): a region that keeps what it shows to itself (`inspect::record`) owns the
+/// registrations its components made in it, and a replay of the view around the region must not make them again in
+/// whatever record is open there.
+pub(crate) fn withdraw<A, F>(ctx: &Context, from: usize, _again: F)
+where
+    A: PartialEq + fmt::Debug + Shift + Send + Sync + 'static,
+    F: Fn(&Context, &A) + Copy + Send + Sync + 'static,
+{
+    pass_state::with::<Recorder, _>(ctx, |recorder| {
+        let from = from.min(recorder.journal.len());
+        let tail = recorder.journal.split_off(from);
+        recorder.journal.extend(tail.into_iter().filter(|entry| entry.0.as_any().downcast_ref::<Note<A, F>>().is_none()));
+    });
 }
 
 /// Notes that the running code read the value `key`.
@@ -632,7 +683,13 @@ pub(crate) fn note_node_owner(ctx: &Context, owner: egui::Id) {
 
 /// Notes that the memory owner `owner` registered in the running code.
 pub(crate) fn note_owner(ctx: &Context, owner: egui::Id) {
-    with_open(ctx, |facts| facts.owners.push(owner));
+    let registered = journaling(ctx);
+    with_open(ctx, |facts| {
+        facts.owners.push(owner);
+        if registered {
+            facts.owner_registrations.push(owner);
+        }
+    });
 }
 
 /// How many discard requests the running pass's output holds.

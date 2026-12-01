@@ -126,3 +126,113 @@ fn a_bar_number_field_sets_its_digits_and_unit_on_the_line_of_a_select() {
     assert!((digits - face).abs() < 0.5, "the digits sit on the select's baseline: digits {digits}, select {face}");
     assert!((unit - face).abs() < 0.5, "the unit sits on the select's baseline: unit {unit}, select {face}");
 }
+
+/// The painted baseline of the number field whose value is `value`.
+fn value_baseline(fixture: &Fixture, value: f64) -> f32 {
+    let texts = fixture.texts();
+    let run = texts.iter().find(|run| run.text.trim().parse::<f64>() == Ok(value)).unwrap_or_else(|| panic!("{value} is painted: {texts:?}"));
+    run.baseline
+}
+
+/// A parameter form of `rows` fields, each a number field, except the rows `dial_from` and after, whose control is a
+/// tall dial with the number field beside it (its text sits lower in the row). Row `at` is labeled "Row {at}" and
+/// shows the value `at + 1`.
+fn growing_form(rows: std::rc::Rc<std::cell::Cell<(usize, usize)>>) -> Fixture {
+    Fixture::new(move |ui| {
+        let (count, dial_from) = rows.get();
+        FieldGroup::new("Parameters").show(ui, |ui, _| {
+            for at in 0..count {
+                let value = (at + 1) as f64;
+                Field::new(format!("Row {at}")).id_salt(("row", at)).show(ui, |ui, _| {
+                    if at < dial_from {
+                        NumberField::new("Value", Bind::given(Some(value))).id_salt(("value", at)).show(ui);
+                    } else {
+                        Row::new().id_salt(("pieces", at)).show(ui, |ui, _| {
+                            AngleDial::new(Bind::given(45.0)).label("Angle").id_salt(("dial", at)).show(ui);
+                            NumberField::new("Value", Bind::given(Some(value))).id_salt(("value", at)).show(ui);
+                        });
+                    }
+                });
+            }
+        });
+    })
+}
+
+/// A labeled row that appears beside rows whose controls are of its size lines up its label with the baseline those
+/// controls recorded, in the frame's one pass. Guards against the first appearance placing the label at the control's
+/// top and asking the frame's discard pass to move it down.
+#[trial]
+fn a_new_labeled_row_lines_up_in_its_first_pass() {
+    let rows = std::rc::Rc::new(std::cell::Cell::new((2, usize::MAX)));
+    let mut fixture = growing_form(rows.clone());
+    fixture.settle();
+    // The form's content changed in the last frame, so this frame measures the form again and only the new row is new.
+    rows.set((3, usize::MAX));
+    fixture.frame(Vec::new());
+    rows.set((4, usize::MAX));
+    let passes = fixture.frame(Vec::new()).passes();
+    assert_eq!(passes, 1, "the frame that shows the new row runs one pass");
+    let (label, value) = (baseline_of(&fixture, "Row 3"), value_baseline(&fixture, 4.0));
+    assert!((label - value).abs() <= 0.5, "the new row's label lines up with its value: label {label}, value {value}");
+}
+
+/// The settled rows of `replayed_rows_keep_their_baseline_for_a_new_row`.
+#[derive(craft_ui::contract::MemoProps)]
+struct SettledRows {}
+
+fn settled_rows(_: &mut SettledRows, ui: &mut Ui) {
+    FieldGroup::new("Settled").show(ui, |ui, _| {
+        for at in 0..2 {
+            Field::new(format!("Settled {at}")).id_salt(("settled", at)).show(ui, |ui, _| {
+                NumberField::new("Value", Bind::given(Some(10.0 + at as f64))).id_salt(("settled value", at)).show(ui);
+            });
+        }
+    });
+}
+
+/// Rows a memoized view replays in place of running keep the baseline they recorded for rows of their size: a labeled
+/// row that appears after several replayed frames still lines up in its frame's one pass.
+#[trial]
+fn replayed_rows_keep_their_baseline_for_a_new_row() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    let shows = std::rc::Rc::new(std::cell::Cell::new(false));
+    let shown = shows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        MemoView::new("settled rows", SettledRows {}, settled_rows).show(ui);
+        if shown.get() {
+            FieldGroup::new("Added").show(ui, |ui, _| {
+                Field::new("Added row").id_salt("added").show(ui, |ui, _| {
+                    NumberField::new("Value", Bind::given(Some(7.0))).id_salt("added value").show(ui);
+                });
+            });
+        }
+    });
+    fixture.settle();
+    for _ in 0..4 {
+        fixture.frame(Vec::new());
+        let ran = last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == MemoRun::Ran).count();
+        assert_eq!(ran, 0, "the settled rows replay");
+    }
+    shows.set(true);
+    let passes = fixture.frame(Vec::new()).passes();
+    assert_eq!(passes, 1, "the frame that shows the new row runs one pass");
+    let (label, value) = (baseline_of(&fixture, "Added row"), value_baseline(&fixture, 7.0));
+    assert!((label - value).abs() <= 0.5, "the new row's label lines up with its value: label {label}, value {value}");
+}
+
+/// A labeled row that appears with a control whose text sits elsewhere than the other controls of its size (a number
+/// beside a tall dial) still lines up its label with that text: the frame runs its discard pass and the label moves.
+#[trial]
+fn a_new_labeled_row_whose_control_differs_lines_up_after_one_discard() {
+    let rows = std::rc::Rc::new(std::cell::Cell::new((2, usize::MAX)));
+    let mut fixture = growing_form(rows.clone());
+    fixture.settle();
+    rows.set((3, usize::MAX));
+    fixture.frame(Vec::new());
+    rows.set((4, 3));
+    let passes = fixture.frame(Vec::new()).passes();
+    assert_eq!(passes, 2, "the frame runs the discard pass the differing baseline asks");
+    let (label, value) = (baseline_of(&fixture, "Row 3"), value_baseline(&fixture, 4.0));
+    assert!((label - value).abs() <= SLACK, "the new row's label lines up with the number beside the dial: label {label}, value {value}");
+}

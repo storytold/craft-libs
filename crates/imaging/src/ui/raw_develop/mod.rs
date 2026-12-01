@@ -419,16 +419,17 @@ impl RawDevelopWorkspace {
     fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
         let Some(canvas) = self.canvas else { return };
         let size = [self.size.width, self.size.height];
+        // These tools request no URLs, so the cancel response has nothing to open.
         match self.tool {
             RawTool::Hand => {}
             RawTool::Zoom => {
                 if let Some(zoom) = self.zoom_tool.as_mut() {
-                    ToolHost::new().cancel(ctx, canvas, zoom, reason);
+                    let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
                 }
             }
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut pass, reason);
             }
         }
     }
