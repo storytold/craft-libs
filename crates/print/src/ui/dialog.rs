@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed};
+use craft_behavior::{
+    ColumnWidth, CursorIcon, EditEvent, EditEvents, IconId, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense, Value, keyed,
+};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
@@ -14,8 +16,8 @@ use craft_ui::contract::{
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
-use craft_ui::layout::RowAlign;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{CellAlign, GridFit, RowAlign};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
@@ -1235,7 +1237,10 @@ impl<'a> PrintDialog<'a> {
                             });
                         }
                         PrintLayout::Document => {
-                            Row::new().fill_width().show(ui, |ui, _| {
+                            // Reserve room for the page even when localized printer controls are wide.
+                            // The settings column scrolls to reach controls wider than its track.
+                            const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
+                            Grid::new(&COLUMNS).fill_width().fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
                                 Stack::new().fill_width().scroll(Scroll::both()).show(ui, |ui, _| printer_setup(ui, values, form.requests()));
                                 Stack::new().fill_width().show(ui, |ui, _| preview_step = sheet_column(ui, &mut moved));
                             });
