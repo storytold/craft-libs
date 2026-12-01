@@ -374,6 +374,31 @@ fn create_shape_alerts_once_for_a_size_typed_past_its_range() {
     }
 }
 
+/// A width typed past its range and committed with Enter, which also accepts the dialog in that pass, keeps the
+/// dialog open with the clamped width and its range alert, as Tab before OK does (#4162); the next Enter answers
+/// the clamped width.
+#[trial]
+fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_alert() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let options = CreateShapeOptions::initial(ShapeKind::Rectangle, Point::new(10.0, 20.0)).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options).alert_title("PhotoCraft"));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("400000");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "the dialog gives no answer while its alert is pending");
+    let open = host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()));
+    assert_eq!(open, Some((300_000.0, true)), "the open dialog keeps the end of the range and its range alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
+    assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
+}
+
 /// The ends of each piece of `shape`'s outline, in order: for a rounded triangle, where each arc meets an edge.
 fn anchors(shape: &ShapeGeometry) -> Vec<Point> {
     shape.to_path(0.1).elements().iter().filter_map(|el| el.end_point()).collect()
