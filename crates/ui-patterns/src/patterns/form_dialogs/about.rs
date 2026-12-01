@@ -298,7 +298,7 @@ impl<'a> AboutDialog<'a> {
         let dates = env.dates();
         let writer = Writer { format: env.format(), dates: &dates, words: &words };
         let title = Label::from(words.title.fill(&[("app", info.app_name.as_str())]));
-        let shown = Shown { words: &words, writer: &writer, info, credits, licenses, layout };
+        let shown_at = Shown { words: &words, writer: &writer, info, credits, licenses, layout, wide: false };
 
         let mut tab = tab;
         let view = RefCell::new(View::default());
@@ -310,10 +310,15 @@ impl<'a> AboutDialog<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables.
-        if layout == AboutLayout::Listed {
+        // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
+        // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
+        // FilmCraft's production sized it; the tab shown in the last pass decides.
+        let wide_id = ui.id().with("about-dialog-wide");
+        let wide_tab = layout == AboutLayout::Column && ui.data(|data| data.get_temp::<bool>(wide_id)).unwrap_or(false);
+        if layout == AboutLayout::Listed || wide_tab {
             dialog = dialog.least_width(LeastWidth::WideDialog);
         }
+        let shown = Shown { wide: layout == AboutLayout::Listed || wide_tab, ..shown_at };
         let shown_dialog = dialog.show(ui, |ui, cx| {
             let mut kept = if cx.appeared() { View::default() } else { cx.memory::<View>().clone() };
             // A bound tab is the caller's each pass, so a tab set from outside shows on the next pass.
@@ -350,6 +355,11 @@ impl<'a> AboutDialog<'a> {
             }
             *cx.memory::<View>() = view.borrow().clone();
         });
+        let wide = matches!(view.borrow().tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
+        if layout == AboutLayout::Column && wide != wide_tab {
+            ui.data_mut(|data| data.insert_temp(wide_id, wide));
+            ui.ctx().request_repaint();
+        }
         let DialogOutput { response, closed, .. } = shown_dialog.output;
         AboutOutput { response, closed }
     }
@@ -363,6 +373,8 @@ struct Shown<'s> {
     credits: &'s Credits,
     licenses: &'s [AboutLicense],
     layout: AboutLayout,
+    /// The dialog is at its wide size this pass: a table measured at the narrow size measures again.
+    wide: bool,
 }
 
 fn open_link(ui: &Ui, url: &str) {
@@ -564,9 +576,15 @@ impl Shown<'_> {
             let mode = work.names;
             if !work.table {
                 // Each name is one link; a link that does not fit moves whole to the next line.
+                // The column layout runs the names as one paragraph, a dim dot between each two, as FilmCraft's
+                // production did; the others set each name apart.
+                let paragraph = self.layout == AboutLayout::Column;
                 Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
-                    Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
-                        for &at in &order {
+                    Row::new().wrap(true).gap(if paragraph { Gap::Inline } else { Gap::Section }).show(ui, |ui, _| {
+                        for (shown, &at) in order.iter().enumerate() {
+                            if paragraph && shown > 0 {
+                                Text::new("\u{b7}").shade(Shade::Faint).show(ui);
+                            }
                             let contributor = &list[at];
                             let name =
                                 Link::new(contributor.name(mode).into_owned()).tooltip(writer.summary(contributor)).id_salt(("name", at)).show(ui);
@@ -600,7 +618,7 @@ impl Shown<'_> {
                 .select(SelectMode::Single)
                 .sort(Some(by))
                 // The rows are the credits named by `mode`: their measure holds while it does, whatever the order.
-                .rows_stamp(mode as u64)
+                .rows_stamp(mode as u64 | u64::from(self.wide) << 8)
                 .show_items(ui, &source, &mut |key, icx| {
                     let contributor = &list[*key];
                     let mut row = ListRow::new(contributor.name(mode).into_owned())
@@ -651,7 +669,7 @@ impl Shown<'_> {
             .collect();
         let order: Vec<usize> = (0..models.len()).collect();
         let source = keyed(&order[..], |at: &usize| *at).with_text(|at| Cow::Owned(models[*at].company.to_string()));
-        let _ = Table::<usize>::new(words.models_tab.clone(), columns.clone()).select(SelectMode::None).rows_stamp(0).show_items(
+        let _ = Table::<usize>::new(words.models_tab.clone(), columns.clone()).select(SelectMode::None).rows_stamp(u64::from(self.wide)).show_items(
             ui,
             &source,
             &mut |key, icx| {
