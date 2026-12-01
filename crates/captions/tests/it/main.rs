@@ -5,6 +5,8 @@ mod literal_roundtrips;
 mod mcc_708_timing;
 #[cfg(feature = "mov-text")]
 mod mov_text;
+#[cfg(feature = "pgs")]
+mod pgs;
 mod pjs_realtext_jacosub;
 mod roundtrip;
 mod ttml_body_styles;

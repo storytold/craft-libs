@@ -509,3 +509,10 @@ The DVD subpicture unit encoder, decoder and run-length coding in crates/caption
   Version 2.0, at your option.
   https://github.com/mOqOm/DiscCraft
   Copyright (c) 2026 the DiscCraft contributors.
+The Blu-ray presentation graphics segment encoder and run-length codec in crates/captions/src/pgs
+(craft-captions) are ported from:
+- DiscCraft, crates/pgs/src (lib.rs, segment.rs, rle.rs), revision
+  d0105806eec19fa5d4973753f653d2c286e63a52, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/mOqOm/DiscCraft
+  Copyright (c) 2026 the DiscCraft contributors.

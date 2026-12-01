@@ -14,8 +14,9 @@
 //! - **Time:** cue times are exact [`Tick`]s ([`time`]). SRT/VTT milliseconds and SCC 29.97 fps
 //!   timecodes (drop-frame or not) convert exactly; [`Document::snap_to_frames`] snaps to a
 //!   frame grid.
-//! - **Bitmap subtitles** (feature `vobsub`): `vobsub` reads and writes DVD subpicture units and
-//!   the VobSub `.idx` / `.sub` pair, and decodes them into `bitmap`'s cues of placed pictures.
+//! - **Bitmap subtitles** (features `vobsub` and `pgs`): `vobsub` reads and writes DVD subpicture
+//!   units and the VobSub `.idx` / `.sub` pair, `pgs` Blu-ray presentation graphics segments and
+//!   `.sup` files, and both decode into `bitmap`'s cues of placed pictures.
 //! - **Limits:** input is at most [`MAX_INPUT`] bytes and a document holds at most [`MAX_CUES`]
 //!   cues; TTML is read through `craft-xml` with its nesting, node and attribute limits.
 //!
@@ -35,7 +36,7 @@
 struct ReadmeExamples;
 
 pub mod ass;
-#[cfg(feature = "vobsub")]
+#[cfg(any(feature = "vobsub", feature = "pgs"))]
 pub mod bitmap;
 pub mod cea608;
 pub mod jacosub;
@@ -44,6 +45,8 @@ pub mod microdvd;
 #[cfg(feature = "mov-text")]
 pub mod mov_text;
 pub mod mpl2;
+#[cfg(feature = "pgs")]
+pub mod pgs;
 pub mod pjs;
 pub mod realtext;
 pub mod sami;

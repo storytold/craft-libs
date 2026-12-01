@@ -1,6 +1,7 @@
 //! Bitmap subtitles: paletted pictures placed on the video frame for a time.
 //!
-//! The model the disc subtitle formats decode into ([`vobsub`](crate::vobsub), DVD subpictures).
+//! The model the disc subtitle formats decode into: `vobsub` (DVD subpictures) and `pgs` (Blu-ray
+//! presentation graphics).
 //! A [`BitmapTrack`] holds [`BitmapCue`]s in time order; each cue shows one or more [`Bitmap`]s,
 //! each an indexed picture with its own palette of straight (not premultiplied) [`Rgba`] colours,
 //! at a position on a frame of the track's size. Times are exact [`Tick`]s, as text cues' are.
@@ -88,7 +89,8 @@ pub struct BitmapCue {
     /// When the pictures go away; `None` when the stream does not say (the last cue of a stream
     /// without a stop or a clearing update). A cue followed by another always has one.
     pub end: Option<Tick>,
-    /// Shown even when the viewer has turned subtitles off (a DVD subpicture's forced start).
+    /// Shown even when the viewer has turned subtitles off (a DVD subpicture's forced start, a
+    /// Blu-ray composition with a forced object).
     pub forced: bool,
     /// The pictures, drawn in order.
     pub bitmaps: Vec<Bitmap>,

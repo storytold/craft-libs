@@ -177,7 +177,7 @@ style tags, so a reimport does not turn a literal bracket into markup.
 ## Bitmap subtitles
 
 Disc subtitles are pictures, not text, so they do not go through `Document`. With the `vobsub`
-feature, `bitmap` holds their model: a `BitmapTrack` (the video frame size, the language and the
+or `pgs` feature, `bitmap` holds their model: a `BitmapTrack` (the video frame size, the language and the
 reader's warnings) of `BitmapCue`s in time order. A cue shows from `start` until `end` (`None`
 when the stream does not say: only the last cue of a stream can lack one), may be `forced`
 (shown with subtitles off), and holds one or more `Bitmap`s: an indexed picture at `x`, `y` on
@@ -232,3 +232,49 @@ Sources:
 The unit encoder and decoder are ported from DiscCraft (see `ATTRIBUTION.md`). The tests compare
 with ffmpeg as a separate program: it shows a pair we write at the right times in the right
 colours, and we decode the units its own encoder makes from it.
+
+### Blu-ray subtitles (PGS)
+
+Optional feature `pgs`, module `pgs`.
+
+- `read` decodes a `.sup` file into a `BitmapTrack`; `read_sup` splits it into `TimedSegment`s
+  (32-bit times that wrap are continued) and `decode_segments` decodes segments from any source,
+  such as the PES packets of a transport stream. Each display set's composition shows its
+  objects from its time until the next display set: cropped as the composition says, clipped to
+  their windows, with the composition's palette. A palette-only update starts a new cue with the
+  new colours; an acquisition point that repeats the display continues its cue; a composition
+  without objects clears it; an epoch start forgets the objects, palettes and windows before it.
+  A cue is `forced` when one of its objects is. Segments that do not parse, objects that do not
+  decode and references to undefined objects or palettes are skipped with a warning, as are
+  objects past 2^26 pixels held in one epoch.
+- The palette's Y, Cr, Cb (limited range) become RGB through `ColorMatrix::Bt709` for video
+  taller than 576 lines and `ColorMatrix::Bt601` otherwise (`read_with` takes the matrix);
+  `PaletteEntry::to_rgba` and `from_rgba` convert one entry.
+- `write` encodes a `BitmapTrack` as a `.sup` file through `encode_subtitles`: each cue is an
+  epoch of its own (composition, window, palette, object and end segment at its start; a
+  composition without objects, the window and an end segment at its end), its pictures joined
+  into one object on a transparent background with at most 255 colours. `encode_subtitles`
+  takes `Subtitle`s whose palettes are already Y, Cr, Cb.
+- `pcs`, `wds`, `pds`, `ods` and `end` build segments and `parse_segment` reads one; `ods`
+  splits an object into fragments of at most `MAX_SEGMENT_BODY` (65,519) bytes, so each segment
+  fits a PES packet with a PTS and a DTS. `rle_encode` and `rle_decode` code an object's
+  indices; the decoder refuses a run past the end of its line and a short or missing line.
+
+Not supported: interactive graphics (menus); their segments are skipped. Text subtitle streams
+are not read either.
+
+Sources:
+
+- US 2009/0185789 A1 (published 2009-07-23; granted as US 8,350,870 B2): the presentation
+  composition, window, palette, object and end segments, the composition states, palette-only
+  updates, cropping, and the PTS of a composition as its display time.
+- *Presentation Graphic Stream (SUP files) BluRay Subtitle Format*, blog.thescorpius.com
+  (2017-07-15, updated 2019-10-28): the `.sup` header (`PG`, PTS, DTS), the byte layout of each
+  segment and the run-length codes.
+- ITU-R BT.601-7 (2011) and BT.709-6 (2015): the luma weights and the limited-range scaling of
+  the two colour matrices.
+
+The segment encoder and the run-length codec are ported from DiscCraft (see `ATTRIBUTION.md`).
+The tests compare with ffmpeg as a separate program: it overlays a `.sup` we write on SD and HD
+video, and each frame shows what our reader decodes from the same file. ffmpeg has no PGS
+encoder, so there is no stream of its own to decode.
