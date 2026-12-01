@@ -585,6 +585,20 @@ fn has_no_area(a: DVec3, b: DVec3, c: DVec3) -> bool {
     component(&|x, y| [x.y * y.z, -(x.z * y.y)]) && component(&|x, y| [x.z * y.x, -(x.x * y.z)]) && component(&|x, y| [x.x * y.y, -(x.y * y.x)])
 }
 
+/// `(b - a) × (c - a) = a × b + b × c + c × a` for `f32` coordinates, each component summed
+/// exactly from its six products and rounded once.
+#[cold]
+#[inline(never)]
+fn exact_normal(a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
+    let pairs = [(a, b), (b, c), (c, a)];
+    let component = |f: &dyn Fn(DVec3, DVec3) -> [f64; 2]| exact_sum(pairs.map(|(x, y)| f(x, y)).as_flattened());
+    DVec3::new(
+        component(&|x, y| [x.y * y.z, -(x.z * y.y)]),
+        component(&|x, y| [x.z * y.x, -(x.x * y.z)]),
+        component(&|x, y| [x.x * y.y, -(x.y * y.x)]),
+    )
+}
+
 /// The terms of `d · ((p0 - o) × (p1 - o))` for coordinates that are `f32` values, whose sign
 /// tells on which side of the edge `p0 → p1` the line through `o` along `d` passes. The expression
 /// expands to 18 products of three coordinates, each held exactly as two doubles.
@@ -726,9 +740,24 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64, f64)
     let (v, w) = (vb * denom, vc * denom);
     // Project p onto the plane instead of rebuilding a + ab v + ac w, whose rounding moves a
     // point that lies on the plane off it. A point whose height above the plane is 0 stays p.
+    // When the rounding of the height (b - a) × (c - a) · (p - a) could be as large as the height
+    // itself, it is summed exactly as -(a - p) · ((b - p) × (c - p)), so a point exactly on the
+    // plane has height 0 however far the triangle is from the origin. The normal is summed exactly
+    // in this fallback too. With every product zero the plain height is already exactly 0.
+    let (abs_ab, abs_ac) = (ab.abs(), ac.abs());
+    let permanent =
+        DVec3::new(abs_ab.y * abs_ac.z + abs_ab.z * abs_ac.y, abs_ab.z * abs_ac.x + abs_ab.x * abs_ac.z, abs_ab.x * abs_ac.y + abs_ab.y * abs_ac.x)
+            .dot(ap.abs());
+    let plain = n.dot(ap);
+    let (h, n) = if permanent == 0.0 {
+        (plain, n)
+    } else if let Some(h) = certain(plain, permanent) {
+        (h, n)
+    } else {
+        (-exact_sum(&volume_terms(a, b, c, p)), exact_normal(a, b, c))
+    };
     let nn = n.length_squared();
     if nn > 0.0 {
-        let h = n.dot(ap);
         return Some((p - n * (h / nn), v, w, h * h / nn));
     }
     at(a + ab * v + ac * w, v, w)
@@ -1150,6 +1179,26 @@ mod tests {
         let hit = bvh.nearest(Vec3::ZERO, 0.0, &|_| true).unwrap();
         assert_eq!(hit.t, 0.0);
         assert!((hit.u - 3.0 / 11.0).abs() < 1e-6 && (hit.v - 2.0 / 11.0).abs() < 1e-6, "{hit:?}");
+    }
+
+    #[test]
+    fn nearest_finds_a_coplanar_point_on_a_large_slanted_triangle_at_distance_zero() {
+        let (a, b, c) = (Vec3::ZERO, Vec3::new(4194404.0, 4194403.0, 1.0), Vec3::new(1.0, 4194404.0, 4194402.0));
+        let bvh = single_triangle(vec![a, b, c], vec![0, 1, 2]);
+        // p = (b + c) / 4 = (1048601.25, 2097201.75, 1048600.75) is exact in f32 and lies inside
+        // the triangle.
+        let p = (b + c) * 0.25;
+        assert_eq!(bvh.nearest(p, 0.0, &|_| true).map(|h| h.t), Some(0.0));
+    }
+
+    #[test]
+    fn nearest_finds_a_face_point_exactly_at_the_distance_on_a_cancelling_triangle() {
+        let bvh = single_triangle(
+            vec![Vec3::new(1.0 / 1024.0, 0.0, 0.0), Vec3::new(4_194_305.0, 4_194_305.5, 0.0), Vec3::new(4_194_337.0, 4_194_338.5, 0.0)],
+            vec![0, 1, 2],
+        );
+        let p = Vec3::new(2_097_160.5, 2_097_161.0, 1.0);
+        assert_eq!(bvh.nearest(p, 1.0, &|_| true).map(|h| h.t), Some(1.0));
     }
 
     #[test]
