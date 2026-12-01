@@ -240,7 +240,7 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
 /// A short painted label preserves the accessible command name.
 fn painted(button: Button<'static>, item: &BarItem) -> Button<'static> {
     match &item.painted {
-        Some(text) => button.painted(text.clone()),
+        Some(text) => button.painted(text.clone()).tight(),
         None => button,
     }
 }

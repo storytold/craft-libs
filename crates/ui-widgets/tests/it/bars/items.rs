@@ -79,6 +79,9 @@ fn a_painted_item_shows_its_short_text_and_keeps_the_commands_name() {
         .collect();
     assert!(texts.iter().any(|text| text == "Z"), "the face paints the short text: {texts:?}");
     assert!(!texts.iter().any(|text| text.contains("Undo")), "and not the label: {texts:?}");
+    // A short painted label packs as an icon button does: about as wide as it is high
+    let item = fixture.by_label("Undo").expect("the item").rect;
+    assert!(item.width() <= item.height() * 1.25, "a one-letter painted item is about square: {item:?}");
 }
 
 /// A context request identifies the part, survives input-free passes while its menu is open, and expires on close.

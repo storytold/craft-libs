@@ -214,6 +214,11 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// The face pads its label by the tight gap at each side and is at least as wide as it is high: a bar's short
+    /// painted label ("F1", "+") packs as its icon buttons do.
+    #[style_key]
+    #[prop(flag)]
+    tight: bool,
 }
 
 impl<'a> Button<'a> {
@@ -236,6 +241,7 @@ impl<'a> Button<'a> {
             popup: None,
             expanded: None,
             arrangement: Arrangement::default(),
+            tight: false,
         }
         .label(label)
     }
@@ -345,6 +351,11 @@ impl Component for Button<'_> {
             let parts = face::arranged_look(cx, key.arrangement);
             style.surface = face::surface(cx, &parts);
             style.metrics = face::stacked_metrics(cx, &parts);
+        }
+        if key.tight {
+            let gap = cx.tokens.space.gap.tight;
+            (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
+            style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
