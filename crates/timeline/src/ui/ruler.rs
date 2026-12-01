@@ -19,6 +19,7 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 
 use super::DragEvent;
+use super::markers::{MarkerPlacement, strip_height};
 use super::view::{TimeAxis, time_axis};
 use crate::clips::SnapTargets;
 use crate::time::{Tick, TimeRange};
@@ -281,12 +282,21 @@ pub struct TimelineRulerStyle {
     line: f32,
     /// The height of a split-edit bracket.
     bracket_height: f32,
+    /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
+    markers: f32,
+    /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
+    marker_reach: f32,
 }
 
 impl TimelineRulerStyle {
     fn height(&self) -> f32 {
         self.band + self.body + self.render
     }
+}
+
+/// `rect` less the marker row `row` high along its top: where the ruler's own rows stand.
+fn under_markers(rect: Rect, row: f32) -> Rect {
+    Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + row).min(rect.bottom())), rect.max)
 }
 
 /// The tick body: the label line, as thick as its labels need and no thinner than a small icon, over the split-mark
@@ -334,6 +344,9 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 /// - A vertical wheel over the ruler zooms the enclosing `TimelineView` about the pointer, focused or not.
 /// - AccessKit: a slider named by the label, value the playhead's text, numeric value the playhead in seconds over
 ///   `0..=end`.
+/// - Under the app's [`MarkerPlacement::InRuler`] the timeline and monitor looks keep a marker row along the top, on the
+///   ruler's fill, which scrubs as the rest; [`show_ruler_with_markers`](super::show_ruler_with_markers) shows the
+///   strip over it.
 #[derive(Component, Props)]
 #[component(content_painter)]
 pub struct TimelineRuler<'a> {
@@ -543,10 +556,15 @@ impl<'a> TimelineRuler<'a> {
 }
 
 impl TimelineRuler<'_> {
+    /// The marker row's height: the style's, but none for the lane look, which carries no markers.
+    fn marker_row(&self, style: &TimelineRulerStyle) -> f32 {
+        if self.look == RulerLook::Lane { 0.0 } else { style.markers }
+    }
+
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
     /// and the ticks along the bottom edge without labels.
-    fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis) {
-        let (style, rect) = (cx.style, cx.rect);
+    fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) {
+        let style = cx.style;
         let left = rect.left();
         let band = monitor_band(rect, style);
         let dragged = self.in_out_drag.as_ref().and_then(DragEvent::value).map(|drag| drag.range);
@@ -568,13 +586,14 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead: a line across the ruler under a head at its top. A [`RulerLook::Monitor`] ruler's head is a pentagon,
-/// square above its point, so it reads on the short strip; the other looks' is a triangle.
-fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, look: RulerLook, axis: &TimeAxis, shown: Tick) {
-    let (style, rect) = (cx.style, cx.rect);
+/// The playhead: a line across the whole ruler under a head at the top of `rect`, the rows under any marker row. A
+/// [`RulerLook::Monitor`] ruler's head is a pentagon, square above its point, so it reads on the short strip; the other
+/// looks' is a triangle.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, look: RulerLook, axis: &TimeAxis, shown: Tick, rect: Rect) {
+    let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
-    draw.stroke(&PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
+    draw.stroke(&PaintShape::Path(vec![Pos2::new(x, cx.rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
     let (half, top, side) = (style.head_side / 2.0, rect.top(), style.head_side);
     let head = if look == RulerLook::Monitor {
         let shoulder = top + side * 0.55;
@@ -665,6 +684,12 @@ impl Component for TimelineRuler<'_> {
             reach: cx.tokens.size.hit.target,
             line: cx.tokens.typography.get(LABEL_ROLE).line_height,
             bracket_height: handle,
+            markers: match cx.env::<MarkerPlacement>() {
+                MarkerPlacement::Beside => 0.0,
+                MarkerPlacement::InRuler => strip_height(cx),
+            },
+            // the bar's top edge: as thick as its caps
+            marker_reach: cx.tokens.stroke.thick,
         }
     }
 
@@ -677,7 +702,7 @@ impl Component for TimelineRuler<'_> {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
             RulerLook::Lane => cx.style.line + cx.style.band,
-        };
+        } + self.marker_row(cx.style);
         Vec2::new(0.0, height)
     }
 
@@ -693,10 +718,12 @@ impl Component for TimelineRuler<'_> {
     /// monitor look, under the In/Out parts and the playhead's head above them.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
+        // The whole ruler scrubs, the marker row too; the other parts stand in the rows under it.
+        let (whole, rect) = (rect, under_markers(rect, self.marker_row(cx.style)));
         let (band, _, strip) = rows(rect, cx.style);
         let handle = HitPriority::new(HitLevel::Handle, 0);
         let (left, grab) = (rect.left(), cx.style.grab);
-        cx.part(SCRUB, rect)
+        cx.part(SCRUB, whole)
             .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
             .value_part()
             .pointer_only("the arrow keys step the playhead");
@@ -865,13 +892,14 @@ impl Component for TimelineRuler<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let rect = cx.rect;
+        let whole = cx.rect;
+        let rect = under_markers(whole, self.marker_row(style));
         let (band, body, strip) = rows(rect, style);
         // A lane header is all tick body: it has no work band or render bar.
         let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
         let draw = ui.draw();
         let shape = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
-        draw.fill(&shape(rect), style.fill);
+        draw.fill(&shape(whole), style.fill);
         let Some(axis) = time_axis(&cx.env) else { return };
         if !(axis.view.points_per_second > 0.0 && axis.view.points_per_second.is_finite() && rect.width() > 0.0) {
             return;
@@ -881,8 +909,8 @@ impl Component for TimelineRuler<'_> {
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
 
         if self.look == RulerLook::Monitor {
-            self.paint_monitor(ui, cx, &axis);
-            paint_head(ui, cx, self.look, &axis, shown);
+            self.paint_monitor(ui, cx, &axis, rect);
+            paint_head(ui, cx, self.look, &axis, shown, rect);
             return;
         }
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
@@ -947,7 +975,7 @@ impl Component for TimelineRuler<'_> {
             draw.galley(at, &layout);
         }
 
-        paint_head(ui, cx, self.look, &axis, shown);
+        paint_head(ui, cx, self.look, &axis, shown, rect);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1055,7 +1083,13 @@ impl Component for TimelineRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TimelineRulerResponse {
+        let row = self.marker_row(cx.style);
+        let markers = (row > 0.0).then(|| {
+            let rect = cx.rect;
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + row + cx.style.marker_reach).min(rect.bottom())))
+        });
         TimelineRulerResponse {
+            markers,
             playhead: cx.edit_response(),
             work_area: self.work,
             snapped_at: self.snapped,
@@ -1079,6 +1113,9 @@ pub struct TimelineRulerResponse {
     pub context: Option<Tick>,
     /// The drag of the In/Out band or one of its ends, with the [`RulerLook::Monitor`] look.
     pub in_out: Option<DragEvent<InOutDrag>>,
+    /// Under [`MarkerPlacement::InRuler`], where the marker strip goes: the ruler's marker row, reaching over the top
+    /// edge of the rows under it; `None` beside, and for the lane look.
+    pub markers: Option<Rect>,
 }
 
 /// How a [`TimelineRuler`] looks.
