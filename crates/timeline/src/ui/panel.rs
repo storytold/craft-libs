@@ -6,7 +6,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::clips::{ClipContent, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
+use super::clips::{ClipContent, ClipFill, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
 use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
@@ -807,6 +807,7 @@ impl Panes<'_, '_> {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
+            let lane = if track.kind == TrackKind::Caption { lane.fill(ClipFill::Caption) } else { lane };
             let lane = lane
                 .panel_key(self.key)
                 .clip_word(if track.kind == TrackKind::Caption { "caption" } else { "clip" })
@@ -1942,9 +1943,11 @@ pub struct TopStripStyle {
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The model of the pattern's registration probe: no tracks.
+/// The model of the pattern's registration probe: no tracks. Only the suite registers patterns.
+#[cfg(feature = "suite")]
 struct EmptySequence(crate::time::TimeView);
 
+#[cfg(feature = "suite")]
 impl TimelineModel for EmptySequence {
     fn duration(&self) -> Tick {
         Tick::ZERO

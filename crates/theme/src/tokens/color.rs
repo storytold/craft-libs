@@ -267,6 +267,10 @@ pub struct DataColors {
     pub backdrop: Rgba,
     /// The selected range's band on a histogram: `accent.solid` at 35 %.
     pub selection: Rgba,
+    /// The body of a caption clip that has no colour label, on a timeline's caption track.
+    pub clip_caption: Rgba,
+    /// The body of a selected caption clip that has no colour label.
+    pub clip_caption_selected: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -392,6 +396,8 @@ impl ColorTokens {
                 scope: c,
                 backdrop: c,
                 selection: c,
+                clip_caption: c,
+                clip_caption_selected: c,
             },
             caption: CaptionColors { close_hover: c, close_pressed: c, close_text: c, disc: c, inactive: c, pressed: c },
             edge: EdgeColors { light: c, dark: c },
@@ -655,6 +661,10 @@ color_tokens! {
     DataBackdrop = "data.backdrop" => data.backdrop;
     /// `data.selection`
     DataSelection = "data.selection" => data.selection;
+    /// `data.clip_caption`
+    DataClipCaption = "data.clip_caption" => data.clip_caption;
+    /// `data.clip_caption_selected`
+    DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`

@@ -550,7 +550,8 @@ fn toggle_button_stacked_in_ribbon(ui: &mut Ui, data: &mut StoryData) -> StoryOu
 }
 
 /// A strip's Mute, Solo and Record under the status look (`SwitchTones::Status`): small filled tiles, Mute and Record on
-/// in their own tones, Solo off; and a transport's icon-only Record lit in its tone.
+/// in their own tones, Solo off; a transport's icon-only Record lit in its tone; and a labelled Record pill that lights
+/// only its dot (`ActiveLook::Ink`).
 #[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Status tones")]
 fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = with_env(
@@ -568,6 +569,12 @@ fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
                     .icon_only()
                     .meaning(super::SwitchMeaning::Record)
                     .id_salt("record")
+                    .show(ui);
+                ToggleButton::new("Record", data.bind("pill", true))
+                    .icon(IconId::new("circle_filled"))
+                    .meaning(super::SwitchMeaning::Record)
+                    .active_look(super::ActiveLook::Ink)
+                    .id_salt("pill")
                     .show(ui);
             })
         },

@@ -16,8 +16,8 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{CornerRadius, Rect, Response, Vec2, pos2};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, TypeRole};
+use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
 use super::time_axis;
@@ -477,7 +477,7 @@ impl<'a> TransitionSpans<'a> {
     }
 
     /// Paints the spans.
-    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, row: Rect, axis: &TimeAxis, _look: &ClipLook, cx: &Cx<'_, C>) {
+    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let preview = cx.recall::<Option<Drag>>();
         let draw = ui.draw();
         for info in self.transitions {
@@ -499,17 +499,22 @@ impl<'a> TransitionSpans<'a> {
                 draw.text(rect, &TextRun::new(info.name.as_str()).elide());
                 continue;
             }
-            let fill = draw.role(|c| c.surface.raised);
-            let ink = draw.role(|c| c.text.muted);
-            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
-            draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, ink);
-            if info.kind == TransitionKind::Video {
-                draw.stroke(&PaintShape::Path(vec![rect.left_top(), rect.right_bottom()]), StrokeWidth::Hairline, ink);
+            // A hatched box outlined in the clip outline's light ink, an audio one crossed by one diagonal; the name in
+            // a corner tag only where it fits whole.
+            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.raised));
+            super::clips::stripes(&draw, rect, look);
+            if info.kind == TransitionKind::Audio {
+                draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
             }
-            if info.selected || info.copy {
-                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+            let edge = if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
+            draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
+            let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
+            let size = draw.layout(&run, f32::INFINITY).size();
+            let tag = Rect::from_min_size(rect.min, size + vec2(2.0 * look.pad, 0.0));
+            if rect.contains_rect(tag) {
+                draw.fill(&PaintShape::Rect(tag, CornerRadius::ZERO), draw.role(|c| c.surface.canvas));
+                draw.text(tag.shrink2(vec2(look.pad, 0.0)), &run);
             }
-            draw.text(rect, &TextRun::new(info.name.as_str()).elide());
         }
     }
 }

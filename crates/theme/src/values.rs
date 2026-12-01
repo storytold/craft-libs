@@ -374,6 +374,9 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
         T::DataBackdrop => Faded(T::TextMuted, 0x80),
         T::DataSelection => Faded(T::AccentSolid, 0x59),
+        // A muted lavender under light caption text, the same in every theme and mode: a clip body is data, not chrome.
+        T::DataClipCaption => Fixed(Rgba::rgb(0x6b, 0x4f, 0x8f)),
+        T::DataClipCaptionSelected => Fixed(Rgba::rgb(0x8c, 0x6c, 0xb4)),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
