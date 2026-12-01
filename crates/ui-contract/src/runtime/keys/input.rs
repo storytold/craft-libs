@@ -20,6 +20,8 @@ struct Strip<'a> {
     os: Os,
     layout: &'a Layout,
     keeps_tab: bool,
+    /// The focused stop keeps plain Tab but lets Shift+Tab move the focus (`KeyUse::shift_tab_leaves`).
+    shift_tab_leaves: bool,
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
@@ -395,7 +397,7 @@ impl Strip<'_> {
             || egui_edit
         {
             PressUse::Egui
-        } else if bare_tab && !self.keeps_tab {
+        } else if bare_tab && (!self.keeps_tab || (mods.shift && self.shift_tab_leaves)) {
             PressUse::Tab
         } else if ctrl_tab {
             PressUse::CtrlTab
@@ -582,7 +584,10 @@ pub(super) fn focused_claims(record: &focus::FocusedRecord, stage: &Stage) -> Ve
 fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
     let mut claims = Vec::new();
     let canvas = record.canvas.filter(|_| !record.foreign);
-    let holds = |owner: Id| [record.focused, record.root, record.menu, record.menu_bar].contains(&Some(owner));
+    // A text field in a menu (Help's search) keeps its typing: the letters the menu level claims for its rows'
+    // mnemonics hold only while focus is on a row.
+    let menu = record.menu.filter(|_| !record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text));
+    let holds = |owner: Id| [record.focused, record.root, menu, record.menu_bar].contains(&Some(owner));
     // The unfocused canvas's tool never takes Tab or Shift+Tab: with nothing focused they move focus into the window,
     // so a tool that claims the plain keys cannot trap keyboard navigation.
     let canvas_holds =
@@ -721,6 +726,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             os,
             layout: &stage.layout,
             keeps_tab: keys.is_some_and(|keys| keys.keep == focus::KeepKeys::Tab),
+            shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             press_captured,

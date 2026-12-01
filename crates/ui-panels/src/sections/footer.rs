@@ -61,6 +61,8 @@ pub struct FooterBar {
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
     column: bool,
+    /// The members stay on one line and do not continue on a new one when they do not fit.
+    one_line: bool,
     /// How many of the first actions sit at the start edge; the rest sit at the end edge.
     start: usize,
     /// The `armed_after` seconds of the buttons that have one.
@@ -483,6 +485,7 @@ pub struct FooterButton {
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
+    last: bool,
     armed_after: Option<f64>,
 }
 
@@ -518,6 +521,7 @@ impl FooterButton {
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
+            last: false,
             armed_after: None,
         }
     }
@@ -574,6 +578,14 @@ impl FooterButton {
         self
     }
 
+    /// Stands the button after the others in a column ([`FooterBar::column`], `ButtonPlace::Side`), whatever its role:
+    /// Cancel last, as in Word's list dialogs. A row ignores it. Tab follows the same order.
+    #[must_use]
+    pub const fn last(mut self) -> Self {
+        self.last = true;
+        self
+    }
+
     /// Whether a click leaves the dialog open (an Apply): the pick is reported and nothing closes. `Cancel` always
     /// closes.
     #[must_use]
@@ -583,7 +595,7 @@ impl FooterButton {
     }
 
     /// Whether a click on the button closes its dialog.
-    pub(crate) fn closes(&self) -> bool {
+    pub fn closes(&self) -> bool {
         self.role == DialogRole::Cancel || !self.stays_open
     }
 
@@ -678,10 +690,20 @@ impl FooterBar {
             actions: false,
             enter: false,
             column: false,
+            one_line: false,
             start: 0,
             arms: Vec::new(),
             armed_for: 0.0,
         }
+    }
+
+    /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
+    /// buttons standing in a row in a short window, which measures the row at its one-line width to decide whether the
+    /// row fits beside the body.
+    #[must_use]
+    pub(crate) fn one_line(mut self) -> Self {
+        self.one_line = true;
+        self
     }
 
     /// The members stand in a column at the top of the bar, each as wide as the widest: the buttons of a dialog whose
@@ -740,7 +762,7 @@ impl FooterBar {
         let content = std::mem::take(&mut self.content);
         let (enter, column, start) = (self.enter, self.column, self.start);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
-        if !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
+        if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
             // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
             // leading controls when every action is in the start group. A bar whose start group leaves an end group
             // places that group by its probes.
@@ -801,10 +823,14 @@ impl FooterBar {
                 let default_at = buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for));
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
+                let buttons_id = bar.resolved.id;
                 // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
                 // measure the line, so no chord is held or taken.
                 let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
-                    for at in display_order(&roles, os == Os::Windows, column) {
+                    let mut order = display_order(&roles, os == Os::Windows, column);
+                    // Stable: the buttons that stand last keep their order after the rest.
+                    order.sort_by_key(|&at| column && buttons[at].last);
+                    for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept => Variant::PRIMARY,
@@ -817,7 +843,8 @@ impl FooterBar {
                             },
                         };
                         let live = button.live(armed_for);
-                        let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
+                        let mut widget =
+                            Button::new(button.label.clone()).id(buttons_id.with(("button", at))).variant(variant).enabled(live).least_width(least);
                         if column {
                             widget = widget.sizing(Sizing::FillWidth);
                         }
@@ -929,6 +956,7 @@ impl FooterBar {
             actions: self.actions,
             enter: false,
             column: self.column,
+            one_line: self.one_line,
             start: self.start,
             arms: Vec::new(),
             armed_for: self.armed_for,

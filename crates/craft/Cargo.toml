@@ -404,6 +404,7 @@ color = ["dep:craft-color"]
 color-transform = ["dep:craft-color-transform"]
 
 color-ui = ["dep:craft-color-ui", "keymap", "settings", "window", "platform"]
+color-ui-drawingml = ["color-ui", "craft-color-ui/drawingml"]
 
 control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]

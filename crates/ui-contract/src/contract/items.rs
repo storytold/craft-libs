@@ -74,7 +74,7 @@ pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
 #[doc(hidden)]
 pub use request::lead_position;
-pub use request::request_rename;
+pub use request::{cancel_rename, request_rename};
 
 use drag::Drags;
 use header::Header;
@@ -216,7 +216,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     layout: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
-    /// The layout of the last pass, which `Collection::item_layout_from` may reuse.
+    /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
