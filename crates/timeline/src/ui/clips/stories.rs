@@ -41,3 +41,9 @@ fn clip_lane(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn clip_lane_neutral(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     lane(ui, data, ClipFill::Neutral)
 }
+
+/// A caption track's lane: the unlabelled caption in the caption clip colour.
+#[story(ClipLane<'static>, covers = [])]
+fn clip_lane_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    lane(ui, data, ClipFill::Caption)
+}

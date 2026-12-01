@@ -286,7 +286,8 @@ impl MeterBridge<'_> {
         let width = room.width().max(0.0);
         let height = room.height().max(0.0);
         let n = self.channels.len();
-        let min_bars = n as f32 * style.track.thickness + n.saturating_sub(1) as f32 * gap;
+        // A narrow bridge keeps its scale and narrows its bars, down to half their thickness, before the scale goes.
+        let min_bars = n as f32 * style.track.thickness / 2.0 + n.saturating_sub(1) as f32 * gap;
         let plain = style.label_width + style.value_width + style.readout_padding;
         let with_units = style.label_width + style.units_width + style.readout_padding;
         let read_height = style.readout_height;

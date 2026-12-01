@@ -492,17 +492,30 @@ pub(super) fn tile_metrics(cx: &StyleCx<'_>) -> Metrics {
     Metrics::new().padding(Insets::horizontal(small.gap)).min_size(Vec2::splat(small.height)).gap(small.gap)
 }
 
+/// The on look of a labelled switch that lights only its glyph (`ActiveLook::Ink`) in a status `tone` under
+/// `SwitchTones::Status`: its off face kept, the glyph in the tone's solid, as a player's labelled Record pill lights
+/// its dot. The label keeps its colour ([`ToggleButton`](super::ToggleButton) writes it in the off ink).
+pub(super) fn tone_glyph_parts(off: &VariantParts, cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
+    let lit = cx.color(tone_colors(cx, tone).solid);
+    VariantParts { text: Stateful::new(lit).off(States::new(lit, lit, lit, off.text.off.disabled)), ..off.clone() }
+}
+
+/// The status colours of `tone`, the bad tone's for a tone that has none of its own.
+fn tone_colors<'t>(cx: &'t StyleCx<'_>, tone: Tone) -> &'t craft_theme::StatusColors {
+    match tone {
+        Tone::Good => &cx.tokens.color.status.good,
+        Tone::Warn => &cx.tokens.color.status.warn,
+        Tone::Info => &cx.tokens.color.status.info,
+        _ => &cx.tokens.color.status.bad,
+    }
+}
+
 /// The icon face of an icon-only switch lit in a status `tone` (a transport's Record under `SwitchTones::Status`): no
 /// plate, the glyph in the tone's quieter step at rest (its edge colour) and in its solid while on, as players light their
 /// record dot.
 pub(crate) fn tone_icon_face(cx: &StyleCx<'_>, tone: Tone) -> IconFace {
     let off = cx.variant_look();
-    let colors = match tone {
-        Tone::Good => &cx.tokens.color.status.good,
-        Tone::Warn => &cx.tokens.color.status.warn,
-        Tone::Info => &cx.tokens.color.status.info,
-        _ => &cx.tokens.color.status.bad,
-    };
+    let colors = tone_colors(cx, tone);
     let (rest, lit) = (cx.color(colors.border), cx.color(colors.solid));
     let on = VariantParts {
         fill: off.fill.clone(),

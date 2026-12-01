@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use super::preview::{FrameFit, FramePreview, fill_letterbox, frame_rect};
 use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, Roving, Sense};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{ActiveLook, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Role, RowAlign, Show as _,
     ShowContainer as _,
@@ -170,7 +170,11 @@ impl<'a> AngleGrid<'a> {
             if let Some(bind) = record.as_mut() {
                 let text = if recording { words.recording.clone() } else { words.record.clone() };
                 let mut button =
-                    ToggleButton::new(text, bind.reborrowed()).icon(IconSpec::svg(IconId::new("circle_filled"))).tooltip(words.record_toggle.clone());
+                    ToggleButton::new(text, bind.reborrowed())
+                        .icon(IconSpec::svg(IconId::new("circle_filled")))
+                        .meaning(SwitchMeaning::Record)
+                        .active_look(ActiveLook::Ink)
+                        .tooltip(words.record_toggle.clone());
                 if let Some(key) = &automation_key {
                     button = button.automation_key(part_key(key, "record"));
                 }

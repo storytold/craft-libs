@@ -345,8 +345,8 @@ impl<'a> ClipContent<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ClipLook {
-    /// The outline of a selected clip.
-    outline: StyleColor,
+    /// The outline of a selected clip, and of a transition's box.
+    pub(super) outline: StyleColor,
     /// The line at a clip's start.
     separator: StyleColor,
     /// The stripes of a locked track.
@@ -357,12 +357,14 @@ pub struct ClipLook {
     neutral: StyleColor,
     /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
     neutral_name: Stateful<StyleColor>,
+    /// The body of an unlabelled clip in a [`ClipFill::Caption`] lane, and of a selected one.
+    caption: (StyleColor, StyleColor),
     /// The hit sizes of the edges.
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
     pub(super) snap_reach: f32,
     /// The room around the name.
-    pad: f32,
+    pub(super) pad: f32,
     /// How far a trim bracket stands in from the lane's top and bottom.
     bracket_inset: f32,
     /// The height of the band the name is drawn in: a caption line with a tight gap above and below.
@@ -419,6 +421,7 @@ impl ClipLook {
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(normal).off(States::new(normal, normal, normal, disabled))
             },
+            caption: (cx.color(tokens.color.data.clip_caption), cx.color(tokens.color.data.clip_caption_selected)),
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
             pad: control.pad_x,
@@ -589,6 +592,9 @@ pub enum ClipFill {
     /// Every clip on the raised surface with its name in the normal text colour: a lane that stands for where a clip
     /// sits rather than which clip it is (an inspector's lane header, a transition's mini timeline).
     Neutral,
+    /// Each labelled clip in its colour label, a clip with no label in the caption clip colour (`data.clip_caption`,
+    /// `data.clip_caption_selected` while selected): a caption track's row.
+    Caption,
 }
 
 /// The clips of one track row.
@@ -1233,12 +1239,16 @@ impl<'a> ClipLane<'a> {
     /// the edge under the pointer.
     pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let palette = label_palette(&cx.env);
-        let fill_of = |clip: &ClipInfo<'_>| match self.fill {
-            ClipFill::Label => DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]),
-            ClipFill::Neutral => DataColor::new(look.neutral.egui()),
+        let label_fill = |label: MarkerColor| DataColor::new(palette.0[usize::from(label.0) % palette.0.len()]);
+        let fill_of = |clip: &ClipInfo<'_>| match (self.fill, clip.label) {
+            (ClipFill::Label, label) => label_fill(label.unwrap_or_default()),
+            (ClipFill::Neutral, _) => DataColor::new(look.neutral.egui()),
+            (ClipFill::Caption, Some(label)) => label_fill(label),
+            (ClipFill::Caption, None) if self.selection.contains(&clip.id) => DataColor::new(look.caption.1.egui()),
+            (ClipFill::Caption, None) => DataColor::new(look.caption.0.egui()),
         };
         let name_look = match self.fill {
-            ClipFill::Label => &look.name,
+            ClipFill::Label | ClipFill::Caption => &look.name,
             ClipFill::Neutral => &look.neutral_name,
         };
         let geometry = self.geometry(axis, lane, look);
@@ -1526,11 +1536,12 @@ fn bracket(draw: &Draw<'_>, x: f32, edge: ClipEdge, lane: Rect, look: &ClipLook,
         return;
     }
     let path = vec![pos2(x + arm, top), pos2(x, top), pos2(x, bottom), pos2(x + arm, bottom)];
-    draw.stroke(&PaintShape::Path(path), StrokeWidth::Thick, color);
+    // The heavy stroke, as production's three-point bracket.
+    draw.stroke(&PaintShape::Path(path), StrokeWidth::Heavy, color);
 }
 
 /// The locked stripes over `body` (a locked track's lane): diagonal lines `look.hatch_step` apart, cut at its sides.
-fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &ClipLook) {
+pub(super) fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &ClipLook) {
     if look.hatch_step <= 0.0 {
         return;
     }

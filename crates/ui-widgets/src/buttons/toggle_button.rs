@@ -162,7 +162,10 @@ impl Component for ToggleButton<'_> {
         // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
         // labelled one is then a small filled tile at rest.
         let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
-        let tile = tone.is_some() && !key.icon_only;
+        // A labelled switch that lights only its glyph (`ActiveLook::Ink`) keeps its face and lights the glyph in the
+        // tone, its label unchanged: a labelled Record pill with its dot lit.
+        let lit_glyph = tone.filter(|_| !key.icon_only && key.active_look == Some(super::ActiveLook::Ink));
+        let tile = tone.is_some() && !key.icon_only && lit_glyph.is_none();
         let cx = &if key.icon_only {
             super::over_picture(&cx.with_variant(Variant::GHOST))
         } else if tile {
@@ -170,14 +173,15 @@ impl Component for ToggleButton<'_> {
         } else {
             super::placed(cx)
         };
+        let off = face::arranged_look(cx, key.arrangement);
         let on = match (tone, key.active_look) {
+            (Some(tone), _) if lit_glyph.is_some() => face::tone_glyph_parts(&off, cx, tone),
             (Some(tone), _) => face::tone_parts(cx, tone),
             (None, Some(look)) => face::active_parts(cx, look),
             // A labelled toggle shows on as the scope's toggles do: the accent's soft plate by default, the pressed fill in
             // an app whose toggles had it (FilmCraft's `ActiveLook::Pressed`).
             (None, None) => face::active_parts(cx, cx.env::<super::ActiveLook>()),
         };
-        let off = face::arranged_look(cx, key.arrangement);
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
             // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
@@ -198,7 +202,8 @@ impl Component for ToggleButton<'_> {
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
         surface.border = surface.border.zip(off.edge.as_ref()).map(|(border, edge)| border.when(Flags::MIXED, edge.off.rest));
-        text.color = text.color.on(on.text.off).when(Flags::MIXED, off.text.off.rest);
+        let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
+        text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);
         ToggleButtonStyle { surface, metrics, focus: face::focus(cx), text, icon, face: FaceLook::of(cx) }
     }

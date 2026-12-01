@@ -706,6 +706,8 @@ pub struct TrackRowStyle {
     /// The badge of a track with no targeting switch under `HeaderLayout::LabelTarget`: its name's ink on the fill
     /// its clips take, the gap it stands in from its cell, and its corners.
     badge: (StyleColor, f32, f32),
+    /// The badge's fill while the track has no label: the caption clip colour, as its unlabelled clips take.
+    badge_fill: StyleColor,
     /// The colour strip while the track has no label and the pointer is over it.
     hover: StyleColor,
     /// Between the strip and the name, and the indent of one level of depth.
@@ -857,6 +859,7 @@ impl Component for TrackRow<'_> {
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
             badge: (cx.color(color.text.on_strong), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
+            badge_fill: cx.color(color.data.clip_caption),
             hover: cx.color(color.state.hover),
             pad: name_pad(cx.tokens),
             edge: cx.tokens.size.hit.target / 2.0,
@@ -1093,7 +1096,10 @@ impl Component for TrackRow<'_> {
                     draw.surface(badge, craft_ui::style::SurfaceKind::Well, craft_ui::style::Corners::All);
                 } else {
                     let palette: LabelPalette = label_palette(&cx.env);
-                    let fill = palette.0[usize::from(self.track.label.unwrap_or_default().0) % palette.0.len()];
+                    let fill = match self.track.label {
+                        Some(label) => palette.0[usize::from(label.0) % palette.0.len()],
+                        None => style.badge_fill.egui(),
+                    };
                     draw.data_fill(&PaintShape::Rect(badge, craft_ui::style::UiTokens::corner(corner)), DataColor::new(fill));
                 }
                 let run = TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
