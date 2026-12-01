@@ -363,6 +363,9 @@ pub struct DialogState {
     pub(crate) set: Option<String>,
     /// The app gave the dialog its hold setting as of the last frame.
     pub(crate) holds_shown: bool,
+    /// A press still waiting in a shortcut cell was refused when the cell was left (focus moved away, another row was
+    /// selected): the next OK stays open to show why. A new recording drops it.
+    pub(crate) left_refused: bool,
 }
 
 impl Default for DialogState {
@@ -409,6 +412,7 @@ impl DialogState {
             tab: None,
             set: None,
             holds_shown: false,
+            left_refused: false,
         }
     }
 
@@ -615,6 +619,8 @@ impl DialogState {
                 *old = None;
             }
         }
+        // The new recording moves on from a refusal the cell just left showed.
+        self.left_refused = false;
         self.recorder.reset();
         if let Some(command) = target.command() {
             // A new edit begins: the toggling undo button no longer reaches the change before it.
@@ -782,6 +788,7 @@ impl DialogState {
         {
             self.commit_recorded(env, trigger);
             refused = self.message.as_ref().is_some_and(|m| m.refused);
+            self.left_refused |= refused;
         }
         self.end_cell_recording();
         refused
@@ -1264,7 +1271,8 @@ impl DialogState {
     /// OK: with sets, stores the overrides (a built-in's edits become a copy), then closes.
     pub(crate) fn ok(&mut self, env: &mut Env) {
         // A chord waiting in a shortcut cell is committed first; when it is refused, the dialog stays open to say why.
-        if self.stop_pending_recording(env) {
+        let refused = self.stop_pending_recording(env);
+        if std::mem::take(&mut self.left_refused) || refused {
             return;
         }
         if self.commit_pending(env) && self.message.as_ref().is_some_and(|m| m.refused) {

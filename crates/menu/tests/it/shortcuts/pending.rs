@@ -3,6 +3,7 @@
 use craft_keymap::{CommandRef, Platform};
 use craft_menu::shortcuts::{CellEdit, ConflictMode};
 use craft_ui::contract::Role;
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
 
@@ -244,4 +245,32 @@ fn ok_stays_open_when_the_waiting_press_is_refused() {
     rig.click("OK");
     assert!(rig.is_open(), "the dialog stays open");
     assert!(says(&rig, "F11 is taken by the app"), "and says why");
+}
+
+/// Leaving a cell for another row settles the press still waiting there; when that press is refused, the next OK
+/// stays open with the refusal shown, and the one after closes.
+#[trial]
+fn ok_after_leaving_a_cell_with_a_refused_press_stays_open_while_its_refusal_shows() {
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.double_press = true;
+        options.accept = Some(Box::new(|_, binding| if binding.to_string() == "F11" { Err("F11 is taken by the app".into()) } else { Ok(()) }));
+    });
+    press_into_save(&mut rig, Modifiers::NONE, Key::F12);
+    rig.fixture.advance(1.0);
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::F11);
+    // A press on the Export row's name, left of its shortcut chips, selects that row.
+    let tree = rig.fixture.tree();
+    let row =
+        rig.fixture.by_role(Role::ROW).into_iter().find(|r| tree.name_of(r.node).is_some_and(|n| n.starts_with("Export"))).expect("the Export row");
+    let at = egui::pos2(row.rect.left() + 8.0, row.rect.center().y);
+    rig.fixture.frame(vec![moved(at), press(at)]);
+    rig.fixture.frame(vec![release(at)]);
+    rig.fixture.settle();
+    assert!(says(&rig, "F11 is taken by the app"), "leaving the cell settled the refused press");
+    rig.click("OK");
+    assert!(rig.is_open(), "OK stays open while the refusal shows");
+    rig.click("OK");
+    assert!(!rig.is_open(), "the next OK closes");
 }
