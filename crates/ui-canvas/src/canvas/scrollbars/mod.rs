@@ -477,7 +477,8 @@ impl<'a> CanvasScrollbars<'a> {
         }
         // A bar includes the view's current span even when it is already outside the limit. Center a temporary view
         // to obtain the canonical pasteboard range, then move the actual span inside that same range.
-        let centered = CanvasView { center: doc.center(), ..*view };
+        let mut centered = *view;
+        centered.center = doc.center();
         let bounds = Bars::spans(&centered, doc);
         let spans = Bars::spans(view, doc);
         let mut changed = false;
