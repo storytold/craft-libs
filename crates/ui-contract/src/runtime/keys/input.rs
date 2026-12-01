@@ -888,7 +888,7 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
 
 /// Whether the key stage of `input`'s viewport will take a press as a claimed chord (`PressUse::Claimed`), read before
 /// the stage runs in the same hook call: the raw-input step leaves such an Alt+digit to its owner instead of folding it
-/// into an Alt code (`alt_code::fold`).
+/// into an Alt code (`alt_code::fold`), except a keypad digit under `AltCodeKeys::Keypad`.
 pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Event) -> bool + use<> {
     let viewport = input.viewport_id;
     let os = crate::runtime::windows::os_of(ctx);
