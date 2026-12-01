@@ -1,5 +1,5 @@
-//! The dock's current group (`DockConfig::current_outline`): an outline round the body of the group that shows the
-//! host's current panel, else of the group that last held key focus.
+//! The dock's current group (`DockConfig::current_outline`): a rule across the top of the body of the group that shows
+//! the host's current panel, else of the group that last held key focus.
 
 use super::Numbered;
 use craft_behavior::Axis;
@@ -43,8 +43,8 @@ fn body_of(fixture: &Fixture, name: &str) -> Pos2 {
     Pos2::new(tab.center().x, tab.bottom() + 200.0)
 }
 
-/// The unfilled, stroked rects that start under the tab row of `name`'s group and hold its body point: outlines of that
-/// group's body (the group's frame starts above its tabs).
+/// The stroked open lines that run across the top of `name`'s group body, under its tab row and over its body point's
+/// column: the current group's mark (the group's frame is a rect that starts above its tabs).
 fn body_outlines(fixture: &mut Fixture, name: &str) -> Vec<Rect> {
     let tab = fixture.by_label(name).expect("a group's tab").rect;
     let inside = body_of(fixture, name);
@@ -52,10 +52,11 @@ fn body_outlines(fixture: &mut Fixture, name: &str) -> Vec<Rect> {
         .frame_clipped_shapes()
         .into_iter()
         .filter_map(|(_, shape)| match shape {
-            egui::Shape::Rect(rect) if rect.fill.a() == 0 && rect.stroke.width > 0.0 => Some(rect.rect),
+            egui::Shape::Path(path) if !path.closed && path.stroke.width > 0.0 => Some(Rect::from_points(&path.points)),
+            egui::Shape::LineSegment { points, stroke } if stroke.width > 0.0 => Some(Rect::from_points(&points)),
             _ => None,
         })
-        .filter(|rect| rect.top() >= tab.bottom() - 1.0 && rect.contains(inside))
+        .filter(|line| line.top() >= tab.bottom() - 1.0 && line.top() < inside.y && line.x_range().contains(inside.x))
         .collect()
 }
 

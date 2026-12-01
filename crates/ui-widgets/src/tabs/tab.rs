@@ -172,6 +172,16 @@ struct Pill {
 }
 
 /// `text` as a run of the label: in the role's semibold face where the look sets the label strong.
+/// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is
+/// longer and `ellipsis` (a panel tab whose cut label ends in one).
+fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
+    let mut first: String = label.chars().take(least).collect();
+    if ellipsis && label.chars().nth(least).is_some() {
+        first.push('…');
+    }
+    first
+}
+
 fn label_text<'t>(style: &TabStyle, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
     let span = Span::new(text);
     TextRun::spans(vec![if style.strong { span.strong() } else { span }])
@@ -353,6 +363,14 @@ impl<'a> Tab<'a> {
         let marks = mark_width + marker_width;
         let detail_gap = if detail_natural > 0.0 { sizes.gap } else { 0.0 };
         let label_width = label_natural.min((band.width() - marks - detail_gap - detail_natural).max(0.0));
+        // A label cut narrower than its least letters and their ellipsis shows nothing, not a fragment of the
+        // ellipsis that reads as a stray dot, as production's narrowest tab (FilmCraft's Tools) showed no title.
+        let least = least_prefix(label, style.least_letters, self.kind == TabKind::Panel && !style.clips);
+        let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) {
+            0.0
+        } else {
+            label_width
+        };
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
@@ -547,11 +565,7 @@ impl Component for Tab<'_> {
         // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where a shrunk
         // panel tab's label ends in one.
         let letters = || {
-            let least = cx.style.least_letters;
-            let mut first: String = label.chars().take(least).collect();
-            if self.kind == TabKind::Panel && !cx.style.clips && label.chars().nth(least).is_some() {
-                first.push('…');
-            }
+            let first = least_prefix(label, cx.style.least_letters, self.kind == TabKind::Panel && !cx.style.clips);
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         if cx.proposal == Proposal::Min && !cx.style.shrinking {

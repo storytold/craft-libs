@@ -221,8 +221,8 @@ fn underlined_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOu
         .into()
 }
 
-/// The dock's current group (`DockConfig::current_outline`, FilmCraft's dock): a `line.focus` outline round its body,
-/// over the panel's own content.
+/// The dock's current group (`DockConfig::current_outline`, FilmCraft's dock): a `line.focus` rule across the top of its
+/// body, under its tab row and over the panel's own content.
 #[story(DockGroup<'static, usize>, covers = [Default])]
 fn the_current_group(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let panels = titles(&[LAYERS, CHANNELS]);
