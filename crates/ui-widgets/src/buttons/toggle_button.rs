@@ -173,9 +173,13 @@ impl Component for ToggleButton<'_> {
         let on = match (tone, key.active_look) {
             (Some(tone), _) => face::tone_parts(cx, tone),
             (None, Some(look)) => face::active_parts(cx, look),
-            // A labelled toggle shows on as the scope's toggles do: the accent's soft plate by default, the pressed fill in
-            // an app whose toggles had it (FilmCraft's `ActiveLook::Pressed`).
-            (None, None) => face::active_parts(cx, cx.env::<super::ActiveLook>()),
+            // A toggle shows on as the scope's toggles do: the accent's soft plate by default, the pressed fill in an app
+            // whose toggles had it (FilmCraft's `ActiveLook::Pressed`); a labelled one as the app's labelled toggles
+            // where it names their own look (`TextToggleLook`).
+            (None, None) => {
+                let own = (!key.icon_only).then(|| cx.env::<super::TextToggleLook>().look).flatten();
+                face::active_parts(cx, own.unwrap_or_else(|| cx.env::<super::ActiveLook>()))
+            }
         };
         let off = face::arranged_look(cx, key.arrangement);
         let (mut text, mut icon) = face::ink(cx);

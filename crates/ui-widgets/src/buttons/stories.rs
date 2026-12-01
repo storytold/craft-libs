@@ -493,6 +493,35 @@ fn toggle_button_own_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// An app whose labelled toggles have their own on look ([`TextToggleLook`](super::TextToggleLook)): its icon toggles
+/// show on in the scope's [`ActiveLook::Pressed`](super::ActiveLook::Pressed) fill, its labelled ones as a solid accent
+/// tile, side by side in one panel.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles' own look")]
+fn toggle_button_text_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ActiveLook::Pressed);
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid));
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("bold", true), ("italic", false)] {
+                    ToggleButton::new(key, data.bind(key, on))
+                        .icon(IconId::new(if on { "text_bold" } else { "text_italic" }))
+                        .icon_only()
+                        .id_salt(key)
+                        .show(ui);
+                }
+                for (key, on) in [("L", true), ("R", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).size(ControlSize::Sm).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);
