@@ -71,6 +71,8 @@ fn a_seek_in_ogg_opus_gives_the_samples_of_a_decode_from_the_start() {
         assert_eq!(dec.seek(target as u64).unwrap(), target as u64);
         let after = read(&mut dec, Some(960));
         let from_start = &whole[target * 2..(target + 960) * 2];
+        // `snr_db` compares the common length: a short read must not pass on what it lacks.
+        assert_eq!(after.len(), from_start.len(), "frames after a seek to {target}");
         let snr = snr_db(from_start, &after);
         assert!(snr >= 60.0, "the first 20 ms after a seek to {target} are {snr:.1} dB from a decode from the start");
     }
