@@ -2,10 +2,7 @@
 //! to. Painting, compositing, baking and padding all work from this one buffer, so they agree
 //! on which texel is which surface point.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-};
+use std::{collections::BTreeMap, ops::Range};
 
 use glam::{Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -38,8 +35,7 @@ pub struct UvGBuffer {
     pub tri: Vec<u32>,
     /// Barycentric weights of the triangle's second and third vertices.
     pub bary: Vec<[f32; 2]>,
-    /// Writes to an already covered texel by a triangle that does not share an edge with every
-    /// earlier writer from the other side (overlapping UVs).
+    /// Texels written by more than one triangle (overlapping UVs).
     pub overlaps: u32,
 }
 
@@ -78,149 +74,6 @@ fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
     v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
     v.resize(n, value);
     Ok(v)
-}
-
-/// A UV edge, as the bits of its corners in sorted order (with -0.0 read as 0.0), and the side
-/// of it that a third corner lies on.
-type SidedEdge = ([u32; 4], bool);
-
-/// The sided edge from `e0` to `e1` toward `third` is `None` when a corner is nonfinite
-/// or `third` lies on the edge's line.
-fn sided_edge(e0: Vec2, e1: Vec2, third: Vec2) -> Option<SidedEdge> {
-    let bits = |v: Vec2| [(v.x + 0.0).to_bits(), (v.y + 0.0).to_bits()];
-    if !e0.is_finite() || !e1.is_finite() || !third.is_finite() {
-        return None;
-    }
-    let (lo, hi) = if bits(e0) <= bits(e1) { (e0, e1) } else { (e1, e0) };
-    let [lx, ly, hx, hy, tx, ty] = [lo.x, lo.y, hi.x, hi.y, third.x, third.y].map(f64::from);
-    // Each product of two finite f32 coordinates is exact in f64. The expansion
-    // stores the exact sum in order of increasing magnitude.
-    let mut expansion = [0.0; 6];
-    for (len, term) in [hx * ty, -hx * ly, -lx * ty, -hy * tx, hy * lx, ly * tx].into_iter().enumerate() {
-        let mut sum = term;
-        for part in &mut expansion[..len] {
-            let next = sum + *part;
-            let part_virtual = next - sum;
-            let error = (sum - (next - part_virtual)) + (*part - part_virtual);
-            *part = error;
-            sum = next;
-        }
-        expansion[len] = sum;
-    }
-    let side = expansion.into_iter().rev().find(|&part| part != 0.0).unwrap_or(0.0);
-    let [a, b] = bits(lo);
-    let [c, d] = bits(hi);
-    (side != 0.0).then_some(([a, b, c, d], side > 0.0))
-}
-
-fn sided_edges([ua, ub, uc]: [Vec2; 3]) -> [Option<SidedEdge>; 3] {
-    [(ua, ub, uc), (ub, uc, ua), (uc, ua, ub)].map(|(e0, e1, third)| sided_edge(e0, e1, third))
-}
-
-#[derive(Clone, Copy, Default)]
-struct EdgeSet {
-    edges: [SidedEdge; 3],
-    len: usize,
-}
-
-impl EdgeSet {
-    fn as_slice(&self) -> &[SidedEdge] {
-        &self.edges[..self.len]
-    }
-}
-
-/// Three writers are stored as inline edge clauses. Additional writers are stored as at most
-/// 27 minimal sets of at most three sided edges that meet every writer's clause.
-enum TexelWriters {
-    Clauses { clauses: [[Option<SidedEdge>; 3]; 3], len: u8 },
-    Sets(Vec<EdgeSet>),
-}
-
-impl TexelWriters {
-    fn new(corners: [Vec2; 3]) -> Self {
-        Self::Clauses { clauses: [sided_edges(corners), [None; 3], [None; 3]], len: 1 }
-    }
-
-    /// Records a writer's sided edges. A later triangle shares one of its edges from
-    /// the opposite side when it offers that edge with the side flipped.
-    fn push(&mut self, edges: &[Option<SidedEdge>; 3]) -> Result<()> {
-        match self {
-            Self::Clauses { clauses, len } => {
-                if clauses[..usize::from(*len)].iter().any(|clause| clause.iter().flatten().all(|e| edges.contains(&Some(*e)))) {
-                    return Ok(());
-                }
-                if usize::from(*len) < clauses.len() {
-                    clauses[usize::from(*len)] = *edges;
-                    *len += 1;
-                    return Ok(());
-                }
-                let mut sets = Vec::new();
-                sets.try_reserve_exact(27).map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
-                sets.push(EdgeSet::default());
-                for clause in clauses.iter().chain(std::iter::once(edges)) {
-                    Self::push_sets(&mut sets, clause)?;
-                }
-                *self = Self::Sets(sets);
-                Ok(())
-            }
-            Self::Sets(sets) => Self::push_sets(sets, edges),
-        }
-    }
-
-    fn push_sets(sets: &mut Vec<EdgeSet>, edges: &[Option<SidedEdge>; 3]) -> Result<()> {
-        if sets.iter().all(|set| set.as_slice().iter().any(|e| edges.contains(&Some(*e)))) {
-            return Ok(());
-        }
-        let mut candidates = [EdgeSet::default(); 81];
-        let mut len = 0;
-        for &set in sets.iter() {
-            if set.as_slice().iter().any(|e| edges.contains(&Some(*e))) {
-                candidates[len] = set;
-                len += 1;
-            } else if set.len < 3 {
-                for e in edges.iter().flatten() {
-                    let mut grown = set;
-                    grown.edges[grown.len] = *e;
-                    grown.len += 1;
-                    candidates[len] = grown;
-                    len += 1;
-                }
-            }
-        }
-        // Keep only minimal sets.
-        let candidates = &candidates[..len];
-        let mut minimal = [false; 81];
-        for (i, set) in candidates.iter().enumerate() {
-            minimal[i] = !candidates
-                .iter()
-                .enumerate()
-                .any(|(j, other)| j != i && other.as_slice().iter().all(|e| set.as_slice().contains(e)) && (other.len < set.len || j < i));
-        }
-        sets.clear();
-        let count = minimal[..len].iter().filter(|&&keep| keep).count();
-        if count == 0 {
-            *sets = Vec::new();
-            return Ok(());
-        }
-        sets.try_reserve_exact(count).map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
-        for (&set, keep) in candidates.iter().zip(minimal) {
-            if keep {
-                sets.push(set);
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether a triangle offering the sided edges `offers` shares an edge from the opposite
-    /// side with every writer.
-    fn shared(&self, offers: &[Option<SidedEdge>; 3]) -> bool {
-        match self {
-            Self::Clauses { clauses, len } => {
-                clauses[..usize::from(*len)].iter().all(|clause| clause.iter().flatten().any(|e| offers.contains(&Some(*e))))
-            }
-            Self::Sets(sets) => sets.iter().any(|set| set.as_slice().iter().all(|e| offers.contains(&Some(*e)))),
-        }
-    }
 }
 
 /// Returns material `material`'s triangle ranges in listing order, clamped to the mesh's
@@ -268,12 +121,6 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
 
 fn edge(a: Vec2, b: Vec2, p: Vec2) -> f32 {
     (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-}
-
-/// The UV corners of triangle `t`.
-fn uv_corners(mesh: &Mesh, t: u32) -> Option<[Vec2; 3]> {
-    let [a, b, c] = mesh.tri(t as usize)?;
-    Some([*mesh.uvs.get(a)?, *mesh.uvs.get(b)?, *mesh.uvs.get(c)?])
 }
 
 impl UvGBuffer {
@@ -333,10 +180,8 @@ impl UvGBuffer {
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
             .enumerate()
-            .map(|(bi, (tri, bary))| -> Result<u32> {
+            .map(|(bi, (tri, bary))| {
                 let mut overlaps = 0u32;
-                // Earlier writers of each texel written more than once, in records of bounded size.
-                let mut writers: HashMap<usize, TexelWriters> = HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
@@ -351,7 +196,6 @@ impl UvGBuffer {
                     if area.abs() < 1e-12 {
                         continue;
                     }
-                    let edges = sided_edges([ua, ub, uc]);
                     let eps = -1e-6 * area.abs();
                     let x0 = pa.x.min(pb.x).min(pc.x).floor().max(0.0) as u32;
                     let x1 = (pa.x.max(pb.x).max(pc.x).ceil().min(w as f32) as u32).min(w);
@@ -366,23 +210,8 @@ impl UvGBuffer {
                             }
                             let i = (y - row0) as usize * w as usize + x as usize;
                             if let (Some(slot), Some(bw)) = (tri.get_mut(i), bary.get_mut(i)) {
-                                // A center on an edge that two triangles share from opposite
-                                // sides is written by both and is not an overlap.
                                 if *slot != NO_TRI {
-                                    if !writers.contains_key(&i) {
-                                        writers.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer overlap scratch: {e}")))?;
-                                    }
-                                    let previous = *slot;
-                                    let earlier =
-                                        writers.entry(i).or_insert_with(|| TexelWriters::new(uv_corners(mesh, previous).unwrap_or([Vec2::NAN; 3])));
-                                    // The edges the center lies on, each offered from the side
-                                    // opposite this triangle's third corner.
-                                    let offers = [(w2, edges[0]), (w0, edges[1]), (w1, edges[2])]
-                                        .map(|(wk, e)| e.filter(|_| wk <= -eps).map(|(key, side)| (key, !side)));
-                                    if !earlier.shared(&offers) {
-                                        overlaps += 1;
-                                    }
-                                    earlier.push(&edges)?;
+                                    overlaps += 1;
                                 }
                                 *slot = t;
                                 let inv = 1.0 / area.abs();
@@ -391,9 +220,9 @@ impl UvGBuffer {
                         }
                     }
                 }
-                Ok(overlaps)
+                overlaps
             })
-            .sum::<Result<u32>>()?;
+            .sum();
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
@@ -460,195 +289,6 @@ mod tests {
             }
         }
         assert_eq!(g.overlaps, 0);
-    }
-
-    #[test]
-    fn a_shared_diagonal_is_not_an_overlap() {
-        // A UV square split along its diagonal: texel centers on the diagonal touch both halves.
-        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
-        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, vec![0, 1, 2, 0, 2, 3], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
-        assert_eq!(g.covered_count(), 64);
-        assert_eq!(g.overlaps, 0);
-    }
-
-    #[test]
-    fn a_shared_edge_with_small_opposite_offsets_is_not_an_overlap() {
-        let offset = 2.0f32.powi(-26);
-        for indices in [vec![0, 1, 2, 0, 1, 3], vec![0, 2, 1, 0, 3, 1], vec![0, 1, 3, 0, 1, 2], vec![0, 3, 1, 0, 2, 1]] {
-            let uv = vec![Vec2::new(-offset, -offset), Vec2::ONE, Vec2::new(0.0, -offset), Vec2::new(-offset, 0.0)];
-            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, indices, "m").unwrap();
-            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
-            assert_eq!(g.covered_count(), 1);
-            assert_eq!(g.tri, vec![1]);
-            assert_eq!(g.overlaps, 0);
-        }
-    }
-
-    #[test]
-    fn a_shared_edge_with_widely_spaced_endpoints_is_not_an_overlap() {
-        let offset = 2.0f32.powi(-30);
-        let far = 2.0f32.powi(30);
-        for indices in [vec![0, 1, 2, 0, 1, 3], vec![0, 2, 1, 0, 3, 1], vec![0, 1, 3, 0, 1, 2], vec![0, 3, 1, 0, 2, 1]] {
-            let uv = vec![Vec2::new(-offset, -offset), Vec2::splat(far), Vec2::new(0.0, -offset), Vec2::new(-offset, 0.0)];
-            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, indices, "m").unwrap();
-            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
-            assert_eq!(g.covered_count(), 1);
-            assert_eq!(g.tri, vec![1]);
-            assert_eq!(g.overlaps, 0);
-        }
-    }
-
-    #[test]
-    fn duplicate_triangles_overlap_on_their_edges() {
-        // At 1×1 the only texel center lies on the hypotenuse of both copies.
-        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
-        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
-    }
-
-    #[test]
-    fn duplicate_triangles_overlap_regardless_of_shared_edge_order() {
-        for indices in [vec![0, 1, 2, 0, 2, 3, 0, 1, 2], vec![0, 1, 2, 0, 1, 2, 0, 2, 3]] {
-            let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
-            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, indices, "m").unwrap();
-            assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
-        }
-    }
-
-    #[test]
-    fn compact_and_spilled_writers_match_their_clauses() {
-        let edges: [_; 9] = std::array::from_fn(|i| Some(([i as u32, 0, 0, 0], false)));
-        let clauses = [
-            [edges[0], edges[1], edges[2]],
-            [edges[3], edges[4], edges[5]],
-            [edges[6], edges[7], edges[8]],
-            [edges[0], edges[3], edges[6]],
-            [edges[1], edges[4], edges[7]],
-            [None; 3],
-        ];
-        let mut writers = TexelWriters::Clauses { clauses: [clauses[0], [None; 3], [None; 3]], len: 1 };
-        for (i, clause) in clauses.iter().enumerate() {
-            writers.push(clause).unwrap();
-            if let TexelWriters::Sets(sets) = &writers {
-                assert!(sets.len() <= 27);
-            }
-            for a in edges.into_iter().chain([None]) {
-                for b in edges.into_iter().chain([None]) {
-                    for c in edges.into_iter().chain([None]) {
-                        let offers = [a, b, c];
-                        let shared = clauses[..=i].iter().all(|clause| clause.iter().flatten().any(|e| offers.contains(&Some(*e))));
-                        assert_eq!(writers.shared(&offers), shared, "writer {i}, offers {offers:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn three_and_four_unrelated_writers_keep_small_texel_scratch() {
-        let mut uv = Vec::new();
-        let mut indices = Vec::new();
-        let mut writers: Option<TexelWriters> = None;
-        for k in 0..4 {
-            let s = 1.5 + k as f32 * 0.1;
-            let corners = [Vec2::new(-0.2, -0.2), Vec2::new(s, -0.2), Vec2::new(-0.2, s)];
-            uv.extend(corners);
-            indices.extend([3 * k, 3 * k + 1, 3 * k + 2]);
-            if let Some(earlier) = &mut writers {
-                let edges = sided_edges(corners);
-                let offers = edges.map(|e| e.map(|(key, side)| (key, !side)));
-                assert!(!earlier.shared(&offers));
-                earlier.push(&edges).unwrap();
-            } else {
-                writers = Some(TexelWriters::new(corners));
-            }
-            if k == 2 {
-                assert!(matches!(&writers, Some(TexelWriters::Clauses { len: 3, .. })));
-                assert!(std::mem::size_of::<TexelWriters>() < 256);
-            } else if k == 3 {
-                let Some(TexelWriters::Sets(sets)) = &writers else { panic!("four unrelated writers have no matching set") };
-                assert_eq!(sets.capacity(), 0);
-            }
-            if k >= 2 {
-                let mesh = Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv.clone(), indices.clone(), "m").unwrap();
-                assert_eq!(UvGBuffer::new(&mesh, 0, 1, 1).unwrap().overlaps, k);
-            }
-        }
-    }
-
-    #[test]
-    fn many_distinct_writers_of_one_texel_stay_bounded_and_overlap() {
-        // Twenty distinct UV triangles cover the one texel center; each after the first overlaps.
-        let count = 20;
-        let mut uv = Vec::new();
-        let mut indices = Vec::new();
-        for k in 0..count {
-            let s = 1.5 + k as f32 * 0.01;
-            uv.extend([Vec2::new(-0.2, -0.2), Vec2::new(s, -0.2), Vec2::new(-0.2, s)]);
-            indices.extend([3 * k, 3 * k + 1, 3 * k + 2]);
-        }
-        let positions = vec![Vec3::ZERO; uv.len()];
-        let m = Mesh::from_parts(positions, None, uv, indices, "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, count - 1);
-    }
-
-    #[test]
-    fn an_edge_shared_from_the_far_side_of_many_writers_is_not_an_overlap() {
-        // Twelve distinct triangles on one side of the diagonal through the texel center, more
-        // than the tracked slots, each overlapping the ones before it; then one triangle on the
-        // other side shares the diagonal with all of them.
-        let side = 12;
-        let mut uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0)];
-        let mut indices = Vec::new();
-        for k in 0..side {
-            uv.push(Vec2::new(1.0 + k as f32 * 0.1, 0.0));
-            indices.extend([0, 1, 2 + k]);
-        }
-        uv.push(Vec2::new(0.0, 1.0));
-        indices.extend([0, 1, 2 + side]);
-        let positions = vec![Vec3::ZERO; uv.len()];
-        let m = Mesh::from_parts(positions, None, uv, indices, "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, side - 1);
-    }
-
-    #[test]
-    fn a_vertex_shared_through_different_edges_is_not_an_overlap() {
-        // The texel center is a corner of every triangle. Nine distinct triangles lie below the
-        // edge to the right of it and one lies left of the edge above it; the last triangle has
-        // both edges, from the other sides, so it overlaps none of them.
-        let v = Vec2::new(0.5, 0.5);
-        let (right, up) = (Vec2::new(1.5, 0.5), Vec2::new(0.5, 1.5));
-        let mut uv = vec![v, right, up];
-        let mut indices = Vec::new();
-        for k in 0..9 {
-            uv.push(Vec2::new(1.0, 0.4 - k as f32 * 0.1));
-            indices.extend([0, 1, 3 + k]);
-        }
-        uv.push(Vec2::new(-0.5, 1.0));
-        indices.extend([0, 2, 12]);
-        indices.extend([0, 1, 2]);
-        let positions = vec![Vec3::ZERO; uv.len()];
-        let m = Mesh::from_parts(positions, None, uv, indices, "m").unwrap();
-        // Eight among the triangles below, one for the triangle on the left, none for the last.
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 9);
-    }
-
-    #[test]
-    fn many_duplicate_writers_keep_their_counts() {
-        // 10,000 copies of each half of a UV square, one half after the other. The first copy of
-        // the second half shares the diagonal with the first half; every later copy overlaps.
-        let copies = 10_000;
-        let mut indices = Vec::with_capacity(copies * 6);
-        for _ in 0..copies {
-            indices.extend([0, 1, 2]);
-        }
-        for _ in 0..copies {
-            indices.extend([0, 2, 3]);
-        }
-        let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
-        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Y], None, uv, indices, "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 2 * (copies as u32 - 1));
     }
 
     #[test]

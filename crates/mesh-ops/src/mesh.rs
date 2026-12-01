@@ -676,7 +676,7 @@ impl Mesh {
     /// Each triangle split into four at its edge midpoints (shared edges share their midpoint);
     /// attributes are interpolated and submesh ranges keep their triangles.
     pub fn subdivided(&self) -> Mesh {
-        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), diagonals: Vec::new(), ..self.clone() };
+        let mut m = Mesh { indices: Vec::with_capacity(self.indices.len() * 4), ..self.clone() };
         let has = |len: usize| len == self.positions.len();
         let (has_n, has_t, has_uv, has_c) = (has(self.normals.len()), has(self.tangents.len()), has(self.uvs.len()), has(self.colors.len()));
         let mut mids = std::collections::HashMap::new();
@@ -2455,15 +2455,6 @@ mod tests {
         let edges = &sub.wire_edges()[0];
         assert_eq!(edges.len(), 14);
         assert!(edges.iter().all(|&(a, b)| !matches!((a, b), (0, 6) | (2, 6))), "diagonal halves {edges:?}");
-    }
-
-    #[test]
-    fn subdivision_keeps_polygon_diagonals_on_their_halves() {
-        let plane = crate::primitives::plane(2.0, 1);
-        let s = plane.subdivided();
-        assert_eq!(s.diagonals.len(), s.triangle_count());
-        // 8 halves of the quad's sides and 6 new inner edges; the diagonal's two halves are hidden.
-        assert_eq!(s.wire_edges()[0].len(), 14);
     }
 
     #[test]

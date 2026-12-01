@@ -408,7 +408,7 @@ impl Bvh {
                     (s.x * e1.y).abs() + (s.y * e1.x).abs(),
                 );
                 let products = d.abs().dot(q_products);
-                (products, 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + d.abs().element_sum()))
+                (products, 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + d.abs().element_sum()), q_products)
             };
             let (mut u_bound, mut v_bound) = (None, None);
             let sign = det.signum();
@@ -421,7 +421,7 @@ impl Bvh {
                     }
                 }
                 if v < -NEAR {
-                    let (_, error) = *v_bound.get_or_insert_with(bound_v);
+                    let (_, error, _) = *v_bound.get_or_insert_with(bound_v);
                     if error.is_finite() && vn_signed < -error {
                         return None;
                     }
@@ -431,7 +431,7 @@ impl Bvh {
                 }
             }
             let (u_products, u_error) = *u_bound.get_or_insert_with(bound_u);
-            let (v_products, v_error) = *v_bound.get_or_insert_with(bound_v);
+            let (v_products, v_error, q_products) = *v_bound.get_or_insert_with(bound_v);
             // The remaining weight bound also covers the two numerator subtractions.
             let w_error = 32.0 * f32::EPSILON * (products + u_products + v_products) + det_error + u_error + v_error;
             if !(u_error.is_finite() && v_error.is_finite() && w_error.is_finite()) {
@@ -446,17 +446,18 @@ impl Bvh {
             if un_signed <= u_error || vn_signed <= v_error || wn_signed <= w_error {
                 return Self::hit_tri_wide(t, o, d);
             }
+            // A distance numerator within its rounding bound of zero may be exactly zero, a ray
+            // that starts on the plane, so f64 decides it.
+            let numerator = e2.dot(q);
+            let n_error = 16.0 * f32::EPSILON * e2.abs().dot(q_products) + f32::MIN_POSITIVE * (1.0 + e2.abs().element_sum());
+            let tt = numerator * inv;
+            if !tt.is_finite() || !n_error.is_finite() || numerator.abs() <= n_error {
+                return Self::hit_tri_wide(t, o, d);
+            }
+            (tt > 0.0).then_some((tt, u, v))
         } else {
-            return Self::hit_tri_wide(t, o, d);
+            Self::hit_tri_wide(t, o, d)
         }
-        // A distance numerator that rounds to zero or below the normal range may still belong
-        // to a positive hit, so f64 decides it.
-        let numerator = e2.dot(q);
-        let tt = numerator * inv;
-        if !tt.is_finite() || !numerator.is_normal() {
-            return Self::hit_tri_wide(t, o, d);
-        }
-        (tt > 0.0).then_some((tt, u, v))
     }
 
     fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
@@ -3090,6 +3091,27 @@ mod tests {
         // only at t = N and point zero, whose exact weights are (u, v, w) = (-1/128, 1/8, 113/128).
         // The f32 numerators are (det, un, vn) = (-96, -8, -64), so all f32 weights exceed NEAR.
         assert!(Bvh::hit_tri(&triangle, o, d).is_none());
+    }
+
+    #[test]
+    fn ray_from_a_point_on_the_plane_does_not_hit_its_own_triangle() {
+        // Coordinates on a 1/512 grid in [-8, 8) make every vertex and origin lie exactly on the
+        // plane z = x + y, so the exact distance is zero, while the f32 products round and the
+        // distance numerator can round to a small normal value.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 51) as f32 / 512.0 - 8.0
+        };
+        let on_plane = |x: f32, y: f32| Vec3::new(x, y, x + y);
+        let grid = |v: f32| (v * 512.0).round() / 512.0;
+        for _ in 0..20_000 {
+            let triangle = [on_plane(next(), next()), on_plane(next(), next()), on_plane(next(), next())];
+            let centroid = (triangle[0] + triangle[1] + triangle[2]) / 3.0;
+            let o = on_plane(grid(centroid.x), grid(centroid.y));
+            let d = Vec3::new(next(), next(), next());
+            assert!(Bvh::hit_tri(&triangle, o, d).is_none(), "{triangle:?} {o:?} {d:?}");
+        }
     }
 
     #[test]
