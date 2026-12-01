@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use super::measure::{End, Ends, Strip};
 use super::style::TitleBarStyle;
-use super::title::{Title, centre_line};
+use super::title::{Title, TitleCentre};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, EndRegion, Gap, HeaderRegion, NoValue, Outcome, Pad,
     PartsCx, Role, ShowContainer as _, Sizing, WordSetCx as _,
@@ -96,6 +96,7 @@ pub struct TitleBar<'a> {
     #[prop(func = "FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>)")]
     trailing: Option<RegionBody<'a>>,
     title: Option<Title>,
+    title_centre: TitleCentre,
     clicked: Option<Caption>,
     close: bool,
 }
@@ -221,9 +222,16 @@ impl<'a> TitleBar<'a> {
             title_when_native: false,
             trailing: None,
             title: None,
+            title_centre: TitleCentre::Window,
             clicked: None,
             close: false,
         }
+    }
+
+    /// Where [`show_titled`](Self::show_titled)'s title stands: [`TitleCentre::Window`] by default.
+    pub fn title_centre(mut self, centre: TitleCentre) -> Self {
+        self.title_centre = centre;
+        self
     }
 
     /// Shows the bar with `leading` content at its start, `title` in the gap and `trailing` content before the end's
@@ -238,15 +246,15 @@ impl<'a> TitleBar<'a> {
         let native_hidden =
             !self.title_when_native && matches!(self.frame.clone().unwrap_or_else(|| WindowHost::of(ui.ctx()).frame()), Frame::Native);
         self.title = Some(title.clone());
+        let centre = self.title_centre;
         let mut activated = false;
         let mut out = self
             .trailing(trailing)
             .show(ui, |ui, cx| {
                 leading(ui, cx);
                 if !native_hidden {
-                    let rtl = cx.env.direction().is_rtl();
                     let margin = cx.gap().unwrap_or_default();
-                    activated = title.show_in_gap(ui, cx, cx.rect.width(), centre_line(cx, rtl), margin);
+                    activated = title.show_in_gap(ui, cx, cx.rect.width(), centre, margin);
                 }
             })
             .output;

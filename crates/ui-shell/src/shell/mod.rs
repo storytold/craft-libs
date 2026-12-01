@@ -61,4 +61,4 @@ pub(crate) mod document_window;
 pub use document_window::{DocumentWindow, DocumentWindowOutput, DocumentWindowStyle, Wrapped};
 
 // The title bar: the bar, its title and its output.
-pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, UnsavedMark};
+pub use title_bar::{Title, TitleBar, TitleBarOutput, TitleBarStyle, TitleCentre, UnsavedMark};
