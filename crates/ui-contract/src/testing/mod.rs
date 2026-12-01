@@ -119,6 +119,7 @@ impl Trial {
 /// its own `module_path!()`.
 #[cfg(feature = "suite")]
 pub fn run(crate_root: &str, package: &'static str, registry: &Registry) -> ! {
+    craft_i18n::Region::pin_system(craft_i18n::Region::from_tag("en-US"));
     if !registry.install_story_sets() {
         eprintln!("the selected story commands are invalid");
         std::process::exit(1);

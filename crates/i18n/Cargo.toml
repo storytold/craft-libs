@@ -54,6 +54,8 @@ windows-registry = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSLocale", "NSString"] }
 
 [features]
+# `Region::pin_system`, so tests do not follow the region of the machine that runs them.
+testing = []
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
 

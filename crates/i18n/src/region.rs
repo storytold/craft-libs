@@ -70,6 +70,8 @@ impl Default for Region {
     }
 }
 
+static SYSTEM: OnceLock<Region> = OnceLock::new();
+
 impl Region {
     /// The region a BCP 47 or POSIX locale tag names (`pl-PL`, `de_AT.UTF-8@euro`, `zh-Hans-CN`,
     /// `en-US-u-ms-metric`, Apple's `en_US@rg=plzzzz`). The Unicode extensions `ms` (measurement),
@@ -104,8 +106,14 @@ impl Region {
     ///   `LC_PAPER` on its own, else `LANG`.
     /// - The web and Android: the preferred language, the only locale they expose.
     pub fn system() -> Region {
-        static SYSTEM: OnceLock<Region> = OnceLock::new();
         SYSTEM.get_or_init(read_system).clone()
+    }
+
+    /// Makes [`Region::system`] `region` in this process, on every machine. It must run before the first
+    /// `Region::system`, which keeps what it read: a later call changes nothing.
+    #[cfg(feature = "testing")]
+    pub fn pin_system(region: Region) {
+        let _ = SYSTEM.set(region);
     }
 
     fn from_parts(tag: &Tag) -> Region {
