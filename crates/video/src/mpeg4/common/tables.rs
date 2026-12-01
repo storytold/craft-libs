@@ -1,14 +1,15 @@
 //! Variable-length code tables of ISO/IEC 14496-2 Annex B, as `(code, length)` pairs (the code
 //! in the low `length` bits, most significant bit first).
 
+#[cfg(feature = "mpeg4-encode")]
 use std::sync::OnceLock;
 
 /// Table B-6, `mcbpc` of an I-VOP macroblock, indexed by `(mb_type - 3) * 4 + cbpc`.
-pub(super) const MCBPC_INTRA: [(u16, u8); 8] = [(1, 1), (1, 3), (2, 3), (3, 3), (1, 4), (1, 6), (2, 6), (3, 6)];
+pub(crate) const MCBPC_INTRA: [(u16, u8); 8] = [(1, 1), (1, 3), (2, 3), (3, 3), (1, 4), (1, 6), (2, 6), (3, 6)];
 
 /// Table B-7, `mcbpc` of a P-VOP macroblock, indexed by `mb_type * 4 + cbpc`
 /// (`mb_type` 0 inter, 1 inter+q, 2 inter4v, 3 intra, 4 intra+q).
-pub(super) const MCBPC_INTER: [(u16, u8); 20] = [
+pub(crate) const MCBPC_INTER: [(u16, u8); 20] = [
     (1, 1),
     (3, 4),
     (2, 4),
@@ -33,11 +34,11 @@ pub(super) const MCBPC_INTER: [(u16, u8); 20] = [
 
 /// Table B-8, `cbpy` indexed by the coded block pattern of an intra macroblock (block 0 in the
 /// most significant of the four bits). An inter macroblock sends the code of the inverted pattern.
-pub(super) const CBPY: [(u16, u8); 16] =
+pub(crate) const CBPY: [(u16, u8); 16] =
     [(3, 4), (5, 5), (4, 5), (9, 4), (3, 5), (7, 4), (2, 6), (11, 4), (2, 5), (3, 6), (5, 4), (10, 4), (4, 4), (8, 4), (6, 4), (3, 2)];
 
 /// Table B-12, `motion_code` by magnitude 0–32; a sign bit (1 = negative) follows every code but 0.
-pub(super) const MVD: [(u16, u8); 33] = [
+pub(crate) const MVD: [(u16, u8); 33] = [
     (1, 1),
     (1, 2),
     (1, 3),
@@ -74,19 +75,19 @@ pub(super) const MVD: [(u16, u8); 33] = [
 ];
 
 /// Table B-13, `dct_dc_size_luminance` 0–12.
-pub(super) const DC_SIZE_LUMA: [(u16, u8); 13] =
+pub(crate) const DC_SIZE_LUMA: [(u16, u8); 13] =
     [(3, 3), (3, 2), (2, 2), (2, 3), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11)];
 
 /// Table B-14, `dct_dc_size_chrominance` 0–12.
-pub(super) const DC_SIZE_CHROMA: [(u16, u8); 13] =
+pub(crate) const DC_SIZE_CHROMA: [(u16, u8); 13] =
     [(3, 2), (2, 2), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11), (1, 12)];
 
 /// The TCOEF escape code (`0000 011`), shared by both coefficient tables.
-pub(super) const ESCAPE: (u16, u8) = (3, 7);
+pub(crate) const ESCAPE: (u16, u8) = (3, 7);
 
 /// Table B-16, intra TCOEF codes, ordered by `last`, then `run`, then `level` (as
 /// [`INTRA_LMAX`] lays them out).
-const INTRA_VLC: [(u16, u8); 102] = [
+pub(crate) const INTRA_VLC: [(u16, u8); 102] = [
     // last 0, run 0, levels 1–27
     (0x2, 2),
     (0x6, 3),
@@ -203,10 +204,11 @@ const INTRA_VLC: [(u16, u8); 102] = [
 ];
 
 /// The largest level of each run in [`INTRA_VLC`]: `[last][run]`, 0 past the last run.
-const INTRA_LMAX: [&[u8]; 2] = [&[27, 10, 5, 4, 3, 3, 3, 3, 2, 2, 1, 1, 1, 1, 1], &[8, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]];
+pub(crate) const INTRA_LMAX: [&[u8]; 2] =
+    [&[27, 10, 5, 4, 3, 3, 3, 3, 2, 2, 1, 1, 1, 1, 1], &[8, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]];
 
 /// Table B-17, inter TCOEF codes, in the order of [`INTER_LMAX`].
-const INTER_VLC: [(u16, u8); 102] = [
+pub(crate) const INTER_VLC: [(u16, u8); 102] = [
     // last 0, run 0, levels 1–12
     (0x2, 2),
     (0xF, 4),
@@ -321,13 +323,14 @@ const INTER_VLC: [(u16, u8); 102] = [
 ];
 
 /// The largest level of each run in [`INTER_VLC`]: `[last][run]`.
-const INTER_LMAX: [&[u8]; 2] = [
+pub(crate) const INTER_LMAX: [&[u8]; 2] = [
     &[12, 6, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
     &[3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
 ];
 
 /// A TCOEF table indexed by `(last, run, level)`, with the `LMAX` and `RMAX` of the escape modes.
-pub(super) struct Tcoef {
+#[cfg(feature = "mpeg4-encode")]
+pub(crate) struct Tcoef {
     /// `code << 8 | length`, 0 where the table has no code; `[last][run][level]`.
     codes: [[[u32; 28]; 64]; 2],
     /// The largest level of a run (`LMAX`, 0 = none): `[last][run]`.
@@ -336,6 +339,7 @@ pub(super) struct Tcoef {
     rmax: [[i8; 28]; 2],
 }
 
+#[cfg(feature = "mpeg4-encode")]
 impl Tcoef {
     fn build(vlc: &[(u16, u8); 102], lmax: [&[u8]; 2]) -> Tcoef {
         let mut t = Tcoef { codes: [[[0; 28]; 64]; 2], lmax: [[0; 64]; 2], rmax: [[-1; 28]; 2] };
@@ -354,43 +358,72 @@ impl Tcoef {
     }
 
     /// The code of `(last, run, level)` (`level` ≥ 1), if the table has one.
-    pub(super) fn code(&self, last: bool, run: usize, level: u32) -> Option<(u32, u32)> {
+    pub(crate) fn code(&self, last: bool, run: usize, level: u32) -> Option<(u32, u32)> {
         let row = self.codes[usize::from(last)].get(run)?;
         let c = *row.get(level as usize)?;
         (c != 0).then_some((c >> 8, c & 0xFF))
     }
 
     /// `LMAX(last, run)`, 0 when the table has no such run.
-    pub(super) fn lmax(&self, last: bool, run: usize) -> u32 {
+    pub(crate) fn lmax(&self, last: bool, run: usize) -> u32 {
         self.lmax[usize::from(last)].get(run).map_or(0, |&m| u32::from(m))
     }
 
     /// `RMAX(last, level)`, `None` when the table has no such level.
-    pub(super) fn rmax(&self, last: bool, level: u32) -> Option<usize> {
+    pub(crate) fn rmax(&self, last: bool, level: u32) -> Option<usize> {
         let r = *self.rmax[usize::from(last)].get(level as usize)?;
         usize::try_from(r).ok()
     }
 }
 
 /// The intra (B-16) table.
-pub(super) fn intra() -> &'static Tcoef {
+#[cfg(feature = "mpeg4-encode")]
+pub(crate) fn intra() -> &'static Tcoef {
     static T: OnceLock<Tcoef> = OnceLock::new();
     T.get_or_init(|| Tcoef::build(&INTRA_VLC, INTRA_LMAX))
 }
 
 /// The inter (B-17) table.
-pub(super) fn inter() -> &'static Tcoef {
+#[cfg(feature = "mpeg4-encode")]
+pub(crate) fn inter() -> &'static Tcoef {
     static T: OnceLock<Tcoef> = OnceLock::new();
     T.get_or_init(|| Tcoef::build(&INTER_VLC, INTER_LMAX))
 }
 
 /// The zigzag scan: `ZIGZAG[i]` is the raster position of the `i`-th coefficient.
-pub(super) const ZIGZAG: [usize; 64] = [
+pub(crate) const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43,
     36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-#[cfg(test)]
+/// Table 7-2: Alternate-Horizontal scan.
+#[cfg(feature = "mpeg4-decode")]
+pub(crate) const ALT_HORIZONTAL_SCAN: [usize; 64] = [
+    0, 1, 2, 3, 8, 9, 16, 17, 10, 11, 4, 5, 6, 7, 15, 14, 13, 12, 19, 18, 24, 25, 32, 33, 26, 27, 20, 21, 22, 23, 28, 29, 30, 31, 34, 35, 40, 41, 48,
+    49, 42, 43, 36, 37, 38, 39, 44, 45, 46, 47, 50, 51, 56, 57, 58, 59, 52, 53, 54, 55, 60, 61, 62, 63,
+];
+
+/// Table 7-3: Alternate-Vertical scan (the transpose of [`ALT_HORIZONTAL_SCAN`]).
+#[cfg(feature = "mpeg4-decode")]
+pub(crate) const ALT_VERTICAL_SCAN: [usize; 64] = [
+    0, 8, 16, 24, 1, 9, 2, 10, 17, 25, 32, 40, 48, 56, 57, 49, 41, 33, 26, 18, 3, 11, 4, 12, 19, 27, 34, 42, 50, 58, 35, 43, 51, 59, 20, 28, 5, 13,
+    6, 14, 21, 29, 36, 44, 52, 60, 37, 45, 53, 61, 22, 30, 7, 15, 23, 31, 38, 46, 54, 62, 39, 47, 55, 63,
+];
+
+/// Table 7-4: Default intra quantisation matrix (in raster order).
+#[cfg(feature = "mpeg4-decode")]
+pub(crate) const DEFAULT_INTRA_MAT: [u8; 64] = [
+    8, 17, 18, 19, 21, 23, 25, 27, 17, 18, 19, 21, 23, 25, 27, 28, 20, 21, 22, 23, 24, 26, 28, 30, 21, 22, 23, 24, 26, 28, 30, 32, 22, 23, 24, 26,
+    28, 30, 32, 35, 23, 24, 26, 28, 30, 32, 35, 38, 25, 26, 28, 30, 32, 35, 38, 41, 27, 28, 30, 32, 35, 38, 41, 45,
+];
+
+/// Table 7-5: Default non-intra quantisation matrix (in raster order).
+#[cfg(feature = "mpeg4-decode")]
+pub(crate) const DEFAULT_NONINTRA_MAT: [u8; 64] = [
+    16, 17, 18, 19, 20, 21, 22, 23, 17, 18, 19, 20, 21, 22, 23, 24, 18, 19, 20, 21, 22, 23, 24, 25, 19, 20, 21, 22, 23, 24, 26, 27, 20, 21, 22, 23,
+    25, 26, 27, 28, 21, 22, 23, 24, 26, 27, 28, 30, 22, 23, 24, 26, 27, 28, 30, 31, 23, 24, 25, 27, 28, 30, 31, 33,
+];
+#[cfg(all(test, feature = "mpeg4-encode"))]
 mod tests {
     use super::*;
 

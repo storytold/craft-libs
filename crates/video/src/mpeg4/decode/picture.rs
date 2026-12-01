@@ -1,62 +1,20 @@
 //! VOP macroblock and block decoding, adaptive DC/AC prediction, inverse quantisation, and IDCT
 //! reconstruction (ISO/IEC 14496-2 §6.2.6–6.2.8, §7.4–7.7, Annex A).
 
-use std::sync::OnceLock;
-
 use craft_media::bitstream::BitReader;
 
 use super::DecodeError;
 use super::headers::{VolConfig, VopHeader, VopType, try_read_video_packet_header};
-use super::mc::{MbMeta, RefFrame, average_pred, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_halfpel, predict_luma};
-use super::vlc::{
-    ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, BMbType, ZIGZAG, inter_tcoef, intra_tcoef, read_b_mb_type, read_block_coeffs, read_cbpy, read_dc_diff,
-    read_mcbpc_inter, read_mcbpc_intra, read_mv_component,
+use crate::mpeg4::common::dct::idct;
+use crate::mpeg4::common::mc::{MbMeta, RefFrame, average_pred, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_halfpel, predict_luma};
+use crate::mpeg4::common::tables::{ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, ZIGZAG};
+use crate::mpeg4::common::vlc::{
+    BMbType, inter_tcoef, intra_tcoef, read_b_mb_type, read_block_coeffs, read_cbpy, read_dc_diff, read_mcbpc_inter, read_mcbpc_intra,
+    read_mv_component,
 };
 
 /// `dquant` table for `mb_type` 1 (`inter+q`) and 4 (`intra+q`) (§6.3.6).
 const DQUANT_TABLE: [i32; 4] = [-1, -2, 1, 2];
-
-/// `M[x][u] = C(u)/2 · cos((2x+1)uπ/16)`, `C(0) = 1/√2`, `C(u>0) = 1`.
-fn idct_basis() -> &'static [[f64; 8]; 8] {
-    static B: OnceLock<[[f64; 8]; 8]> = OnceLock::new();
-    B.get_or_init(|| {
-        let mut m = [[0f64; 8]; 8];
-        for (x, row) in m.iter_mut().enumerate() {
-            for (u, v) in row.iter_mut().enumerate() {
-                let c = if u == 0 { std::f64::consts::FRAC_1_SQRT_2 } else { 1.0 };
-                *v = c / 2.0 * (((2 * x + 1) * u) as f64 * std::f64::consts::PI / 16.0).cos();
-            }
-        }
-        m
-    })
-}
-
-/// In-place 8×8 inverse DCT of dequantised coefficients (ISO/IEC 14496-2 Annex A), saturated to `[-256, 255]`.
-pub(super) fn idct(blk: &mut [i32; 64]) {
-    if blk[1..].iter().all(|&c| c == 0) {
-        let d = blk[0];
-        let v = if d >= 0 { (d + 4) >> 3 } else { -((-d + 4) >> 3) };
-        blk.fill(v.clamp(-256, 255));
-        return;
-    }
-    let m = idct_basis();
-    let mut tmp = [[0f64; 8]; 8];
-    for v in 0..8 {
-        let r = &blk[v * 8..v * 8 + 8];
-        if r.iter().all(|&c| c == 0) {
-            continue;
-        }
-        for x in 0..8 {
-            tmp[v][x] = (0..8).map(|u| m[x][u] * f64::from(r[u])).sum();
-        }
-    }
-    for y in 0..8 {
-        for x in 0..8 {
-            let s: f64 = (0..8).map(|v| m[y][v] * tmp[v][x]).sum();
-            blk[y * 8 + x] = (s.round() as i32).clamp(-256, 255);
-        }
-    }
-}
 
 /// Table 7-1: `dc_scaler` of luminance and chrominance blocks.
 #[inline]

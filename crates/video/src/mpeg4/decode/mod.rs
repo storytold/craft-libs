@@ -10,9 +10,7 @@
 //!   bitstream unpacking.
 
 mod headers;
-mod mc;
 mod picture;
-mod vlc;
 
 #[cfg(test)]
 mod tests;
@@ -21,12 +19,12 @@ use std::sync::Arc;
 
 use craft_media::bitstream::{BitError, BitReader};
 
+use crate::mpeg4::common::mc::RefFrame;
 pub use headers::{ColorDescription, VopType};
 use headers::{
     GROUP_OF_VOP_START, USER_DATA_START, VISUAL_OBJECT_SEQUENCE_END, VISUAL_OBJECT_SEQUENCE_START, VISUAL_OBJECT_START, VOP_START, VolConfig,
     is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, scan_start_codes, try_parse_short_video_header,
 };
-use mc::RefFrame;
 use picture::decode_vop;
 
 /// Maximum pictures held in memory at once for budget checks: two anchors, the frame being
