@@ -508,6 +508,45 @@ impl DropTarget<OsFiles> for OnRow {
     }
 }
 
+/// A popup target registers before a modal opens later in the release pass. The release is
+/// resolved only after the current layer stack is known, so an older winning target cannot
+/// mutate the app underneath the new modal. Without the modal, the same drag is delivered.
+#[trial]
+fn a_popup_drop_waits_for_the_modal_shown_later_in_its_release_pass() {
+    use craft_ui::contract::overlay::{Dismiss, Outside};
+    for opens_modal in [false, true] {
+        let seen = RefCell::new(Seen::default());
+        let modal = Cell::new(false);
+        let slot = Cell::new(SLOT);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            let popup = Overlay::popover().placed(SLOT).dismiss(Dismiss::new().outside(Outside::Keep).focus_left(false).modal(false));
+            let props = ContainerProps::new().mount(Mount::Layer(popup));
+            Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, body| {
+                let response = Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(body.rect) }.id_salt("slot").show_at(ui, body.rect);
+                slot.set(response.rect);
+            });
+            if modal.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                Modal { common: Common::new(), props }.id_salt("alert").show(ui, |_, _| {});
+            }
+        };
+        frames.idle(2, &mut show);
+        let to = slot.get().center();
+        drag_chip_to(&mut frames, to, &mut show);
+        frames.idle(1, &mut show);
+        assert!(drag::mark(&frames.ctx).is_some(), "popup won before release");
+        modal.set(opens_modal);
+        frames.frame(vec![release(to)], &mut show);
+        assert!(seen.borrow().dropped.is_empty(), "no application mutation in the release pass");
+        // The release must remain refused even when the modal no longer shows in the delivery pass.
+        modal.set(false);
+        frames.idle(2, &mut show);
+        assert_eq!(seen.borrow().dropped.len(), usize::from(!opens_modal), "only a target left open at release takes the drop");
+    }
+}
+
 /// A drop of files anywhere in the window; it takes them under a modal layer when it holds `true`.
 struct OnWindow(bool);
 
@@ -937,7 +976,7 @@ impl Component for ReadDrop<'_> {
 
 /// L-54: a web page reads a dropped file's bytes only after the drop, so the drop used to reach its target with no
 /// bytes. The drag waits for the read: the drop frame delivers nothing, and the file arrives once, with its bytes, in
-/// the first pass of the frame after its bytes came; a rerun pass of that frame and the next frame deliver nothing.
+/// the first pass after the bytes arrived and all layers of that pass were resolved; a rerun and later frames deliver nothing.
 #[trial]
 fn a_pathless_drop_is_delivered_once_its_bytes_are_read() {
     let landed = RefCell::new(Vec::new());
@@ -959,6 +998,9 @@ fn a_pathless_drop_is_delivered_once_its_bytes_are_read() {
     assert!(drag::active::<OsFiles>(&frames.ctx).is_some(), "the drag waits for the read");
 
     pass.set(0);
+    frames.idle(1, &mut show);
+    assert!(landed.borrow().is_empty(), "the bytes arrival pass still resolves the current layers");
+    pass.set(0);
     let mut first = true;
     let passes = frames.frame(Vec::new(), |ui| {
         if std::mem::take(&mut first) {
@@ -966,9 +1008,9 @@ fn a_pathless_drop_is_delivered_once_its_bytes_are_read() {
         }
         show(ui);
     });
-    assert_eq!(passes, 2, "the frame after the read reruns");
+    assert_eq!(passes, 2, "the delivery frame reruns");
     let delivered = vec![(0, vec![("scan.pdf".to_owned(), Some(b"%PDF-1.7".to_vec()))])];
-    assert_eq!(*landed.borrow(), delivered, "the file arrives once, with its bytes, in the first pass after the read");
+    assert_eq!(*landed.borrow(), delivered, "the file arrives once, with its bytes, after layer resolution");
 
     frames.idle(2, &mut show);
     assert_eq!(*landed.borrow(), delivered, "later frames deliver nothing more");
@@ -976,7 +1018,7 @@ fn a_pathless_drop_is_delivered_once_its_bytes_are_read() {
 }
 
 /// A browser hands a dropped file over by a relative name, which locates no file, with its bytes. The drop used to keep
-/// only that name as a path, so nothing could be opened; it lands with the bytes in the frame of the drop.
+/// only that name as a path, so nothing could be opened; it lands with the bytes after the drop pass is resolved.
 #[trial]
 fn a_drop_by_relative_name_lands_with_its_bytes() {
     let landed = RefCell::new(Vec::new());
@@ -993,11 +1035,12 @@ fn a_drop_by_relative_name_lands_with_its_bytes() {
     frames.drop_with_bytes("scan.pdf", b"%PDF-1.7");
     pass.set(0);
     frames.idle(1, &mut show);
-    assert_eq!(
-        *landed.borrow(),
-        vec![(0, vec![("scan.pdf".to_owned(), Some(b"%PDF-1.7".to_vec()))])],
-        "the file lands once, with its bytes, in the drop frame"
-    );
+    assert!(landed.borrow().is_empty(), "the drop pass resolves the current layers");
+    frames.idle(1, &mut show);
+    let delivered = vec![(1, vec![("scan.pdf".to_owned(), Some(b"%PDF-1.7".to_vec()))])];
+    assert_eq!(*landed.borrow(), delivered, "the file lands once, with its bytes, after layer resolution");
+    frames.idle(2, &mut show);
+    assert_eq!(*landed.borrow(), delivered, "later passes deliver nothing more");
 }
 
 /// Where the window's inner rect sits on the desktop in the desktop-pointer trial.

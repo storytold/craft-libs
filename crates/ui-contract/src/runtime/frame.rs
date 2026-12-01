@@ -907,19 +907,20 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
 /// The end hook.
 pub(crate) fn end_pass(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    drag::end_pass(&ctx);
-    cursor::end_pass(&ctx);
     commands::end(&ctx);
     access::end_live_pass(&ctx);
     let written = crate::runtime::egui::access::order_children(&ctx);
-    let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
-    if let Some(paint_frame_layers) = painter {
-        paint_frame_layers(&ctx);
-    }
     toast::end_pass(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
+    // Resolve the drop against the current layer order, not the preceding pass's stack.
+    drag::end_pass(&ctx);
+    cursor::end_pass(&ctx);
+    let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
+    if let Some(paint_frame_layers) = painter {
+        paint_frame_layers(&ctx);
+    }
     // The layers are ordered for the pass now, a dialog that first showed in it included.
     crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
