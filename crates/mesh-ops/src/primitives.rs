@@ -296,15 +296,34 @@ pub fn preview_orb() -> Mesh {
             }
         }
     }
-    // Body and base both run U around the vertical axis, so the tangent is that direction (a
-    // fraction of the cost of the general tangent pass on this many triangles)
+    // Body and base both run U around the vertical axis, at a constant rate per grid column. The
+    // base is a surface of revolution, so its tangent is the direction around the axis (a fraction
+    // of the cost of the general tangent pass on this many triangles). The body's radius changes
+    // with longitude, so its tangent is the central difference of its positions along a grid row;
+    // both seam columns use the columns on either side of the seam. The pole rows, where the row
+    // has no length, use the direction around the axis.
+    let cols = ROWS * 2;
+    let body_vertices = (ROWS + 1) * (cols + 1);
+    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
     m.tangents = m
         .positions
         .iter()
         .zip(&m.normals)
-        .map(|(p, n)| {
-            let around = Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
-            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(1.0)
+        .enumerate()
+        .map(|(k, (p, n))| {
+            let (i, j) = (k / (cols + 1), k % (cols + 1));
+            let along_u = if k < body_vertices && i > 0 && i < ROWS {
+                let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
+                let row = i * (cols + 1);
+                m.positions[row + next] - m.positions[row + prev]
+            } else {
+                around(*p)
+            };
+            (along_u - *n * n.dot(along_u))
+                .try_normalize()
+                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .unwrap_or_else(|| n.any_orthonormal_vector())
+                .extend(1.0)
         })
         .collect();
     m
@@ -775,7 +794,8 @@ mod tests {
     }
 
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
-    /// and the UV mapping is not mirrored (tangent handedness +1).
+    /// tangent frames are unit length and perpendicular to their normals, and the UV mapping is
+    /// not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
         m.validate().unwrap();
         let mut bad = 0;
@@ -794,8 +814,55 @@ mod tests {
         for uv in &m.uvs {
             assert!((0.0..=max_u).contains(&uv.x) && (0.0..=1.0).contains(&uv.y), "{uv:?}");
         }
+        for (index, tangent) in m.tangents.iter().enumerate() {
+            let normal = m.normals[index];
+            assert!(tangent.truncate().is_finite(), "{tangent:?}");
+            assert!((tangent.truncate().length() - 1.0).abs() < 1e-3, "{tangent:?}");
+            assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
+            assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
+        }
         let mirrored = m.tangents.iter().filter(|t| t.w < 0.0).count();
         assert!(mirrored * 50 < m.tangents.len().max(1), "{mirrored} mirrored tangents");
+        // glTF UVs run v down the image, and the bitangent `cross(N, T) * w` points up it.
+        let (mut opposed, mut tested) = (0, 0);
+        for &[a, b, c] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let (d1, d2) = (m.uvs[b].as_dvec2() - m.uvs[a].as_dvec2(), m.uvs[c].as_dvec2() - m.uvs[a].as_dvec2());
+            let determinant = d1.perp_dot(d2);
+            if determinant == 0.0 {
+                continue;
+            }
+            let (e1, e2) = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3(), m.positions[c].as_dvec3() - m.positions[a].as_dvec3());
+            let Some(increasing_v) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
+            for vertex in [a, b, c] {
+                let tangent = m.tangents[vertex];
+                let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
+                tested += 1;
+                let alignment = reconstructed.dot(-increasing_v);
+                assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
+                opposed += usize::from(alignment < 0.0);
+            }
+        }
+        assert!(tested > 0);
+        assert!(opposed * 50 < tested, "{opposed} bitangents point down the image");
+    }
+
+    #[test]
+    fn check_rejects_invalid_tangent_frames() {
+        let mesh = cube(2.0).unwrap();
+        for tangent in [
+            Vec3::ZERO.extend(1.0),
+            (mesh.tangents[0].truncate() * 0.5).extend(mesh.tangents[0].w),
+            mesh.normals[0].extend(mesh.tangents[0].w),
+            Vec3::splat(f32::NAN).extend(1.0),
+            Vec3::splat(f32::INFINITY).extend(1.0),
+            mesh.tangents[0].truncate().extend(0.0),
+            mesh.tangents[0].truncate().extend(f32::NAN),
+        ] {
+            let mut invalid = mesh.clone();
+            invalid.tangents[0] = tangent;
+            assert!(std::panic::catch_unwind(|| check(&invalid, 1.0)).is_err(), "{tangent:?}");
+        }
     }
 
     #[test]
@@ -859,6 +926,26 @@ mod tests {
             assert!(is_seam(top, bottom), "u = 0 meridian edge below row {row} is not a seam");
             assert!(is_seam(top + cols, bottom + cols), "u = 1 meridian edge below row {row} is not a seam");
         }
+    }
+
+    #[test]
+    fn preview_orb_tangents_follow_u_on_the_flat_back_face() {
+        let m = preview_orb();
+        let mut reference = m.clone();
+        reference.compute_tangents();
+        // Inside the flat back face, away from its rim blend and the slot, the general tangent
+        // pass follows the direction in which U grows on the deformed surface
+        let mut checked = 0;
+        for (k, (p, n)) in m.positions.iter().zip(&m.normals).enumerate() {
+            if n.dot(-Vec3::Z) < 0.99999 || p.z > -ORB_CUT + 1e-4 || Vec2::new(p.x, p.y).length() > 0.4 || (p.y + 0.03).abs() < 0.12 {
+                continue;
+            }
+            let (t, r) = (m.tangents[k], reference.tangents[k]);
+            assert!(t.truncate().dot(r.truncate()) > 0.9999, "vertex {k} at {p:?}: tangent {t:?}, surface tangent {r:?}");
+            assert_eq!(t.w, r.w, "vertex {k} at {p:?}: handedness");
+            checked += 1;
+        }
+        assert!(checked > 1000, "only {checked} back face vertices checked");
     }
 
     #[test]
