@@ -80,7 +80,7 @@ fn pixel(image: &CursorBitmap, x: i32, y: i32) -> [u8; 4] {
 }
 
 fn vertical_reach(image: &CursorBitmap) -> (i32, i32) {
-    image.rgba.chunks_exact(4).enumerate().filter(|(_, pixel)| pixel[3] > 128).fold((0, 0), |(top, bottom), (index, _)| {
+    image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 128).fold((0, 0), |(top, bottom), (index, _)| {
         let y = (index / usize::from(image.size[0])) as i32 - i32::from(image.hotspot[1]);
         (top.min(y), bottom.max(y))
     })
