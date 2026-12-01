@@ -973,3 +973,95 @@ fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows
     let names = tab_names(&fixture);
     assert_eq!(names.len(), 1, "one tab without categories: {names:?}");
 }
+
+/// Settings made from a picture template: the template id, which also names its picture.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Templated {
+    name: String,
+    template: String,
+}
+
+impl DocumentSettings for Templated {
+    type Preset = (&'static str, &'static str);
+    type Setup = ();
+    type Memory = ();
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn page(&self) -> (f64, f64) {
+        (1.0, 1.0)
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        self.template == other.template
+    }
+
+    fn fits(&self) -> bool {
+        true
+    }
+
+    fn open(&mut self, _setup: &(), untitled: &str) {
+        if self.name.is_empty() {
+            untitled.clone_into(&mut self.name);
+        }
+    }
+
+    fn preset_card(&(id, name): &(&'static str, &'static str), _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new(name.to_owned(), String::new(), Templated { name: String::new(), template: id.to_owned() }, CardSource::preset(None))
+            .picture(id)
+    }
+
+    fn shows_card(&self, card: &Self) -> bool {
+        self.template == card.template
+    }
+
+    fn recent_cards(_cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>> {
+        Vec::new()
+    }
+
+    fn saved_card(name: &str, saved: &Self, _cx: &CardCx<'_, Self>) -> DocumentCard<Self> {
+        DocumentCard::new(name.to_owned(), String::new(), saved.clone(), CardSource::Recent)
+    }
+
+    fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &(), _memory: &mut ()) {
+        self.template.clone_from(&card.settings.template);
+    }
+
+    fn details(_ui: &mut Ui, _values: &mut Self, _cx: &mut DetailsCx<'_, Self>) {}
+}
+
+/// A presets dialog opens with the card of the current template selected (`DocumentSettings::shows_card`), and picture
+/// cards are square, as their pictures are.
+#[trial]
+fn the_current_template_card_is_selected_and_picture_cards_are_square() {
+    use craft_ui::patterns::form_dialogs::{DocumentTabs, PresetCategory};
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::runtime::access::Role;
+
+    let mut settings = Templated { name: String::new(), template: "wood".to_owned() };
+    let source = FakeThumbSource::<String>::new().opaque(true);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<String>::in_context(ui.ctx(), "shows-card-trial", ThumbnailOptions::new());
+        let categories = vec![PresetCategory::new("all", "All", vec![("brick", "Brick wall"), ("wood", "Wood planks"), ("stone", "Stone")])];
+        let _ = NewDocumentDialog::over(Bind::bound(&mut settings))
+            .categories(categories)
+            .tabs(DocumentTabs::Presets)
+            .thumbnails(&thumbnails, &source, |id: &str| id.to_owned())
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let tree = fixture.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|name| !name.is_empty())).collect();
+    assert_eq!(cards.len(), 3, "the tab lists the three templates");
+    let selected: Vec<_> = cards.iter().filter(|key| tree.selected_of(**key) == Some(true)).filter_map(|key| tree.name_of(*key)).collect();
+    assert_eq!(selected.len(), 1, "one card is selected: {selected:?}");
+    assert!(selected[0].starts_with("Wood planks"), "the current template's card is the selected one: {selected:?}");
+    let card = cards.first().and_then(|key| tree.bounds_of(*key)).expect("a card's bounds");
+    assert!(card.height() > card.width() * 0.8, "a picture card is about square, not a wide page card: {card:?}");
+}
