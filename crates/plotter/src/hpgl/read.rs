@@ -1,5 +1,5 @@
 //! HP-GL import without a document model: VectorCraft's reader (`crates/cad/src/hpgl.rs`), which
-//! plays a plot file into the [`Shape`]s it paints, in plotter units (40 to the millimetre, y up),
+//! plays a plot file into the [`Shape`](crate::hpgl::plot::Shape)s it paints, in plotter units (40 to the millimetre, y up),
 //! turned by RO. Mapping them into a document is the caller's.
 
 use super::lex::{ETX, Lexer};
