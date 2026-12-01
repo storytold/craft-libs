@@ -93,6 +93,26 @@ fn a_document_dialog_keeps_the_decimals_of_its_number_rows() {
     assert!(!shown(ParamLayout::Beside).iter().any(|text| text == "0.50"), "the plain layout trims the zero");
 }
 
+/// In an app whose fields write every decimal of their step (`NumberPrecision::Stepped`, FilmCraft's "0.0 dB"), a
+/// number row of a plain dialog does too, where the standard precision trims the zero.
+#[trial]
+fn a_stepped_apps_number_row_writes_every_decimal_of_its_step() {
+    let shown = |precision: craft_ui::text::NumberPrecision| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut fields = DialogFields::new();
+            ParamDialog::new("gain", "Audio Gain", vec![Param::number("gain", "Adjust Gain by", 0.0, 0.1, 1)])
+                .values(Bind::bound(&mut fields))
+                .show(ui);
+        });
+        fixture.root_value(precision);
+        fixture.room(vec2(900.0, 700.0));
+        fixture.settle();
+        fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>()
+    };
+    assert!(shown(craft_ui::text::NumberPrecision::Stepped).iter().any(|text| text == "0.0"), "a stepped app writes the tenth");
+    assert!(!shown(craft_ui::text::NumberPrecision::Standard).iter().any(|text| text == "0.0"), "the standard precision trims it");
+}
+
 /// A dialog that closes when unchanged shows Close in place of OK and Cancel until a value differs from the opening one.
 #[trial]
 fn an_unchanged_dialog_shows_close_until_a_field_changes() {

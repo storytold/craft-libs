@@ -28,7 +28,7 @@ use crate::runtime::env::{Env, Label, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::SurfaceKind;
-use crate::text::{NumberField, RangeAlert, SelectableText, TextField, UnitPlacement};
+use crate::text::{NumberField, NumberPrecision, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
@@ -1083,7 +1083,7 @@ impl<'p> Pass<'p> {
             let mut field = match (option.length(), option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
-                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
+                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, every_decimal(ui, self.shaded)),
             }
             .step(step);
             if let Some(key) = &line.automation_key {
@@ -1125,10 +1125,17 @@ impl<'p> Pass<'p> {
         let unit_name = self.words.unit.clone();
         if choices.is_shared() {
             line.show(ui, |ui| {
-                let mut field =
-                    bound_field(self.units, line.name.clone(), line.bind(Some(base / factor), None), *decimals, Some(chosen.kind), None, self.shaded)
-                        .step(*step / factor)
-                        .id_salt("field");
+                let mut field = bound_field(
+                    self.units,
+                    line.name.clone(),
+                    line.bind(Some(base / factor), None),
+                    *decimals,
+                    Some(chosen.kind),
+                    None,
+                    every_decimal(ui, self.shaded),
+                )
+                .step(*step / factor)
+                .id_salt("field");
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
@@ -1754,7 +1761,8 @@ impl<'p> Pass<'p> {
                     }
                     None => {}
                 }
-                let field = line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, self.shaded).range(range.clone());
+                let field =
+                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, every_decimal(ui, self.shaded)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -1902,6 +1910,13 @@ fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, u
 
 /// [`number_field`] over `value`, read and written with `codec` when the row has one. A `fixed` field shows every one
 /// of its decimals.
+/// Whether a number row writes every decimal it has ("0.0 dB"): on a shaded card, as a document dialog does, and in an
+/// app whose fields write every decimal of their step ([`NumberPrecision::Stepped`]), which the row's own codec would
+/// otherwise trim.
+fn every_decimal(ui: &Ui, shaded: bool) -> bool {
+    shaded || Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped
+}
+
 fn bound_field(
     units: &Units,
     name: Label,
