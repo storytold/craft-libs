@@ -186,7 +186,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let RowMeasure { at, rect, cells, state, flags, tree } = row;
         let len = self.source.len();
         let key = self.source.key(at);
-        let item_id = sub(id, ("key", key_hash(&key)));
+        let item_id = super::members::item_id(&ctx, id, &key);
         let position = self.row_position(at, cells.len(), tree);
         let columns: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
         let column_count = cells.len();

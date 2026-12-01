@@ -1752,6 +1752,43 @@ fn a_palette_stays_while_the_root_shows_a_floating_pane() {
     }
 }
 
+/// A palette window stays shown while the root window shows a floating, modeless layer, as a canvas's contextual task bar
+/// is: it takes keys within its own focus scope, but it is neither a popup nor a modal, so a click on the palette cannot
+/// bring the palette over anything it guards.
+#[trial]
+fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
+    let windows = Windows::new();
+    let frame = |floating: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if floating {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().modeless()));
+                Modal { common: Common::new(), props }.id_salt("bar").show(ui, |_, _| {});
+            }
+        })
+    };
+    // The palette's visibility as its window would have it: opened as its builder says, then each Visible command.
+    let first = frame(false);
+    let (tool, builder) = builder_titled(&first, "tool");
+    let mut shown = builder.visible != Some(false);
+    let follow = |shown: &mut bool, out: Out| {
+        for (id, command) in out.commands {
+            if let (true, ViewportCommand::Visible(visible)) = (id == tool, command) {
+                *shown = visible;
+            }
+        }
+    };
+    follow(&mut shown, first);
+    for _ in 0..3 {
+        follow(&mut shown, frame(false));
+    }
+    assert!(shown, "the palette shows before the floating layer opens");
+    for _ in 0..4 {
+        follow(&mut shown, frame(true));
+    }
+    assert!(shown, "the palette is not hidden beside the floating layer");
+}
+
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
 /// opens hidden and appears in the frames after.
 #[trial]
