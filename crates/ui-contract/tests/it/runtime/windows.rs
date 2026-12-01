@@ -1726,6 +1726,28 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
     assert_eq!(back, Some(true), "the palette returns once the modal closed");
 }
 
+/// A palette window stays shown while the root window shows a floating, modeless layer, as a canvas's contextual task bar
+/// is: it takes keys within its own focus scope, but it is neither a popup nor a modal, so a click on the palette cannot
+/// bring the palette over anything it guards.
+#[trial]
+fn a_palette_stays_shown_beside_a_floating_layer_of_the_root() {
+    let windows = Windows::new();
+    let frame = |floating: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if floating {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().modeless()));
+                Modal { common: Common::new(), props }.id_salt("bar").show(ui, |_, _| {});
+            }
+        })
+    };
+    for _ in 0..4 {
+        frame(false);
+    }
+    let hidden = (0..4).flat_map(|_| frame(true).commands).any(|(id, command)| id != ViewportId::ROOT && command == ViewportCommand::Visible(false));
+    assert!(!hidden, "the palette is not hidden beside the floating layer");
+}
+
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
 /// opens hidden and appears in the frames after.
 #[trial]
