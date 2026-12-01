@@ -157,6 +157,30 @@ fn a_centred_notice_hosts_content_under_its_actions() {
     assert!(clicked.get(), "the click reaches the app");
 }
 
+/// A centred notice keeps `space.gap.section` between its message and its actions, so an empty state's button does
+/// not sit against the last line of its description. Side by side and stacked actions both keep it.
+#[trial]
+fn a_centred_notice_keeps_the_section_gap_before_its_actions() {
+    for (room, labels) in [(500.0, &["Create New Library"][..]), (220.0, &["Create a New Library", "Open an Existing Library"][..])] {
+        let section = Rc::new(Cell::new(0.0));
+        let seen = Rc::clone(&section);
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.section);
+            let mut notice = Notice::new(Tone::Neutral, "No account required.").layout(NoticeLayout::Centred).title("Local Libraries");
+            for label in labels {
+                notice = notice.action(NoticeAction::new(*label));
+            }
+            let _ = notice.show(ui);
+        });
+        fixture.room(Vec2::new(room, 400.0)).settle();
+        let message = fixture.texts().iter().find(|run| run.text == "No account required.").map(|run| run.rect).expect("the message is painted");
+        let action = fixture.by_label(labels[0]).expect("the first action");
+        let (gap, section) = (action.rect.top() - message.bottom(), section.get());
+        assert!(section > 0.0, "the tokens give a section gap");
+        assert!(gap >= section - 0.5, "in a {room} wide room the action stands {gap} under the message, under the section gap {section}");
+    }
+}
+
 /// When a row notice's actions exceed its width, they wrap onto further rows inside the notice's bounds so none is cut
 /// off, and clicking a wrapped action at its centre reports it.
 #[trial]

@@ -157,7 +157,7 @@ pub struct NoticeStyle {
     /// How far a byline beside a brand title sits above the title's bottom edge.
     byline_lift: f32,
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
-    /// actions (at least the gap before the actions).
+    /// actions (at least the gap before the actions); in a centred notice, between the message and the actions.
     stack: f32,
     /// The message's role and colour.
     #[style(text)]
@@ -483,7 +483,8 @@ impl<'a> Notice<'a> {
         } else {
             let parts = [icon, title.map(|size| size.y), Some(message.y), (!actions.is_empty()).then_some(actions_height)];
             let shown: Vec<f32> = parts.into_iter().flatten().chain(self.content_sizes.iter().map(|size| size.y)).collect();
-            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gap * shown.len().saturating_sub(1) as f32)
+            let lead = if actions.is_empty() { 0.0 } else { (stack - gap).max(0.0) };
+            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gap * shown.len().saturating_sub(1) as f32 + lead)
         };
         let lines = line_sizes.iter().map(|size| size.y).collect();
         Plan {
@@ -581,7 +582,7 @@ impl Component for Notice<'_> {
                 TextLook::new(TypeRole::Body, stateful(muted)),
                 SurfaceLook::new(Stateful::new(cx.color(Rgba::TRANSPARENT))),
                 Insets::horizontal(control.pad_x),
-                0.0,
+                cx.tokens.space.gap.section,
             ),
         };
         let bar_ink = if key.layout == NoticeLayout::Bar { Some(message.color.clone()) } else { None };
@@ -751,6 +752,7 @@ impl Component for Notice<'_> {
                 }
             }
             placed.content = self.content_sizes.iter().map(|size| put(*size)).collect();
+            lower_actions(&mut placed.actions, &mut placed.content, cx.style.stack - gap);
         }
         if self.layout == NoticeLayout::Centred
             && let Some(title) = placed.title
@@ -930,6 +932,17 @@ pub(crate) fn tone_icon(tone: Tone) -> Option<&'static str> {
         Tone::Warn => Some("warning"),
         Tone::Bad => Some("error"),
         _ => None,
+    }
+}
+
+/// Moves a centred notice's actions, and the leaves under them, `lead` further down, so they stand the stack gap
+/// under the message. A notice without actions keeps its leaves where they are.
+fn lower_actions(actions: &mut [Rect], content: &mut [Rect], lead: f32) {
+    if actions.is_empty() || lead <= 0.0 {
+        return;
+    }
+    for rect in actions.iter_mut().chain(content.iter_mut()) {
+        *rect = rect.translate(Vec2::new(0.0, lead));
     }
 }
 
