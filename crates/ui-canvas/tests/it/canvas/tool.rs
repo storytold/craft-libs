@@ -2459,6 +2459,7 @@ fn the_picture_of_a_pass_shows_that_passes_press_and_moves() {
 struct Orbit {
     /// The vertical travel of each wheel share it was given.
     wheels: Vec<f32>,
+    raw_wheels: Vec<f32>,
     /// The button of each press.
     presses: Vec<PointerButton>,
     drags: usize,
@@ -2487,8 +2488,10 @@ impl CanvasTool for Orbit {
         matches!(button, PointerButton::Primary | PointerButton::Middle)
     }
 
-    fn wheel(&mut self, wheel: &craft_behavior::Wheel, _: Pos2, _: &mut ToolContext<'_>) -> bool {
-        self.wheels.push(wheel.scroll.y + wheel.lines.y);
+    fn wheel(&mut self, wheel: &craft_behavior::Wheel, _: Pos2, cx: &mut ToolContext<'_>) -> bool {
+        let travel = wheel.scroll.y + wheel.lines.y;
+        self.raw_wheels.push(travel);
+        self.wheels.push(if cx.invert_wheel_zoom { -travel } else { travel });
         true
     }
 
@@ -2542,6 +2545,7 @@ fn middle_drag(fixture: &mut Fixture, at: Pos2, by: Vec2) {
 #[trial]
 fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     let mut travel = Vec::new();
+    let mut raw_travel = Vec::new();
     for inverted in [false, true] {
         let (mut fixture, tool, _, rerun) = orbit_rig(false, inverted);
         let at = fixture.by_role(Role::CANVAS)[0].center();
@@ -2555,6 +2559,7 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
         assert_eq!(wheels.len(), 1, "one notch reaches the tool once: {wheels:?}");
         assert_ne!(wheels[0], 0.0, "the share carries the notch");
         travel.push(wheels[0]);
+        raw_travel.push(tool.borrow().raw_wheels[0]);
 
         middle_drag(&mut fixture, at, BY);
         let tool = tool.borrow();
@@ -2562,6 +2567,7 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
         assert!(tool.drags >= 1, "its moves reach the tool");
         assert_eq!(tool.releases, 1, "and its release");
     }
+    assert_eq!(raw_travel[0], raw_travel[1], "raw wheel shares must not invert pan");
     assert!(travel[0] * travel[1] < 0.0, "Invert Wheel Zoom turns the tool's share the other way: {travel:?}");
 
     // With a view the wheel zooms the view and the middle button pans it; neither reaches the tool.

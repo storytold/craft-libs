@@ -217,13 +217,14 @@ impl CanvasTool for TurnTool {
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
-    fn wheel(&mut self, wheel: &Wheel, _: Pos2, _: &mut ToolContext<'_>) -> bool {
+    fn wheel(&mut self, wheel: &Wheel, _: Pos2, cx: &mut ToolContext<'_>) -> bool {
         // A wheel line is a notch; a device that scrolls in points takes one every 50 of them.
         let notches = if wheel.lines.y != 0.0 { wheel.lines.y } else { wheel.scroll.y / 50.0 };
         let factor = 1.1_f64.powf(f64::from(notches)) * f64::from(wheel.zoom);
         if !(factor.is_finite() && factor > 0.0) || factor == 1.0 {
             return false;
         }
+        let factor = if cx.invert_wheel_zoom { 1.0 / factor } else { factor };
         self.scale = (self.scale * factor).clamp(0.25, 4.0);
         true
     }

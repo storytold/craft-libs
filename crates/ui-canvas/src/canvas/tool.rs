@@ -274,6 +274,8 @@ pub struct ToolContext<'a> {
     /// Whether Caps Lock is on now (a brush shows its precise cursor): the platform's toggle state, read once per
     /// pass, not a count of key presses.
     pub caps_lock: bool,
+    /// Whether the user inverts wheel zoom. A viewless tool applies this only to its zoom gesture, not to pan.
+    pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
     gesture: Option<GestureId>,
     down: &'a [Key],
@@ -335,6 +337,7 @@ impl<'a> ToolContext<'a> {
             gesture: None,
             down: &[],
             caps_lock: false,
+            invert_wheel_zoom: false,
             painter: None,
             style: None,
             env: None,
@@ -798,9 +801,9 @@ pub trait CanvasTool {
         Cursor::System(CursorIcon::Default)
     }
 
-    /// A wheel share over a canvas without a view, at `pointer` in the canvas's space, its scroll and zoom flipped
-    /// under `NavigationOptions::invert_wheel_zoom`; true when the tool used it. A canvas with a view moves its view
-    /// with the wheel and never calls this. Default: `false`.
+    /// A raw wheel share over a canvas without a view, at `pointer` in the canvas's space; true when the tool used it.
+    /// Use `cx.invert_wheel_zoom` to invert a zoom gesture, keeping panning direction intact. A canvas with a view
+    /// moves its view with the wheel and never calls this. Default: `false`.
     fn wheel(&mut self, wheel: &craft_behavior::Wheel, pointer: Pos2, cx: &mut ToolContext<'_>) -> bool {
         let _ = (wheel, pointer, cx);
         false
