@@ -94,6 +94,10 @@ pub struct FramePreview<'a> {
     /// The status line text; an empty text shows no line.
     #[prop(into)]
     status: Option<Label>,
+    /// The size in pixels of a frame that has no picture (a gap in a trim): with no frame the preview fits a black box
+    /// of this size, as it fits a frame, with the status centred in it.
+    #[prop]
+    blank: Option<Vec2>,
     /// Strokes the fitted frame rect, just inside the frame, in this tone's ink.
     #[style_key]
     #[prop]
@@ -109,7 +113,7 @@ pub(crate) type PictureProvider<'a> = Box<dyn FnMut(usize, Vec2) -> Option<(Text
 impl<'a> FramePreview<'a> {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
-        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, outline: None }.label(label)
+        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, blank: None, outline: None }.label(label)
     }
 
     fn status_text(&self) -> Option<&str> {
@@ -177,11 +181,20 @@ impl Component for FramePreview<'_> {
                 }
             }
             (None, run, line) => {
+                // A blank frame is a black box at the frame's place; the status names it in its middle.
+                let target = match self.blank {
+                    Some(size) => {
+                        let target = frame_rect(rect, size, self.fit).0.intersect(rect);
+                        fill_letterbox(ui, target);
+                        target
+                    }
+                    None => rect,
+                };
                 if let Some(color) = cx.style.outline {
-                    ui.draw().stroke_placed(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
+                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
                 }
                 if let (Some(run), Some(line)) = (run, line) {
-                    ui.draw().text(Rect::from_center_size(rect.center(), line), &run);
+                    ui.draw().text(Rect::from_center_size(target.center(), line), &run);
                 }
             }
         }

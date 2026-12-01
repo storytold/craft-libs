@@ -1,6 +1,6 @@
 //! [`VideoScopes`]: the video scopes of a monitor, one framed cell each, in a grid nearest 4:3.
 
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, Pad, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
@@ -65,12 +65,14 @@ pub struct VideoScopeFrame<'a> {
     pub scale: LevelScale,
     /// A multiplier of every cell's ink; 1 by default.
     pub gain: f32,
+    /// Names that take the place of a cell's own, for a scope whose name says its mode ("Waveform (RGB)").
+    pub names: Vec<(VideoScope, Label)>,
 }
 
 impl<'a> VideoScopeFrame<'a> {
     /// A frame with no cells counted, graticules in `scale` and `gain` 1.
     pub fn new(scale: LevelScale) -> Self {
-        Self { levels: None, parade: None, histogram: None, yuv: None, hls: None, scale, gain: 1.0 }
+        Self { levels: None, parade: None, histogram: None, yuv: None, hls: None, scale, gain: 1.0, names: Vec::new() }
     }
 
     /// The waveform's counts.
@@ -106,6 +108,13 @@ impl<'a> VideoScopeFrame<'a> {
     /// A multiplier of every cell's ink.
     pub fn gain(mut self, gain: f32) -> Self {
         self.gain = gain;
+        self
+    }
+
+    /// Names the `scope`'s cell `name` in place of its own: a waveform or parade whose name says its mode.
+    pub fn name(mut self, scope: VideoScope, name: impl Into<Label>) -> Self {
+        self.names.retain(|(kind, _)| *kind != scope);
+        self.names.push((scope, name.into()));
         self
     }
 }
@@ -193,6 +202,7 @@ impl<'a> VideoScopes<'a> {
                         VideoScope::VectorscopeYuv => (words.vectorscope_yuv.clone(), "vectorscopeYuv", false),
                         VideoScope::VectorscopeHls => (words.vectorscope_hls.clone(), "vectorscopeHls", false),
                     };
+                    let name = self.frame.names.iter().find(|(scope, _)| *scope == kind).map_or(name, |(_, own)| own.clone());
                     let plot_key = if hdr && level {
                         hdr = false;
                         self.automation_key.as_deref().map(|k| part_key(k, "hdrWaveform"))
@@ -207,6 +217,10 @@ impl<'a> VideoScopes<'a> {
                         cell = cell.automation_key(part_key(owner, &format!("view.{key}")));
                     }
                     cell.show_at(ui, rect, |ui, cx| {
+                        // Under `Plot` the whole cell is the scope's well, so the cells read as one dark field.
+                        if look == ScopeCells::Plot {
+                            let _ = ScopeWell { common: Common::new() }.show_at(ui, rect);
+                        }
                         let plot_rect = match look {
                             ScopeCells::Framed => {
                                 let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
@@ -227,7 +241,7 @@ impl<'a> VideoScopes<'a> {
                                     }
                                     plot.show_at(ui, plot_rect);
                                 } else {
-                                    Text::new(words.no_data.clone()).show(ui);
+                                    no_data(ui, look, &words.no_data, plot_rect);
                                 }
                             }
                             VideoScope::Histogram => {
@@ -241,7 +255,7 @@ impl<'a> VideoScopes<'a> {
                                     }
                                     plot.show_at(ui, plot_rect);
                                 } else {
-                                    Text::new(words.no_data.clone()).show(ui);
+                                    no_data(ui, look, &words.no_data, plot_rect);
                                 }
                             }
                             VideoScope::VectorscopeYuv | VideoScope::VectorscopeHls => {
@@ -251,7 +265,7 @@ impl<'a> VideoScopes<'a> {
                                     let square = Rect::from_center_size(plot_rect.center(), egui::vec2(side, side));
                                     VectorscopePlot::new(name.clone(), frame).gain(self.frame.gain).show_at(ui, square);
                                 } else {
-                                    Text::new(words.no_data.clone()).show(ui);
+                                    no_data(ui, look, &words.no_data, plot_rect);
                                 }
                             }
                         }
@@ -262,6 +276,72 @@ impl<'a> VideoScopes<'a> {
                 }
             })
             .output
+    }
+}
+
+/// A cell's no-data line: at the cell's start in a framed card, centred in the plot's room where the plot fills its
+/// cell, as an editor's empty scope shows it.
+fn no_data(ui: &mut egui::Ui, look: ScopeCells, text: &Label, room: Rect) {
+    let mut line = Text::new(text.clone());
+    if look == ScopeCells::Plot {
+        let size = line.measure_in(ui, Proposal::Ideal).min(room.size());
+        line.show_at(ui, Rect::from_center_size(room.center(), size));
+    } else {
+        line.show(ui);
+    }
+}
+
+/// A scope cell's well under [`ScopeCells::Plot`]: the cell filled square with the scopes' data well colour. Not
+/// interactive, and no node of its own.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(sample = ScopeWell::sample)]
+struct ScopeWell {
+    #[common]
+    common: Common,
+}
+
+impl ScopeWell {
+    /// A cell's well.
+    fn sample() -> Self {
+        ScopeWell { common: Common::new() }
+    }
+}
+
+/// The fill of a [`ScopeWell`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct ScopeWellStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    well: StyleColor,
+}
+
+impl Component for ScopeWell {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = ScopeWellStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: ScopeWellStyleKey) -> ScopeWellStyle {
+        ScopeWellStyle { metrics: Metrics::new(), well: cx.color(cx.tokens.color.data.scope) }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+        egui::Vec2::ZERO
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.well);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 

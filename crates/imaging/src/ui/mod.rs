@@ -106,7 +106,7 @@ pub use scopes::{
     ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
 };
 pub use scopes::{
-    LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes,
+    ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes,
     video_scope_cells,
 };
 pub use select::{

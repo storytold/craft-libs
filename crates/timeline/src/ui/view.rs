@@ -599,7 +599,12 @@ impl<'a> TimelineView<'a> {
     fn span(&self, view: &TimeView, width: f32) -> ScrollSpan {
         let pps = view.points_per_second;
         let visible = view.start.seconds()..view.start.seconds() + f64::from(width) / pps;
-        let content = 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end);
+        // A view that fits a range (a monitor's strip) scrolls over that range alone, so its fitted thumb spans the bar;
+        // a timeline keeps room past its end.
+        let content = match self.fit_origin {
+            Some(origin) => origin.seconds().min(visible.start)..self.end.max(origin).seconds().max(visible.end),
+            None => 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end),
+        };
         let width = f64::from(width);
         ScrollSpan::new(content, visible).resize_ends(width / TimeView::MAX_ZOOM..=width / TimeView::least_zoom(self.end, width as f32))
     }

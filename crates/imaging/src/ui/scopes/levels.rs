@@ -30,17 +30,48 @@ pub struct LevelFrame<'a> {
     pub columns: usize,
     /// Levels in each column.
     pub levels: usize,
-    /// One waveform channel, or three or four parade channels.
+    /// One waveform channel, or three or four channels: a parade's, or an overlaid waveform's.
     pub channels: usize,
     /// Producer revision, advanced whenever the counts change.
     pub revision: u64,
+    /// How the channels share the plot.
+    pub layout: ChannelLayout,
 }
 
 impl<'a> LevelFrame<'a> {
-    /// A frame of level counts with a revision advanced whenever the counts change.
+    /// A frame of level counts with a revision advanced whenever the counts change, its channels side by side.
     pub const fn new(counts: &'a [u32], columns: usize, levels: usize, channels: usize, revision: u64) -> Self {
-        Self { counts, columns, levels, channels, revision }
+        Self { counts, columns, levels, channels, revision, layout: ChannelLayout::Side }
     }
+
+    /// The frame with its channels over each other across the whole plot: an RGB waveform.
+    #[must_use]
+    pub const fn overlaid(mut self) -> Self {
+        self.layout = ChannelLayout::Overlay;
+        self
+    }
+
+    /// Whether the frame is a waveform: one channel, or channels over each other.
+    const fn is_waveform(&self) -> bool {
+        self.channels == 1 || matches!(self.layout, ChannelLayout::Overlay)
+    }
+
+    /// The columns of the plot's image.
+    fn image_columns(&self) -> Option<usize> {
+        if matches!(self.layout, ChannelLayout::Overlay) { Some(self.columns) } else { self.columns.checked_mul(self.channels) }
+    }
+}
+
+/// How a level frame's channels share the plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ChannelLayout {
+    /// Side by side, each in a part of the plot: a parade.
+    #[default]
+    Side,
+    /// Over each other across the whole plot, each in its tint and added as light: a waveform whose R, G and B traces
+    /// show in their colours.
+    Overlay,
 }
 
 /// Labels on the right edge of a percent scale.
@@ -161,7 +192,7 @@ impl Component for LevelPlot<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<ScopeWords>();
-        let name = if self.frame.channels == 1 { &words.waveform } else { &words.parade };
+        let name = if self.frame.is_waveform() { &words.waveform } else { &words.parade };
         access.name(Name::Text(name.as_str().to_owned()));
         if matches!(self.scale, LevelScale::Nits { .. }) {
             access.description(words.nits_axis.as_str().to_owned());
@@ -173,8 +204,10 @@ impl Component for LevelPlot<'_> {
         if !matches!(frame.channels, 1 | 3 | 4) || frame.columns == 0 || frame.levels == 0 {
             return;
         }
-        let Some(width) = frame.columns.checked_mul(frame.channels) else { return };
-        let Some(len) = width.checked_mul(frame.levels) else { return };
+        let Some(len) = frame.columns.checked_mul(frame.channels).and_then(|cells| cells.checked_mul(frame.levels)) else { return };
+        if frame.image_columns().is_none() {
+            return;
+        }
         if frame.counts.len() != len {
             return;
         }
@@ -188,7 +221,7 @@ impl Component for LevelPlot<'_> {
         draw.fill(&PaintShape::Rect(rect, style.radius), style.well);
 
         let colours = style.tints.map(|color| color.egui());
-        let key = Revision::of(&(frame.revision, frame.columns, frame.levels, frame.channels, self.gain.to_bits(), colours));
+        let key = Revision::of(&(frame.revision, frame.columns, frame.levels, frame.channels, frame.layout, self.gain.to_bits(), colours));
         let store = TextureStore::<()>::in_context(&cx.ctx, (cx.id, "levels"), TextureStoreOptions::frames());
         let state = store.state(&cx.ctx, &(), key);
         let texture =
@@ -196,8 +229,9 @@ impl Component for LevelPlot<'_> {
         let painter = ui.content_painter(cx);
         painter.picture(texture.id, plot, texture.uv(), 0.0);
 
-        for channel in 1..frame.channels {
-            let x = plot.left() + plot.width() * channel as f32 / frame.channels as f32;
+        let parts = if frame.is_waveform() { 1 } else { frame.channels };
+        for channel in 1..parts {
+            let x = plot.left() + plot.width() * channel as f32 / parts as f32;
             draw.stroke(&PaintShape::Path(vec![pos2(x, plot.top()), pos2(x, plot.bottom())]), StrokeWidth::Hairline, style.ring);
         }
         let line = |value: f32, range: (f32, f32), label: String, right: Option<String>, color: StyleColor| {
@@ -242,7 +276,8 @@ impl Component for LevelPlot<'_> {
                 text(
                     &painter,
                     rect,
-                    pos2(plot.right() + style.gap, plot.top()),
+                    // In the end margin, just under the top line, so it stands clear of the peak's line.
+                    pos2(plot.right() + style.gap, plot.top() + style.font),
                     cx.words::<ScopeWords>().nits_unit.as_str(),
                     style.font,
                     style.ring,
@@ -258,11 +293,29 @@ impl Component for LevelPlot<'_> {
 }
 
 fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> ColorImage {
-    let width = frame.columns * frame.channels;
+    let width = frame.image_columns().unwrap_or(0);
     let mut pixels = vec![Color32::TRANSPARENT; width * frame.levels];
     let peak = frame.counts.iter().copied().max().unwrap_or(0) as f32;
     let normal = peak.ln_1p();
-    if normal > 0.0 {
+    if normal > 0.0 && matches!(frame.layout, ChannelLayout::Overlay) && frame.channels > 1 {
+        // Each channel's tint is added as light, so where R, G and B meet the trace is white.
+        for level in 0..frame.levels {
+            for column in 0..frame.columns {
+                let mut light = [0.0_f32; 4];
+                for channel in 0..frame.channels {
+                    let count = frame.counts[(channel * frame.levels + level) * frame.columns + column];
+                    let alpha = ((count as f32).ln_1p() / normal * gain).clamp(0.0, 1.0);
+                    let [r, g, b, _] = colours[channel.min(3)].to_array();
+                    for (sum, value) in light.iter_mut().zip([r, g, b]) {
+                        *sum += f32::from(value) * alpha;
+                    }
+                    light[3] = light[3].max(alpha * 255.0);
+                }
+                let [r, g, b, a] = light.map(|value| value.round().clamp(0.0, 255.0) as u8);
+                pixels[(frame.levels - 1 - level) * width + column] = Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a);
+            }
+        }
+    } else if normal > 0.0 {
         for channel in 0..frame.channels {
             let tint = colours[if frame.channels == 1 { 3 } else { channel }];
             for level in 0..frame.levels {

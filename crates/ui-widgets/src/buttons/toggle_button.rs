@@ -79,8 +79,8 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     meaning: Option<SwitchMeaning>,
-    /// How the button shows that it is on, in place of the place's: a labelled toggle otherwise takes the accent's
-    /// soft plate, and an icon-only one the scope's [`ActiveLook`](super::ActiveLook). A track's targeting switch that
+    /// How the button shows that it is on, in place of the place's: a toggle otherwise takes the scope's
+    /// [`ActiveLook`](super::ActiveLook), the accent's soft plate by default. A track's targeting switch that
     /// shows the track's name is a solid accent tile while on (`HeaderLayout::LabelTarget` in the timeline).
     #[style_key]
     #[prop]
@@ -173,7 +173,9 @@ impl Component for ToggleButton<'_> {
         let on = match (tone, key.active_look) {
             (Some(tone), _) => face::tone_parts(cx, tone),
             (None, Some(look)) => face::active_parts(cx, look),
-            (None, None) => face::on_parts(cx),
+            // A labelled toggle shows on as the scope's toggles do: the accent's soft plate by default, the pressed fill in
+            // an app whose toggles had it (FilmCraft's `ActiveLook::Pressed`).
+            (None, None) => face::active_parts(cx, cx.env::<super::ActiveLook>()),
         };
         let off = face::arranged_look(cx, key.arrangement);
         let (mut text, mut icon) = face::ink(cx);
