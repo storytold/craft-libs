@@ -103,7 +103,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
         // what the collection shows.
-        self.in_view = env.scroll_owner.is_some_and(|owner| owner.view) && comp.items().max_rows.is_none();
+        self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
         self.selection = match comp.selection() {
             Some(bind) => match bind.get() {
@@ -1444,6 +1444,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 /// scroll along that axis belongs to the collection, so such a body is a second owner.
 fn shares_scroll(props: &CollectionProps, env: &Env) -> bool {
     env.scroll_owner.is_some() && if props.overflow == Axis::X { env.unbounded.0 } else { env.unbounded.1 }
+}
+
+/// Whether a collection shares the containing view's scroll and document key scope. A capped collection owns
+/// its own scrolling even inside a view.
+pub(super) fn shares_view(props: &CollectionProps, env: &Env) -> bool {
+    env.in_view_body() && props.max_rows.is_none()
 }
 
 /// Whether the collection scrolls its rows itself in the scope `env`: a capped one does, bounded by its rows, inside a
