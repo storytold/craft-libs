@@ -189,7 +189,7 @@ fn pdfcraft_dark_text_meets_the_minimum_on_interactive_fills() {
         let appearance =
             Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
         let c = resolve(theme, appearance, Some(app)).tokens.color;
-        for ground in [c.surface.control, c.state.hover, c.state.pressed] {
+        for ground in [c.surface.sunken, c.state.hover, c.state.pressed] {
             let faint = craft_theme::contrast_ratio(c.text.faint, ground);
             let muted = craft_theme::contrast_ratio(c.text.muted, ground);
             assert!(faint >= craft_theme::text_contrast_min(Contrast::Standard), "{id}: faint text contrast {faint}");
