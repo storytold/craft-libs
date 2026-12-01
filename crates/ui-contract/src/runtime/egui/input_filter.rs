@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 
-use craft_keymap::Chord;
 use egui::{Context, Event, ViewportId};
 
 use super::injected::{egui_modifiers, key_press, key_release};
@@ -44,15 +43,48 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
     dismiss_input(ctx, input);
     let queued = Service::<Pending>::run(ctx, |pending| pending.by_viewport.remove(&input.viewport_id));
     let Some(queued) = queued else { return };
-    let platform = craft_keymap::egui::platform(ctx);
+    insert_equivalents(input, queued, craft_keymap::egui::platform(ctx));
+}
+
+/// Adds `queued` to `input.events`. A key press goes ahead of the first key-up of its key that the window delivered
+/// and no earlier press of the batch took: that key-up is its release. Without one, a press goes last, and a tap with
+/// its own release after it. Each key-up is one press's release, so two taps of a key in one batch are two whole
+/// taps.
+fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, platform: craft_keymap::Platform) {
+    let mut taken = vec![false; input.events.len()];
+    let mut before: Vec<Vec<Event>> = vec![Vec::new(); input.events.len()];
+    let mut last = Vec::new();
     for equivalent in queued {
-        match equivalent {
-            KeyEquivalent::Copy => input.events.push(Event::Copy),
-            KeyEquivalent::Cut => input.events.push(Event::Cut),
-            KeyEquivalent::Press(chord) => insert_press(input, chord, platform, false),
-            KeyEquivalent::Tap(chord) => insert_press(input, chord, platform, true),
+        let (chord, tap) = match equivalent {
+            KeyEquivalent::Copy => {
+                last.push(Event::Copy);
+                continue;
+            }
+            KeyEquivalent::Cut => {
+                last.push(Event::Cut);
+                continue;
+            }
+            KeyEquivalent::Press(chord) => (chord, false),
+            KeyEquivalent::Tap(chord) => (chord, true),
+        };
+        let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
+        let release =
+            input.events.iter().zip(&taken).position(|(e, taken)| !taken && matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
+        match release.and_then(|at| Some((taken.get_mut(at)?, before.get_mut(at)?))) {
+            Some((taken, presses)) => {
+                *taken = true;
+                presses.push(key_press(key, modifiers));
+            }
+            None => {
+                last.push(key_press(key, modifiers));
+                if tap {
+                    last.push(key_release(key, modifiers));
+                }
+            }
         }
     }
+    let delivered = std::mem::take(&mut input.events);
+    input.events = before.into_iter().zip(delivered).flat_map(|(presses, event)| presses.into_iter().chain([event])).chain(last).collect();
 }
 
 /// The policy step: under [`WindowInput::Dropped`] a hosted window's input keeps none of the window system's events or
@@ -65,18 +97,6 @@ fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
     input.events.clear();
     input.hovered_files.clear();
     input.dropped_files.clear();
-}
-
-/// Puts the press of `chord` ahead of its key-up when that is already in the input, else last; `tap` adds the
-/// release right after it when no key-up is queued. A queued key-up is the press's release, so a tap never brings two.
-fn insert_press(input: &mut egui::RawInput, chord: Chord, platform: craft_keymap::Platform, tap: bool) {
-    let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
-    let queued = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
-    let at = queued.unwrap_or(input.events.len());
-    input.events.insert(at, key_press(key, modifiers));
-    if tap && queued.is_none() {
-        input.events.push(key_release(key, modifiers));
-    }
 }
 
 /// What the platform's menu reports about itself, per viewport: whether a menu is open, whether the next closing
