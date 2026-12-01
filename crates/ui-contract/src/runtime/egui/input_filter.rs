@@ -68,13 +68,14 @@ fn drop_window_input(ctx: &Context, input: &mut egui::RawInput) {
 }
 
 /// Puts the press of `chord` ahead of its key-up when that is already in the input, else last; `tap` adds the
-/// release right after it.
+/// release right after it when no key-up is queued. A queued key-up is the press's release, so a tap never brings two.
 fn insert_press(input: &mut egui::RawInput, chord: Chord, platform: craft_keymap::Platform, tap: bool) {
     let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
-    let at = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key)).unwrap_or(input.events.len());
+    let queued = input.events.iter().position(|e| matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
+    let at = queued.unwrap_or(input.events.len());
     input.events.insert(at, key_press(key, modifiers));
-    if tap {
-        input.events.insert(at + 1, key_release(key, modifiers));
+    if tap && queued.is_none() {
+        input.events.push(key_release(key, modifiers));
     }
 }
 

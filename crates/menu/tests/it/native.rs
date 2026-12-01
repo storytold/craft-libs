@@ -170,11 +170,13 @@ fn a_modal_gate_greys_the_apps_items() {
     assert_eq!(synced[3], synced[0], "text editing greys nothing");
 }
 
-/// AppKit takes a key equivalent's key-down but winit still delivers the key-up: the menu adds
-/// only the press, before a key-up already queued, so the shortcut runs once. (⌘V as a key, as
-/// an app taking the raw clipboard keys gets it.) The press carries the modifiers that were held.
+/// AppKit takes a key equivalent's key-down, and egui-winit drops its key-up (it pairs each key-up
+/// with a key-down it delivered): the menu adds the press and its release, so the shortcut runs
+/// once and leaves nothing held. A key-up already queued stands for the release, so there is one
+/// release, not two. (⌘V as a key, as an app taking the raw clipboard keys gets it.) The press
+/// carries the modifiers that were held.
 #[trial]
-fn key_equivalents_become_one_key_press() {
+fn key_equivalents_become_one_key_tap() {
     let mut frames = Frames::new();
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() })).clipboard_keys(ClipboardKeys::Raw);
@@ -184,17 +186,45 @@ fn key_equivalents_become_one_key_press() {
 
     events.borrow_mut().push(Event::Key(paste));
     let seen = through(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND), release.clone()]);
-    assert_eq!(seen, [egui::Event::ModifiersChanged(Modifiers::COMMAND), pressed.clone(), release]);
+    assert_eq!(seen, [egui::Event::ModifiersChanged(Modifiers::COMMAND), pressed.clone(), release], "a queued key-up is the release");
 
     events.borrow_mut().push(Event::Key(paste));
     let seen = through(&mut menu, &mut frames, vec![]);
-    assert_eq!(seen, [pressed], "no made-up release: the real one comes in a later frame");
+    assert_eq!(seen, [pressed, key(Key::V, false, mac_cmd(false))], "no key-up follows: the menu adds the release");
 
     // ⌘⇧Z and ⌃⌘M: ⌘ and ⌃ stay distinct.
     events.borrow_mut().extend([Event::Key(chord("Shift+Cmd+Z")), Event::Key(chord("Ctrl+Cmd+M"))]);
     let seen = through(&mut menu, &mut frames, vec![]);
     let ctrl_cmd = Modifiers { ctrl: true, ..mac_cmd(false) };
-    assert_eq!(seen, [key(Key::Z, true, mac_cmd(true)), key(Key::M, true, ctrl_cmd)]);
+    assert_eq!(
+        seen,
+        [key(Key::Z, true, mac_cmd(true)), key(Key::Z, false, mac_cmd(true)), key(Key::M, true, ctrl_cmd), key(Key::M, false, ctrl_cmd)]
+    );
+}
+
+/// #3895: ⌘Z twice, each through the menu with no key-up of Z reaching egui, as AppKit and
+/// egui-winit deliver it: both are presses, not a press and a repeat, and Z is not held after
+/// either. With the press alone the runtime kept Z held, so the second ⌘Z was a repeat and undid
+/// nothing until the window lost focus.
+#[trial]
+fn a_key_equivalent_pressed_twice_fires_twice() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let undo = chord("Cmd+Z");
+    for n in 1..=3 {
+        through(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+        events.borrow_mut().push(Event::Key(undo));
+        let seen = through(&mut menu, &mut frames, vec![]);
+        let presses: Vec<bool> = seen
+            .iter()
+            .filter_map(|e| if let egui::Event::Key { key: Key::Z, pressed: true, repeat, .. } = e { Some(*repeat) } else { None })
+            .collect();
+        assert_eq!(presses, [false], "⌘Z number {n} is one press, not a repeat");
+        let mut held = Vec::new();
+        through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
+        assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
 }
 
 /// A press while a menu is open closes it and is kept from egui, so it starts no canvas gesture;
@@ -231,7 +261,8 @@ fn clipboard_key_equivalents_reach_text_fields() {
     events.borrow_mut().extend([equivalent("Cmd+C"), equivalent("Cmd+Shift+V")]);
     let seen = through_in(&mut menu, &mut frames, vec![], &mut show);
     assert_eq!(frames.copied(), ["read me"], "⌘C copies the focused field's selection");
-    assert_eq!(seen, [key(Key::V, true, mac_cmd(true))], "⌘C is the runtime's; ⌘⇧V is an app shortcut and reaches egui once");
+    let paste_text = [key(Key::V, true, mac_cmd(true)), key(Key::V, false, mac_cmd(true))];
+    assert_eq!(seen, paste_text, "⌘C is the runtime's; ⌘⇧V is an app shortcut and reaches egui once, with its release");
 
     events.borrow_mut().push(equivalent("Cmd+V"));
     let seen = through_in(&mut menu, &mut frames, vec![], &mut show);
@@ -248,7 +279,8 @@ fn clipboard_key_equivalents_reach_text_fields() {
     events.borrow_mut().extend([equivalent("Cmd+C"), equivalent("Cmd+V")]);
     let mut frames = Frames::new();
     let seen = through(&mut menu, &mut frames, vec![]);
-    assert_eq!(seen, [key(Key::C, true, mac_cmd(false)), key(Key::V, true, mac_cmd(false))]);
+    let cmd = mac_cmd(false);
+    assert_eq!(seen, [key(Key::C, true, cmd), key(Key::C, false, cmd), key(Key::V, true, cmd), key(Key::V, false, cmd)]);
 }
 
 /// The layout marks the shortcuts it gives (the app's key handling doesn't bind them), and a key
