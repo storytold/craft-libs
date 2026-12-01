@@ -21,6 +21,8 @@ pub(crate) const MAX_SHORT_ADS: usize = 100;
 /// The longest extent an allocation descriptor holds that ends on a block: its length has 30 bits
 /// (ECMA-167 4/14.14.1.1).
 pub(crate) const MAX_EXTENT_BYTES: u64 = 0x3FFF_F800;
+/// The largest length an allocation descriptor's 30 bits hold; the two bits above are its type.
+pub(crate) const MAX_AD_LENGTH: u32 = 0x3FFF_FFFF;
 
 /// A byte extent at a logical block of the partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,6 +342,9 @@ pub(crate) struct EntryInfo {
 pub(crate) fn file_entry(lbn: u32, info: EntryInfo, extents: &[Extent], imp: &str) -> Result<Vec<u8>, Error> {
     if extents.len() > MAX_SHORT_ADS {
         return Err(invalid_input("a file needs more allocation descriptors than its file entry holds"));
+    }
+    if extents.iter().any(|e| e.len > MAX_AD_LENGTH) {
+        return Err(invalid_input("an extent is longer than an allocation descriptor holds"));
     }
     let blocks: u64 = extents.iter().map(|e| u64::from(e.len).div_ceil(2048)).sum();
     let mut out = vec![0u8; 176 + 8 * extents.len()];

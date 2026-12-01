@@ -280,6 +280,11 @@ fn plan_layout(tree: &mut Tree, max_extent: u64) -> Result<Plan, Error> {
     }
     let raw_metadata_blocks = block;
     let metadata_blocks = raw_metadata_blocks.div_ceil(METADATA_UNIT).saturating_mul(METADATA_UNIT);
+    // The metadata file and its mirror are one extent each, whose length has 30 bits: refused here,
+    // before anything is written.
+    if u64::from(metadata_blocks) * SECTOR_SIZE as u64 > u64::from(desc::MAX_AD_LENGTH) {
+        return Err(invalid_input("too many files and directories for one metadata extent"));
+    }
     let file_data_start = add_u32(add_u32(METADATA_START, metadata_blocks)?, metadata_blocks)?;
     let mut data_block = file_data_start;
     let mut total_file_blocks = 0u32;

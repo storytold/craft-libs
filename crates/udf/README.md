@@ -77,7 +77,7 @@ first directory's files stay where they are however large the tree is.
 | Name | 254 Latin-1 or 127 other characters; not empty, `.`, `..`, or with `\` or NUL | the same |
 | Depth | 7 directories below the root (ISO 9660's eight levels) | none |
 | File size | under 4 GiB (one ISO 9660 extent) | 100 extents of nearly 1 GiB |
-| Directories, files | 60 000 each (16-bit path table numbers) | none beyond the image's 2^32 sectors |
+| Directories, files | 60 000 each (16-bit path table numbers) | about 500 000 together: the metadata is one extent of at most 1 GiB, a block for each file entry |
 
 ## Reading
 
@@ -94,29 +94,38 @@ by path, with where its bytes are: runs of sectors (`Data::Extents`), or for UDF
 in the file entry (`Data::Embedded`). They read images from anywhere:
 
 - every offset, length and count from the image is checked against the image's size and the
-  partition's before it is used, with checked arithmetic;
+  partition's before it is used, with checked arithmetic; every extent listed lies in the image,
+  and a UDF entry's extents or embedded bytes cover its size;
 - every UDF descriptor's tag checksum and CRC are checked;
 - a directory is read once however many identifiers name it, and the walk is a loop with an
   explicit stack, not recursion;
 - `ReadLimits` bounds what one listing reads and keeps (`list_udf_with`, `list_iso9660_with`): the
-  entries (1 000 000), the depth (255), the bytes of directories and embedded file data read in all
-  (256 MiB) and the extents listed in all (4 000 000). A metadata partition's runs are looked up by
+  entries (1 000 000), the depth (255), the bytes of directories and embedded file data read and of
+  paths listed, in all (256 MiB), and the extents listed in all (4 000 000). A metadata partition's runs are looked up by
   binary search, so a file cut into many extents costs no more than its extents.
 
 Names are decoded (OSTA CS0 for UDF, the recorded bytes for ISO 9660, without the version and a
 trailing full stop) and made safe as path components: `/`, `\` and NUL become `_`, and an empty,
 `.` or `..` name becomes `_`.
 
-What the reader reads: UDF 1.02 to 2.50, the anchor at sector 256 or the last sector, the main
-volume descriptor sequence or the reserve one, type 1 and metadata partition maps (the metadata
-file or, when it is damaged, its mirror), file entries and extended file entries with short, long
-or embedded allocation descriptors; ISO 9660's primary volume descriptor hierarchy with
-multi-extent files.
+What the reader reads:
+
+- UDF 1.02 to 2.50: the anchor at sector 256, the last sector N or N - 256 (ECMA-167 3/8.4.2.1);
+  the main volume descriptor sequence, or the reserve one when the main one is damaged or names a
+  partition it has no descriptor for; the prevailing descriptors, those with the highest sequence
+  number (3/8.4.3); type 1 and metadata partition maps, through the metadata file, with unrecorded
+  ranges in it allowed, or through its mirror when the metadata file's entry or what the metadata
+  holds is damaged; file entries and extended file entries with short, long or embedded
+  allocation descriptors.
+- ISO 9660: the primary volume descriptor's hierarchy, data after an extent's extended attribute
+  record, and multi-extent files, whose records must carry the same identifier.
 
 What it does not read, with `Error::Unsupported`: virtual and sparable partitions (CD-R/RW and
 DVD±R packet writing), allocation descriptors continued in another extent, unrecorded or
-unallocated extents, extended allocation descriptors, logical blocks other than 2048 bytes. It
-lists neither symbolic links nor other special files, nor Joliet, Rock Ridge or El Torito records.
+unallocated extents of a file, extended allocation descriptors, logical blocks other than 2048
+bytes (UDF and ISO 9660), ISO 9660 files recorded in interleaved mode, and ISO 9660 extents on
+another volume of a volume set. It lists neither symbolic links nor other special files, nor
+Joliet, Rock Ridge or El Torito records.
 
 ## Tests
 
@@ -130,5 +139,9 @@ partition and its mirror; refusals of trees the file systems cannot hold and of 
 change size; a hostile-input sweep through `craft_testkit::hostile::hammer` over the sectors that
 hold the file systems (with descriptor checksums and CRCs recomputed after the damage, so damaged
 values reach the reader), images cut at every sector, a directory naming its ancestor, and the
-reader's limits. `src/tests.rs`: files longer than one allocation descriptor holds, with a small
+reader's limits; and images patched as other writers or damage could leave them (`reader`): an
+anchor at N - 256, a main sequence without its partition descriptor, a prevailing partition
+descriptor, a damaged metadata partition read from its mirror, an unrecorded range in the metadata
+file, an extent past the image's end, an entry shorter than its size, ISO 9660 extended attribute
+records, interleaving, volume sets and multi-extent identifiers. `src/tests.rs`: files longer than one allocation descriptor holds, with a small
 extent size, read back whole from both writers.

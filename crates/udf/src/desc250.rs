@@ -239,6 +239,13 @@ pub(crate) fn fsd(location: u32, label: &str, root_icb_block: u32, unix_time: i6
 /// files and every other entry: no extended attributes and no named streams, so the object size is
 /// the information length.
 pub(crate) fn file_entry(params: &EntryParams<'_>, imp: &str) -> Result<Vec<u8>, Error> {
+    let too_long = |length: u32| length > crate::desc::MAX_AD_LENGTH;
+    if params.extents.iter().any(|e| match *e {
+        EntryExtent::Short { length, .. } | EntryExtent::Long { length, .. } => too_long(length),
+    }) {
+        // The metadata of more than about 500 000 files and directories would need this.
+        return Err(invalid_input("an extent is longer than an allocation descriptor holds"));
+    }
     let l_ad: usize = params.extents.iter().map(EntryExtent::size).sum();
     let len = EFE_BASE + l_ad;
     if len > SECTOR_SIZE {

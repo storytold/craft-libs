@@ -2,6 +2,7 @@
 
 mod dvd;
 mod hostile;
+mod reader;
 mod refusals;
 mod roundtrip;
 mod structure;

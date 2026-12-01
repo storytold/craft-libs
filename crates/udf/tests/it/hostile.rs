@@ -171,7 +171,7 @@ fn a_directory_that_names_an_ancestor_is_not_walked_again() {
 }
 
 #[test]
-fn the_limits_stop_a_listing_that_goes_deeper_or_reads_more_than_they_allow() {
+fn the_limits_stop_a_listing_that_goes_deeper_or_reads_and_keeps_more_than_they_allow() {
     let deep = [file("1/2/3/4/5/deep.txt", b"x")];
     let (image, _) = bridge(None, &deep);
     let limits = |max_depth, max_metadata_bytes| ReadLimits { max_depth, max_metadata_bytes, ..ReadLimits::default() };
@@ -181,11 +181,12 @@ fn the_limits_stop_a_listing_that_goes_deeper_or_reads_more_than_they_allow() {
     assert!(udf(&limits(5, u64::MAX)).is_ok() && iso(&limits(5, u64::MAX)).is_ok());
     assert!(matches!(udf(&limits(4, u64::MAX)), Err(Error::LimitExceeded(_))));
     assert!(matches!(iso(&limits(4, u64::MAX)), Err(Error::LimitExceeded(_))));
-    // The directory budget is shared by all six directories, the root's identifiers included.
+    // One budget for all six directories (the root's identifiers included) and every path listed.
     let start = le32(sector(&image, 34), 188) as usize;
     let root_fe = le32(sector(&image, start), 404) as usize;
     let root_size = u64::from(le32(sector(&image, start + root_fe), 56));
-    let total = root_size + list_udf(&image).iter().filter(|e| e.is_dir).map(|e| e.size).sum::<u64>();
+    let listed = list_udf(&image);
+    let total = root_size + listed.iter().filter(|e| e.is_dir).map(|e| e.size).sum::<u64>() + listed.iter().map(|e| e.path.len() as u64).sum::<u64>();
     assert!(udf(&limits(255, total)).is_ok());
     assert!(matches!(udf(&limits(255, total - 1)), Err(Error::LimitExceeded(_))));
 }

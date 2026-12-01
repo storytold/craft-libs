@@ -23,15 +23,16 @@ pub struct ReadLimits {
     pub max_entries: usize,
     /// The deepest directory below the root.
     pub max_depth: usize,
-    /// The most bytes read in all of directories (UDF file identifiers, ISO 9660 records) and of
-    /// file data embedded in UDF file entries.
+    /// The most bytes, in all, of the directories read (UDF file identifiers, ISO 9660 records), of
+    /// the file data embedded in UDF file entries, and of the paths listed.
     pub max_metadata_bytes: u64,
     /// The most extents listed in all.
     pub max_extents: usize,
 }
 
 impl Default for ReadLimits {
-    /// 1 000 000 entries, 255 levels, 256 MiB of directories and embedded data, 4 000 000 extents.
+    /// 1 000 000 entries, 255 levels, 256 MiB of directories, embedded data and paths, 4 000 000
+    /// extents.
     fn default() -> Self {
         ReadLimits { max_entries: 1_000_000, max_depth: 255, max_metadata_bytes: 256 << 20, max_extents: 4_000_000 }
     }
@@ -94,10 +95,13 @@ pub fn list_udf<R: Read + Seek>(image: &mut R) -> Result<Vec<Entry>, Error> {
 
 /// Every file and directory of the UDF file system of `image`, sorted by path.
 ///
-/// Reads UDF 1.02 to 2.50: the anchor at sector 256 (or the last sector), the main volume
-/// descriptor sequence (or the reserve one when the main one is damaged), type 1 and metadata
-/// partition maps, file entries and extended file entries with short, long or embedded allocation
-/// descriptors. Every descriptor's tag checksum and CRC are checked. Only directories and regular
+/// Reads UDF 1.02 to 2.50: the anchor at sector 256, the last sector or 256 before it; the main
+/// volume descriptor sequence, or the reserve one when the main one is damaged or names a partition
+/// it has no descriptor for, taking the prevailing descriptors (the highest sequence number,
+/// ECMA-167 3/8.4.3); type 1 and metadata partition maps, through the metadata file or, when that
+/// or what it holds is damaged, its mirror; file entries and extended file entries with short,
+/// long or embedded allocation descriptors. Every descriptor's tag checksum and CRC are checked,
+/// and every extent must lie in the image and cover its entry's size. Only directories and regular
 /// files are listed; symbolic links, devices and the like are left out.
 ///
 /// # Errors
@@ -114,13 +118,34 @@ pub fn list_udf_with<R: Read + Seek>(image: &mut R, limits: &ReadLimits) -> Resu
         Err(main_error) => read_vds(&mut img, reserve).map_err(|_| main_error)?,
     };
     let mut udf = Udf { img, maps: Vec::new() };
-    udf.maps = resolve_maps(&mut udf, &volume)?;
+    udf.maps = resolve_maps(&mut udf, &volume, false)?;
+    match list_volume(&mut udf, &volume, limits) {
+        // The metadata partition is recorded twice (UDF 2.50 2.2.10): a listing that finds the
+        // metadata damaged starts again from the mirror.
+        Err(error @ Error::Invalid(_)) if volume.maps.iter().any(|map| matches!(map, MapKind::Metadata { .. })) => {
+            udf.maps = resolve_maps(&mut udf, &volume, true).map_err(|_| invalid_from(&error))?;
+            list_volume(&mut udf, &volume, limits).map_err(|_| error)
+        }
+        result => result,
+    }
+}
+
+/// `error` again (an `Error` holds an I/O error, so it is not `Clone`).
+fn invalid_from(error: &Error) -> Error {
+    Error::Invalid(match error {
+        Error::Invalid(message) => message.clone(),
+        other => other.to_string(),
+    })
+}
+
+/// The listing of the volume through the partition maps resolved in `udf`.
+fn list_volume<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, limits: &ReadLimits) -> Result<Vec<Entry>, Error> {
     let fsd_sector = udf.resolve(volume.fsd.0, volume.fsd.1)?;
     let fsd = udf.img.sector(fsd_sector)?;
     check_tag(&fsd, 0, 256)?;
     let root = (u16_at(&fsd, 408)?, u32_at(&fsd, 404)?);
     let mut walk = Walk { limits: *limits, entries: Vec::new(), metadata_bytes: 0, extents: 0 };
-    walk_udf(&mut udf, root, &mut walk)?;
+    walk_udf(udf, root, &mut walk)?;
     walk.entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walk.entries)
 }
@@ -136,18 +161,27 @@ pub fn list_iso9660<R: Read + Seek>(image: &mut R) -> Result<Vec<Entry>, Error> 
 
 /// Every file and directory of the ISO 9660 file system of `image` (its primary volume
 /// descriptor's hierarchy), sorted by path. File names lose their version (`;1`) and a trailing
-/// full stop; a file recorded in several extents (ECMA-119 9.1.6, multi-extent) is one entry.
+/// full stop; a file recorded in several extents (ECMA-119 9.1.6, multi-extent) is one entry; an
+/// extent's data starts after its extended attribute record (ECMA-119 6.4.4.1).
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] for an image with no primary volume descriptor or a record outside the
-/// image; [`Error::LimitExceeded`] past `limits`; [`Error::Io`] when reading fails.
+/// [`Error::Invalid`] for an image with no primary volume descriptor, a record outside the image
+/// or a multi-extent file whose next record names another file; [`Error::Unsupported`] for a
+/// logical block size other than 2048 bytes, a file recorded in interleaved mode, or an extent on
+/// another volume of a volume set; [`Error::LimitExceeded`] past `limits`; [`Error::Io`] when
+/// reading fails.
 pub fn list_iso9660_with<R: Read + Seek>(image: &mut R, limits: &ReadLimits) -> Result<Vec<Entry>, Error> {
     let mut img = Image::new(image)?;
     let pvd = find_iso_pvd(&mut img)?;
-    let root = (u32_at(&pvd, 158)?, u32_at(&pvd, 166)?);
+    if u16_at(&pvd, 128)? != SECTOR_SIZE as u16 {
+        return Err(unsupported("an ISO 9660 logical block size other than 2048 bytes"));
+    }
+    let root = (data_start(slice_at(&pvd, 156, 34)?)?, u32_at(&pvd, 166)?);
+    // A record naming another volume of a set matters only when the set has more than one.
+    let volume = (u16_at(&pvd, 120)? > 1).then_some(u16_at(&pvd, 124)?);
     let mut walk = Walk { limits: *limits, entries: Vec::new(), metadata_bytes: 0, extents: 0 };
-    walk_iso(&mut img, root, &mut walk)?;
+    walk_iso(&mut img, root, volume, &mut walk)?;
     walk.entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walk.entries)
 }
@@ -248,7 +282,9 @@ type Sequence = (u64, u32);
 /// The main and reserve volume descriptor sequences.
 fn find_anchor<R: Read + Seek>(img: &mut Image<'_, R>) -> Result<(Sequence, Sequence), Error> {
     let mut last_error = invalid("no anchor volume descriptor pointer");
-    for sector in [ANCHOR_SECTOR, img.sectors.saturating_sub(1)] {
+    // Sector 256, the last sector N and N - 256 (ECMA-167 3/8.4.2.1).
+    let last = img.sectors.saturating_sub(1);
+    for sector in [ANCHOR_SECTOR, last, last.saturating_sub(256)] {
         if sector >= img.sectors || sector < ANCHOR_SECTOR {
             continue;
         }
@@ -291,27 +327,36 @@ struct Volume {
     fsd: (u16, u32),
 }
 
+/// The volume a descriptor sequence describes, from its prevailing descriptors: of those that
+/// describe the same partition, or the logical volume, the one with the highest volume descriptor
+/// sequence number (ECMA-167 3/8.4.3). A sequence whose partition maps name a partition it has no
+/// descriptor for is refused, so that the reserve sequence is tried.
 fn read_vds<R: Read + Seek>(img: &mut Image<'_, R>, (start, count): Sequence) -> Result<Volume, Error> {
-    let mut partitions: Vec<Partition> = Vec::new();
-    let mut lvd = None;
+    // (volume descriptor sequence number, partition).
+    let mut partitions: Vec<(u32, Partition)> = Vec::new();
+    let mut lvd: Option<(u32, [u8; SECTOR_SIZE])> = None;
     for offset in 0..u64::from(count) {
         let buf = img.sector(start.checked_add(offset).ok_or_else(|| invalid("a volume descriptor past the end"))?)?;
         if u16_at(&buf, 0)? == 0 {
             continue;
         }
+        let sequence_number = u32_at(&buf, 16)?;
         match tag_at(&buf, 0)? {
             5 => {
-                let number = u16_at(&buf, 22)?;
-                if !partitions.iter().any(|p| p.number == number) {
-                    partitions.push(Partition { number, start: u32_at(&buf, 188)?, length: u32_at(&buf, 192)? });
+                let partition = Partition { number: u16_at(&buf, 22)?, start: u32_at(&buf, 188)?, length: u32_at(&buf, 192)? };
+                match partitions.iter_mut().find(|(_, p)| p.number == partition.number) {
+                    Some(slot) if sequence_number > slot.0 => *slot = (sequence_number, partition),
+                    Some(_) => {}
+                    None => partitions.push((sequence_number, partition)),
                 }
             }
-            6 if lvd.is_none() => lvd = Some(buf),
+            6 if lvd.as_ref().is_none_or(|(prevailing, _)| sequence_number > *prevailing) => lvd = Some((sequence_number, buf)),
             8 => break,
             _ => {}
         }
     }
-    let lvd = lvd.ok_or_else(|| invalid("no logical volume descriptor"))?;
+    let partitions: Vec<Partition> = partitions.into_iter().map(|(_, p)| p).collect();
+    let (_, lvd) = lvd.ok_or_else(|| invalid("no logical volume descriptor"))?;
     if u32_at(&lvd, 212)? != SECTOR_SIZE as u32 {
         return Err(unsupported("a logical block size other than 2048 bytes"));
     }
@@ -337,6 +382,12 @@ fn read_vds<R: Read + Seek>(img: &mut Image<'_, R>, (start, count): Sequence) ->
             _ => return Err(invalid("a partition map of an unknown type")),
         });
         at += len;
+    }
+    for map in &maps {
+        let (MapKind::Physical { number } | MapKind::Metadata { number, .. }) = *map;
+        if !partitions.iter().any(|p| p.number == number) {
+            return Err(invalid("a partition map names a partition no descriptor has"));
+        }
     }
     Ok(Volume { partitions, maps, fsd })
 }
@@ -364,7 +415,9 @@ fn partition(volume: &Volume, number: u16) -> Result<Partition, Error> {
     volume.partitions.iter().copied().find(|p| p.number == number).ok_or_else(|| invalid("a partition map names a partition no descriptor has"))
 }
 
-fn resolve_maps<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume) -> Result<Vec<Map>, Error> {
+/// The partition maps, a metadata partition through its metadata file (or, when its entry is
+/// damaged, its mirror), or through its mirror only when `mirror` is set.
+fn resolve_maps<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, mirror_only: bool) -> Result<Vec<Map>, Error> {
     let mut maps = Vec::with_capacity(volume.maps.len());
     for kind in &volume.maps {
         maps.push(match *kind {
@@ -374,9 +427,10 @@ fn resolve_maps<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume) -> Result
             }
             MapKind::Metadata { number, file, mirror } => {
                 let p = partition(volume, number)?;
-                let runs = match metadata_runs(udf, p, file) {
+                let runs = match metadata_runs(udf, p, if mirror_only { mirror } else { file }) {
                     Ok(runs) => runs,
-                    Err(error) => metadata_runs(udf, p, mirror).map_err(|_| error)?,
+                    Err(error) if !mirror_only => metadata_runs(udf, p, mirror).map_err(|_| error)?,
+                    Err(error) => return Err(error),
                 };
                 Map::Metadata { start: p.start, length: p.length, runs }
             }
@@ -399,16 +453,25 @@ fn metadata_runs<R: Read + Seek>(udf: &mut Udf<'_, R>, p: Partition, lbn: u32) -
             return Err(unsupported("a metadata file in another partition"));
         }
         let blocks = ad.length.div_ceil(SECTOR_SIZE as u32);
-        if u64::from(ad.lbn) + u64::from(blocks) > u64::from(p.length) {
-            return Err(invalid("the metadata file is outside its partition"));
+        // An unrecorded range of the metadata file has no blocks to map: a reference into it finds
+        // no run and fails.
+        if ad.recorded {
+            if u64::from(ad.lbn) + u64::from(blocks) > u64::from(p.length) {
+                return Err(invalid("the metadata file is outside its partition"));
+            }
+            runs.push((meta_block, ad.lbn, blocks));
         }
-        runs.push((meta_block, ad.lbn, blocks));
         meta_block = meta_block.checked_add(blocks).ok_or_else(|| invalid("the metadata file is too large"))?;
     }
     Ok(runs)
 }
 
 impl<R: Read + Seek> Udf<'_, R> {
+    /// Refuses a run of `blocks` sectors from `sector` that does not end inside the image.
+    fn check_in_image(&self, sector: u64, blocks: u64) -> Result<(), Error> {
+        if sector.saturating_add(blocks) > self.img.sectors { Err(invalid("an extent past the end of the image")) } else { Ok(()) }
+    }
+
     /// The image sector of block `lbn` of partition reference `part`.
     fn resolve(&self, part: u16, lbn: u32) -> Result<u64, Error> {
         let extents = self.map_range(part, lbn, SECTOR_SIZE as u32)?;
@@ -425,7 +488,9 @@ impl<R: Read + Seek> Udf<'_, R> {
                 if end > u64::from(*part_len) {
                     return Err(invalid("an extent outside its partition"));
                 }
-                Ok(vec![Extent { sector: u64::from(*start) + u64::from(lbn), length }])
+                let sector = u64::from(*start) + u64::from(lbn);
+                self.check_in_image(sector, u64::from(blocks))?;
+                Ok(vec![Extent { sector, length }])
             }
             Map::Metadata { start, length: part_len, runs } => {
                 let mut out: Vec<Extent> = Vec::new();
@@ -447,6 +512,7 @@ impl<R: Read + Seek> Udf<'_, R> {
                     }
                     let bytes = (take * SECTOR).min(left);
                     let sector = u64::from(*start) + phys_block;
+                    self.check_in_image(sector, take)?;
                     match out.last_mut() {
                         Some(last) if last.sector + u64::from(last.length) / SECTOR == sector && last.length % SECTOR_SIZE as u32 == 0 => {
                             last.length = last.length.saturating_add(u32::try_from(bytes).unwrap_or(u32::MAX));
@@ -485,11 +551,13 @@ fn parse_entry(buf: &[u8; SECTOR_SIZE]) -> Result<FileEntry<'_>, Error> {
     Ok(FileEntry { file_type: u8_at(buf, 27)?, ad_type: u16_at(buf, 34)? & 7, info_len: u64_at(buf, 56)?, ads })
 }
 
-/// An allocation descriptor: length in bytes, block, and the partition reference of a long_ad.
+/// An allocation descriptor: length in bytes, block, the partition reference of a long_ad, and
+/// whether its extent is recorded (type 0) or only allocated or not even that (types 1 and 2).
 struct Ad {
     length: u32,
     lbn: u32,
     partition: Option<u16>,
+    recorded: bool,
 }
 
 impl FileEntry<'_> {
@@ -512,13 +580,11 @@ impl FileEntry<'_> {
             if length == 0 {
                 break;
             }
-            match raw >> 30 {
-                0 => {}
-                3 => return Err(unsupported("allocation descriptors continued in another extent")),
-                _ => return Err(unsupported("unrecorded extents")),
+            if raw >> 30 == 3 {
+                return Err(unsupported("allocation descriptors continued in another extent"));
             }
             let partition = if size == 16 { Some(u16_at(ad, 8)?) } else { None };
-            out.push(Ad { length, lbn: u32_at(ad, 4)?, partition });
+            out.push(Ad { length, lbn: u32_at(ad, 4)?, partition, recorded: raw >> 30 == 0 });
         }
         Ok(out)
     }
@@ -539,19 +605,21 @@ struct Walk {
 }
 
 impl Walk {
+    /// Lists `entry`, its path counted with the directories and embedded data.
     fn push(&mut self, entry: Entry) -> Result<(), Error> {
         if self.entries.len() >= self.limits.max_entries {
             return Err(Error::LimitExceeded(format!("more than {} entries", self.limits.max_entries)));
         }
+        self.spend(entry.path.len() as u64)?;
         self.entries.push(entry);
         Ok(())
     }
 
-    /// Takes `bytes` from the budget of directories and embedded data.
+    /// Takes `bytes` from the budget of directories, embedded data and paths.
     fn spend(&mut self, bytes: u64) -> Result<(), Error> {
         self.metadata_bytes = self.metadata_bytes.saturating_add(bytes);
         if self.metadata_bytes > self.limits.max_metadata_bytes {
-            return Err(Error::LimitExceeded(format!("more than {} bytes of directories and embedded data", self.limits.max_metadata_bytes)));
+            return Err(Error::LimitExceeded(format!("more than {} bytes of directories, embedded data and paths", self.limits.max_metadata_bytes)));
         }
         Ok(())
     }
@@ -574,17 +642,29 @@ impl Walk {
 }
 
 /// An entry's data: the image runs of its allocation descriptors, or its embedded bytes, counted
-/// against the limits.
+/// against the limits. The data must cover the entry's size; it may hold more.
 fn entry_data<R: Read + Seek>(udf: &Udf<'_, R>, entry: &FileEntry<'_>, icb_part: u16, walk: &mut Walk) -> Result<Data, Error> {
+    let short = || invalid("an entry's data is shorter than its size");
     if let Some(bytes) = entry.embedded() {
+        if (bytes.len() as u64) < entry.info_len {
+            return Err(short());
+        }
         walk.spend(bytes.len() as u64)?;
         return Ok(Data::Embedded(bytes));
     }
     let mut extents = Vec::new();
+    let mut covered = 0u64;
     for ad in entry.ads()? {
+        if !ad.recorded {
+            return Err(unsupported("unrecorded extents"));
+        }
         let runs = udf.map_range(ad.partition.unwrap_or(icb_part), ad.lbn, ad.length)?;
         walk.count_extents(runs.len())?;
         extents.extend(runs);
+        covered += u64::from(ad.length);
+    }
+    if covered < entry.info_len {
+        return Err(short());
     }
     Ok(Data::Extents(extents))
 }
@@ -730,7 +810,27 @@ fn iso_name(raw: &[u8], is_dir: bool) -> String {
     name
 }
 
-fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut Walk) -> Result<(), Error> {
+/// Where a directory record's data starts: its extent's first block, after the extended attribute
+/// record's blocks (ECMA-119 6.4.4.1, 9.1.2).
+fn data_start(record: &[u8]) -> Result<u32, Error> {
+    u32_at(record, 2)?.checked_add(u32::from(u8_at(record, 1)?)).ok_or_else(|| invalid("an extent past the end of the image"))
+}
+
+/// Refuses a record whose data this reader would place wrongly: recorded in interleaved mode
+/// (ECMA-119 9.1.7, 9.1.8), or on another volume of the set `volume` belongs to (9.1.9).
+fn check_iso_record(record: &[u8], volume: Option<u16>) -> Result<(), Error> {
+    if u8_at(record, 26)? != 0 || u8_at(record, 27)? != 0 {
+        return Err(unsupported("a file recorded in interleaved mode"));
+    }
+    if volume.is_some_and(|volume| u16_at(record, 28).is_ok_and(|on| on != volume)) {
+        return Err(unsupported("an extent on another volume of the volume set"));
+    }
+    Ok(())
+}
+
+/// The ISO 9660 hierarchy from the root directory (data start, length). `volume` is the volume's
+/// sequence number when it belongs to a set of more than one.
+fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), volume: Option<u16>, walk: &mut Walk) -> Result<(), Error> {
     let mut visited: HashSet<u32> = HashSet::new();
     let mut stack = vec![(String::new(), root, 0usize)];
     visited.insert(root.0);
@@ -739,8 +839,9 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut
         let mut data = Vec::new();
         img.bytes(u64::from(extent), u64::from(size), &mut data)?;
         let mut off = 0usize;
-        // A file recorded in several extents: its entry, kept open while its records say more follow.
-        let mut open_multi: Option<usize> = None;
+        // A file recorded in several extents: its entry and its recorded identifier, kept open while
+        // its records say more follow. The next record must name the same file (ECMA-119 9.1.6).
+        let mut open_multi: Option<(usize, &[u8])> = None;
         while off < data.len() {
             let len = usize::from(u8_at(&data, off)?);
             if len == 0 {
@@ -755,9 +856,14 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut
             if raw == [0] || raw == [1] {
                 continue;
             }
+            check_iso_record(record, volume)?;
             let flags = u8_at(record, 25)?;
             let is_dir = flags & 0x02 != 0;
-            let (child_extent, child_size) = (u32_at(record, 2)?, u32_at(record, 10)?);
+            let (child_extent, child_size) = (data_start(record)?, u32_at(record, 10)?);
+            let open = open_multi.take();
+            if open.is_some_and(|(_, open_raw)| open_raw != raw || is_dir) {
+                return Err(invalid("a multi-extent file's next record names another file"));
+            }
             let path = join(&prefix, &safe_name(&iso_name(raw, is_dir)));
             if is_dir {
                 walk.check_depth(depth + 1)?;
@@ -766,7 +872,6 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut
                 if visited.insert(child_extent) {
                     stack.push((path, (child_extent, child_size), depth + 1));
                 }
-                open_multi = None;
                 continue;
             }
             if child_size > 0 && u64::from(child_extent) + u64::from(child_size).div_ceil(SECTOR) > img.sectors {
@@ -774,7 +879,7 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut
             }
             let extent = Extent { sector: u64::from(child_extent), length: child_size };
             walk.count_extents(1)?;
-            match open_multi.and_then(|index| walk.entries.get_mut(index)).filter(|entry| entry.path == path) {
+            match open.and_then(|(index, _)| walk.entries.get_mut(index)) {
                 Some(entry) => {
                     entry.size = entry.size.saturating_add(u64::from(child_size));
                     if let Data::Extents(extents) = &mut entry.data {
@@ -786,7 +891,7 @@ fn walk_iso<R: Read + Seek>(img: &mut Image<'_, R>, root: (u32, u32), walk: &mut
                     walk.push(Entry { path, is_dir: false, size: u64::from(child_size), data: Data::Extents(extents) })?;
                 }
             }
-            open_multi = (flags & 0x80 != 0).then(|| walk.entries.len().saturating_sub(1));
+            open_multi = (flags & 0x80 != 0).then(|| (walk.entries.len().saturating_sub(1), raw));
         }
     }
     Ok(())
