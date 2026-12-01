@@ -295,8 +295,9 @@ impl Outcome for ParamDialogOutput {
 ///   `preview_on` (on the canvas, or as the picture it hands to `preview`), the unfiltered picture while `comparing`
 ///   (the Preview check box held down). Drag pans the picture, the zoom buttons scale it. The
 ///   [`layout`](ParamDialog::layout) places the pane and the buttons.
-/// - Footer: extra buttons with `stays_open(true)` report `ParamDialogOutput::action`; closing extras accept with
-///   their id in `ParamResult::button`. Custom row requests share the action channel.
+/// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
+///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. A `Cancel` extra
+///   closes and cancels the dialog, like Cancel, and reports no action. Custom row requests share the action channel.
 ///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
 /// - Tabs: with [`tabs`](ParamDialog::tabs) a `TabStrip` shows the tab titles and the shown tab's rows; the dialog's
 ///   own `params` are the shared rows, above the strip or under the tab's rows ([`SharedRows`]). Every tab's values
@@ -422,8 +423,11 @@ pub struct ParamDialog<'a> {
     /// passes (`Sampler::pass_canvas_gesture`): the app centres the pane on the point under it.
     #[prop]
     canvas: Option<egui::Id>,
-    /// Extra footer buttons after OK and Cancel, each an id and a button. A button with `stays_open(true)` reports
-    /// an action; a closing button accepts the values and names itself in `ParamResult::button`.
+    /// Extra footer buttons after OK and Cancel, each an id and a button. A button keeps the dialog open and reports
+    /// an action. An `Alternative` button without `stays_open(true)` closes, accepts the values and names itself in
+    /// `ParamResult::button`. A `Cancel` button closes and cancels the dialog and reports no action. An `Accept`
+    /// button is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an action that stays
+    /// available.
     #[prop]
     extra_buttons: Vec<(String, FooterButton)>,
     /// The patterns the dialog's [`ParamKind::Pattern`] rows offer. A hosted dialog's build gives a source over
@@ -599,7 +603,9 @@ impl<'a> ParamDialog<'a> {
                 )
         };
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);
-        let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).collect();
+        // A choice row's colour option keeps its colour with the choice.
+        let picked = params.iter().filter(|param| kept(param)).filter_map(Param::picked_color_key);
+        let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).chain(picked).collect();
         let mut values = fields.clone();
         // A color with opacity stored as four integers (`[1, 0, 0, 1]`, opaque red) reads back as a grid.
         for param in params {
@@ -672,6 +678,7 @@ impl<'a> ParamDialog<'a> {
             held,
             host_notes,
         } = self;
+        let extra_buttons: Vec<(String, FooterButton)> = extra_buttons.into_iter().map(|(id, button)| (id, extra_button(button))).collect();
         let env = Env::of(ui);
         let layout = layout.unwrap_or_else(|| env.view().get::<DialogLayout>().0);
         let preview_label = env.words::<FormDialogWords>().preview.clone();
@@ -1088,6 +1095,22 @@ pub(super) fn accepts_button(button: &FooterButton) -> bool {
     button.role() != DialogRole::Cancel && button.closes()
 }
 
+/// Whether `button` is the `Accept` extra `original` installed, not a caller's replacement in its place; such an extra
+/// is disabled while OK is.
+fn installed_accept_extra(button: &FooterButton, original: &FooterButton) -> bool {
+    original.role() == DialogRole::Accept
+        && button.role() == DialogRole::Accept
+        && button.label() == original.label()
+        && button.tag() == original.tag()
+}
+
+/// An extra footer button as a form dialog shows it: it keeps the dialog open, except an `Alternative` without
+/// `stays_open(true)`, which closes and accepts the values, and a `Cancel`, which closes and cancels
+/// (`FooterButton::closes`).
+pub(super) fn extra_button(button: FooterButton) -> FooterButton {
+    if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
+}
+
 /// The two footer buttons of a dialog whose Cancel turns into Reset while Alt is held. Reset restores the values from
 /// when the dialog opened and keeps the dialog open (`FooterButton::stays_open`). The dialog takes them through
 /// `Dialog::buttons`, so close reasons, `close_guard`, Enter and `DialogOutput::picked` work as for any other buttons;
@@ -1148,6 +1171,8 @@ impl ResetFooter {
             for (button, original) in buttons.iter_mut().zip(&originals) {
                 if accepts_button(original) {
                     button.set_enabled(original.is_enabled() && ok);
+                } else if installed_accept_extra(button, original) {
+                    button.set_enabled(button.is_enabled() && ok);
                 }
             }
         })
@@ -1198,6 +1223,8 @@ impl ResetFooter {
                 for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
                     if accepts_button(original) {
                         button.set_enabled(original.is_enabled() && footing.ok.unwrap_or(true));
+                    } else if installed_accept_extra(button, original) {
+                        button.set_enabled(button.is_enabled() && footing.ok.unwrap_or(true));
                     }
                 }
                 let toggles = &cx.memory::<FooterToggles>().buttons;
@@ -2008,10 +2035,13 @@ pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str,
 }
 
 /// `set_param_field`'s write of `value` under `field` when the row has no set-time rule: the row's own key, its
-/// unit, a Files row's keys or a custom row's companion (`companion`), each checked with `Param::accepts`.
+/// unit, a choice row's colour key, a Files row's keys or a custom row's companion (`companion`), each checked with
+/// `Param::accepts`.
 fn write_param_field(param: &Param, fields: &mut DialogFields, field: &str, value: Value, companion: bool) -> Result<(), String> {
     let writes = if companion {
         Some(vec![(field.to_owned(), (!value.is_null()).then_some(FieldValue::Json(value.clone())))])
+    } else if param.picked_color_key() == Some(field) {
+        read_value(&ParamKind::color(None), value.clone()).map(|read| vec![(field.to_owned(), Some(read))])
     } else if param.key != field {
         value.as_str().map(|unit| vec![(field.to_owned(), Some(FieldValue::Text(unit.to_owned())))])
     } else if matches!(param.kind, ParamKind::Files { .. }) {

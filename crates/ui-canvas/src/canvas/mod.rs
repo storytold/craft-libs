@@ -518,7 +518,8 @@ impl<'a> Canvas<'a> {
             halt |= read.zoomed;
             zoomed |= read.zoomed;
         }
-        let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, size, pixels_per_point, &scheme, now);
+        let paid = pay_wheel_zoom(&mut motion, &mut view, size, pixels_per_point, &scheme, &self.navigation, now);
+        repaint_while_owed(&ctx, &motion);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
         halt |= paid.zoomed;
@@ -662,6 +663,7 @@ impl<'a> Canvas<'a> {
         let size = self.document_size().unwrap_or(Size::ZERO);
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
+        motion.wheel.note_pass(wheel, now);
         if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
@@ -678,9 +680,9 @@ impl<'a> Canvas<'a> {
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
-                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
+                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
-                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme);
+                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
                         read.zoom_anchor = anchor;
                     }
@@ -1186,28 +1188,32 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
     view
 }
 
-/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`,
-/// and asks for the next pass while more is owed: whether it zoomed, whether the view moved and the point the zoom kept
-/// still.
+/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`
+/// under `navigation`: whether it zoomed, whether the view moved and the point the zoom kept still. The caller asks for
+/// the next pass while more is owed.
 fn pay_wheel_zoom(
-    ctx: &Context,
     motion: &mut ViewMotion,
     view: &mut CanvasView,
     size: Size,
     pixels_per_point: f32,
     scheme: &ZoomScheme,
+    navigation: &NavigationOptions,
     now: f64,
 ) -> WheelRead {
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
-        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme);
+        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
+        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
         WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
     });
+    paid.unwrap_or_default()
+}
+
+/// Asks for the next pass while the eased wheel zoom still owes part of a notch.
+fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
     if motion.wheel_zoom.owes() {
         frame::request_repaint(ctx);
     }
-    paid.unwrap_or_default()
 }
 
 /// Whether the eased wheel zoom takes `wheel`'s zoom: a wheel notch under the zoom modifier (Cmd or Ctrl), whose

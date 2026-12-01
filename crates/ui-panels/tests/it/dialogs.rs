@@ -1001,6 +1001,25 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
 }
 
+/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
+/// the title.
+#[trial]
+fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+    });
+    fixture.idle(4);
+    let close = fixture.by_label("Close").expect("the close x").rect;
+    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
+    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
+    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+    assert!(
+        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
+        "the close x is an outlined standard-size icon button"
+    );
+}
+
 /// The title of the hosted modal the nudge and popup trials open.
 const NUDGED: &str = "Nudge probe";
 
