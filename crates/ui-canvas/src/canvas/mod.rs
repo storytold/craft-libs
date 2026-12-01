@@ -1174,13 +1174,16 @@ impl Component for Canvas<'_> {
 impl Container for Canvas<'_> {}
 
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
-/// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+/// and a tool's alike. An explicit Ctrl/Cmd + Home/End limit placement stays put across passes. `bounds` is the
+/// document's size and the room, in points, the view may scroll past its edges ([`ViewTarget::scroll`]). A view with
+/// no rect yet, or a canvas without a document, is left as it is.
 fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
+        // Otherwise the normal clamp would undo a deliberate Ctrl/Cmd corner jump in its release or next idle pass.
+        && !PageKey::at_limit(&view, target.document)
     {
         let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
         CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);

@@ -8,6 +8,8 @@ pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
+pub(crate) mod home_end_keys;
+
 pub(crate) mod navigator;
 
 pub(crate) mod opacity_keys;
