@@ -15,6 +15,7 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::pointer;
 use crate::runtime::pointer::PassPointer;
+use crate::runtime::{pass_state, replay};
 use craft_behavior::{
     Cursor, HitLevel, HitPriority, HitShape, PartKey, PartRef, PassInput, PointerButton, PointerSample, PressMachine, PressPhase, PressPick,
     PressStart, PressState, Sense, Shape, Winner,
@@ -899,6 +900,55 @@ pub(crate) fn place_over_widgets(ui: &Ui, id: Id, member: Option<ArenaId>, decls
     // A root's widgets are in its widget record from step 8.
     if member.is_some() && !widgets.is_empty() {
         pointer::record_widgets(ctx, layer, arena.0, &widgets, decls.iter().any(|part| part.sense.contains(Sense::CLICK)));
+    }
+}
+
+/// The `over` placements edge panes leave to the containers that show them: one frame per container whose steps 9 to
+/// 16 run, innermost last.
+#[derive(Default)]
+pub(crate) struct HeldOver(Vec<HostFrame>);
+
+/// A running container and the `over` placements its edge panes hold for it.
+struct HostFrame {
+    viewport: ViewportId,
+    layer: Layer,
+    /// The replay records open around the container: a placement held past the end of a record would leave it.
+    records: usize,
+    held: Vec<(Id, Rect, Vec<PartDecl>)>,
+}
+
+/// Opens the frame of the container about to show its children in `ui`, which `close_host` closes.
+pub(crate) fn open_host(ui: &Ui) {
+    let ctx = ui.ctx();
+    let frame = HostFrame { viewport: pass::current_viewport(ctx), layer: ui.layer_id(), records: replay::depth(ctx), held: Vec::new() };
+    pass_state::with::<HeldOver, _>(ctx, |stack| stack.0.push(frame));
+}
+
+/// Closes the frame `open_host` opened for the root or member `id` with the parts `decls`: places the `over` parts its
+/// edge panes held, then its own (`place_over_widgets`). An edge pane whose host runs on its layer, in the same replay
+/// records, holds its own for the host (`waits`): its grip stands above what the host shows after it, the centre that
+/// shares its inner edge.
+pub(crate) fn close_host(ui: &mut Ui, id: Id, member: Option<ArenaId>, decls: &[PartDecl], waits: bool) {
+    let ctx = ui.ctx().clone();
+    let (viewport, layer, records, clip) = (pass::current_viewport(&ctx), ui.layer_id(), replay::depth(&ctx), ui.clip_rect());
+    let (frame, held) = pass_state::with::<HeldOver, _>(&ctx, |stack| {
+        let frame = stack.0.pop();
+        let host = stack.0.last_mut().filter(|host| host.viewport == viewport && host.layer == layer && host.records == records);
+        match host {
+            Some(host) if waits && member.is_none() => {
+                host.held.push((id, clip, decls.to_vec()));
+                (frame, true)
+            }
+            _ => (frame, false),
+        }
+    });
+    for (pane, at, decls) in frame.map(|frame| frame.held).unwrap_or_default() {
+        ui.set_clip_rect(at);
+        place_over_widgets(ui, pane, None, &decls);
+    }
+    ui.set_clip_rect(clip);
+    if !held {
+        place_over_widgets(ui, id, member, decls);
     }
 }
 

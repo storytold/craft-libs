@@ -1,10 +1,10 @@
-//! `PaintBar`: which members each tool disables, the smoothing options, the gestures, the combinations list, what the
-//! load swatch shows, a click on its menu and the percents each field holds.
+//! `PaintBar`: which members each tool disables, the smoothing options, the Pencil's Angle, the gestures, the
+//! combinations list, what the load swatch shows, a click on its menu and the percents each field holds.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_draw::ui::{EraserMode, MIXER_COMBINATIONS, MixerLoad, PaintBar, PaintTool, PaintValues};
 use craft_theme::Srgba;
 use craft_ui::bars::{Bar, BarKind};
@@ -234,4 +234,45 @@ fn opacity_and_flow_hold_one_to_a_hundred_percent_and_smoothing_still_takes_zero
     let host = host.borrow();
     assert_eq!(host.values.smoothing.amount, 0.0, "Smoothing takes 0");
     assert!(host.alerts.is_empty(), "and reports nothing: {:?}", host.alerts);
+}
+
+/// The Pencil's bar has the smoothing gear after Smoothing, its options waiting for an amount as on the Brush, and the
+/// brush tip's Angle after it (photocraft#11963, photocraft#11964): whole degrees from -180 to 180, a typed value past
+/// them kept at the closest end and reported once. The edit's `before` keeps the host's own angle, a fraction too, so
+/// an undo restores it. The Brush's bar has no Angle.
+#[trial]
+fn the_pencil_has_the_smoothing_options_and_an_angle_field() {
+    for (amount, expect_disabled) in [(0.0, true), (0.1, false)] {
+        let (mut fixture, _) = harness(PaintTool::Pencil, EraserMode::Brush, |v| v.smoothing.amount = amount);
+        page_to_end(&mut fixture);
+        let gear = fixture.by_label("Smoothing options").expect("the Pencil's bar shows the smoothing gear");
+        fixture.click(&gear);
+        fixture.idle(3);
+        assert_eq!(disabled(&fixture, "Pulled String Mode"), expect_disabled, "amount {amount}");
+    }
+
+    for (typed, kept, alerts) in [("400", 180.0, 1), ("-200", -180.0, 1), ("-45", -45.0, 0)] {
+        let (mut fixture, host) = harness(PaintTool::Pencil, EraserMode::Brush, |v| v.angle = 30.4);
+        page_to_end(&mut fixture);
+        type_into(&mut fixture, "Angle", typed);
+        let host = host.borrow();
+        assert_eq!(host.values.angle, kept, "{typed} keeps {kept}");
+        assert_eq!(host.alerts.len(), alerts, "{typed}: {:?}", host.alerts);
+        if let Some(alert) = host.alerts.first() {
+            assert_eq!(alert.range, -180.0..=180.0, "the alert names -180 to 180");
+        }
+        assert!(!host.edits.is_empty(), "{typed} is an edit");
+        for edit in &host.edits {
+            let before = match edit {
+                EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before),
+                _ => None,
+            };
+            if let Some(Mixed::Same(before)) = before {
+                assert_eq!(before.angle, 30.4, "{typed}: the edit's before keeps the host's angle");
+            }
+        }
+    }
+
+    let (fixture, _) = harness(PaintTool::Brush, EraserMode::Brush, |_| {});
+    assert!(fixture.by_label("Angle").is_none(), "the Brush's bar has no Angle");
 }
