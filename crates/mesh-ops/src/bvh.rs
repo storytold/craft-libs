@@ -363,7 +363,7 @@ impl Bvh {
     }
 
     /// Möller–Trumbore, double sided.
-    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
+    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32, f32)> {
         const NEAR: f32 = 1e-4;
         let e1 = t[1] - t[0];
         let e2 = t[2] - t[0];
@@ -392,7 +392,8 @@ impl Bvh {
                 Vec3::new((d.y * e2.z).abs() + (d.z * e2.y).abs(), (d.z * e2.x).abs() + (d.x * e2.z).abs(), (d.x * e2.y).abs() + (d.y * e2.x).abs());
             let products = e1.abs().dot(p_products);
             // The determinant bound covers triple-product rounding and underflow.
-            let det_error = 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + e1.abs().element_sum());
+            let det_error =
+                ((16.0 * f32::EPSILON * products).next_up() + (f32::MIN_POSITIVE * (1.0 + e1.abs().element_sum()).next_up()).next_up()).next_up();
             if !det_error.is_finite() || det.abs() <= det_error {
                 return Self::hit_tri_wide(t, o, d);
             }
@@ -449,18 +450,26 @@ impl Bvh {
             // A distance numerator within its rounding bound of zero may be exactly zero, a ray
             // that starts on the plane, so f64 decides it.
             let numerator = e2.dot(q);
-            let n_error = 16.0 * f32::EPSILON * e2.abs().dot(q_products) + f32::MIN_POSITIVE * (1.0 + e2.abs().element_sum());
+            let n_error = ((16.0 * f32::EPSILON * e2.abs().dot(q_products)).next_up()
+                + (f32::MIN_POSITIVE * (1.0 + e2.abs().element_sum()).next_up()).next_up())
+            .next_up();
             let tt = numerator * inv;
             if !tt.is_finite() || !n_error.is_finite() || numerator.abs() <= n_error {
                 return Self::hit_tri_wide(t, o, d);
             }
-            (tt > 0.0).then_some((tt, u, v))
+            // The f64 product of two f32 values is exact. The residual includes both
+            // roundings in numerator * inv, and every error operation rounds outward.
+            let residual = (f64::from(numerator) - f64::from(tt) * f64::from(det)).abs().next_up();
+            let denominator = (f64::from(det.abs()) - f64::from(det_error)).next_down();
+            let error = ((f64::from(n_error) + (f64::from(tt.abs()) * f64::from(det_error)).next_up()).next_up() + residual).next_up();
+            let t_err = upper_f32((error / denominator).next_up());
+            (tt > 0.0).then_some((tt, u, v, t_err))
         } else {
             Self::hit_tri_wide(t, o, d)
         }
     }
 
-    fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
+    fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32, f32)> {
         let (a, b, c) = (t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let (e1, e2) = (b - a, c - a);
@@ -504,17 +513,19 @@ impl Bvh {
         let inv = 1.0 / det;
         let (tt, u, v) = (numerator * inv, un * inv, vn * inv);
         let distance = tt as f32;
-        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+        let t_err = (distance.next_up() - distance).max(distance - distance.next_down());
+        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32, t_err))
     }
 
     /// `hit_tri_wide` for a determinant too close to zero for f64 to decide: the determinant and
     /// the three numerators are exact expansions of the f32 inputs, so a zero determinant is a
     /// ray parallel to the plane and any other gives the hit with each quotient rounded once.
-    fn hit_tri_exact(t: [DVec3; 3], o: DVec3, d: DVec3) -> Option<(f32, f32, f32)> {
+    fn hit_tri_exact(t: [DVec3; 3], o: DVec3, d: DVec3) -> Option<(f32, f32, f32, f32)> {
         let (det, u, v, numerator) = Self::ray_parameters_exact(t, o, d)?;
         let (u, v, tt) = (u.quotient(&det), v.quotient(&det), numerator.quotient(&det));
         let distance = tt as f32;
-        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+        let t_err = (distance.next_up() - distance).max(distance - distance.next_down());
+        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32, t_err))
     }
 
     /// The exact ray parameter of a hit on `t` as a numerator over a positive denominator, or
@@ -554,13 +565,14 @@ impl Bvh {
     }
 
     fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
-        if !o.is_finite() || !d.is_finite() || d == Vec3::ZERO || tmax.is_nan() {
+        if !o.is_finite() || !d.is_finite() || d == Vec3::ZERO || tmax.is_nan() || tmax <= 0.0 {
             return None;
         }
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
         let (oa, inv) = (Vec3A::from(o), DVec3::ONE / d.as_dvec3());
         let mut best = None;
         let mut best_tri = None::<[Vec3; 3]>;
+        let mut best_interval = None::<(f32, f32)>;
         let cutoff = f64::from(tmax);
         let mut stack = Stack::default();
         stack.push((0, Self::slab(root.lo, root.hi, oa, inv, tmax)?));
@@ -571,37 +583,40 @@ impl Bvh {
                 let (f, c) = (n.first as usize, n.count as usize);
                 for i in f..(f + c).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
-                    if let Some((mut t, u, v)) = Self::hit_tri(tri, o, d) {
-                        // A rounded distance within a few ulps of the cutoff or of the closest hit
-                        // so far may fall on either side of it, so the exact distances decide it,
-                        // and the reported distance is the exact one rounded once.
-                        let near_cutoff = (t - tmax).abs() <= 64.0 * f32::EPSILON * tmax.abs().min(f32::MAX);
-                        if !near_cutoff && t > tmax {
+                    if let Some((mut t, u, v, mut t_err)) = Self::hit_tri(tri, o, d) {
+                        let (lo, hi) = ((t - t_err).next_down(), (t + t_err).next_up());
+                        if f64::from(lo) > cutoff || best_interval.is_some_and(|(_, best_hi)| lo > best_hi) {
                             continue;
                         }
-                        if near_cutoff {
+                        let overlaps_cutoff = cutoff.is_finite() && f64::from(hi) >= cutoff;
+                        let overlaps_best = best_interval.is_some_and(|(best_lo, _)| hi >= best_lo);
+                        // Exact distances decide overlapping intervals and strict cutoff ties.
+                        if overlaps_cutoff || overlaps_best {
                             let Some((numerator, denominator)) = Self::exact_distance(tri, o, d) else { continue };
-                            let nearer = match best_tri.and_then(|b| Self::exact_distance(&b, o, d)) {
-                                Some((n, d)) => TriangleExpansion::product_difference_sign(&numerator, &d, &n, &denominator) < 0.0,
-                                None => {
-                                    best_tri.is_none()
-                                        && cutoff > 0.0
-                                        && numerator.sub(&denominator.mul(&TriangleExpansion::scalar(cutoff))).sign() < 0.0
-                                }
-                            };
-                            if numerator.sign() <= 0.0 || !nearer {
+                            if numerator.sign() <= 0.0
+                                || (overlaps_cutoff && numerator.sub(&denominator.mul(&TriangleExpansion::scalar(cutoff))).sign() >= 0.0)
+                            {
                                 continue;
+                            }
+                            if overlaps_best {
+                                let Some((n, d)) = best_tri.and_then(|b| Self::exact_distance(&b, o, d)) else { continue };
+                                if TriangleExpansion::product_difference_sign(&numerator, &d, &n, &denominator) >= 0.0 {
+                                    continue;
+                                }
                             }
                             t = numerator.quotient(&denominator) as f32;
                             if t <= 0.0 {
                                 continue;
                             }
+                            t_err = (t.next_up() - t).max(t - t.next_down());
                         }
                         if !filter(orig) {
                             continue;
                         }
                         best_tri = Some(*tri);
-                        tmax = t;
+                        let interval = ((t - t_err).next_down(), (t + t_err).next_up());
+                        best_interval = Some(interval);
+                        tmax = interval.1.min(cutoff as f32);
                         best = Some(Hit { t, tri: orig, u, v });
                         if any {
                             return best;
@@ -2215,6 +2230,41 @@ mod tests {
     }
 
     #[test]
+    fn ray_distance_cancellation_keeps_the_nearer_triangle() {
+        let triangles = [
+            [Vec3::ZERO, Vec3::new(2500.0, 0.0, 2500.0), Vec3::new(0.0, 2568.0, 2568.0)],
+            [Vec3::ZERO, Vec3::new(2551.0, 0.0, 2551.0 + 2.0_f32.powi(-12)), Vec3::new(0.0, 3373.0, 3373.0)],
+        ];
+        let o = Vec3::new(1000.0, 1000.0, 2001.0);
+        let d = Vec3::NEG_Z;
+        let expected = (1.0_f64 - 1000.0 / (2551.0 * 4096.0)) as f32;
+        for triangle in triangles {
+            let (t, _, _, t_err) = Bvh::hit_tri(&triangle, o, d).unwrap();
+            let (numerator, denominator) = Bvh::exact_distance(&triangle, o, d).unwrap();
+            let lo = TriangleExpansion::scalar(f64::from(t) - f64::from(t_err));
+            let hi = TriangleExpansion::scalar(f64::from(t) + f64::from(t_err));
+            assert!(numerator.sub(&denominator.mul(&lo)).sign() >= 0.0);
+            assert!(numerator.sub(&denominator.mul(&hi)).sign() <= 0.0);
+        }
+        for reverse in [false, true] {
+            let mut mesh = Mesh::default();
+            for i in if reverse { [1, 0] } else { [0, 1] } {
+                let first = mesh.positions.len() as u32;
+                mesh.positions.extend(triangles[i]);
+                mesh.indices.extend([first, first + 1, first + 2]);
+            }
+            let bvh = Bvh::new(&mesh);
+            assert_eq!(bvh.nodes.len(), 1);
+            for cutoff in [1.000_075_1, 1.0] {
+                let hit = bvh.closest(o, d, cutoff).unwrap();
+                assert_eq!(hit.tri, u32::from(!reverse));
+                assert_eq!(hit.t, expected);
+                assert!(bvh.occluded(o, d, cutoff));
+            }
+        }
+    }
+
+    #[test]
     fn review_slab_accepts_an_exact_vertex_hit() {
         let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
         let hit = bvh.closest(Vec3::new(-1.0, 0.0, 41.0), Vec3::new(1.0, 0.0, -41.0), 2.0).unwrap();
@@ -2794,7 +2844,7 @@ mod tests {
             let mut slow: Option<f32> = None;
             for t in 0..m.triangle_count() {
                 let [x, y, z] = m.tri(t).unwrap();
-                if let Some((tt, _, _)) = Bvh::hit_tri(&[m.positions[x], m.positions[y], m.positions[z]], o, d) {
+                if let Some((tt, _, _, _)) = Bvh::hit_tri(&[m.positions[x], m.positions[y], m.positions[z]], o, d) {
                     slow = Some(slow.map_or(tt, |s: f32| s.min(tt)));
                 }
             }
