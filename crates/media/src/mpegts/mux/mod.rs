@@ -46,9 +46,12 @@
 //!
 //! The names here ([`Codec`], [`Stream`], [`Error`]) are the writer's own and differ from the
 //! demuxer's in [`crate::mpegts`].
+//!
+//! [`ps`] writes program streams.
 
 mod av1;
 mod pes;
+pub mod ps;
 mod psi;
 
 pub(crate) use psi::OPUS_DESCRIPTOR_EXTENSION;
