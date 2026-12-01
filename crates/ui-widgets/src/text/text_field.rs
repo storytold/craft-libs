@@ -185,6 +185,13 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Centre the editable text horizontally in the field, including while it is focused.
+    #[must_use]
+    pub fn centred(mut self) -> Self {
+        self.options.centred = true;
+        self
+    }
+
     /// Monospace text.
     #[must_use]
     pub fn mono(mut self) -> Self {
