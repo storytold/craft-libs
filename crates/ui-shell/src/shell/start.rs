@@ -297,7 +297,7 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`app_section`](StartScreen::app_section) when it gives one, Templates when it gives any, then the host's
 ///   [`StartPlace::AfterSections`] sections, in call order. The page scrolls as a whole, and each grid and list takes
 ///   the height of its rows.
-/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates without a
+/// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page, inset by the roomy padding, shows the `title`, the templates without a
 ///   section heading, the `more_templates` link, then the recent files as rows in the order the app gave them (omitted
 ///   with `max_recent(0)`), then the app's own section: no view switch, no sort, no Pinned Folders and no drop card.
 /// - **Recent files.** A grid of cards or a list, by the `view` binding, in the order of the `sort` binding. A click or
@@ -781,10 +781,13 @@ impl StartScreen<'_> {
             }
             link_items(ui, links, false);
         };
-        let page_stack = || Stack::new().gap(Gap::Section).pad(Pad::Regular).fill_width();
+        // A Greeting page is a page of its own with no rail beside it, so it stands the roomy padding from the room's
+        // edges; the gallery keeps the regular padding of a body beside its rail.
+        let page_pad = if layout == StartLayout::Greeting { Pad::Roomy } else { Pad::Regular };
+        let page_stack = || Stack::new().gap(Gap::Section).pad(page_pad).fill_width();
         // The page stack fills its room, so its own measure is the room. The least width is that of the same body in a
         // content-sized column, where a fill-width child only follows the column.
-        let page_content = || Stack::new().gap(Gap::Section).pad(Pad::Regular);
+        let page_content = || Stack::new().gap(Gap::Section).pad(page_pad);
         // The host's sections at `place`, each one child of the page, so they stand one section gap apart.
         let host_sections = |ui: &mut Ui, place: StartPlace| {
             for (_, body) in sections.iter().filter(|(held, _)| *held == place) {
