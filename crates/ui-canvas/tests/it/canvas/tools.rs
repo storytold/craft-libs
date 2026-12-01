@@ -6,8 +6,8 @@ use craft_behavior::kurbo::Vec2 as DocVec;
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions,
-    RotateViewTool, ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
+    Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
+    ToolHost, ToolReadout, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
@@ -402,13 +402,8 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
     }
 
     // A view at its Overscroll limit (Overscroll is off) cannot move: dragging on outward reports a pan of 0.
-    // The view starts 20 units inside its left scroll limit, so the drag reaches the limit part way.
-    let at_edge = |room: egui::Rect| {
-        let mut view = CanvasView::new(room, Point::new(-DOCUMENT.width, 450.0), 2.0);
-        CanvasScrollbars::clamp(&mut view, Rect::from_origin_size(Point::ZERO, DOCUMENT));
-        view.center.x += 20.0;
-        view
-    };
+    // The view starts 20 units inside the document's left edge, so the drag reaches the limit part way.
+    let at_edge = |room: egui::Rect| CanvasView::new(room, Point::new(f64::from(room.width()) / 4.0 + 20.0, 450.0), 2.0);
     let mut rig = Rig::new(HandTool::new(options(|o| o.flick_panning = false)), at_edge);
     let c = rig.centre();
     rig.press(c);

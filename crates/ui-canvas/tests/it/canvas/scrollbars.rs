@@ -63,7 +63,7 @@ fn overscroll_off_below_fit_keeps_the_image_centred() {
 
 /// A slide editor's canvas ([`ScrollBounds::FitMargin`]) scrolls a document larger than its view up to the fit inset
 /// past an edge with Overscroll off, as production DeckCraft's slide scrolled, so a zoom out about a point near that
-/// edge keeps the point under the pointer. Document bounds use their own visible-image-strip limit.
+/// edge keeps the point under the pointer; the default stops at the edge.
 #[trial]
 fn fit_margin_bounds_let_a_larger_document_scroll_the_fit_inset_past_its_edge() {
     const INSET: f32 = 40.0;
@@ -89,14 +89,12 @@ fn fit_margin_bounds_let_a_larger_document_scroll_the_fit_inset_past_its_edge() 
         view.rect.right() - view.to_screen(Point::new(document.width, document.height / 2.0)).x
     };
     let near = f64::from(INSET) / 2.0;
-    let document_near = gap(ScrollBounds::Document, near);
-    assert!((document_near - near as f32).abs() < 0.5, "Document bounds keep this position inside their pasteboard range: {document_near}");
+    let stopped = gap(ScrollBounds::Document, near);
+    assert!(stopped.abs() < 0.5, "by default the view stops at the document's edge: {stopped}");
     let kept = gap(ScrollBounds::FitMargin, near);
     assert!((kept - INSET / 2.0).abs() < 0.5, "a view inside the fit inset stays where it was: {kept}");
     let far = gap(ScrollBounds::FitMargin, 3.0 * f64::from(INSET));
     assert!(far > INSET / 2.0 && far < INSET + 0.5, "a view past the fit inset stops at it: {far}");
-    let document_far = gap(ScrollBounds::Document, 3.0 * f64::from(INSET));
-    assert!(document_far > far + 1.0, "Document bounds allow more pasteboard than the fit inset: {document_far} vs {far}");
 }
 
 /// A slide show's canvas ([`ScrollBounds::Fitted`]) keeps a zoomed-in slide over the picture the fitted slide filled:
@@ -123,8 +121,8 @@ fn fitted_bounds_keep_a_zoomed_document_over_its_fitted_picture() {
     };
     let fit = (f64::from(room.width()) / document.width).min(f64::from(room.height()) / document.height);
     let band = ((f64::from(room.height()) - document.height * fit) / 2.0) as f32;
-    let (document_top, document_left) = gaps(ScrollBounds::Document);
-    assert!(document_top > band && document_left > 0.0, "Document bounds allow pasteboard past the fitted picture: {document_top}, {document_left}");
+    let (top, _) = gaps(ScrollBounds::Document);
+    assert!(top.abs() < 0.5, "by default the top edge stops at the window's: {top}");
     let (top, left) = gaps(ScrollBounds::Fitted);
     assert!(band > 1.0 && (top - band).abs() < 0.5, "the top edge stops at the letterbox's edge: {top} against {band}");
     assert!(left.abs() < 0.5, "a side with no band stops at the window's edge: {left}");
@@ -268,13 +266,11 @@ const DOCUMENT: DocRect = DocRect::new(0.0, 0.0, 1000.0, 1000.0);
 
 type BarsRig = (Fixture, Rc<Cell<CanvasView>>, Rc<RefCell<Vec<Option<Axis>>>>);
 
-/// Scroll bars over [`DOCUMENT`] in a canvas of [`VIEW`] at zoom 1, the view at the scroll range's start, so both thumbs
+/// Scroll bars over [`DOCUMENT`] in a canvas of [`VIEW`] at zoom 1, the view at the document's top left, so both thumbs
 /// sit at the start of their tracks; `tip` is the bars' tip. The fixture, the bars' view as they set it, and the thumb
 /// each pass reported dragging.
 fn bars_rig(tip: Option<&'static str>) -> BarsRig {
-    let mut initial = view_at(Point::new(-DOCUMENT.width(), -DOCUMENT.height()), 1.0);
-    CanvasScrollbars::clamp(&mut initial, DOCUMENT);
-    let view = Rc::new(Cell::new(initial));
+    let view = Rc::new(Cell::new(view_at(Point::new(200.0, 150.0), 1.0)));
     let dragging = Rc::new(RefCell::new(Vec::new()));
     let (shown, seen) = (Rc::clone(&view), Rc::clone(&dragging));
     let mut fixture = Fixture::new(move |ui| {
@@ -486,7 +482,7 @@ fn shown_range(view: &CanvasView, axis: Axis) -> (f64, f64) {
 
 /// With Overscroll on, a thumb at either end of its track leaves 100 screen points of the document in view at the
 /// opposite edge, as the reference application does, at any zoom, for documents larger and smaller than the window.
-/// With Overscroll off an upright image larger on both axes reaches the same endpoints.
+/// With Overscroll off the ends stay the document's own edges.
 #[trial]
 fn a_thumb_at_either_end_leaves_100_points_of_the_document_in_view_with_overscroll() {
     for (document, zoom) in
@@ -514,10 +510,10 @@ fn a_thumb_at_either_end_leaves_100_points_of_the_document_in_view_with_overscro
     let large = Size::new(4000.0, 3000.0);
     let (mut fixture, view) = centred_scrollbars(large, 1.0, false);
     drag_thumb(&mut fixture, "Horizontal scroll bar", vec2(-3000.0, 0.0));
-    assert!((shown_range(&view.get(), Axis::X).1 - 100.0).abs() < 1.0, "Overscroll off keeps the first 100 points in view: {:?}", view.get());
+    assert!(shown_range(&view.get(), Axis::X).0.abs() < 1.0, "Overscroll off stops at the document's left edge: {:?}", view.get());
     let (mut fixture, view) = centred_scrollbars(large, 1.0, false);
     drag_thumb(&mut fixture, "Horizontal scroll bar", vec2(3000.0, 0.0));
-    assert!((shown_range(&view.get(), Axis::X).0 - (large.width - 100.0)).abs() < 1.0, "and the last 100 at the other end: {:?}", view.get());
+    assert!((shown_range(&view.get(), Axis::X).1 - large.width).abs() < 1.0, "and at its right edge: {:?}", view.get());
 }
 
 /// A thumb dragged past the end of its track and back in the same drag moves again once the pointer is back over it,
