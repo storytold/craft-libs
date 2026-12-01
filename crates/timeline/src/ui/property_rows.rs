@@ -339,7 +339,12 @@ impl<'a> PropertyRows<'a> {
 
         let overlay = Overlay::keyed(None);
         // The lanes stand on the rows' surface and show the host's view of the clip: no sunken area and no zoom bar.
-        let area = TimelineView::new(label.clone(), view, format, end).plain().header_extent(list_width).overlay(&overlay);
+        // The playhead's line runs down the lanes; the host's view stays where it is.
+        let area = TimelineView::new(label.clone(), view, format, end)
+            .plain()
+            .follow(crate::clock::FollowMode::None, false, playhead)
+            .header_extent(list_width)
+            .overlay(&overlay);
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
@@ -959,10 +964,10 @@ impl<'r> RowItem<'r> {
         self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes, self.need, self.rtl))
     }
 
-    /// The thin band over the row's top where its separator rule stands.
+    /// The thin band over the top of the row's list cell where its separator rule stands; the lane runs on unbroken.
     fn separator(&self, thickness: f32) -> Rect {
-        let row = self.row();
-        Rect::from_min_size(row.min, vec2(row.width(), thickness))
+        let list = self.cell(&LIST).unwrap_or_else(|| self.row());
+        Rect::from_min_size(list.min, vec2(list.width(), thickness))
     }
 }
 

@@ -120,6 +120,19 @@ fn preset_browser_rule_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .into()
 }
 
+/// Framed cards at the card thumbnail, the name and caption under each picture: a library of templates.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Templates", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::Grid)
+        .tiles(PresetTiles::Cards)
+        .cell_shape(CellShape::ratio(16, 9))
+        .toolbar(true)
+        .show(ui)
+        .into()
+}
+
 /// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own rows.
 // PLAN: the sheet's `DropAction` around the browser and `FooterBar` in a `Panel` footer are not shown: their builders are not in this set's bundle.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]

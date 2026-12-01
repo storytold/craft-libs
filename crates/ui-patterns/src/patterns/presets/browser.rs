@@ -35,7 +35,7 @@ use crate::runtime::drag;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
+use crate::tile_grid::{CaptionPlace, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
 use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
     SelectionModel,
@@ -1158,6 +1158,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 let captions = if has_captions(rows) { CaptionPlace::Below } else { CaptionPlace::None };
                 grid.caption(captions).thumb_size(ThumbSize::Large).zoom(GridZoom::Fixed(zoom))
             }
+            // The zoom is a factor on the card thumbnail.
+            PresetTiles::Cards => grid.card().card_text(CardText::File).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom)),
             // The zoom is a factor on the picture's width: a wide chip is the small thumbnail high.
             PresetTiles::Chips => grid
                 .caption(CaptionPlace::None)
