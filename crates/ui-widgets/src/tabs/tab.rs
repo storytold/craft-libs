@@ -171,7 +171,6 @@ struct Pill {
     height: f32,
 }
 
-/// `text` as a run of the label: in the role's semibold face where the look sets the label strong.
 /// The least of `label` a shrunk tab shows: its first `least` letters, and the ellipsis after them where the label is
 /// longer and `ellipsis` (a panel tab whose cut label ends in one).
 fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
@@ -182,6 +181,7 @@ fn least_prefix(label: &str, least: usize, ellipsis: bool) -> String {
     first
 }
 
+/// `text` as a run of the label: in the role's semibold face where the look sets the label strong.
 fn label_text<'t>(style: &TabStyle, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
     let span = Span::new(text);
     TextRun::spans(vec![if style.strong { span.strong() } else { span }])
@@ -252,6 +252,10 @@ pub struct Tab<'a> {
     /// The close button's name and tooltip in place of "Close {tab}" (a tab still opening names it "Cancel opening").
     #[prop(into)]
     close_label: Option<Label>,
+    /// The close button stands before the title, at the reading start, on every platform
+    /// ([`TabCloses::ShownBeforeTitle`](super::TabCloses::ShownBeforeTitle)).
+    #[prop(flag)]
+    close_before_title: bool,
     /// The marker dot after the last text: the tab's content has something to show.
     #[prop]
     marked: bool,
@@ -278,6 +282,7 @@ impl<'a> Tab<'a> {
             closable: None,
             progress: None,
             close_label: None,
+            close_before_title: false,
             marked: false,
             position: None,
             event: None,
@@ -341,7 +346,7 @@ impl<'a> Tab<'a> {
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
         if self.shows_close() {
-            let at_start = style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
+            let at_start = self.close_before_title || style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
             // The glyph takes clicks in a square of the button's width, not the content's whole height.
             close = Some(if style.close_glyph.is_some() { Rect::from_center_size(slot.center(), Vec2::splat(sizes.close_box)) } else { slot });
@@ -366,11 +371,7 @@ impl<'a> Tab<'a> {
         // A label cut narrower than its least letters and their ellipsis shows nothing, not a fragment of the
         // ellipsis that reads as a stray dot, as production's narrowest tab (FilmCraft's Tools) showed no title.
         let least = least_prefix(label, style.least_letters, self.kind == TabKind::Panel && !style.clips);
-        let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) {
-            0.0
-        } else {
-            label_width
-        };
+        let label_width = if label_width < label_natural && label_width < natural(&self.label_run(style, &least)) { 0.0 } else { label_width };
         let detail_width = detail_natural.min((band.width() - marks - label_width - detail_gap).max(0.0));
         let line = |rect: Rect, height: f32| {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };

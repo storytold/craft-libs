@@ -124,3 +124,12 @@ fn kept_selection_keeps_its_width_and_overflow_starts_at_the_end() {
         }
     }
 }
+
+#[test]
+fn a_lone_kept_tab_narrower_than_its_room_reserves_no_button() {
+    // A dock group of one panel (FilmCraft's Tools) narrower than its tab: no menu has anything to hold.
+    let f = fit(&[60.0], 0, 20.0, 40.0, 18.0, true);
+    assert_eq!(f.overflow_width, 0.0, "{f:?}");
+    assert!(f.overflow.is_empty() && f.shown.iter().any(|&(i, _)| i == 0), "{f:?}");
+    assert!(total(&f) <= 20.0 + 0.001, "the tab takes no more than the room: {f:?}");
+}
