@@ -1791,3 +1791,29 @@ fn automation_sets_a_colour_options_colour_and_the_dialog_remembers_it() {
     fields.set("color", FieldValue::Color([0.0, 0.0, 1.0]));
     assert_eq!(ParamDialog::remembered(&filling_params(), &fields).color("color"), Some([0.0, 0.0, 1.0]), "the colour is kept with the choice");
 }
+
+// The picker opens at the colour the row's reset rules leave: a choice that resets the colour key asks at black once it
+// moves onto the colour option, and a repeat pick (no change, no reset) asks at the colour held.
+#[trial]
+fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, |fields| {
+        let params = filling_params().into_iter().map(|param| param.resets(["color"])).collect::<Vec<_>>();
+        ParamDialog::new("fill", "Fill", params).values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    pick_contents(&mut fixture, "Color…");
+    let (_, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.0, 0.0, 0.0]), "the reset colour is gone, so the picker opens at black");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
+}
