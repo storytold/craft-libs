@@ -1,6 +1,6 @@
 //! `CurvePreview`: a curve drawn read-only in the editor's look.
 
-use super::graph::{CurveSampler, Map, PlotLook, outputs, paint_line};
+use super::graph::{CurvePlot, CurveSampler, Map, PlotLook, outputs, paint_line};
 use super::model::{Curve, CurveDomain};
 use crate::ui::histogram::ChannelColor;
 use craft_behavior::{Input, Metrics, Sense};
@@ -109,7 +109,7 @@ pub(crate) fn paint_preview(
     color: ChannelColor,
     domain: CurveDomain,
 ) {
-    look.backdrop(painter, rect, None, domain);
+    look.backdrop(painter, rect, None, domain, CurvePlot::Framed);
     let map = Map { area: rect.shrink(look.pad()), levels };
     painter.with_draw(|draw| paint_line(draw, outputs, map, look.curve(color)));
 }

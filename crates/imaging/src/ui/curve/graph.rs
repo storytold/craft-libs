@@ -43,6 +43,19 @@ const NUDGE_LARGE: f32 = 10.0;
 /// The greatest side of the graph, in least plot widths (`size.plot.width`; 300 at a 240 plot).
 const MOST_IN_PLOTS: f32 = 1.25;
 
+/// How the graph draws its plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CurvePlot {
+    /// An image editor's curves dialog: the plot framed, with the identity diagonal (or the middle guide of a free or
+    /// hue curve), tone bars under and beside a tone curve, and square point handles that fill when selected.
+    #[default]
+    Framed,
+    /// A grading panel's curves: the plot a plain well with its quarter grid, no guide line and no tone bars beside a
+    /// tone curve (a hue curve keeps its spectrum), and points as filled dots in the curve's colour.
+    Bare,
+}
+
 /// One channel of a curve dialog: its name and colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveChannel {
@@ -182,9 +195,18 @@ impl PlotLook {
         self.curves[slot(color)]
     }
 
-    /// The frame, the backdrop, the quarter grid and the diagonal of the plot `plot` (the value area is inset by the pad).
-    pub(super) fn backdrop(&self, painter: &ContentPainterCx<'_>, plot: Rect, histogram: Option<&HistogramData>, domain: CurveDomain) {
-        paint_frame(painter, plot, &self.frame, true);
+    /// The backdrop and the quarter grid of the plot `plot` (the value area is inset by the pad), and for a framed plot
+    /// its edge and the diagonal or the middle guide.
+    pub(super) fn backdrop(
+        &self,
+        painter: &ContentPainterCx<'_>,
+        plot: Rect,
+        histogram: Option<&HistogramData>,
+        domain: CurveDomain,
+        kind: CurvePlot,
+    ) {
+        let framed = kind == CurvePlot::Framed;
+        paint_frame(painter, plot, &self.frame, framed);
         let area = plot.shrink(self.pad);
         if let Some(data) = histogram {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
@@ -201,7 +223,9 @@ impl PlotLook {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
                 CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
             };
-            line(draw, ends, self.baseline);
+            if framed {
+                line(draw, ends, self.baseline);
+            }
         });
     }
 }
@@ -231,8 +255,10 @@ pub struct CurveGraphStyle {
     /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
     least: f32,
     most: f32,
-    /// The greatest height of a graph that fills its width.
+    /// The greatest height of a tone graph that fills its width.
     grown: f32,
+    /// The height of a free or hue graph that fills its width: a strip.
+    strip: f32,
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
@@ -358,6 +384,9 @@ pub struct CurveGraph<'a> {
     /// Whether the tone bars show under the plot and beside it.
     #[prop]
     bars: bool,
+    /// How the plot is drawn.
+    #[prop]
+    plot: CurvePlot,
     /// Pencil mode: a drag draws one output per input level.
     #[prop(flag)]
     pencil: bool,
@@ -405,6 +434,7 @@ impl<'a> CurveGraph<'a> {
             max_points: 16,
             sampler: None,
             bars: true,
+            plot: CurvePlot::Framed,
             pencil: false,
             corners: false,
             domain: CurveDomain::Tone,
@@ -445,8 +475,18 @@ impl<'a> CurveGraph<'a> {
     }
 
     /// The squares of the graph in `rect`.
+    /// Whether the bars show: a hue curve's spectrum under it, and a framed tone curve's tone bars.
+    fn shows_bars(&self) -> bool {
+        self.bars
+            && match self.domain {
+                CurveDomain::Free => false,
+                CurveDomain::Hue => true,
+                CurveDomain::Tone => self.plot == CurvePlot::Framed,
+            }
+    }
+
     fn frame(&self, rect: Rect, style: &CurveGraphStyle) -> Frame {
-        let bottom = if self.bars && self.domain != CurveDomain::Free { style.bar + style.bar_gap } else { 0.0 };
+        let bottom = if self.shows_bars() { style.bar + style.bar_gap } else { 0.0 };
         let left = if self.domain == CurveDomain::Tone { bottom } else { 0.0 };
         let plot = Rect::from_min_size(rect.min + vec2(left, 0.0), (rect.size() - vec2(left, bottom)).max(Vec2::ZERO));
         let area = plot.shrink(style.look.pad);
@@ -544,6 +584,7 @@ impl Component for CurveGraph<'_> {
             least,
             most: (tokens.size.plot.width * MOST_IN_PLOTS).max(least),
             grown: tokens.size.plot.grown.max(least),
+            strip: tokens.size.plot.height,
             bar: tokens.size.icon.sm,
             bar_gap: tokens.space.gap.inline,
             hit: tokens.size.hit.target * GRAB_TARGETS,
@@ -560,7 +601,9 @@ impl Component for CurveGraph<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
         if self.fill_width {
-            cx.picture_size(style.least, f32::INFINITY, |width| width.min(style.grown))
+            // A tone curve maps levels to levels, so it stays square up to its cap; a free or hue curve is a strip.
+            let strip = self.domain != CurveDomain::Tone;
+            cx.picture_size(style.least, f32::INFINITY, |width| if strip { style.strip } else { width.min(style.grown) })
         } else {
             cx.picture_size(style.least, style.most, |width| width)
         }
@@ -748,7 +791,7 @@ impl Component for CurveGraph<'_> {
         let color = self.color();
         {
             let painter = ui.content_painter(cx);
-            style.look.backdrop(&painter, frame.plot, self.histogram, self.domain);
+            style.look.backdrop(&painter, frame.plot, self.histogram, self.domain, self.plot);
             let draw = ui.draw();
             for i in self.other_channels() {
                 paint_line(
@@ -763,12 +806,16 @@ impl Component for CurveGraph<'_> {
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
                     for (i, p) in points.iter().enumerate() {
                         let smooth = self.corners && !curve.is_corner(i);
-                        point(&draw, style, frame.map.screen(*p), smooth, self.selection == Some(i));
+                        let at = frame.map.screen(*p);
+                        match self.plot {
+                            CurvePlot::Framed => point(&draw, style, at, smooth, self.selection == Some(i)),
+                            CurvePlot::Bare => dot(&draw, style, at, style.look.curve(color), self.selection == Some(i)),
+                        }
                     }
                 }
             }
         }
-        if self.bars && self.domain != CurveDomain::Free {
+        if self.shows_bars() {
             if self.domain == CurveDomain::Hue {
                 let stops = crate::ui::adjust::hue_saturation::hue_stops(37);
                 ui.child("under", frame.under, ToneRamp::new(&stops));
@@ -798,6 +845,15 @@ fn point(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, smooth: bool, s
     } else {
         draw.fill(&shape(0.0), style.point_fill);
         draw.stroke(&shape(0.0), StrokeWidth::Thin, style.point_edge);
+    }
+}
+
+/// A point of a bare plot: a dot in the curve's colour, ringed by the halo when selected.
+fn dot(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, color: StyleColor, selected: bool) {
+    let shape = PaintShape::Circle(center, style.handle / 2.0);
+    draw.fill(&shape, color);
+    if selected {
+        draw.stroke(&shape, StrokeWidth::Thin, style.halo);
     }
 }
 

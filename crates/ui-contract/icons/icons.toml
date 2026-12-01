@@ -40,7 +40,7 @@ stroke_drawings = [
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
     "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "eye-outline", "film-audio",
-    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-off", "gap-horizontal",
+    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-box", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
     "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
@@ -1808,6 +1808,11 @@ phosphor = "sparkle"
 tabler = "sparkles"
 
 [[icon]]
+name = "sparkle_filled"
+directional = false
+phosphor = "sparkle-filled"  # drawn: one filled four-point star (a saved preset)
+
+[[icon]]
 name = "text_cursor"
 directional = false
 lucide = "text-cursor"
@@ -1917,6 +1922,11 @@ phosphor = "gradient-diamond"  # drawn in Phosphor's style: no match in any set
 name = "fx"
 directional = false
 phosphor = "fx"  # drawn in Phosphor's style: no match in any set
+
+[[icon]]
+name = "fx_boxed"
+directional = false
+phosphor = "fx-box"  # drawn in Phosphor's style: an effect in a list, `fx` in a rounded box
 
 [[icon]]
 name = "rectangle"
