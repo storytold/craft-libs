@@ -218,6 +218,10 @@ pub(crate) struct CommentRow<'r> {
     /// Picks the card's buttons: [`CardActions::Buttons`] shows production's balloon buttons on the selected card.
     #[prop(vis = "pub(crate)")]
     actions: CardActions,
+    /// Whether the row draws its own surface and border: a balloon over the page does, a row in
+    /// a collection uses the collection's surface.
+    #[prop(vis = "pub(crate)")]
+    surface: bool,
     /// Whether the containing panel offers the thread's checkmark; balloon rows keep their checkmark slot.
     #[prop(vis = "pub(crate)")]
     checkmark: bool,
@@ -233,6 +237,8 @@ pub(crate) struct CommentRow<'r> {
     badges: Vec<Vec2>,
     /// The messages whose "..." button the parts step declared.
     mores: Vec<usize>,
+    /// The real kebab buttons, for a host without a collection (the balloons) to hang menus from.
+    more_buttons: Vec<(usize, egui::Response)>,
     /// Each reply's index and its rect on the screen, from the parts step.
     replies: Vec<(usize, Rect)>,
     events: Vec<CardEvent>,
@@ -255,6 +261,7 @@ impl<'r> CommentRow<'r> {
             submit_key: SubmitKey::default(),
             focus_edit: false,
             actions: CardActions::default(),
+            surface: false,
             checkmark: true,
             body_rows: None,
             words: None,
@@ -262,6 +269,7 @@ impl<'r> CommentRow<'r> {
             buttons: [Vec2::ZERO; PUSH_BUTTONS],
             badges: Vec::new(),
             mores: Vec::new(),
+            more_buttons: Vec::new(),
             replies: Vec::new(),
             events: Vec::new(),
         }
@@ -415,17 +423,32 @@ impl CommentRow<'_> {
         let name_room = end - gap - name_at;
         let author = first.map_or(words.unknown_author.as_str(), |message| message.author.as_str());
         let author_spec = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Elide);
-        let author_size = sink.text(strip(Pos2::new(name_at, y), name_room), author_spec, author);
-        let mut head = author_size.y.max(h);
-        // An undated message has no age line, so its author takes the head alone.
-        if let Some(message) = first {
-            let when = age(message.modified.unwrap_or(message.created));
-            if !when.is_empty() {
-                let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Elide);
-                let size = sink.text(strip(Pos2::new(name_at, y + author_size.y), name_room), caption, &when);
-                head = head.max(author_size.y + size.y);
+        let caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Elide);
+        // Author and timestamp share one line when they fit, as in a review balloon; the age
+        // drops under the name only when the card is too narrow for both.
+        let when = first.map(|m| age(m.modified.unwrap_or(m.created))).unwrap_or_default();
+        let head = if when.is_empty() {
+            sink.text(strip(Pos2::new(name_at, y), name_room), author_spec, author).y.max(h)
+        } else {
+            let (author_size, when_size) = (sink.size(author_spec, author), sink.size(caption, &when));
+            if author_size.x + gap + when_size.x <= name_room {
+                let line = author_size.y.max(when_size.y).max(h);
+                // Both fit whole, so set them without eliding: an elide pass in a strip only as
+                // wide as the measured text can round up and cut the last glyph into "…".
+                let plain_author = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Line);
+                let plain_caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Line);
+                sink.text(strip(Pos2::new(name_at, y + (line - author_size.y) / 2.0), name_room), plain_author, author);
+                sink.text(
+                    strip(Pos2::new(name_at + author_size.x + gap, y + (line - when_size.y) / 2.0), name_room - author_size.x - gap),
+                    plain_caption,
+                    &when,
+                );
+                line
+            } else {
+                let a = sink.text(strip(Pos2::new(name_at, y), name_room), author_spec, author);
+                (a.y + sink.text(strip(Pos2::new(name_at, y + a.y), name_room), caption, &when).y).max(h)
             }
-        }
+        };
         let mut y = y + head + gap;
         // The comment's text and badges sit under the author's name, not under the kind disc.
         let under = Line { at: Pos2::new(name_at, y), room: (width - pad - name_at).max(h) };
@@ -690,6 +713,11 @@ struct Paint<'a, 'b> {
     focus_edit: bool,
     /// The reply field's id once it is shown, for the Reply button to focus.
     reply_id: Option<egui::Id>,
+    /// The real kebab buttons, for a host without a collection (the balloons) to hang menus from.
+    more_buttons: Vec<(usize, egui::Response)>,
+    /// A balloon has no collection to provide the menu opener, so its kebab is a real button;
+    /// a row in a collection already has an opener and paints the kebab only as a face.
+    face_more: bool,
     events: &'a mut Vec<CardEvent>,
 }
 
@@ -775,7 +803,14 @@ impl Sink for Paint<'_, '_> {
     fn button(&mut self, slot: Slot, rect: Rect, id: &'static str, name: &Label, on: bool) {
         let button = IconButton::new(IconSpec::svg(IconId::new(id))).label(name.clone()).selected(on);
         if let Slot::More(index) = slot {
-            self.ui.face(MORE.at(index as u64), button);
+            if self.face_more {
+                // A collection owns the opener and hangs the menu from it; the kebab is only paint.
+                self.ui.face(MORE.at(index as u64), button);
+            } else {
+                // A balloon has no collection, so the kebab itself senses the click for its menu.
+                let response = self.ui.child(MORE.at(index as u64), self.place(rect), button);
+                self.more_buttons.push((index, (*response).clone()));
+            }
             return;
         }
         let response = self.ui.child(slot, self.place(rect), button);
@@ -874,7 +909,7 @@ impl Component for CommentRow<'_> {
 
     /// A balloon card is selected by a click on it: nothing around it senses the press as a collection does.
     fn sense(&self) -> Sense {
-        if self.actions == CardActions::Buttons { Sense::HOVER | Sense::CLICK } else { Sense::HOVER }
+        if self.surface || self.actions == CardActions::Buttons { Sense::HOVER | Sense::CLICK } else { Sense::HOVER }
     }
 
     fn access(&self, access: &mut craft_ui::contract::Access, cx: &Cx<'_, Self>) {
@@ -989,7 +1024,7 @@ impl Component for CommentRow<'_> {
         let rect = cx.rect;
         let rtl = cx.env.direction().is_rtl();
         // A balloon card sits over the page, so it carries its own surface and border.
-        if self.actions == CardActions::Buttons {
+        if self.surface || self.actions == CardActions::Buttons {
             let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
             ui.draw().fill(&shape, st.card);
             ui.draw().stroke(&shape, StrokeWidth::Thin, st.border);
@@ -1031,13 +1066,16 @@ impl Component for CommentRow<'_> {
             focus_reply: self.focus_reply,
             focus_edit: self.focus_edit,
             reply_id: None,
+            more_buttons: Vec::new(),
+            face_more: !self.surface,
             events: &mut events,
         };
         self.lay(st, rect.width(), &age, &mut sink);
+        self.more_buttons = sink.more_buttons;
         self.events = events;
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
-        RowOut { response: cx.response.clone(), events: self.events }
+        RowOut { response: cx.response.clone(), events: self.events, more_buttons: self.more_buttons }
     }
 }

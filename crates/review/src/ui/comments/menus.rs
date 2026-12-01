@@ -219,7 +219,7 @@ pub fn comments_filter_menu(ui: &mut Ui, opener: &Response, threads: &[CommentTh
 
 /// The menu of message `index` of `thread`, hanging from the message's "..." button; the host's `host_rows` follow
 /// the card's rows behind a separator.
-pub(super) fn card_menu<H>(
+pub(crate) fn card_menu<H>(
     ui: &mut Ui,
     words: &CommentsWords,
     button: &Response,
@@ -229,7 +229,9 @@ pub(super) fn card_menu<H>(
     host_rows: &[Entry<H>],
 ) -> Option<CardMenu> {
     let ran = std::cell::Cell::new(None);
-    Menu::new(words.more.clone()).id_salt(index).opened_by(button, Trigger::Click).show(ui, |ui, _| {
+    // The balloons show one menu per thread on the same outer Ui: salt with the thread as well as
+    // the message index, or two threads' replies at the same index would share one open state.
+    Menu::new(words.more.clone()).id_salt((thread.id, index)).opened_by(button, Trigger::Click).show(ui, |ui, _| {
         let row = |ui: &mut Ui, label: &Label, action: CardMenu, enabled: bool| {
             if MenuItem::new(label.as_str().to_owned()).enabled(enabled).show(ui).ran {
                 ran.set(Some(action));
@@ -245,7 +247,10 @@ pub(super) fn card_menu<H>(
                 }
             });
             Divider::horizontal().show(ui);
-            // Deleting the root also deletes its descendants; the host's flag covers that whole operation.
+            // The balloon's former push buttons, now in one menu: Reply, Resolve/Reopen, Delete.
+            row(ui, &words.reply_button, CardMenu::Reply, editable && !thread.locked);
+            let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
+            row(ui, resolve, CardMenu::Resolve, editable && !thread.locked);
             row(ui, &words.delete, CardMenu::Delete, editable && !thread.locked && thread.messages.first().is_some_and(|message| message.deletable));
         } else {
             if editable {

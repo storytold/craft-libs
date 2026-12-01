@@ -36,8 +36,9 @@ use crate::annotate::AnnotationKind;
 use crate::comments::{CommentAnchor, CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
 
 use list::{CardKey, CommentList, RowEntry, Rows};
-use menus::{card_menu, filter_menu, pages_menu, sort_menu};
+pub(crate) use menus::card_menu;
 pub use menus::{comments_filter_menu, comments_more_menu};
+use menus::{filter_menu, pages_menu, sort_menu};
 use row::MORE;
 
 pub(super) use list::CardEvent;
@@ -138,6 +139,8 @@ pub struct CommentsPanelState {
     pub editing: Option<(ThreadId, usize, String)>,
     /// The selected card's reply draft.
     pub reply: String,
+    /// The next card shown should put the keyboard in its reply field (the menu's Reply row).
+    pub reply_focus: bool,
     /// The "Add a comment" box's draft.
     pub new_comment: String,
 }
@@ -485,10 +488,14 @@ enum FilterRow {
 
 /// What a row of a card's menu does.
 #[derive(Clone, Copy)]
-enum CardMenu {
+pub(crate) enum CardMenu {
     Edit,
     Status(ReviewStatus),
     Copy,
+    /// Start a reply to the thread: opens the reply field on the card.
+    Reply,
+    /// Toggle the thread's resolved state, as the balloon's Resolve button did.
+    Resolve,
     Delete,
     /// The host row at this index of the card's host rows.
     Host(usize),
@@ -670,6 +677,9 @@ impl<H: Value> CommentsPanel<'_, H> {
         // A reveal is a request for one pass: this one unfolds the thread's page and scrolls its card in, so later
         // passes leave the list where the user puts it.
         let revealing = state.revealing.take();
+        // Reply from a card's kebab menu sets this after the list was built: consume it here too,
+        // not only in the balloons, so the panel's reply field takes the keyboard on the next pass.
+        let reply_focus = std::mem::take(&mut state.reply_focus);
         if let Some(page) = revealing.and_then(|id| threads.iter().find(|thread| thread.id == id)).and_then(|thread| thread.anchor.page()) {
             state.collapsed_pages.retain(|&folded| folded != page);
         }
@@ -770,7 +780,7 @@ impl<H: Value> CommentsPanel<'_, H> {
                         .lead(is_lead)
                         .actions(if form == CommentsForm::Replies { CardActions::Inline } else { CardActions::Menu })
                         .checkmark(form == CommentsForm::Full)
-                        .focus_reply(is_lead && item.row.activated_by_key)
+                        .focus_reply(is_lead && (item.row.activated_by_key || reply_focus))
                         .submit_key(reply_submit)
                         .drafts(editing, if is_lead { reply } else { "" })
                 }
@@ -891,7 +901,7 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
 }
 
 /// Applies the row of a card's menu that ran; a host row goes to `host` with the value of `rows` at its index.
-fn apply_menu<H: Value>(
+pub(crate) fn apply_menu<H: Value>(
     action: CardMenu,
     thread: &CommentThread,
     index: usize,
@@ -908,6 +918,14 @@ fn apply_menu<H: Value>(
         }
         CardMenu::Status(status) => edits.push(CommentEdit::SetStatus { thread: id, status }),
         CardMenu::Copy => edits.push(CommentEdit::CopyText { thread: id, index }),
+        CardMenu::Reply => {
+            // Open the reply field on this card, the same state the Reply push button set.
+            state.reveal(id);
+            state.reply_focus = true;
+            // Re-select the balloon: the kebab click is also a canvas click, which dismissed it.
+            edits.push(CommentEdit::Select(vec![id]));
+        }
+        CardMenu::Resolve => edits.push(CommentEdit::Resolve { thread: id, resolved: !thread.resolved }),
         CardMenu::Delete => edits.push(CommentEdit::Delete { thread: id, index }),
         CardMenu::Host(at) => {
             if let Some(value) = rows.get(at).and_then(Entry::value) {
