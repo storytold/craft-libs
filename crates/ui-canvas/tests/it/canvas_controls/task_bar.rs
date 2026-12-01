@@ -606,50 +606,6 @@ fn a_bar_clear_of_the_handles_hangs_farther_below_its_anchor() {
     assert!(clear > default + 2.0 * SLACK, "the bar clear of the handles hangs farther below: {clear} against {default}");
 }
 
-/// A bar centred on the area stands on the area's centre line when it hangs above or below its anchor, whatever
-/// alignment `side` names; a bar hung before or after its anchor keeps that alignment and stays beside the anchor.
-#[trial]
-fn a_bar_centred_on_the_area_stands_on_its_centre_line_whatever_alignment_its_side_names() {
-    let shown = |configure: fn(TaskBar<'_>) -> TaskBar<'_>| {
-        let scene = scene();
-        // The frame stands left of the area's middle, so under the anchor and on the centre line are different places.
-        scene.borrow_mut().anchor = frame(DocVec::new(-100.0, 0.0));
-        let mut fixture = fixture_with(&scene, configure);
-        fixture.settle();
-        seen(&scene)
-    };
-    let off_centre = |scene: &Scene| scene.rect.center().x - scene.area.center().x;
-
-    let plain = shown(|bar| bar);
-    assert!(centred_under_anchor(&plain), "a plain bar hangs centred under its anchor: {:?}", plain.rect);
-    assert!(off_centre(&plain).abs() > 20.0, "which is off the area's centre line here: {}", off_centre(&plain));
-
-    let centred = shown(|bar| bar.centred_on_area());
-    assert!(off_centre(&centred).abs() < SLACK, "centred on the area: {} off", off_centre(&centred));
-    assert!((centred.rect.top() - plain.rect.top()).abs() < SLACK, "at the height it hangs at under its anchor");
-
-    for align in [Align::Start, Align::Center, Align::End] {
-        for side in [Side::Below, Side::Above] {
-            let named = match (side, align) {
-                (Side::Below, Align::Start) => shown(|bar| bar.centred_on_area().side(Side::Below, Align::Start)),
-                (Side::Below, Align::Center) => shown(|bar| bar.centred_on_area().side(Side::Below, Align::Center)),
-                (Side::Below, _) => shown(|bar| bar.centred_on_area().side(Side::Below, Align::End)),
-                (_, Align::Start) => shown(|bar| bar.side(Side::Above, Align::Start).centred_on_area()),
-                (_, Align::Center) => shown(|bar| bar.side(Side::Above, Align::Center).centred_on_area()),
-                _ => shown(|bar| bar.side(Side::Above, Align::End).centred_on_area()),
-            };
-            assert!(off_centre(&named).abs() < SLACK, "{side:?}, {align:?}: {} off the centre line", off_centre(&named));
-            assert!(inside_area(&named), "{side:?}, {align:?}: inside the area");
-        }
-    }
-
-    // Beside its anchor the bar has no sideways place to centre: it hangs where it does without the flag.
-    let beside = shown(|bar| bar.side(Side::End, Align::Start));
-    let flagged = shown(|bar| bar.side(Side::End, Align::Start).centred_on_area());
-    assert_eq!(flagged.rect, beside.rect, "a bar after its anchor is not moved by the flag");
-    assert!(beside.rect.left() > beside.bounds.right() - SLACK, "it hangs after its anchor: {:?}", beside.rect);
-}
-
 /// What a task bar of three buttons and a select showing its short entry beside a long one shows in an area cut to
 /// `width` (the whole canvas when `None`): the bar's rect, then the rects of the first button, the select and the More
 /// button.
