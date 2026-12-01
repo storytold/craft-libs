@@ -592,7 +592,7 @@ impl Shown<'_> {
                 .iter()
                 .map(|key| {
                     let width = if *key == ContributorSort::Name { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), width).sortable();
+                    let mut column = ColumnSpec::new(key.column(), key.labels(words).1.clone(), width).sortable().resizable();
                     if key.numeric() {
                         column = column.numeric();
                     }
@@ -651,7 +651,7 @@ impl Shown<'_> {
             .iter()
             .map(|column| {
                 let width = if *column == ModelColumn::Company { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
-                let spec = ColumnSpec::new(column.key(), column.head(words), width);
+                let spec = ColumnSpec::new(column.key(), column.head(words), width).resizable();
                 if column.numeric() { spec.numeric() } else { spec }
             })
             .collect();
