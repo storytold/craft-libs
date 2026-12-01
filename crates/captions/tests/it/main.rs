@@ -5,6 +5,8 @@ mod literal_roundtrips;
 mod mcc_708_timing;
 #[cfg(feature = "mov-text")]
 mod mov_text;
+#[cfg(feature = "pgs")]
+mod pgs;
 mod pjs_realtext_jacosub;
 mod roundtrip;
 mod ttml_body_styles;
@@ -19,3 +21,5 @@ mod ttml_speakers;
 mod ttml_style_namespaces;
 mod ttml_timed_span_styles;
 mod ttml_xml_views;
+#[cfg(feature = "vobsub")]
+mod vobsub;

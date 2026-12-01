@@ -76,7 +76,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-captions`](crates/captions/README.md): caption and subtitle files behind one neutral
   model (cues with exact tick times): SubRip, WebVTT, Scenarist SCC, MacCaption MCC, EBU STL and
   TTML / IMSC1 / DFXP readers and writers, and CEA-608 / CEA-708 byte-pair coding. Carved from
-  FilmCraft.
+  FilmCraft. Optional: DVD (VobSub) and Blu-ray (PGS) subtitles decoded to bitmap cues.
 - [`craft-cdr`](crates/cdr/README.md): bounded reader and writer of `.cdr` drawings: versions 1 to
   27 and `.cmx` files read into one drawing model (pages, layers, groups, shapes, fills and
   outlines), and version 15 `.cdr` files written.

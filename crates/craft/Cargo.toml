@@ -379,6 +379,8 @@ browse = ["dep:craft-browse"]
 
 captions = ["dep:craft-captions"]
 captions-mov-text = ["captions", "craft-captions/mov-text"]
+captions-pgs = ["captions", "craft-captions/pgs"]
+captions-vobsub = ["captions", "craft-captions/vobsub"]
 
 cdr = ["dep:craft-cdr"]
 cdr-synth = ["cdr", "craft-cdr/synth"]

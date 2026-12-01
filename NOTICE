@@ -502,3 +502,17 @@ crates/raster3d/tests/it/reference/pdfcraft.rs are adapted from:
   Version 2.0, at your option.
   https://github.com/storytold/pdfcraft
   Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors.
+The DVD subpicture unit encoder, decoder and run-length coding in crates/captions/src/vobsub/spu.rs
+(craft-captions) are ported from:
+- DiscCraft, crates/spu/src (lib.rs, rle.rs, encode.rs, decode.rs), revision
+  d0105806eec19fa5d4973753f653d2c286e63a52, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/mOqOm/DiscCraft
+  Copyright (c) 2026 the DiscCraft contributors.
+The Blu-ray presentation graphics segment encoder and run-length codec in crates/captions/src/pgs
+(craft-captions) are ported from:
+- DiscCraft, crates/pgs/src (lib.rs, segment.rs, rle.rs), revision
+  d0105806eec19fa5d4973753f653d2c286e63a52, licensed under the MIT License or the Apache License,
+  Version 2.0, at your option.
+  https://github.com/mOqOm/DiscCraft
+  Copyright (c) 2026 the DiscCraft contributors.
