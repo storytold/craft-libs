@@ -40,8 +40,9 @@ craft-winprint-gdi = { git = "https://github.com/storytold/winprint.rs", rev = "
 # of it (storytold/craft-libs#7230).
 log = "0.4"
 
-[lints]
-workspace = true
+# Local patch: deny (not forbid) so the macOS PrintCore module can opt in.
+[lints.rust]
+unsafe_code = "deny"
 
 [target.'cfg(windows)'.dependencies]
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
