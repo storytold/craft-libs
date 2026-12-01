@@ -262,8 +262,8 @@ pub(super) fn file_class_numbers(dxf: &[u8]) -> HashMap<u64, i32> {
 }
 
 /// Give each proxy read from an ASCII DXF the class number the file gave it (`numbers`, from
-/// [`file_class_numbers`]); a proxy the file gave no number names no class (0). acadrust (from
-/// 0.6.8) numbers a proxy it reads by its class's place in the document's class table, found by
+/// [`file_class_numbers`]); a proxy the file gave no number names no class (0). acadrust (0.6.9)
+/// numbers a proxy it reads by its class's place in the document's class table, found by
 /// name, and 0 when the number names no class of the file; [`restore_classes`] and
 /// `proxy_classes` map the file's own numbers, and only those tell apart two classes with one
 /// name. A binary DXF (`numbers` empty) keeps acadrust's numbers: its proxies are left out.

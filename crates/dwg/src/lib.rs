@@ -2211,7 +2211,7 @@ mod tests {
     /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
     /// included, and a proxy whose number names no class of the DXF, or that has no handle to
     /// find its number by, is left out and counted. The DXF reader renumbers proxies by class name
-    /// (acadrust 0.6.8 on); the bridge maps the file's own numbers. An application's 91 before the
+    /// (acadrust 0.6.9); the bridge maps the file's own numbers. An application's 91 before the
     /// proxy's own groups is not its class number.
     #[cfg(not(no_dwg_bridge))]
     #[test]
