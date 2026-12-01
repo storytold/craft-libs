@@ -283,6 +283,42 @@ fn a_forks_collision_assignments_leave_the_originals_ids_alone() {
     assert_eq!(frame(&mut fork, &[1, 2, 3]), forked, "the fork keeps its own collision assignments");
 }
 
+/// A key that either hashes the same as every other `Shared` key or writes the same bytes as a raw hash and a place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Crafted {
+    Shared(u32),
+    Raw(u64, usize),
+}
+
+impl Hash for Crafted {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Crafted::Shared(_) => 0_u8.hash(state),
+            Crafted::Raw(hash, place) => (*hash, *place).hash(state),
+        }
+    }
+}
+
+/// The second key of a shared hash and a key whose own hash is that of the shared hash and place 1 get separate
+/// access nodes.
+#[trial]
+fn a_key_that_hashes_as_another_keys_place_keeps_its_own_node() {
+    let mut frames = Frames::new();
+    let nodes = RefCell::new(Vec::new());
+    frames.idle(1, |ui: &mut Ui| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        Crafted::Shared(0).hash(&mut hasher);
+        let shared = hasher.finish();
+        let id = Id::unique("crafted");
+        let keys = [Crafted::Shared(1), Crafted::Shared(2), Crafted::Raw(shared, 1)];
+        *nodes.borrow_mut() = keys.iter().map(|key| craft_ui::contract::item_node(ui.ctx(), id, key)).collect::<Vec<_>>();
+    });
+    let nodes = nodes.into_inner();
+    assert_eq!(nodes.len(), 3, "every key has a node: {nodes:?}");
+    assert_ne!(nodes[0], nodes[1], "the shared keys have their own nodes: {nodes:?}");
+    assert_ne!(nodes[1], nodes[2], "the second shared key and the crafted key have their own nodes: {nodes:?}");
+}
+
 /// Collision assignments survive an empty collection, then release their keys when the collection is evicted.
 #[trial]
 fn colliding_keys_are_released_when_the_collection_is_evicted() {

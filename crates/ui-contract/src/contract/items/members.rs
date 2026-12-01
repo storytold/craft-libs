@@ -117,7 +117,8 @@ pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(c
 }
 
 /// The hash that stands for the item `key` of the collection `id` in its part indexes, access nodes and measures: the
-/// key's hash while the key holds place 0 of its hash ([`item_id`]), else the hash of the key's hash and its place.
+/// hash of the key's hash and its place among the keys of that hash ([`item_id`]), place 0 included, so a key whose own
+/// hash equals another key's hash and place does not take that key's parts.
 pub(super) fn item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> u64 {
     let (hash, slot) = key_slot(ctx, id, key);
     slotted(hash, slot)
@@ -140,7 +141,7 @@ pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + '
 }
 
 fn slotted(hash: u64, slot: usize) -> u64 {
-    if slot == 0 { hash } else { key_hash(&(hash, slot)) }
+    key_hash(&(hash, slot))
 }
 
 /// The hash of `key` and its place among the keys of that hash in the collection `id`, recording the key for this pass.
