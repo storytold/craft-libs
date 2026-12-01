@@ -177,21 +177,50 @@ impl Marks {
             .collect();
     }
 
+    /// The span a measured label takes along the track, kept inside `whole`.
+    fn span(scale: &Scale, along: Along, whole: Rect, value: f64, size: Vec2) -> (f32, f32) {
+        let (start, end, extent) = if along.axis == Axis::X { (whole.left(), whole.right(), size.x) } else { (whole.top(), whole.bottom(), size.y) };
+        let at = (along.at(scale.position(value)) - extent / 2.0).clamp(start, (end - extent).max(start));
+        (at, at + extent)
+    }
+
     /// Whether any measured label spans overlap along the track.
     pub fn overlaps(&self, scale: &Scale, along: Along, whole: Rect) -> bool {
         let mut spans: Vec<(f32, f32)> = self
             .shaped
             .iter()
             .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
-            .map(|(value, _, size)| {
-                let (start, end, extent) =
-                    if along.axis == Axis::X { (whole.left(), whole.right(), size.x) } else { (whole.top(), whole.bottom(), size.y) };
-                let at = (along.at(scale.position(*value)) - extent / 2.0).clamp(start, (end - extent).max(start));
-                (at, at + extent)
-            })
+            .map(|(value, _, size)| Self::span(scale, along, whole, *value, *size))
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         spans.windows(2).any(|pair| pair[0].1 > pair[1].0)
+    }
+
+    /// These marks less each label that would overlap one kept before it: `first`'s values are tried first, then the
+    /// rest in order. A mark keeps its tick and snap only with its label.
+    pub fn thinned(&self, first: &Marks, scale: &Scale, along: Along, whole: Rect) -> Marks {
+        let firsts = first.values.iter().filter_map(|value| self.shaped.iter().position(|(own, _, _)| own.total_cmp(value).is_eq()));
+        let mut kept: Vec<(f32, f32)> = Vec::new();
+        let mut keep = vec![false; self.shaped.len()];
+        for index in firsts.chain(0..self.shaped.len()) {
+            let Some((value, _, size)) = self.shaped.get(index) else { continue };
+            if keep[index] || !(scale.min..=scale.max).contains(value) {
+                continue;
+            }
+            let span = Self::span(scale, along, whole, *value, *size);
+            if kept.iter().all(|other| other.1 <= span.0 || span.1 <= other.0) {
+                kept.push(span);
+                keep[index] = true;
+            }
+        }
+        let shaped: Vec<_> = self.shaped.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(shaped, _)| shaped.clone()).collect();
+        Marks {
+            space: self.space,
+            values: shaped.iter().map(|(value, _, _)| *value).collect(),
+            labels: self.labels.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(label, _)| label.clone()).collect(),
+            ticks: self.ticks,
+            shaped,
+        }
     }
 
     /// The room the labels take below the track: their tallest line and the gaps around it; none without labels.

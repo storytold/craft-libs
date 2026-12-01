@@ -137,8 +137,10 @@ impl<'a> ChannelStrip<'a> {
                     {
                         region(ui, cx);
                     }
+                    // A track's switches stand centred under its mode; a clip's sit at the start, under its pan.
                     if let Some(region) = self.switches.as_mut() {
-                        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
+                        let align = if self.kind == StripKind::Track { RowAlign::Center } else { RowAlign::Start };
+                        Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
                     }
                     if let Some(region) = self.fader_meter.as_mut() {
                         Stack::new().fill().show(ui, |ui, cx| {

@@ -3,11 +3,12 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Axis;
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props, Show as _, ShowContainer as _, Sizing};
-use craft_ui::display::Text;
+use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing};
+use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::TypeRole;
 use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{AngleDial, DialDrag, Slider, SliderScale, SliderThumb};
 use egui::Ui;
@@ -15,7 +16,8 @@ use egui::Ui;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// A vertical `Slider` (cap thumb, the given scale) with labelled marks when they fit, else `thin_marks`; at or below
+/// A vertical `Slider` (cap thumb, the given scale) with labelled marks; where their labels would overlap it keeps
+/// `thin_marks` first and every other mark whose label still fits. At or below
 /// the range start the text reads `floor_text`; `reset` is the double-click value.
 #[must_use = "show the fader with `show`"]
 #[derive(Pattern, Props)]
@@ -30,12 +32,15 @@ pub struct Fader<'a> {
     /// The labelled marks, shown when they fit.
     #[prop]
     marks: Vec<f64>,
-    /// The unlabelled marks shown when the labelled ones do not fit.
+    /// The marks kept first when the labelled ones do not all fit.
     #[prop]
     thin_marks: Vec<f64>,
     /// The text shown at or below the range start.
     #[prop]
     floor_text: Option<Label>,
+    /// The scale's unit, a caption over the scale.
+    #[prop]
+    unit: Option<Label>,
     /// The value a double click sets.
     #[prop]
     reset: Option<f64>,
@@ -53,6 +58,7 @@ impl<'a> Fader<'a> {
             marks: Vec::new(),
             thin_marks: Vec::new(),
             floor_text: None,
+            unit: None,
             reset: None,
         }
     }
@@ -81,23 +87,32 @@ impl<'a> Fader<'a> {
         if let Some(reset) = self.reset {
             value = value.reset(reset);
         }
-        let mut slider = Slider::new(value, self.range)
-            .axis(Axis::Y)
-            .scale(self.scale)
-            .thumb(SliderThumb::Cap)
-            .sizing(Sizing::FillHeight)
-            .marks_labelled(marks)
-            .label(self.label);
-        if let Some(key) = self.key {
-            slider = slider.thumb_key(key);
-        }
-        if !fallback.is_empty() {
-            slider = slider.fallback_marks_labelled(fallback);
-        }
-        if floor && let Some(label) = self.floor_text {
-            slider = slider.value_text(label);
-        }
-        slider.show(ui)
+        let mut slider = |ui: &mut Ui| {
+            let mut slider = Slider::new(value.reborrowed(), self.range.clone())
+                .axis(Axis::Y)
+                .scale(self.scale)
+                .thumb(SliderThumb::Cap)
+                .sizing(Sizing::FillHeight)
+                .marks_labelled(marks.clone())
+                .label(self.label.clone());
+            if let Some(key) = &self.key {
+                slider = slider.thumb_key(key.clone());
+            }
+            if !fallback.is_empty() {
+                slider = slider.fallback_marks_labelled(fallback.clone());
+            }
+            if floor && let Some(label) = &self.floor_text {
+                slider = slider.value_text(label.clone());
+            }
+            slider.show(ui)
+        };
+        let Some(unit) = self.unit.clone() else { return slider(ui) };
+        let stack = Stack::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| {
+            Text::new(unit.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            // The slider takes the height under the caption.
+            Row::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| slider(ui)).inner
+        });
+        stack.inner.flatten().unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None))
     }
 }
 
