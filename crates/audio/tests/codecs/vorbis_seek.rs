@@ -1,8 +1,10 @@
 //! `Decoder::seek` in Ogg Vorbis: the audio after a seek is the audio a decode from the start has
 //! at the frame the seek returns, bit for bit. Streams come from this crate's encoder (long blocks
-//! only) and from libvorbis through ffmpeg (short blocks at the start and around clicks; skipped
-//! without ffmpeg).
+//! only; one on a timeline that starts after 0) and from libvorbis through ffmpeg (short blocks at
+//! the start and around clicks; skipped without ffmpeg).
 
+use craft_audio::craft_media::ogg::PageWriter;
+use craft_audio::vorbis::encoder::{Encoder, EncoderConfig};
 use craft_audio::{AudioBuffer, DecodeOptions, Decoder, OggVorbisOptions, decode, encode_ogg_vorbis};
 use std::process::Command;
 
@@ -27,6 +29,30 @@ fn tones_and_noise(rate: u32, frames: usize) -> AudioBuffer {
         })
         .collect();
     AudioBuffer { sample_rate: rate, channels }
+}
+
+/// `buf` as Ogg Vorbis on a timeline that starts `start` frames after 0: every granule position is
+/// `start` higher, as in a recording joined partway through a stream (Vorbis I §A.2).
+fn ogg_vorbis_starting_at(buf: &AudioBuffer, start: i64) -> Vec<u8> {
+    let mut enc = Encoder::new(EncoderConfig::new(buf.sample_rate, buf.channels.len(), 3.0)).unwrap();
+    let mut pages = PageWriter::new(1);
+    // A comment header with no vendor and no comments (§5.2.1).
+    let comment = [&[3u8][..], b"vorbis", &[0; 8], &[1]].concat();
+    let mut out = pages.header(&enc.identification());
+    out.extend(pages.header(&comment));
+    out.extend(pages.header(&enc.setup()));
+    let planar: Vec<&[f32]> = buf.channels.iter().map(Vec::as_slice).collect();
+    let mut packets = enc.encode(&planar).unwrap();
+    packets.extend(enc.finish().unwrap());
+    for (i, (packet, granule)) in packets.iter().enumerate() {
+        out.extend(pages.packet(packet, granule + start));
+        // The first packet, which gives no audio, on a page of its own, as `encode_ogg_vorbis` writes it.
+        if i == 0 {
+            out.extend(pages.flush());
+        }
+    }
+    out.extend(pages.finish(None));
+    out
 }
 
 /// After `seek(target)`, the next `COMPARED` frames (or the rest of the stream) are those `decode`
@@ -55,8 +81,12 @@ fn assert_seeks_land(name: &str, bytes: &[u8], targets: impl FnOnce(usize) -> Ve
 #[test]
 fn a_seek_in_ogg_vorbis_is_followed_by_the_audio_at_its_frame() {
     // This crate's encoder: long blocks (2048) only.
-    let ogg = encode_ogg_vorbis(&tones_and_noise(48_000, 72_000), &OggVorbisOptions::new(3.0)).unwrap();
+    let audio = tones_and_noise(48_000, 72_000);
+    let ogg = encode_ogg_vorbis(&audio, &OggVorbisOptions::new(3.0)).unwrap();
     assert_seeks_land("ours", &ogg, |n| vec![1, 700, 3000, 20_000, 20_517, 45_000, n - 1500, n - 1]);
+    // The same on a timeline that starts after 0: frames count from the first one decoded.
+    let late = ogg_vorbis_starting_at(&audio, 5000);
+    assert_seeks_land("ours, starting at 5000", &late, |n| vec![0, 1, 700, 3000, 6000, 20_000, n - 1]);
 
     // libvorbis: short blocks (256) at the start and around a click every half second.
     let Some(ff) = super::testkit::ffmpeg_or_skip("vorbis seek") else { return };
