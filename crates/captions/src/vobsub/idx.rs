@@ -7,7 +7,8 @@
 //! the `.sub` file.
 
 use super::{Error, Result};
-use crate::time::Tick;
+use crate::bitmap::warn;
+use crate::time::{TICKS_PER_SECOND, Tick};
 
 /// The first line of a `.idx` file, which readers check.
 pub(crate) const SIGNATURE: &str = "# VobSub index file, v7 (do not modify this line!)";
@@ -68,7 +69,7 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
             continue;
         }
         let Some((key, value)) = line.split_once(':') else {
-            idx.warnings.push(format!("line {}: skipped", n + 1));
+            warn(&mut idx.warnings, || format!("line {}: skipped", n + 1));
             continue;
         };
         let value = value.trim();
@@ -79,13 +80,15 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
                 (idx.width, idx.height, has_size) = (w, h, true);
             }
             "palette" => {
-                let colors: Vec<&str> = value.split(',').map(str::trim).collect();
-                if colors.len() != 16 {
-                    idx.warnings.push(format!("line {}: the palette has {} colours, not 16", n + 1, colors.len()));
-                }
-                for (slot, color) in idx.palette.iter_mut().zip(colors) {
+                let mut colors = value.split(',').map(str::trim);
+                let mut count = 0;
+                for (slot, color) in idx.palette.iter_mut().zip(colors.by_ref()) {
                     let Some(rgb) = parse_color(color) else { return Err(syntax(n, "palette colour is not rrggbb hex")) };
                     *slot = rgb;
+                    count += 1;
+                }
+                if count < 16 || colors.next().is_some() {
+                    warn(&mut idx.warnings, || format!("line {}: the palette does not have 16 colours", n + 1));
                 }
             }
             "id" => {
@@ -101,12 +104,12 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
             }
             "timestamp" => {
                 let Some(stream) = idx.streams.last_mut() else {
-                    idx.warnings.push(format!("line {}: a timestamp before any id line was skipped", n + 1));
+                    warn(&mut idx.warnings, || format!("line {}: a timestamp before any id line was skipped", n + 1));
                     continue;
                 };
                 let Some(entry) = parse_entry(value) else { return Err(syntax(n, "timestamp is not HH:MM:SS:mmm, filepos: hex")) };
                 if entries == MAX_ENTRIES {
-                    idx.warnings.push(format!("more than {MAX_ENTRIES} entries: the rest were skipped"));
+                    warn(&mut idx.warnings, || format!("more than {MAX_ENTRIES} entries: the rest were skipped"));
                     break;
                 }
                 entries += 1;
@@ -115,7 +118,7 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
             "time offset" | "delay" | "org" => {
                 let zero = value.chars().all(|c| matches!(c, '0' | ':' | ',' | ' ' | '-' | '+'));
                 if !zero {
-                    idx.warnings.push(format!("line {}: {} {value} is not applied", n + 1, key.trim()));
+                    warn(&mut idx.warnings, || format!("line {}: {} {value} is not applied", n + 1, key.trim()));
                 }
             }
             _ => {}
@@ -156,6 +159,8 @@ fn parse_entry(value: &str) -> Option<IdxEntry> {
         return None;
     }
     let millis = ((h * 60 + m) * 60 + s) * 1000 + ms;
+    // Only times a tick count holds; later ones would all read as the same time.
+    millis.checked_mul(TICKS_PER_SECOND / 1000)?;
     Some(IdxEntry { time: Tick::from_units(millis, 1000), filepos })
 }
 

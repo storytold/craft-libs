@@ -6,11 +6,12 @@
 //! stream syntax is ITU-T H.222.0 | ISO/IEC 13818-1, §2.5.3 (packs) and §2.4.3.6 (PES packets).
 
 use super::{Error, Result};
-use crate::bitmap::{tick_from_90k, tick_to_90k};
+use crate::bitmap::{tick_from_90k, tick_to_90k, warn};
 use crate::time::Tick;
 
 const PACK_START: u8 = 0xBA;
 const PROGRAM_END: u8 = 0xB9;
+const SYSTEM_HEADER: u8 = 0xBB;
 const PRIVATE_STREAM_1: u8 = 0xBD;
 const PADDING_STREAM: u8 = 0xBE;
 /// The pack size of DVD program streams, which `.sub` files keep.
@@ -81,7 +82,7 @@ pub fn scan_sub(data: &[u8]) -> Result<(Vec<SubUnit>, Vec<String>)> {
                     continue;
                 }
                 let Some(packet) = data.get(start + 6..end) else {
-                    warnings.push(format!("the packet at byte {start} is cut off"));
+                    warn(&mut warnings, || format!("the packet at byte {start} is cut off"));
                     break;
                 };
                 if let Some((pts, payload)) = private_payload(packet) {
@@ -93,7 +94,7 @@ pub fn scan_sub(data: &[u8]) -> Result<(Vec<SubUnit>, Vec<String>)> {
     }
     for (stream, unit) in open.iter().enumerate() {
         if let Some(unit) = unit {
-            warnings.push(format!("subpicture stream {stream}: the unit at byte {} is cut off", unit.position));
+            warn(&mut warnings, || format!("subpicture stream {stream}: the unit at byte {} is cut off", unit.position));
         }
     }
     Ok((units, warnings))
@@ -105,14 +106,23 @@ fn find_start_code(data: &[u8], from: usize) -> Option<usize> {
     rest.windows(3).position(|w| w == [0, 0, 1]).map(|i| from + i)
 }
 
-/// The time stamp and the payload after the PES header of an MPEG-2 private stream 1 packet.
+/// The time stamp and the payload after the PES header of an MPEG-2 private stream 1 packet;
+/// `None` for a packet whose header is too short for the time stamps it declares.
 fn private_payload(packet: &[u8]) -> Option<(Option<Tick>, &[u8])> {
     let &[flags, pts_dts, header_length] = packet.get(..3)? else { return None };
     if flags & 0xC0 != 0x80 {
         return None;
     }
+    let stamps = match pts_dts >> 6 {
+        2 => 5,
+        3 => 10,
+        _ => 0,
+    };
+    if usize::from(header_length) < stamps {
+        return None;
+    }
     let payload = packet.get(3 + usize::from(header_length)..)?;
-    let pts = if pts_dts & 0x80 != 0 { packet.get(3..8).map(read_timestamp).map(tick_from_90k) } else { None };
+    let pts = if stamps > 0 { packet.get(3..8).map(read_timestamp).map(tick_from_90k) } else { None };
     Some((pts, payload))
 }
 
@@ -133,7 +143,7 @@ fn collect(payload: &[u8], pts: Option<Tick>, position: u64, open: &mut [Option<
         && pts.is_some()
         && pts != unit.pts
     {
-        warnings.push(format!("subpicture stream {stream}: the unit at byte {} is cut off", unit.position));
+        warn(warnings, || format!("subpicture stream {stream}: the unit at byte {} is cut off", unit.position));
         *slot = None;
     }
     while !bytes.is_empty() {
@@ -145,7 +155,7 @@ fn collect(payload: &[u8], pts: Option<Tick>, position: u64, open: &mut [Option<
         bytes = &bytes[take..];
         match size {
             Some(size) if size < 4 => {
-                warnings.push(format!("subpicture stream {stream}: a unit at byte {} has size {size}", unit.position));
+                warn(warnings, || format!("subpicture stream {stream}: a unit at byte {} has size {size}", unit.position));
                 *slot = None;
                 return;
             }
@@ -170,9 +180,10 @@ fn unit_size(have: &[u8], more: &[u8]) -> Option<usize> {
 }
 
 /// Writes subpicture units as a program stream of 2048-byte packs, each unit starting a pack and
-/// its first packet carrying its time as the presentation time stamp. Returns the stream and each
-/// unit's pack position (its `.idx` `filepos`). Units are written in the order given; streams are
-/// numbered 0 to 31.
+/// its first packet carrying its time as the presentation time stamp; the first pack also holds
+/// the system header. Returns the stream and each unit's pack position (its `.idx` `filepos`).
+/// Units are written in the order given; streams are numbered 0 to 31. A stream that would be
+/// larger than [`MAX_INPUT`](crate::MAX_INPUT), which [`scan_sub`] reads, is refused.
 pub fn write_sub(units: &[(u8, Tick, &[u8])]) -> Result<(Vec<u8>, Vec<u64>)> {
     let mut out = Vec::new();
     let mut positions = Vec::with_capacity(units.len());
@@ -195,11 +206,18 @@ pub fn write_sub(units: &[(u8, Tick, &[u8])]) -> Result<(Vec<u8>, Vec<u64>)> {
                 Some(c) => (c + PACK_TICKS).max(pts - SEND_AHEAD),
                 None => (pts - SEND_AHEAD).max(0),
             } % PTS_RANGE;
-            clock = Some(scr);
+            if out.len() + PACK_SIZE > crate::MAX_INPUT {
+                return Err(Error::TooLarge("subpicture file"));
+            }
+            let pack_start = out.len();
             write_pack_header(&mut out, scr);
+            if clock.is_none() {
+                write_system_header(&mut out);
+            }
+            clock = Some(scr);
             // PES header: start code, length, flags, header length, time stamp; then the sub-stream id.
             let header = 6 + 3 + if first { 5 } else { 0 } + 1;
-            let room = PACK_SIZE - PACK_HEADER_SIZE - header;
+            let room = PACK_SIZE - (out.len() - pack_start) - header;
             let take = room.min(rest.len());
             let gap = room - take;
             // A gap too small for a padding packet goes into the PES header as stuffing bytes.
@@ -226,6 +244,29 @@ pub fn write_sub(units: &[(u8, Tick, &[u8])]) -> Result<(Vec<u8>, Vec<u64>)> {
         }
     }
     Ok((out, positions))
+}
+
+/// A system header (H.222.0 §2.5.3.5), which the first pack of a program stream carries: DVD's
+/// rate bound, no audio or video streams, and private stream 1 with a 58 KB buffer bound.
+fn write_system_header(out: &mut Vec<u8>) {
+    let rate: u32 = 25_200;
+    out.extend_from_slice(&[
+        0,
+        0,
+        1,
+        SYSTEM_HEADER,
+        0,
+        9,
+        0x80 | (rate >> 15) as u8,
+        (rate >> 7) as u8,
+        (((rate & 0x7F) << 1) | 1) as u8,
+        0x00,
+        0x20,
+        0x7F,
+        PRIVATE_STREAM_1,
+        0xE0,
+        58,
+    ]);
 }
 
 /// An MPEG-2 pack header with the system clock reference `scr` (90 kHz, no extension) and DVD's

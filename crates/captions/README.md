@@ -183,7 +183,7 @@ when the stream does not say: only the last cue of a stream can lack one), may b
 (shown with subtitles off), and holds one or more `Bitmap`s: an indexed picture at `x`, `y` on
 the frame with its own palette of straight-alpha `Rgba` colours. A reader refuses a picture over
 `MAX_BITMAP_PIXELS` (4096 × 4096) and stops decoding a track when its cues hold
-`MAX_TRACK_PIXELS` (2^30) pixels, with a warning.
+`MAX_TRACK_PIXELS` (2^30) pixels, with a warning. A reader keeps at most 1000 warnings.
 
 ### DVD subtitles (VobSub)
 
@@ -200,7 +200,9 @@ Optional feature `vobsub`, module `vobsub`.
   `palette`, each `id` (language and stream number) and its `timestamp` / `filepos` lines.
 - `scan_sub` finds the units of every subpicture stream in a `.sub` file or any DVD program
   stream, joining units that span packets; `write_sub` writes them in 2048-byte packs.
-- `read_pair` and `write_pair` handle both files (`VobSub`); `VobSub::track` gives a stream as
+- `read_pair` and `write_pair` handle both files (`VobSub`). Each `.idx` entry takes the first
+  unit of its stream at its `filepos`, or after it but before the stream's next entry, that no
+  earlier entry took. `VobSub::track` gives a stream as
   a `BitmapTrack`. A cue starts at its `.idx` time plus the unit's start delay and ends at its
   stop delay, or where the next unit starts. A contrast of 0 to 15 becomes an alpha of 0 to 255.
 

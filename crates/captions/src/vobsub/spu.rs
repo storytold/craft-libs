@@ -74,12 +74,15 @@ pub fn decode_spu(data: &[u8]) -> Result<Spu> {
     for _ in 0..MAX_SEQUENCES {
         let delay = read_u16(unit, offset).ok_or(Error::Truncated("control sequence"))?;
         let next = usize::from(read_u16(unit, offset + 2).ok_or(Error::Truncated("control sequence"))?);
-        commands(unit, offset + 4, delay, &mut state)?;
-        if next == offset {
-            return finish(unit, state);
-        }
-        if next < offset + 4 || next >= total {
+        let last = next == offset;
+        if !last && (next < offset + 4 || next >= total) {
             return Err(Error::Invalid("next control sequence offset"));
+        }
+        // A sequence's commands, end command included, lie before the next sequence.
+        let sequence = unit.get(..if last { total } else { next }).ok_or(Error::Invalid("next control sequence offset"))?;
+        commands(sequence, offset + 4, delay, &mut state)?;
+        if last {
+            return finish(unit, table, state);
         }
         offset = next;
     }
@@ -149,32 +152,36 @@ fn commands(unit: &[u8], mut pos: usize, delay: u16, state: &mut State) -> Resul
     }
 }
 
-fn finish(unit: &[u8], state: State) -> Result<Spu> {
+/// Decodes the picture the state describes from the pixel data, which lies between the header
+/// and the control sequence table at `table`.
+fn finish(unit: &[u8], table: usize, state: State) -> Result<Spu> {
     let (x1, y1, x2, y2) = state.area.ok_or(Error::Invalid("subpicture unit without a display area"))?;
     let (top, bottom) = state.fields.ok_or(Error::Invalid("subpicture unit without pixel data addresses"))?;
+    let start = state.start.unwrap_or(0);
+    if state.stop.is_some_and(|stop| stop < start) {
+        return Err(Error::Invalid("stop before start"));
+    }
     let width = x2 - x1 + 1;
     let height = y2 - y1 + 1;
     let count = usize::from(width) * usize::from(height);
     if count > crate::bitmap::MAX_BITMAP_PIXELS {
         return Err(Error::TooLarge("picture"));
     }
-    let mut pixels = vec![0u8; count];
     let w = usize::from(width);
     let h = usize::from(height);
-    decode_field(unit, usize::from(top), 0, h.div_ceil(2), w, &mut pixels)?;
-    decode_field(unit, usize::from(bottom), 1, h / 2, w, &mut pixels)?;
-    Ok(Spu {
-        x: x1,
-        y: y1,
-        width,
-        height,
-        pixels,
-        colors: state.colors,
-        contrast: state.contrast,
-        forced: state.forced,
-        start: state.start.unwrap_or(0),
-        stop: state.stop,
-    })
+    let data = unit.get(..table).ok_or(Error::Invalid("control sequence table offset"))?;
+    let fields = [(usize::from(top), h.div_ceil(2)), (usize::from(bottom), h / 2)];
+    for &(offset, lines) in &fields {
+        // Every line takes at least a byte, so the field's data must hold as many bytes as lines.
+        if lines > 0 && (offset < HEADER_SIZE || lines > table.saturating_sub(offset)) {
+            return Err(Error::Invalid("pixel data address"));
+        }
+    }
+    let mut pixels = vec![0u8; count];
+    for (first, &(offset, lines)) in fields.iter().enumerate() {
+        decode_field(data, offset, first, lines, w, &mut pixels)?;
+    }
+    Ok(Spu { x: x1, y: y1, width, height, pixels, colors: state.colors, contrast: state.contrast, forced: state.forced, start, stop: state.stop })
 }
 
 /// Encodes a subpicture unit: the picture, then one control sequence at [`Spu::start`] that sets

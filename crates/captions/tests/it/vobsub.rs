@@ -146,7 +146,9 @@ fn sample_pair() -> VobSub {
 fn a_pair_round_trips_through_its_idx_and_sub() {
     let pair = sample_pair();
     let (idx, sub) = write_pair(&pair).expect("writes");
-    assert!(sub.len() > 3 * 2048, "the large unit spans several packs");
+    let index = parse_idx(idx.as_bytes()).expect("parses");
+    let positions: Vec<u64> = index.streams[0].entries.iter().map(|e| e.filepos).collect();
+    assert!(positions[2] - positions[1] > 2 * 2048, "the large unit spans several packs: {positions:?}");
     assert_eq!(sub.len() % 2048, 0);
     assert_eq!(read_pair(idx.as_bytes(), &sub).expect("reads"), pair);
 }
@@ -195,15 +197,51 @@ fn units_missing_from_the_sub_or_not_decodable_are_skipped_with_a_warning() {
     let (idx, mut sub) = write_pair(&pair).expect("writes");
     // Point the last entry of stream 0 past the end of the .sub file, and break the first unit.
     let idx = idx.replacen("timestamp: 00:00:05:000, filepos: ", "timestamp: 00:00:05:000, filepos: f", 1);
-    // The first unit follows the pack header (14 bytes), its PES header with a time stamp (14) and
-    // the sub-stream id.
-    let first = 14 + 14 + 1;
+    // The first unit follows the pack header (14 bytes), the system header (15), its PES header
+    // with a time stamp (14) and the sub-stream id.
+    let first = 14 + 15 + 14 + 1;
     let table = first + usize::from(u16::from_be_bytes([sub[first + 2], sub[first + 3]]));
     sub[table + 4] = 0x07;
     let read = read_pair(idx.as_bytes(), &sub).expect("reads");
     assert_eq!(read.streams[0].pictures.len(), 1);
     assert_eq!(read.streams[0].pictures[0], pair.streams[0].pictures[1]);
     assert_eq!(read.warnings.len(), 2, "{:?}", read.warnings);
+}
+
+/// A private stream 1 PES packet of subpicture stream 0 with a time stamp.
+fn pes(pts_90k: u64, payload: &[u8]) -> Vec<u8> {
+    let t = pts_90k;
+    let mut out = vec![0, 0, 1, 0xBD];
+    out.extend_from_slice(&((3 + 5 + 1 + payload.len()) as u16).to_be_bytes());
+    out.extend_from_slice(&[0x81, 0x80, 5]);
+    out.extend_from_slice(&[
+        0x21 | (((t >> 30) & 7) << 1) as u8,
+        (t >> 22) as u8,
+        0x01 | (((t >> 15) & 0x7F) << 1) as u8,
+        (t >> 7) as u8,
+        0x01 | ((t & 0x7F) << 1) as u8,
+    ]);
+    out.push(0x20);
+    out.extend_from_slice(payload);
+    out
+}
+
+#[test]
+fn two_units_in_one_pack_go_to_their_two_entries() {
+    let (a, b) = (spu(0, 0, 16, 4, 31), spu(8, 8, 16, 4, 32));
+    let (written, _) = craft_captions::vobsub::write_sub(&[(0, ms(1000), &encode_spu(&a).expect("encodes"))]).expect("writes");
+    let mut sub = written[..14].to_vec();
+    sub.extend(pes(90_000, &encode_spu(&a).expect("encodes")));
+    sub.extend(pes(180_000, &encode_spu(&b).expect("encodes")));
+    let idx = "# VobSub index file, v7 (do not modify this line!)
+size: 720x480
+id: en, index: 0
+        timestamp: 00:00:01:000, filepos: 000000000
+timestamp: 00:00:02:000, filepos: 000000000
+";
+    let read = read_pair(idx.as_bytes(), &sub).expect("reads");
+    let spus: Vec<&Spu> = read.streams[0].pictures.iter().map(|p| &p.spu).collect();
+    assert_eq!(spus, [&a, &b], "{:?}", read.warnings);
 }
 
 #[test]

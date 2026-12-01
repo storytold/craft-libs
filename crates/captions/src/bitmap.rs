@@ -59,16 +59,20 @@ impl Bitmap {
         Some(self.palette.get(usize::from(index)).copied().unwrap_or(Rgba::TRANSPARENT))
     }
 
-    /// The picture as straight RGBA bytes, row by row (`width × height × 4` of them). Missing
-    /// pixels and indices past the palette are transparent.
-    pub fn to_rgba(&self) -> Vec<u8> {
+    /// The picture as straight RGBA bytes, row by row (`width × height × 4` of them), or `None`
+    /// for a picture over [`MAX_BITMAP_PIXELS`]. Missing pixels and indices past the palette are
+    /// transparent.
+    pub fn to_rgba(&self) -> Option<Vec<u8>> {
         let count = usize::from(self.width) * usize::from(self.height);
+        if count > MAX_BITMAP_PIXELS {
+            return None;
+        }
         let mut out = Vec::with_capacity(count * 4);
         for i in 0..count {
             let c = self.pixels.get(i).and_then(|&p| self.palette.get(usize::from(p))).copied().unwrap_or(Rgba::TRANSPARENT);
             out.extend_from_slice(&[c.r, c.g, c.b, c.a]);
         }
-        out
+        Some(out)
     }
 
     /// Whether the picture lies inside a `width × height` frame.
@@ -100,8 +104,21 @@ pub struct BitmapTrack {
     pub cues: Vec<BitmapCue>,
     /// ISO 639 language code, when the file names one.
     pub language: Option<String>,
-    /// Non-fatal problems found while reading (skipped units, ignored settings…).
+    /// Non-fatal problems found while reading (skipped units, ignored settings…), at most a
+    /// thousand.
     pub warnings: Vec<String>,
+}
+
+/// The most warnings a reader keeps; past it, one more says that the rest were dropped.
+pub(crate) const MAX_WARNINGS: usize = 1000;
+
+/// Adds a warning, keeping at most [`MAX_WARNINGS`] of them.
+pub(crate) fn warn(warnings: &mut Vec<String>, message: impl FnOnce() -> String) {
+    match warnings.len() {
+        n if n < MAX_WARNINGS => warnings.push(message()),
+        MAX_WARNINGS => warnings.push("more warnings were not kept".into()),
+        _ => {}
+    }
 }
 
 /// A count of 90 kHz clock units (MPEG presentation time stamps) as a time.

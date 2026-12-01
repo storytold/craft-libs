@@ -29,9 +29,9 @@ pub use idx::{Idx, IdxEntry, IdxStream, parse_idx};
 pub use ps::{SubUnit, scan_sub, write_sub};
 pub use spu::{MAX_ENCODED_SIZE, Spu, decode_spu, encode_spu};
 
-use crate::bitmap::{Bitmap, BitmapCue, BitmapTrack, MAX_TRACK_PIXELS, Rgba, close_open_ends};
+use crate::bitmap::{Bitmap, BitmapCue, BitmapTrack, MAX_TRACK_PIXELS, Rgba, close_open_ends, warn};
 use crate::time::Tick;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// What went wrong reading or writing DVD subtitles.
 #[non_exhaustive]
@@ -137,36 +137,45 @@ impl VobSub {
     }
 }
 
-/// Reads a VobSub pair: each `.idx` entry's unit is the unit of its stream at its `filepos` in the
-/// `.sub` file (or the first one after it), decoded. A unit that is missing or does not decode is
-/// skipped with a warning, as are units past [`MAX_TRACK_PIXELS`] pixels in all.
+/// Reads a VobSub pair: each `.idx` entry's unit is the first unit of its stream at its `filepos`
+/// in the `.sub` file, or after it but before the stream's next entry, that no earlier entry took;
+/// decoded. A unit that is missing or does not decode is skipped with a warning; reading stops,
+/// also with a warning, before the pictures would hold more than [`MAX_TRACK_PIXELS`] pixels.
 pub fn read_pair(idx: &[u8], sub: &[u8]) -> Result<VobSub> {
     let index = parse_idx(idx)?;
     let (units, scan_warnings) = scan_sub(sub)?;
     let mut warnings = index.warnings;
-    warnings.extend(scan_warnings);
-    let by_position: BTreeMap<(u8, u64), usize> = units.iter().enumerate().map(|(i, u)| ((u.stream, u.position), i)).collect();
+    for w in scan_warnings {
+        warn(&mut warnings, || w);
+    }
+    // The units no entry has taken yet, by stream, position and scan order.
+    let mut free: BTreeSet<(u8, u64, usize)> = units.iter().enumerate().map(|(i, u)| (u.stream, u.position, i)).collect();
     let mut pixels = 0usize;
+    let mut full = false;
     let mut streams = Vec::with_capacity(index.streams.len());
     for s in index.streams {
         let mut pictures = Vec::with_capacity(s.entries.len());
-        for entry in &s.entries {
-            let found = by_position.range((s.index, entry.filepos)..=(s.index, u64::MAX)).next();
-            let Some((_, &i)) = found else {
-                warnings.push(format!("stream {}: no unit at byte {:#x} of the .sub file", s.index, entry.filepos));
-                continue;
-            };
-            let Some(unit) = units.get(i) else { continue };
-            if pixels >= MAX_TRACK_PIXELS {
-                warnings.push(format!("more than {MAX_TRACK_PIXELS} pixels: the remaining units were skipped"));
+        for (n, entry) in s.entries.iter().enumerate() {
+            if full {
                 break;
             }
+            let bound = s.entries.get(n + 1).map(|e| e.filepos).filter(|&p| p > entry.filepos).unwrap_or(u64::MAX);
+            let Some(key) = free.range((s.index, entry.filepos, 0)..(s.index, bound, 0)).next().copied() else {
+                warn(&mut warnings, || format!("stream {}: no unit at byte {:#x} of the .sub file", s.index, entry.filepos));
+                continue;
+            };
+            free.remove(&key);
+            let Some(unit) = units.get(key.2) else { continue };
             match decode_spu(&unit.data) {
+                Ok(spu) if pixels + spu.pixels.len() > MAX_TRACK_PIXELS => {
+                    warn(&mut warnings, || format!("more than {MAX_TRACK_PIXELS} pixels: the remaining units were skipped"));
+                    full = true;
+                }
                 Ok(spu) => {
-                    pixels = pixels.saturating_add(spu.pixels.len());
+                    pixels += spu.pixels.len();
                     pictures.push(SubPicture { time: entry.time, spu });
                 }
-                Err(e) => warnings.push(format!("stream {}: the unit at byte {:#x} was skipped: {e}", s.index, unit.position)),
+                Err(e) => warn(&mut warnings, || format!("stream {}: the unit at byte {:#x} was skipped: {e}", s.index, unit.position)),
             }
         }
         streams.push(VobSubStream { language: s.language, index: s.index, pictures });
