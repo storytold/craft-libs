@@ -424,6 +424,8 @@ pub struct MenuTarget<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The thumbnail the press landed on, if known.
     pub part: Option<LayerPart>,
+    /// The pointer opened the menu on the layer's effects badge.
+    pub on_effects_badge: bool,
     /// The row is one of several selected rows: the command applies to all of them.
     pub on_selection: bool,
 }
@@ -431,6 +433,6 @@ pub struct MenuTarget<Id> {
 impl<Id> MenuTarget<Id> {
     /// A menu opened on `row` (`None`: the empty space), on no thumbnail and no multi-selection.
     pub fn new(row: Option<LayerRowKey<Id>>) -> Self {
-        Self { row, part: None, on_selection: false }
+        Self { row, part: None, on_effects_badge: false, on_selection: false }
     }
 }
