@@ -12,7 +12,7 @@ use crate::mpeg4::common::tables::{self, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESC
 
 /// A picture at macroblock-aligned size.
 #[derive(Clone, Debug)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     pub y: Plane,
     pub u: Plane,
     pub v: Plane,
