@@ -173,21 +173,21 @@ impl TransportButton {
     /// The button's icon; Play shows as Pause while `playing`.
     pub fn icon(&self, playing: bool) -> IconId {
         match self {
-            Self::AddMarker => IconId::new("flag"),
+            Self::AddMarker => IconId::new("marker"),
             Self::MarkIn => IconId::new("mark_in"),
             Self::MarkOut => IconId::new("mark_out"),
-            Self::GoToIn => IconId::new("chevrons_left"),
+            Self::GoToIn => IconId::new("go_to_in"),
             Self::StepBack => IconId::new("step_back"),
             Self::PlayStop if playing => IconId::new("pause"),
             Self::PlayStop => IconId::new("play"),
             Self::StepForward => IconId::new("step_forward"),
-            Self::GoToOut => IconId::new("chevrons_right"),
+            Self::GoToOut => IconId::new("go_to_out"),
             Self::Insert => IconId::new("insert_clip"),
             Self::Overwrite => IconId::new("overwrite_clip"),
             Self::Lift => IconId::new("lift_clip"),
             Self::Extract => IconId::new("extract_clip"),
-            Self::ExportFrame => IconId::new("image"),
-            Self::Loop => IconId::new("refresh"),
+            Self::ExportFrame => IconId::new("camera"),
+            Self::Loop => IconId::new("loop"),
             Self::Record => IconId::new("circle_filled"),
             Self::Custom { icon, .. } => icon.clone(),
         }

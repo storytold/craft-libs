@@ -633,6 +633,38 @@ fn a_switchs_meaning_lights_its_own_tone_only_under_the_status_look() {
     assert_eq!(on_fill(Some(SwitchMeaning::Mute), false), on_fill(None, false), "without the status look a meaning changes nothing");
 }
 
+/// Under the status look a labelled switch that says what it switches is a small filled tile at rest: a fill with no
+/// edge, and narrower than the same toggle without its meaning, so a strip's M, S and R sit in a tight row.
+#[trial]
+fn a_status_switch_is_a_small_filled_tile_at_rest() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let face = |meaning: Option<SwitchMeaning>| {
+        seen(toggle, "M", move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SwitchTones::Status);
+                },
+                |ui| {
+                    let mut on = false;
+                    let face = ToggleButton::new("M", Bind::bound(&mut on));
+                    let _ = match meaning {
+                        Some(meaning) => face.meaning(meaning),
+                        None => face,
+                    }
+                    .show(ui);
+                },
+            );
+        })
+    };
+    let (tile, tile_width) = face(Some(SwitchMeaning::Mute));
+    let (_, plain_width) = face(None);
+    let tile = tile.expect("a toggle has a surface");
+    assert!(tile.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0), "a status switch shows no edge at rest");
+    assert!(tile.fill.off.rest.egui().a() > 0, "a status switch is filled at rest");
+    assert!(tile_width < plain_width - 0.5, "a status switch is a tile, narrower than a plain toggle: {tile_width} against {plain_width}");
+}
+
 /// Under an app's `PushButtonLook::Filled` a push or split button that asks for no variant draws the filled tile: a fill
 /// apart from the outline's clear rest, no edge at rest and one under the pointer. A variant it asks for stays, the
 /// outline included, and a ribbon keeps its flat look.

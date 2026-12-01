@@ -122,10 +122,18 @@ impl<'a> ChannelStrip<'a> {
                             region(ui, cx);
                         }
                     }
+                    // A clip's strip heads with its automation mode, over the pan; a track's mode sits under its pan.
+                    if self.kind == StripKind::Clip
+                        && let Some(region) = self.mode.as_mut()
+                    {
+                        region(ui, cx);
+                    }
                     if let Some(region) = self.pan.as_mut() {
                         region(ui, cx);
                     }
-                    if let Some(region) = self.mode.as_mut() {
+                    if self.kind == StripKind::Track
+                        && let Some(region) = self.mode.as_mut()
+                    {
                         region(ui, cx);
                     }
                     if let Some(region) = self.switches.as_mut() {

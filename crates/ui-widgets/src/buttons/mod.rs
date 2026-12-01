@@ -148,7 +148,9 @@ pub enum SwitchTones {
     #[default]
     Accent,
     /// The meaning's status tone ([`SwitchMeaning::tone`]) as a solid fill with its ink, no edge: Mute lights green,
-    /// Solo yellow and Record red, as audio and video editors draw them. The face still shows the state in its access
+    /// Solo yellow and Record red, as audio and video editors draw them. A labelled switch is a small square tile,
+    /// filled neutral with no edge at rest (as `PushButtonLook::Filled`), so a strip's M, S and R sit in a tight row.
+    /// The face still shows the state in its access
     /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
     Status,
 }

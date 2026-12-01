@@ -500,6 +500,32 @@ fn toggle_button_stacked_in_ribbon(ui: &mut Ui, data: &mut StoryData) -> StoryOu
     shown.into()
 }
 
+/// A strip's Mute, Solo and Record under the status look (`SwitchTones::Status`): small filled tiles, Mute and Record on
+/// in their own tones, Solo off; and a transport's icon-only Record lit in its tone.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Status tones")]
+fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwitchTones::Status);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                ToggleButton::new("M", data.bind("mute", true)).meaning(super::SwitchMeaning::Mute).id_salt("mute").show(ui);
+                ToggleButton::new("S", data.bind("solo", false)).meaning(super::SwitchMeaning::Solo).id_salt("solo").show(ui);
+                ToggleButton::new("R", data.bind("arm", true)).meaning(super::SwitchMeaning::Record).id_salt("arm").show(ui);
+                ToggleButton::new("Record", data.bind("record", true))
+                    .icon(IconId::new("circle_filled"))
+                    .icon_only()
+                    .meaning(super::SwitchMeaning::Record)
+                    .id_salt("record")
+                    .show(ui);
+            })
+        },
+    );
+    shown.into()
+}
+
 /// Rests the pointer on the toggle, clicks it and stays: its output reports the click while the pointer stays.
 fn click_and_stay(fixture: &mut Fixture) {
     if let Some(toggle) = fixture.by_label("Snap to grid") {

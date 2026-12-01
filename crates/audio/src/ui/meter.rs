@@ -54,6 +54,8 @@ pub struct LevelMeter {
     /// The clip light: a cell at the bar's end, `Tone::Bad` once `peak >= threshold`, else the well's sunken fill.
     #[prop]
     clip_light: Option<f32>,
+    /// Whether the bar stands in a bridge's shared well, which draws the groove and edge behind every bar.
+    in_well: bool,
 }
 
 impl Component for LevelMeter {
@@ -124,9 +126,11 @@ impl Component for LevelMeter {
                 if self.peak.is_some_and(|peak| peak >= threshold) { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
-        let outline = PaintShape::Rect(bar, CornerRadius::ZERO);
-        draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
-        draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+        if !self.in_well {
+            let outline = PaintShape::Rect(bar, CornerRadius::ZERO);
+            draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
+            draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+        }
         let lo = *self.range.start();
         let hi = *self.range.end();
         let share = |value: f32| {
@@ -172,7 +176,17 @@ impl LevelMeter {
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
         let mut common = Common::new();
         common.label = label.into();
-        Self { common, level, peak: None, range: -60.0..=0.0, zones: MeterZones::default(), peak_danger: -0.5, axis: Axis::Y, clip_light: None }
+        Self {
+            common,
+            level,
+            peak: None,
+            range: -60.0..=0.0,
+            zones: MeterZones::default(),
+            peak_danger: -0.5,
+            axis: Axis::Y,
+            clip_light: None,
+            in_well: false,
+        }
     }
 
     /// Sets the peak line, in dBFS.
@@ -380,7 +394,8 @@ impl Component for MeterBridge<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::new(
-            self.channels.len() as f32 * (cx.style.track.thickness + cx.style.gap),
+            self.channels.len() as f32 * (cx.style.track.thickness + cx.style.gap)
+                + if self.scale.is_some() { cx.style.scale_width + cx.style.gap } else { 0.0 },
             if self.readout.is_some() { cx.style.readout_height + cx.style.gap } else { 0.0 }
                 + if self.names.is_empty() { 0.0 } else { cx.style.line },
         )
@@ -409,9 +424,18 @@ impl Component for MeterBridge<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let parts = self.arrange(cx.content_rect, cx.style, cx.flow.is_rtl());
         let range = self.scale.as_ref().map_or(-60.0..=0.0, |s| s.range.clone());
+        // One sunken well holds every bar, as a mixer's meter bridge draws it; the bars stand in it without edges of
+        // their own.
+        if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
+            let well = PaintShape::Rect(well, CornerRadius::ZERO);
+            let draw = ui.draw();
+            draw.fill(&well, cx.resolve(&cx.style.track.unfilled));
+            draw.stroke(&well, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+        }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
             let mut meter = LevelMeter::new(name.clone(), channel.level).peak(channel.peak).range(range.clone());
+            meter.in_well = true;
             if let Some(key) = cx.resolved.automation_key {
                 meter = meter.automation_key(craft_ui::runtime::access::part_key(key, &format!("channel.{name}")));
             }

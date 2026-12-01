@@ -9,7 +9,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Variant};
@@ -151,9 +151,17 @@ impl Component for ToggleButton<'_> {
         // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
         // the on plate while on.
-        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`).
-        let cx = &if key.icon_only { cx.with_variant(Variant::GHOST) } else { super::placed(cx) };
+        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
+        // labelled one is then a small filled tile at rest.
         let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        let tile = tone.is_some() && !key.icon_only;
+        let cx = &if key.icon_only {
+            cx.with_variant(Variant::GHOST)
+        } else if tile {
+            cx.with_variant(super::FILLED)
+        } else {
+            super::placed(cx)
+        };
         let (off, on) = (cx.variant_look(), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
@@ -164,6 +172,9 @@ impl Component for ToggleButton<'_> {
             };
             icon = face.glyph;
             (face.surface, face.metrics)
+        } else if tile {
+            icon.color = icon.color.on(on.text.off);
+            (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))
         } else {
             icon.color = icon.color.on(on.text.off);
             (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
