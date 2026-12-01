@@ -1170,6 +1170,11 @@ impl<'p> Pass<'p> {
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
             }
+            // A committed pick of the colour option asks for the picker, also when the option was already chosen.
+            if let Some(picks) = line.param.picks_color().filter(|picks| shown.events.committed() == Some(&picks.option)) {
+                let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
+                self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
+            }
         });
     }
 
