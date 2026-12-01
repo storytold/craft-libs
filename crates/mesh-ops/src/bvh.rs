@@ -603,7 +603,14 @@ impl Bvh {
 
     /// The point nearest to `p` within `max_dist` on a triangle accepted by `filter` (original
     /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2.
+    /// Returns `None` when the nearest distance rounds to infinity in f32.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
+        // Every other triangle is at least as far as the nearest one, so an infinite `t` means
+        // no point is within reach.
+        self.nearest_any_distance(p, max_dist, filter).filter(|hit| hit.t.is_finite())
+    }
+
+    fn nearest_any_distance(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         let root = self.nodes.first().filter(|_| !self.tris.is_empty() && p.is_finite())?;
         // Contender bounds use f64; distances past about 1.8e19 have squares that overflow f32.
         let pd = p.as_dvec3();
@@ -3112,6 +3119,14 @@ mod tests {
             let d = Vec3::new(next(), next(), next());
             assert!(Bvh::hit_tri(&triangle, o, d).is_none(), "{triangle:?} {o:?} {d:?}");
         }
+    }
+
+    #[test]
+    fn nearest_distance_past_f32_max_finds_nothing() {
+        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![glam::Vec2::ZERO; 3], vec![0, 1, 2], "m").unwrap();
+        let bvh = Bvh::new(&m);
+        assert!(bvh.nearest(Vec3::splat(f32::MAX), f32::INFINITY, &|_| true).is_none());
+        assert!(bvh.nearest(Vec3::splat(1.0), f32::INFINITY, &|_| true).is_some());
     }
 
     #[test]
