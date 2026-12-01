@@ -11,8 +11,8 @@ use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, sho
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
-    HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SYNC_LOCK, Side, TARGET, TrackEvent, TrackRow, TrackStack,
-    Tracks, resolve_move, set_event,
+    HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SOURCE_PATCH, SYNC_LOCK, Side, TARGET, TrackEvent,
+    TrackRow, TrackStack, Tracks, resolve_move, set_event,
 };
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
@@ -31,8 +31,8 @@ use craft_behavior::{
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx, EditResponse, Gap,
-    NoValue, Outcome, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, SizeLimits, Sizing,
-    SweepApply, SweepStep, ToggleEdit,
+    NoValue, Outcome, Pad, PadEdges, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow,
+    SizeLimits, Sizing, SweepApply, SweepStep, ToggleEdit,
 };
 use craft_ui::display::Text;
 use craft_ui::docking::SplitArea;
@@ -964,6 +964,7 @@ impl Mapping<'_> {
             column if *column == OUTPUT => TrackSwitch::Enabled,
             column if *column == MUTE => TrackSwitch::Muted,
             column if *column == SOLO => TrackSwitch::Solo,
+            column if *column == SOURCE_PATCH => TrackSwitch::SourcePatch,
             _ => return,
         };
         if exclusive {
@@ -1161,7 +1162,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
             // since its inset and every pane's columns take them.
             let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref() };
-            let least = Stack::new().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
+            let least = head_stack().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
             header.switch_parts.clone_from(&switch_parts);
             let shared = Panes {
@@ -1212,7 +1213,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
-                    Stack::new().show(ui, |ui, _| {
+                    head_stack().show(ui, |ui, _| {
                         (timecode_edit, timecode_error, toolbar) = head_block(ui, &head);
                     });
                     // The marker strip and the ruler fill the cell over the time area.
@@ -1841,6 +1842,11 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
+/// The column the head block stands in: a panel's pad in from the headers' start and end, as the track names are.
+fn head_stack() -> Stack<'static> {
+    Stack::new().pad(Pad::Regular).pad_edges(PadEdges::Inline)
+}
+
 fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<crate::TimecodeError>, Option<TimelineToolbar>) {
     let field = keyed(TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large(), head.key, "timecode").show(ui);
     (field.edit.events, field.error, toolbar_row(ui, head))
@@ -1871,7 +1877,8 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
 /// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
 fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, key: Option<&str>) -> EditEvents<f32> {
     let range = f64::from(*volume.range.start())..=f64::from(*volume.range.end());
-    let shown = Row::new().show(ui, |ui, _| {
+    // The row stands a panel's pad in from the headers' start, as the head block over them does.
+    let shown = Row::new().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         Text::new(words.mix.clone()).show(ui);
         let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
             .look(FieldLook::Inline)

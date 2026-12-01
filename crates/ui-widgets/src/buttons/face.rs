@@ -427,15 +427,19 @@ pub(crate) struct IconFace {
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
 pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
-    let on = match cx.env::<ActiveLook>() {
+    icon_face_on(cx, &active_parts(cx, cx.env::<ActiveLook>()))
+}
+
+/// The on plate, edge and ink of `look`.
+pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
+    match look {
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
         ActiveLook::Solid => solid_parts(cx),
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
-    };
-    icon_face_on(cx, &on)
+    }
 }
 
 /// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).

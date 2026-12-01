@@ -20,8 +20,8 @@ use craft_behavior::{
     ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, HitLevel, HitPriority, IconId, ItemSource, MarqueeSelect, Metrics,
     Mixed, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
-use craft_theme::{ControlSize, Opacity};
-use craft_ui::buttons::{IconButton, SwitchMeaning, ToggleButton};
+use craft_theme::{ControlSize, Opacity, Variant};
+use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, ContentAlign,
     Cx, Edit as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor,
@@ -91,6 +91,23 @@ pub enum SwitchFaces {
     Letters,
 }
 
+/// How a track header lays out the track's name and its targeting switch, app-wide. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum HeaderLayout {
+    /// The name in its own column after the colour strip, then the switches; the targeting switch shows a glyph.
+    #[default]
+    Columns,
+    /// The targeting switch shows the track's name (V1, A1) on a tile the row's height, a solid accent tile while
+    /// targeted, as video editors label their tracks. The switches before it stand the row's height too; those after it
+    /// take the first line, and the detail line runs under them in the muted caption. The name column follows the
+    /// switches and the host's buttons, and gives the detail line the room the switches leave it. A track without a
+    /// targeting switch shows its name in that column as plain text.
+    LabelTarget,
+}
+
 /// The switch columns in header order, each with its face.
 const SWITCHES: [(ColumnKey, SwitchFace); 7] = [
     (SOURCE_PATCH, SwitchFace::Text),
@@ -137,6 +154,8 @@ const MOST_IN_THUMBS: f32 = 4.0;
 const STRIP_SHARE: f32 = 0.25;
 /// The role the track name paints in, and is measured in for the name column.
 const NAME_ROLE: TypeRole = TypeRole::Label;
+/// The role of the detail line under the switches (`HeaderLayout::LabelTarget`).
+const DETAIL_ROLE: TypeRole = TypeRole::Caption;
 
 impl TrackSizes {
     /// The sizes the tokens give.
@@ -188,6 +207,11 @@ pub struct HeaderColumns {
     /// The Mute and Solo columns' width: under `SwitchFaces::Letters` their widest lettered face, and at least a
     /// switch's; else a switch's.
     pub letters: f32,
+    /// The targeting column's width: under `HeaderLayout::LabelTarget` its widest name tile, and at least a switch's;
+    /// else a switch's.
+    pub target: f32,
+    /// How the headers lay out the name and the targeting switch.
+    pub layout: HeaderLayout,
     /// The host's action columns after the switches, one for each id some track has.
     pub actions: Vec<ActionId>,
     /// The host's own automation part for a switch column's cells ([`Timeline::switch_parts`](super::Timeline::switch_parts));
@@ -202,8 +226,16 @@ impl HeaderColumns {
     /// timecode and the toolbar) sets their least width, as Premiere's does.
     pub fn measure(ui: &Ui, tracks: &[TrackInfo<'_>], dragged: Option<ColumnWidth>, least: f32) -> HeaderColumns {
         let env = Env::of(ui);
+        let words = env.words::<TimelineWords>();
         let (switch, pad) = (env.tokens.size.control.md, name_pad(&env.tokens));
-        let switches = SWITCHES.iter().map(|(key, _)| key.clone()).filter(|key| tracks.iter().any(|track| switch_of(track, key).is_some())).collect();
+        let layout = env.get::<HeaderLayout>();
+        let labelled = layout == HeaderLayout::LabelTarget;
+        // Under the labelled layout the targeting column holds every track's name, so it shows while there are tracks.
+        let switches = SWITCHES
+            .iter()
+            .map(|(key, _)| key.clone())
+            .filter(|key| tracks.iter().any(|track| switch_of(track, key).is_some() || (labelled && *key == TARGET)))
+            .collect();
         // One column per action id, in the order the tracks first name them.
         let mut actions: Vec<ActionId> = Vec::new();
         for action in tracks.iter().flat_map(|track| track.actions) {
@@ -222,23 +254,46 @@ impl HeaderColumns {
             .iter()
             .filter_map(|track| track.source_patch)
             .enumerate()
-            .map(|(at, patch)| patch_face(patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
+            .map(|(at, patch)| patch_face(&words, layout, patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
             .fold(switch, f32::max);
         // The lettered Mute and Solo faces, as wide as their letter with the button's sides.
         let letters = match env.get::<SwitchFaces>() {
-            SwitchFaces::Letters => {
-                let words = env.words::<TimelineWords>();
-                [SwitchMeaning::Mute, SwitchMeaning::Solo]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, meaning)| letter_face(&words, meaning, false).id_salt(("header.letter", at)).measure_in(ui, Proposal::Ideal).x)
-                    .fold(switch, f32::max)
-            }
+            SwitchFaces::Letters => [SwitchMeaning::Mute, SwitchMeaning::Solo]
+                .into_iter()
+                .enumerate()
+                .map(|(at, meaning)| letter_face(&words, meaning, false).id_salt(("header.letter", at)).measure_in(ui, Proposal::Ideal).x)
+                .fold(switch, f32::max),
             _ => switch,
         };
-        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, letters, actions, switch_parts: Vec::new() };
+        // The name tiles of the labelled targeting switch, as wide as the widest name with the button's sides.
+        let target = if labelled {
+            tracks
+                .iter()
+                .enumerate()
+                .map(|(at, track)| {
+                    label_tile(track.name, words.target.clone(), false).id_salt(("header.target", at)).measure_in(ui, Proposal::Ideal).x
+                })
+                .fold(switch, f32::max)
+        } else {
+            switch
+        };
+        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, letters, target, layout, actions, switch_parts: Vec::new() };
         header.name = match dragged {
             Some(width) => (width - header.extent()).max(0.0),
+            // The detail line runs under the switches after the targeting one, so the name column gives it only what
+            // they leave.
+            None if labelled => {
+                let under = header.after_target();
+                tracks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, track)| {
+                        let detail = track.detail?;
+                        let text = Text::new(detail.to_owned()).role(DETAIL_ROLE).id_salt(("header.detail", at)).measure_in(ui, Proposal::Ideal).x;
+                        Some(text + 2.0 * pad - under)
+                    })
+                    .fold(0.0, f32::max)
+            }
             None => tracks
                 .iter()
                 .enumerate()
@@ -262,8 +317,16 @@ impl HeaderColumns {
         match () {
             _ if *key == SOURCE_PATCH => self.patch,
             _ if *key == MUTE || *key == SOLO => self.letters,
+            _ if *key == TARGET => self.target,
             _ => self.switch,
         }
+    }
+
+    /// The width of the switch columns after the targeting one and of the host's action columns: the room the detail
+    /// line has under them before the name column under `HeaderLayout::LabelTarget`.
+    fn after_target(&self) -> f32 {
+        let switches: f32 = self.switches.iter().skip_while(|key| **key != TARGET).skip(1).map(|key| self.switch_width(key)).sum();
+        switches + self.actions.len() as f32 * self.switch
     }
 
     /// The width of the headers: the colour strip, the name, the switches and the host's action columns, each action
@@ -284,9 +347,13 @@ fn name_inset(pad: f32, track: &TrackInfo<'_>) -> f32 {
     pad * (1.0 + f32::from(track.depth))
 }
 
-/// The source patch's face: a small pill with the source's name, on or off.
-fn patch_face(source: &str, on: bool) -> ToggleButton<'static> {
-    ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm)
+/// The source patch's face under `layout`: a small pill with the source's name, on or off; under
+/// `HeaderLayout::LabelTarget` the targeting switch's tile.
+fn patch_face(words: &TimelineWords, layout: HeaderLayout, source: &str, on: bool) -> ToggleButton<'static> {
+    match layout {
+        HeaderLayout::LabelTarget => label_tile(source, words.source_patch.clone(), on),
+        _ => ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm),
+    }
 }
 
 /// The name of the switch in `column`: its column header and its face's name.
@@ -310,6 +377,12 @@ fn letter_face(words: &TimelineWords, meaning: SwitchMeaning, on: bool) -> Toggl
         _ => (words.solo_letter.clone(), words.solo.clone()),
     };
     ToggleButton::new(letter, Bind::given(on)).spoken(name).meaning(meaning).size(ControlSize::Sm)
+}
+
+/// The face of the targeting switch and the source patch under `HeaderLayout::LabelTarget`: a track's name on a flat
+/// tile, a solid accent tile while on, the switch's name (`spoken`) spoken.
+fn label_tile(name: &str, spoken: Label, on: bool) -> ToggleButton<'static> {
+    ToggleButton::new(name.to_owned(), Bind::given(on)).spoken(spoken).variant(Variant::GHOST).active_look(ActiveLook::Solid).size(ControlSize::Sm)
 }
 
 /// What the switch in `column` means where that has a tone of its own: Mute and Solo.
@@ -474,10 +547,14 @@ pub struct TrackStack<'a> {
 impl<'a> TrackStack<'a> {
     /// A stack named `label` with the header columns `header`: the same for every pane of a timeline.
     pub fn new(label: impl Into<Label>, header: &HeaderColumns, words: &TimelineWords) -> Self {
-        let mut columns = vec![
-            ColumnSpec::new(STRIP, words.track_color.clone(), ColumnWidth::Fixed(header.strip())),
-            ColumnSpec::new(NAME, "", ColumnWidth::Fixed(header.name)).resizable().frozen(),
-        ];
+        let name = ColumnSpec::new(NAME, "", ColumnWidth::Fixed(header.name)).resizable().frozen();
+        let labelled = header.layout == HeaderLayout::LabelTarget;
+        let mut columns = vec![ColumnSpec::new(STRIP, words.track_color.clone(), ColumnWidth::Fixed(header.strip()))];
+        // The labelled layout's name column follows the switches and the host's buttons; the other's leads them.
+        let mut name = Some(name);
+        if !labelled {
+            columns.extend(name.take());
+        }
         for key in &header.switches {
             let name = switch_name(words, key);
             let width = ColumnWidth::Fixed(header.switch_width(key));
@@ -491,6 +568,7 @@ impl<'a> TrackStack<'a> {
         for column in header.actions.iter().filter_map(|id| action_column(*id)) {
             columns.push(ColumnSpec::new(column, "", ColumnWidth::Fixed(header.switch)));
         }
+        columns.extend(name);
         columns.push(ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0)));
         TrackStack {
             common: Common::new(),
@@ -603,6 +681,8 @@ pub struct TrackRowStyle {
     /// The track name.
     #[style(text)]
     name: TextLook,
+    /// The detail line under the switches (`HeaderLayout::LabelTarget`).
+    detail: StyleColor,
     /// The colour strip while the track has no label and the pointer is over it.
     hover: StyleColor,
     /// Between the strip and the name, and the indent of one level of depth.
@@ -705,6 +785,15 @@ impl<'r> TrackRow<'r> {
         let top = cell.center().y - line;
         Rect::from_x_y_ranges(cell.x_range(), top..=top + line)
     }
+
+    /// The detail line of `HeaderLayout::LabelTarget` when the row holds two lines: under the first line, from a pad
+    /// past the targeting switch to a pad short of the headers' far end.
+    fn label_detail(&self, line: f32, pad: f32, rtl: bool) -> Option<Rect> {
+        let target = self.cell(&TARGET).filter(|_| self.two_lines)?;
+        let (headers, upper) = (self.headers(), self.first_line(target, line));
+        let (start, end) = if rtl { (headers.left() + pad, target.left() - pad) } else { (target.right() + pad, headers.right() - pad) };
+        (end > start).then(|| Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line))
+    }
 }
 
 impl Component for TrackRow<'_> {
@@ -721,6 +810,7 @@ impl Component for TrackRow<'_> {
             surface: SurfaceLook::new(Stateful::new(cx.color(color.surface.panel))),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
+            detail: cx.color(color.text.muted),
             hover: cx.color(color.state.hover),
             pad: name_pad(cx.tokens),
             edge: cx.tokens.size.hit.target / 2.0,
@@ -748,23 +838,34 @@ impl Component for TrackRow<'_> {
         if let Some(strip) = self.cell(&STRIP) {
             cx.part(LABEL, strip).sense(Sense::CLICK).pointer_only("the track's context menu sets its colour label");
         }
-        if let Some(name) = self.cell(&NAME) {
-            cx.part(HEADER, name).sense(Sense::CLICK).pointer_only("the host's track height command");
-        }
         // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
-        // name alone, centred. The name, the switches and the buttons share the first line.
+        // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
+        // the switches up to the targeting one stand the row's height instead.
         let line = cx.style.sizes.least;
         self.two_lines = self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
+        let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
+        if let Some(name) = self.cell(&NAME) {
+            // Under the labelled layout the detail line under the switches is the header's too.
+            let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
+            let header = detail.map_or(name, |detail| name.union(detail));
+            cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
+        }
         let side = cx.tokens.size.control.sm;
         let lettered = cx.env.get::<SwitchFaces>() == SwitchFaces::Letters;
+        let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
-            let cell = self.first_line(cell, line);
+            let cell = if labelled && Some(at) <= target_at { cell } else { self.first_line(cell, line) };
             let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
             // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
-            // square.
-            let face =
-                if text { Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell) } else { Self::face_in(cell, side) };
+            // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
+            let face = if labelled && (*key == TARGET || *key == SOURCE_PATCH) {
+                cell.shrink2(Vec2::new(0.0, cx.tokens.space.gap.tight))
+            } else if text {
+                Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell)
+            } else {
+                Self::face_in(cell, side)
+            };
             let flags = if on { Flags::CHECKED } else { Flags::empty() };
             let _ = cx.part(SWITCH.at(at as u64), face).flags(flags);
         }
@@ -932,7 +1033,17 @@ impl Component for TrackRow<'_> {
             draw.fill(&PaintShape::Rect(strip, CornerRadius::ZERO), style.hover);
         }
         draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
-        if let Some(cell) = self.cell(&NAME) {
+        let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
+        if labelled {
+            // The name is on the targeting switch's tile, or plain in its column for a track without one; the detail
+            // runs muted under the switches.
+            if let Some(cell) = self.cell(&TARGET).filter(|_| self.track.targeted.is_none()) {
+                draw.text(cell, &TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).elide());
+            }
+            if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(style.sizes.least, style.pad, rtl)) {
+                draw.text(lower, &TextRun::new(detail).role(DETAIL_ROLE).color(style.detail).elide());
+            }
+        } else if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
             match self.track.detail.filter(|_| self.two_lines) {
@@ -955,7 +1066,11 @@ impl Component for TrackRow<'_> {
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = match *look {
-                SwitchFace::Text => patch_face(self.track.source_patch.map_or("", |patch| patch.source), on),
+                SwitchFace::Text => {
+                    let layout = if labelled { HeaderLayout::LabelTarget } else { HeaderLayout::Columns };
+                    patch_face(&words, layout, self.track.source_patch.map_or("", |patch| patch.source), on)
+                }
+                SwitchFace::Icons(..) if labelled && *key == TARGET => label_tile(self.track.name, words.target.clone(), on),
                 // Under the lettered look Mute and Solo show their letter, the switch's name still spoken.
                 SwitchFace::Icons(..)
                     if cx.env.get::<SwitchFaces>() == SwitchFaces::Letters

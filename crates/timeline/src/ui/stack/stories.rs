@@ -113,3 +113,30 @@ fn track_stack_detail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ];
     stack(ui, &tracks)
 }
+
+/// The labelled layout (`HeaderLayout::LabelTarget`): each track's name on its targeting switch, solid while targeted,
+/// and the detail muted under the switches; a caption track without a targeting switch shows its name plain.
+#[story(TrackStack<'static>, covers = [], drive = Drive::Never, title = "Labelled targets")]
+fn track_stack_labelled_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let sizes = TrackSizes::of(&Env::of(ui).tokens);
+    let tracks = [
+        TrackInfo { height: Some(sizes.video), detail: Some("Video 1"), source_patch: Some(SourcePatch::new("V1", true)), ..track(1, "V1") },
+        TrackInfo {
+            kind: TrackKind::Audio,
+            height: Some(sizes.audio),
+            targeted: Some(false),
+            muted: Some(false),
+            solo: Some(true),
+            detail: Some("Audio 1"),
+            ..track(2, "A1")
+        },
+        TrackInfo { kind: TrackKind::Caption, targeted: None, sync_lock: None, ..track(3, "C1") },
+    ];
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::HeaderLayout::LabelTarget);
+        },
+        |ui| stack(ui, &tracks),
+    )
+}
