@@ -400,6 +400,9 @@ impl Component for Tab<'_> {
         let (colors, space, size, stroke) = (&tokens.color, &tokens.space, &tokens.size, &tokens.stroke);
         let text_only = key.kind.text_only();
         let ribbon = key.kind == TabKind::Ribbon;
+        let filled = key.kind == TabKind::Filled;
+        // A filled tab is the chosen one of its categories: the fill and ink of the app's chosen option.
+        let chosen = cx.env::<crate::list::ChosenOption>().fill_and_ink(colors);
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
         let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
@@ -407,7 +410,7 @@ impl Component for Tab<'_> {
         // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only {
+        } else if text_only || filled {
             key.text_role.unwrap_or(if key.large { TypeRole::BodyStrong } else { TypeRole::Body })
         } else if key.large {
             TypeRole::Body
@@ -424,6 +427,8 @@ impl Component for Tab<'_> {
             size.bar.tab + space.gap.tight
         } else if text_only {
             line(role) + space.gap.tight + stroke.thick
+        } else if filled {
+            size.control.sm
         } else if key.large {
             size.bar.tab_large
         } else if key.kind == TabKind::Panel {
@@ -445,6 +450,9 @@ impl Component for Tab<'_> {
             || (key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Underline);
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
+        } else if filled {
+            let selected = c(chosen.0);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(selected, selected, selected, selected))
         } else if text_only || bare_underlined {
             Stateful::new(c(clear))
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
@@ -465,7 +473,7 @@ impl Component for Tab<'_> {
             }
         });
         let fill = if pill.is_some() { Stateful::new(c(clear)) } else { fill };
-        let surface = if ribbon { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
+        let surface = if ribbon || filled { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
         let disabled = c(colors.text.disabled);
         let ink = |off: Rgba, on: Rgba| {
             Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
@@ -475,6 +483,7 @@ impl Component for Tab<'_> {
             // A ribbon look may rest its tabs in the normal text colour (`RibbonLook::tabs`).
             (true, _) if cx.env::<crate::buttons::RibbonLook>().tab_ink => ink(colors.text.normal, colors.accent.text),
             (true, _) => ink(colors.text.muted, colors.accent.text),
+            _ if filled => ink(colors.text.normal, chosen.1),
             // With no fill to show it, a tab under the pointer takes the shown tab's ink.
             _ if bare_underlined => {
                 let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
@@ -503,7 +512,8 @@ impl Component for Tab<'_> {
             metrics: Metrics::new().padding(Insets::new(pad_x, pad_x, 0.0, 0.0)).min_size(Vec2::new(0.0, height)).gap(sizes.gap),
             label: TextLook::new(role, label_ink.clone()),
             idle_role,
-            detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
+            // On a filled tab's chosen fill the detail takes that fill's ink.
+            detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
             underline: c(colors.text.normal),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),

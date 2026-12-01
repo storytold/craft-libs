@@ -104,6 +104,17 @@ pub enum ChosenOption {
     Accent,
 }
 
+impl ChosenOption {
+    /// The fill and the ink of a chosen option: a list's chosen row, a filled tab, the current row of a filled value
+    /// menu.
+    pub fn fill_and_ink(self, colors: &craft_theme::ColorTokens) -> (Rgba, Rgba) {
+        match self {
+            ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
+            ChosenOption::Accent => (colors.accent.solid, colors.text.on_accent),
+        }
+    }
+}
+
 /// How tall a row with a thumbnail stands, and how far a tree row indents per level. An app sets it at its root or on
 /// the scope of a list (`with_env`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -180,10 +191,7 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     }
     let chosen = cx.env::<ChosenOption>();
     if key.form == RowForm::Option {
-        let on = match chosen {
-            ChosenOption::Selected => state.selected,
-            ChosenOption::Accent => cx.tokens.color.accent.solid,
-        };
+        let (on, _) = chosen.fill_and_ink(&cx.tokens.color);
         fill = fill.on(States::new(c(on), c(on), c(on), c(on)));
     }
     for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {

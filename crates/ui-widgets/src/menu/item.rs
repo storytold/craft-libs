@@ -551,19 +551,16 @@ impl Component for MenuItem<'_> {
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
         // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
-        // value menu (`SELECTED`, `ValueMark::Fill`) takes the selection fill and its ink, under the active row's.
+        // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
+        let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
-        surface.fill = surface
-            .fill
-            .off(States::new(rest, rest, rest, clear))
-            .on(States::new(rest, rest, rest, clear))
-            .when(Flags::SELECTED, c(tokens.color.state.selected));
+        surface.fill =
+            surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink = |base: Rgba| {
-            cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(text.on_selected))
-        };
+        let ink =
+            |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(chosen_ink));
         let control = cx.control();
         // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
         let mut metrics = control.metrics();

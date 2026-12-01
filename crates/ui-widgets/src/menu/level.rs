@@ -515,7 +515,7 @@ pub enum ValueMark {
     /// Every row is a radio item, and the current one carries the dot.
     #[default]
     Radio,
-    /// The rows carry no mark: the current one shows the selection fill (`state.selected`), as a listbox's chosen
-    /// option does.
+    /// The rows carry no mark: the current one shows the app's chosen-option fill (`list::ChosenOption`), as a
+    /// listbox's chosen option does.
     Fill,
 }

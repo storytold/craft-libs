@@ -31,13 +31,7 @@ fn prompt_title_and_dialog(look: craft_ui::dialog::PromptLook) -> (egui::Rect, e
     let row = fixture.by_role(Role::HEADING).first().expect("the prompt has a title").rect;
     // The heading's node spans its row; the title is the text painted in it.
     let title = fixture.texts().iter().find(|run| row.contains(run.rect.center())).expect("the title is painted in its row").rect;
-    let dialog = fixture
-        .by_role(Role::DIALOG)
-        .into_iter()
-        .chain(fixture.by_role(Role::ALERT_DIALOG))
-        .next()
-        .expect("the prompt is a dialog")
-        .rect;
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().chain(fixture.by_role(Role::ALERT_DIALOG)).next().expect("the prompt is a dialog").rect;
     (title, dialog)
 }
 

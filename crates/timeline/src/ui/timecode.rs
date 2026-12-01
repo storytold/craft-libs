@@ -520,8 +520,12 @@ struct RowText {
 /// A row's menu: its kind, its monitor, its display, and Remove Row while another row is left.
 fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bool, key: Option<&str>) -> Option<RowCommand> {
     let mut ran = None;
-    let mut item = |ui: &mut Ui, label: &str, on: bool, command: RowCommand, suffix: &str| {
-        let mut item = MenuItem::new(label.to_owned()).radio_mark(on);
+    // A choice carries the radio mark; a command (`on` none) carries no mark.
+    let mut item = |ui: &mut Ui, label: &str, on: Option<bool>, command: RowCommand, suffix: &str| {
+        let mut item = MenuItem::new(label.to_owned());
+        if let Some(on) = on {
+            item = item.radio_mark(on);
+        }
         if let Some(key) = key {
             item = item.automation_key(part_key(key, suffix));
         }
@@ -543,7 +547,7 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
             TimecodeRowKind::InOutDuration => "mode.inOut",
             TimecodeRowKind::Remaining => "mode.remaining",
         };
-        item(ui, words.kind_name(kind), row.kind == kind, RowCommand::Kind(kind), suffix);
+        item(ui, words.kind_name(kind), Some(row.kind == kind), RowCommand::Kind(kind), suffix);
     }
     Divider::horizontal().show(ui);
     for source in [TimecodeSource::Active, TimecodeSource::Program, TimecodeSource::Source] {
@@ -552,10 +556,10 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
             TimecodeSource::Program => "source.program",
             TimecodeSource::Source => "source.source",
         };
-        item(ui, words.source_name(source), row.source == source, RowCommand::Source(source), suffix);
+        item(ui, words.source_name(source), Some(row.source == source), RowCommand::Source(source), suffix);
     }
     Divider::horizontal().show(ui);
-    item(ui, words.sequence_display.as_str(), row.display.is_none(), RowCommand::Display(None), "display.sequence");
+    item(ui, words.sequence_display.as_str(), Some(row.display.is_none()), RowCommand::Display(None), "display.sequence");
     for display in TimeDisplay::ALL {
         let suffix = match display {
             TimeDisplay::Timecode => "display.timecode",
@@ -565,11 +569,11 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
             TimeDisplay::AudioSamples => "display.audioSamples",
             TimeDisplay::Seconds => "display.seconds",
         };
-        item(ui, words.display_name(display), row.display == Some(display), RowCommand::Display(Some(display)), suffix);
+        item(ui, words.display_name(display), Some(row.display == Some(display)), RowCommand::Display(Some(display)), suffix);
     }
     if removable {
         Divider::horizontal().show(ui);
-        item(ui, words.remove_row.as_str(), false, RowCommand::Remove, "remove");
+        item(ui, words.remove_row.as_str(), None, RowCommand::Remove, "remove");
     }
     ran
 }

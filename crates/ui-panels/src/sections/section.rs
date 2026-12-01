@@ -239,7 +239,7 @@ impl Container for Section<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let row = TitleRow::new(cx.label()).strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
+        let row = TitleRow::new(cx.label()).heads_section().strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
         // A collapsible section's key names its disclosure, the part a click opens and closes it by.
         let row = match (self.collapsible, self.key.clone()) {
             (true, Some(key)) => row.disclosure(Bind::bound(cx.open())).lead_key(key),

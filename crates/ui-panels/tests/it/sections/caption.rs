@@ -78,6 +78,33 @@ fn a_row_look_header_is_lower_and_tints_its_row_under_the_pointer() {
     assert!(row_height < panel_height, "the Row header ({row_height}) is lower than the panel-high one ({panel_height})");
 }
 
+/// The height of a strong title row under `look`: heading a section, or standing alone as a panel's title does.
+fn strong_height(look: craft_ui::sections::SectionHeaderLook, in_section: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        if in_section {
+            Section::fixed("Basic Correction").strength(HeaderStrength::Strong).show(ui, |ui, _| {
+                ui.label("body");
+            });
+        } else {
+            use craft_ui::contract::Show as _;
+            craft_ui::sections::TitleRow::new("Basic Correction").strength(HeaderStrength::Strong).show(ui);
+        }
+    });
+    fixture.root_value(look).room(ROOM).settle();
+    fixture.by_role(craft_ui::contract::Role::HEADING).first().expect("the title is a heading").rect.height()
+}
+
+/// Under the Row look a strong section header, a panel section under a rule, keeps room round its title, so it stands
+/// taller than a panel's strong title; the Panel look keeps the two alike.
+#[trial]
+fn a_strong_section_header_under_the_row_look_stands_taller_than_a_panel_title() {
+    use craft_ui::sections::SectionHeaderLook;
+    let (section, title) = (strong_height(SectionHeaderLook::Row, true), strong_height(SectionHeaderLook::Row, false));
+    assert!(section > title, "the strong section header ({section}) is taller than a panel's strong title ({title})");
+    let (section, title) = (strong_height(SectionHeaderLook::Panel, true), strong_height(SectionHeaderLook::Panel, false));
+    assert!((section - title).abs() < 0.5, "under Panel the two are alike ({section} against {title})");
+}
+
 /// The height of a sub-heading's title row under `row`.
 fn subheading_height(row: craft_ui::sections::QuietTitleRow) -> f32 {
     let mut fixture = Fixture::new(|ui| {

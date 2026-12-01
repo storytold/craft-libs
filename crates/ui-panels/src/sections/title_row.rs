@@ -15,7 +15,7 @@ use crate::primitives::{IconSpec, PaintShape, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
+use craft_behavior::{CursorIcon, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, Stateful, States};
 use egui::{Id, Rect, Response, Ui, Vec2};
@@ -81,7 +81,9 @@ pub enum SectionHeaderLook {
     #[default]
     Panel,
     /// One wide button a control high: the whole row of a header that opens and shuts its section takes the hover tint
-    /// (`state.hover`) while the pointer is over it, as a list row does. FilmCraft's.
+    /// (`state.hover`) while the pointer is over it, as a list row does. A `Strong` section header, a panel section under
+    /// a rule, keeps `space.gap.row` of room above and below its panel-high title, so it stands taller than a panel's
+    /// title. FilmCraft's.
     Row,
 }
 
@@ -220,6 +222,9 @@ pub struct TitleRowStyle {
     text_row: bool,
     /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
     hover: Option<StyleColor>,
+    /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
+    /// title (a strong section header under `SectionHeaderLook::Row`), else none, as the least size holds the height.
+    line: f32,
 }
 
 /// An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional
@@ -278,6 +283,10 @@ pub struct TitleRow<'a> {
     /// Where the title stands; a centred title runs no note after it.
     #[prop]
     align: TitleAlign,
+    /// Whether the row heads a `Section`, set by the section: under [`SectionHeaderLook::Row`] a strong section header
+    /// stands apart from a panel's title by the room it keeps round its title.
+    #[style_key]
+    section: bool,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -296,6 +305,12 @@ struct Placed {
 }
 
 impl<'a> TitleRow<'a> {
+    /// The row heads a `Section`.
+    pub(crate) fn heads_section(mut self) -> Self {
+        self.section = true;
+        self
+    }
+
     /// A title row for `title`.
     pub fn new(title: impl Into<Label>) -> Self {
         let common = Common::new();
@@ -315,6 +330,7 @@ impl<'a> TitleRow<'a> {
             lead: Lead::None,
             gate_mixed: false,
             align: TitleAlign::Start,
+            section: false,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -422,7 +438,9 @@ impl Component for TitleRow<'_> {
         let text = &cx.tokens.color.text;
         let text_row = !key.strength.ruled() && cx.env::<QuietTitleRow>() == QuietTitleRow::Text;
         let quiet = if text_row { cx.tokens.size.row.text } else { cx.control().height };
-        let row_look = key.strength == HeaderStrength::Section && cx.env::<SectionHeaderLook>() == SectionHeaderLook::Row;
+        let rows = cx.env::<SectionHeaderLook>() == SectionHeaderLook::Row;
+        let row_look = key.strength == HeaderStrength::Section && rows;
+        let room = if rows && key.section && key.strength == HeaderStrength::Strong { cx.tokens.space.gap.row } else { 0.0 };
         let (height, role, shade) = match key.strength {
             HeaderStrength::Normal => (cx.control().height, TypeRole::Label, text.normal),
             HeaderStrength::Strong => (cx.tokens.size.panel_header, TypeRole::Title, text.normal),
@@ -438,7 +456,10 @@ impl Component for TitleRow<'_> {
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
         TitleRowStyle {
-            metrics: Metrics::new().min_size(Vec2::new(0.0, height)).gap(cx.control().gap),
+            metrics: Metrics::new()
+                .min_size(Vec2::new(0.0, if room > 0.0 { 0.0 } else { height }))
+                .padding(Insets::vertical(room))
+                .gap(cx.control().gap),
             text: TextLook::new(role, Stateful::new(shade).off(States::new(shade, shade, shade, disabled))),
             icon: IconLook::new(cx.tokens.size.icon.sm, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
             subtitle: {
@@ -449,6 +470,7 @@ impl Component for TitleRow<'_> {
             action: cx.control().height,
             text_row,
             hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
+            line: if room > 0.0 { height } else { 0.0 },
         }
     }
 
@@ -461,14 +483,14 @@ impl Component for TitleRow<'_> {
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
         // The parts are square on the row's height, which the height token can raise above the text's.
-        let side = title.y.max(cx.style.metrics.min_size.y);
+        let side = title.y.max(cx.style.metrics.min_size.y).max(cx.style.line);
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(side, cx.style.icon.side) - side } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
         if !cx.style.text_row {
-            return Vec2::new(width, title.y);
+            return Vec2::new(width, title.y.max(cx.style.line));
         }
         // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a text row no taller than its
         // text holds it there.

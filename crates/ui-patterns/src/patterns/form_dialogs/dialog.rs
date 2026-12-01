@@ -29,7 +29,7 @@ use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::style::DataColor;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 
 use crate::primitives::ContentPainterCx;
 use crate::runtime::env::{Env, Label};
@@ -338,7 +338,7 @@ pub struct ParamDialog<'a> {
     key: String,
     title: Label,
     params: Cow<'a, [Param]>,
-    /// The tabs of a tabbed dialog; `params` are then the shared rows. A `TabStrip` (`TabKind::Text`) shows the titles
+    /// The tabs of a tabbed dialog; `params` are then the shared rows. A `TabStrip` of the app's `DialogTabLook` shows the titles
     /// and the shown tab's rows. Every tab's values open, validate and answer together.
     #[prop]
     tabs: Vec<ParamTab>,
@@ -1360,7 +1360,8 @@ impl DialogRows<'_> {
         }
         if tabs.len() > 1 {
             let last = tabs.len() - 1;
-            let strip = TabStrip::new(title.clone()).kind(TabKind::Text).shown(*shown).show_items(ui, &Titles(tabs), &mut |key, _| {
+            let kind = Env::of(ui).get::<DialogTabLook>().kind();
+            let strip = TabStrip::new(title.clone()).kind(kind).shown(*shown).show_items(ui, &Titles(tabs), &mut |key, _| {
                 let tab = tabs.get(*key);
                 let part = tab.and_then(|tab| tab.key.clone()).unwrap_or_else(|| key.to_string());
                 Tab::new(tab.map_or_else(Label::default, |tab| tab.title.clone()))

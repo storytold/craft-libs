@@ -24,6 +24,30 @@ pub enum DocumentTabLook {
     Underline,
 }
 
+/// The kind of tab that shows a dialog's row of categories app-wide (a tabbed form dialog's pages). An app sets it
+/// once at its root (`RootEnv::values`); the dialog reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogTabLook {
+    /// Text tabs ([`TabKind::Text`]): the shown tab's label in the text colour and underlined.
+    #[default]
+    Text,
+    /// Filled tabs ([`TabKind::Filled`]): the shown tab on the chosen option's fill, apart from the app's underlined panel
+    /// tabs. FilmCraft's.
+    Filled,
+}
+
+impl DialogTabLook {
+    /// The kind of strip a dialog's categories show in.
+    pub fn kind(self) -> TabKind {
+        match self {
+            Self::Text => TabKind::Text,
+            Self::Filled => TabKind::Filled,
+        }
+    }
+}
+
 /// The look of a tab's close button app-wide. An app sets it once at its root (`RootEnv::values`); the default is
 /// `Button`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -98,6 +122,11 @@ pub enum TabKind {
     /// Ribbon tabs: label-only tabs, the shown tab in semibold, one sliding accent underline. Whole titles, overflow
     /// at the end of the strip.
     Ribbon,
+    /// Filled tabs: the labels as text tabs show them, a small control high, the shown one on the fill of the app's
+    /// chosen option (`list::ChosenOption`) and a tab under the pointer on the hover tint, with no divider
+    /// or close button. Whole titles, every tab in the overflow menu: a dialog's row of categories where the app asks
+    /// for it (`DialogTabLook::Filled`).
+    Filled,
 }
 
 /// How tab widths are fitted to the strip.
@@ -151,7 +180,7 @@ impl TabKind {
     /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
     pub fn fit_mode(self) -> FitMode {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => FitMode::Whole,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => FitMode::Whole,
             Self::Panel => FitMode::Shrink { keep_selected: self.keeps_active_width() },
         }
     }
@@ -186,7 +215,7 @@ impl TabKind {
     /// tabs.
     pub fn overflow_place(self) -> OverflowPlace {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => OverflowPlace::StripEnd,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowPlace::StripEnd,
             Self::Panel => OverflowPlace::AfterTabs,
         }
     }
@@ -194,7 +223,7 @@ impl TabKind {
     /// Which tabs the overflow menu lists: every tab for document and text tabs, the hidden ones for panel tabs.
     pub fn overflow_menu(self) -> OverflowMenu {
         match self {
-            Self::Document | Self::Text | Self::Ribbon => OverflowMenu::AllTabs,
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled => OverflowMenu::AllTabs,
             Self::Panel => OverflowMenu::HiddenOnly,
         }
     }
