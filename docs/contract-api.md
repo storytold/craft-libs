@@ -32,7 +32,7 @@ Pure UI behaviours (layer 1): press lifecycle, `ValueDrag`, navigation, item lay
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
-  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]); a factor that is not finite or not above zero counts as 1.
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
   - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.
@@ -314,7 +314,7 @@ The transform a canvas body is shown through, and the canvas view with its zoom 
   - `pub const fn rotation(mut self, degrees: f64) -> Self`. The same view turned `degrees` clockwise.
   - `pub const fn flip_x(mut self, flip: bool) -> Self`. The same view mirrored left-right (or not).
   - `pub const fn aspect(mut self, aspect: f64) -> Self`. The same view with a document unit `aspect` times as wide as it is tall.
-  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]).
+  - `pub const fn stretch(mut self, stretch: [f64; 2]) -> Self`. The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`]); a factor that is not finite or not above zero counts as 1.
   - `pub fn points_per_unit(device_zoom: f64, pixels_per_point: f32) -> f64`. `zoom` for a view that shows `device_zoom` device pixels per document unit at `pixels_per_point`: 1 shows one document pixel per device pixel at any interface scale.
   - `pub fn pointer_offset(&self) -> Vec2`. Where the reference application reads the pointer in the document, from the document point under it: half a document pixel up and left along an axis the canvas draws at its nominal zoom, and the point itself along an axis it stretches over whole device pixels ([`stretch`] not 1).
   - `pub fn affine(&self) -> Affine`. Document to screen points.

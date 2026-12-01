@@ -183,6 +183,19 @@ fn a_pass_the_display_skipped_loses_no_damage() {
 }
 
 #[trial]
+fn a_stretched_views_detail_is_as_fine_as_its_finer_axis() {
+    // A document far larger than the device's textures, so the base texture is reduced and a detail texture is planned.
+    let bounds = PixelRect::new(0, 0, 16384, 16384);
+    let view = |zoom: f64| CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(8192.0, 8192.0), zoom);
+    let factor = |view: CanvasView| craft_ui::canvas::DetailPlan::in_view(&view, bounds, 2048, 1.0).map(|plan| plan.factor);
+    let (half, whole) = (factor(view(0.5)), factor(view(1.0)));
+    assert!(whole.is_some() && half > whole, "a view at half the zoom plans coarser texels: {half:?} against {whole:?}");
+    // Drawn twice as large along one axis, that axis shows every document pixel: the detail is planned for it.
+    assert_eq!(factor(view(0.5).stretch([1.0, 2.0])), whole, "a view stretched along y plans for its y scale");
+    assert_eq!(factor(view(0.5).stretch([2.0, 1.0])), whole, "a view stretched along x plans for its x scale");
+}
+
+#[trial]
 fn the_checkerboard_paints_the_same_shapes_at_any_area() {
     let shapes = |document: Rc<Document>, zoom: f64| {
         let mut rig = rig(document, zoom);

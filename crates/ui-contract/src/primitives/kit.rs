@@ -609,9 +609,9 @@ impl GridLines {
     ) -> Self {
         let subdivisions = subdivisions.max(1);
         let x = GridAxis::spaced(spacing.x, subdivisions, origin.x, (extent.x0, extent.x1), view.zoom_x(), crowding);
-        let y = GridAxis::spaced(spacing.y, subdivisions, origin.y, (extent.y0, extent.y1), view.zoom, crowding);
+        let y = GridAxis::spaced(spacing.y, subdivisions, origin.y, (extent.y0, extent.y1), view.zoom_y(), crowding);
         let wide = |step: f64, zoom: f64| fitted_step(step, zoom, crowding).is_some_and(|fitted| fitted * zoom >= CROSSING_MIN);
-        let crossings = wide(spacing.x, view.zoom_x()) && wide(spacing.y, view.zoom);
+        let crossings = wide(spacing.x, view.zoom_x()) && wide(spacing.y, view.zoom_y());
         GridLines { x, y, extent: Some(extent), crossings, view: Some(*view) }
     }
 

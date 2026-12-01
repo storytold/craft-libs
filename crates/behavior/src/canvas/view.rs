@@ -34,7 +34,8 @@ pub struct CanvasView {
     /// Screen points per document unit along the document's x and y axes over `zoom` (and `aspect`): [1, 1] unless
     /// the host draws the document over whole device pixels (PhotoCraft's canvas takes `ceil(size × zoom)` pixels
     /// per axis and maps the pointer over them, as its reference application does), when each axis shows that share.
-    /// `zoom` stays the nominal zoom the ladder, the zoom field and `fit` work with.
+    /// `zoom` stays the nominal zoom the ladder, the zoom field and `fit` work with. A factor that is not finite or
+    /// not above zero counts as 1.
     pub stretch: [f64; 2],
 }
 
@@ -65,7 +66,8 @@ impl CanvasView {
         self
     }
 
-    /// The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`](Self::stretch)).
+    /// The same view with the document drawn `stretch` times its zoom along x and y ([`stretch`](Self::stretch)); a
+    /// factor that is not finite or not above zero counts as 1.
     #[must_use]
     pub const fn stretch(mut self, stretch: [f64; 2]) -> Self {
         self.stretch = stretch;
