@@ -13,7 +13,7 @@ use crate::runtime::shift::Shift;
 use craft_behavior::OwnerClass;
 use craft_behavior::overlay::Side;
 use egui::emath::TSTransform;
-use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, Ui, ViewportId};
 use smallvec::SmallVec;
 
 /// A modal's backdrop.
@@ -174,6 +174,8 @@ pub struct OpenEntry {
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
     pub(crate) closes_on_commands: bool,
+    /// A modal opened above it closes it (`Dismiss::modal`).
+    pub(crate) closes_under_modal: bool,
     /// The entry is an OS window of the integration: it takes its place in the stack's order and facts, and no egui
     /// layer is shown for it.
     pub(crate) window: bool,
@@ -235,6 +237,7 @@ impl OpenEntry {
             scoped: false,
             absorbs: false,
             closes_on_commands: true,
+            closes_under_modal: true,
             window: false,
             popup: false,
             region: None,
@@ -291,6 +294,9 @@ pub(crate) struct Pass {
     /// The dialog stack place of the layers recorded now, and the dialog they show for (`stack_place`).
     place: Option<usize>,
     dialog: Option<Id>,
+    /// The order `end_pass` handed egui, bottom first, and the place in it of the pass's top live modal layer over the
+    /// whole window; `None` before `end_pass` and without such a layer (`below_pass_modal`).
+    modal_order: Option<(usize, Vec<Layer>)>,
 }
 
 /// The top modal layer of a viewport: its id and the scrim under it.
@@ -364,6 +370,7 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.raise.clear();
             pass.place = None;
             pass.dialog = None;
+            pass.modal_order = None;
         },
         f,
     )
@@ -404,6 +411,16 @@ pub fn close_popups(ctx: &Context) {
 
 /// `close_popups`, keeping the layers `inside` and the layers each was opened from.
 pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
+    close_popups_except(ctx, inside, false);
+}
+
+/// The popups a modal layer `modal` closes in the pass it first shows: those `close_popups_outside` closes, except the
+/// ones that stay open under a modal (`Dismiss::modal` off).
+pub(crate) fn close_popups_under_modal(ctx: &Context, modal: Id) {
+    close_popups_except(ctx, &[modal], true);
+}
+
+fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
     if !crate::runtime::measure::effect(ctx, "overlay::close_popups") {
         return;
     }
@@ -419,6 +436,7 @@ pub(crate) fn close_popups_outside(ctx: &Context, inside: &[Id]) {
         pass.last
             .iter()
             .filter(|entry| entry.rank == Rank::Popup && entry.closes_on_commands && !entry.exiting && !kept.contains(&entry.id))
+            .filter(|entry| !for_modal || entry.closes_under_modal)
             .map(|entry| entry.id)
             .collect()
     });
@@ -810,11 +828,17 @@ pub(crate) fn note_peers(ctx: &Context, id: Id, peers: Vec<Rect>) {
 /// Runs `show` with the layers it records at `place` on the dialog stack, for the host's `dialog`: a dialog host shows
 /// each open dialog inside its stack place, bottom first, and the modal families of the stack then stack in that order
 /// whatever opened, appeared or was pressed last. Families without a place keep their raise order.
+///
+/// `show` runs on a child of `ui` whose ids start from `scope`, which names the opening (the host passes the dialog's
+/// id). The dialog's components then keep their ids when the dialogs under it close, and a dialog shown in a pass where
+/// the one below it closes does not take that one's ids and layers.
 #[doc(hidden)]
-pub fn stack_place<R>(ctx: &Context, place: usize, dialog: Id, show: impl FnOnce() -> R) -> R {
-    let outer = with_pass(ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
-    let out = show();
-    with_pass(ctx, |pass| (pass.place, pass.dialog) = outer);
+pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let outer = with_pass(&ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
+    let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
+    let out = show(&mut child);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog) = outer);
     out
 }
 
@@ -1076,6 +1100,8 @@ pub(crate) fn end_pass(ctx: &Context) {
     if let Some(entry) = top_modal.filter(|entry| !entry.window) {
         areas::set_modal_layer(ctx, entry.layer);
     }
+    let modal_at = top_modal.filter(|entry| !entry.window).and_then(|entry| order.iter().position(|layer| *layer == entry.layer));
+    with_pass(ctx, |pass| pass.modal_order = modal_at.map(|at| (at, order)));
     let any = {
         let here = top_modal.is_some();
         here || modal_elsewhere(ctx, viewport)
@@ -1154,6 +1180,19 @@ pub(crate) fn beneath(ctx: &Context, layer: Id) -> (bool, Option<Id>) {
             .map(|(_, id)| id)
     });
     (root.is_some() || modal_elsewhere(ctx, viewport), root)
+}
+
+/// Whether a modal layer stands above the layer `layer` in the running viewport, as of the last pass: a dialog or alert
+/// opened over a popup that stays open under it (`Dismiss::modal` off), whose press and focus move are not the popup's
+/// to close on.
+pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let Some(floor) = at(layer) else { return false };
+    with_pass(ctx, |pass| {
+        pass.last.iter().any(|entry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown > floor))
+    })
 }
 
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
@@ -1237,6 +1276,32 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
             Some(entry) if entry.exiting => None,
             entry => Some(Under { layer: entry.map(|entry| entry.id), shown }),
         }
+    })
+}
+
+/// Whether `layer`, or the layer it is a transformed body of, stands below the running pass's top live modal layer over
+/// the whole window, by egui's tier and then the order `end_pass` handed egui. A layer of the last pass's stack that the
+/// order does not list (a dialog that finished in this pass, a floating window) stands below it too when it is in the
+/// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before
+/// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
+/// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
+pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
+    with_pass(ctx, |pass| {
+        let (top, order) = pass.modal_order.as_ref()?;
+        let mut layer = layer;
+        for _ in 0..pass.sublayers.len() {
+            match pass.sublayers.iter().find(|(child, _)| *child == layer) {
+                Some((_, parent)) => layer = *parent,
+                None => break,
+            }
+        }
+        let modal = order.get(*top)?;
+        if let Some(at) = order.iter().position(|listed| *listed == layer) {
+            // egui orders by tier first and by the handed order inside one tier, as `compare_order` does.
+            return Some(layer.order.cmp(&modal.order).then(at.cmp(top)).is_lt());
+        }
+        let was_shown = pass.last.iter().any(|entry| !entry.window && (entry.layer == layer || entry.cover == Some(layer)));
+        (was_shown && layer.order <= modal.order).then_some(true)
     })
 }
 

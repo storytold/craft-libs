@@ -243,6 +243,76 @@ fn float_reports_the_rect_the_pane_floats_in() {
     assert!((frame.min - FLOAT.min).length() < 1.0, "the pane floats in its kept rect: {frame:?}");
 }
 
+/// Inner bottom panes occupy only the outer centre, and resizing one reports to that area alone.
+#[trial]
+fn a_pane_area_nests_in_another_areas_centre() {
+    struct Nested {
+        states: Rc<RefCell<[PaneState; 3]>>,
+    }
+
+    impl PaneContent<u32> for Nested {
+        fn spec(&self, pane: &u32) -> PaneSpec {
+            PaneSpec::new(format!("Nested pane {pane}"), self.states.borrow()[*pane as usize], FLOAT.size())
+        }
+
+        fn state(&self, pane: &u32) -> Option<PaneState> {
+            Some(self.states.borrow()[*pane as usize])
+        }
+
+        fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+    }
+
+    let states = Rc::new(RefCell::new([
+        PaneState::docked(PaneEdge::Start, 180.0),
+        PaneState::docked(PaneEdge::End, 180.0),
+        PaneState::docked(PaneEdge::Bottom, 150.0),
+    ]));
+    let outer_requests = Rc::new(RefCell::new(Vec::new()));
+    let inner_requests = Rc::new(RefCell::new(Vec::new()));
+    let centres = Rc::new(Cell::new(Rect::NOTHING));
+    let (kept, outer_seen, inner_seen, centre_seen) = (states.clone(), outer_requests.clone(), inner_requests.clone(), centres.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut outer = Nested { states: kept.clone() };
+        let output = PaneArea::new("Outer area", &[0_u32, 1], &mut outer).show(ui, |ui, _| {
+            let mut inner = Nested { states: kept.clone() };
+            let output = PaneArea::new("Inner area", &[2_u32], &mut inner).show(ui, |_, _| {});
+            centre_seen.set(output.response.rect);
+            for request in output.requests {
+                if let PaneRequest::Resize(pane, _) = &request {
+                    kept.borrow_mut()[*pane as usize].apply(&request);
+                }
+                inner_seen.borrow_mut().push(request);
+            }
+        });
+        outer_seen.borrow_mut().extend(output.requests);
+    });
+    fixture.room(ROOM).settle();
+    let start = fixture.by_label("Nested pane 0").expect("the start pane").rect;
+    let end = fixture.by_label("Nested pane 1").expect("the end pane").rect;
+    let bottom = fixture.by_label("Nested pane 2").expect("the inner bottom pane").rect;
+    let centre = centres.get();
+    assert!((start.top() - end.top()).abs() < 1.0 && (start.bottom() - end.bottom()).abs() < 1.0);
+    assert!(start.top() < bottom.top() && end.top() < bottom.top(), "both side panes span above the inner bottom pane");
+    assert!(bottom.left() >= start.right() && bottom.right() <= end.left(), "the inner pane lies between the outer sides");
+    assert!((bottom.width() - centre.width()).abs() < 1.0, "the inner bottom pane spans its area's width");
+    assert!(
+        (start.bottom() - centre.bottom()).abs() < 1.0 && (end.bottom() - centre.bottom()).abs() < 1.0,
+        "the outer side panes span the full height"
+    );
+
+    outer_requests.borrow_mut().clear();
+    inner_requests.borrow_mut().clear();
+    fixture.drag_at(bottom.center_top(), Vec2::new(0.0, -50.0)).settle();
+    assert!(
+        inner_requests.borrow().iter().any(|request| matches!(request, PaneRequest::Resize(2, size) if *size > bottom.height())),
+        "the inner area's grip reports the increased extent"
+    );
+    assert!(
+        !outer_requests.borrow().iter().any(|request| matches!(request, PaneRequest::Resize(..))),
+        "resizing the inner pane never resizes an outer pane"
+    );
+}
+
 /// The x of each vertical divider-coloured line one frame of `bed` paints.
 fn vertical_rules(bed: &mut Bed) -> Vec<f32> {
     let divider = craft_ui::style::rgba_color(tokens(Mode::Light, Contrast::Standard).color.line.divider);
