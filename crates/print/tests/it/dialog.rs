@@ -503,16 +503,27 @@ fn a_document_print_preview_stays_visible_beside_tall_controls() {
     let mut settings = Settings::default();
     let mut fields = DialogFields::default();
     let printers = vec![Printer::new("A long network printer destination name")];
-    let sections = vec![PrintSection::new(
-        "More settings",
-        (0..16)
-            .map(|i| {
-                Param::read_only_text(format!("option-{i}"), Label::default(), "Ein umfassender lokalisierter Einstellungsname für den Druckdialog")
-            })
-            .collect(),
-    )];
+    let mut controls: Vec<_> = (0..16)
+        .map(|i| Param::read_only_text(format!("option-{i}"), Label::default(), "Ein umfassender lokalisierter Einstellungsname für den Druckdialog"))
+        .collect();
+    controls.insert(
+        0,
+        Param::custom("paper-actions", Label::default(), |ui, _, _| {
+            use craft_ui::buttons::Button;
+            use craft_ui::contract::{Show as _, ShowContainer as _};
+            craft_ui::layout_components::Row::new()
+                .show(ui, |ui, _| {
+                    for word in ["Eigenes Papierformat", "Seiteneinrichtung", "Papier passend zur Seite (100 %)"] {
+                        Button::new(word).show(ui);
+                    }
+                })
+                .output
+        })
+        .full_width(),
+    );
+    let sections = vec![PrintSection::new("More settings", controls)];
     let mut fixture = Fixture::new(move |ui| {
-        let sheet = PrintSheet::message(LETTER, "Preview".into(), "Letter".into());
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
         let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields))
             .sheet(&sheet)
             .layout(PrintLayout::Document)
