@@ -24,6 +24,8 @@ pub struct NavigationOptions {
     pub scrubby_zoom: bool,
     /// The Hand tool's Scroll All Windows option: a Hand drag scrolls every open document's view by the same amount. Off.
     pub scroll_all_windows: bool,
+    /// Rotate View, Rotate All Windows: a rotation drag turns every open document to the same absolute angle. Off.
+    pub rotate_all_windows: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
     /// Enhanced Controls, Rotate View with Trackpad. Off.
@@ -102,6 +104,7 @@ impl Default for NavigationOptions {
             overscroll: false,
             scrubby_zoom: true,
             scroll_all_windows: false,
+            rotate_all_windows: false,
             pinch_zooms: true,
             trackpad_rotate: false,
             touch_gestures: true,

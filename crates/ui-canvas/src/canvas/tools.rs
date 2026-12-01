@@ -721,6 +721,7 @@ impl CanvasTool for ZoomTool {
 #[derive(Clone, Debug, Default)]
 pub struct RotateViewTool {
     drag: Option<(ViewTurn, CanvasView)>,
+    dragged: bool,
 }
 
 impl CanvasTool for RotateViewTool {
@@ -730,15 +731,17 @@ impl CanvasTool for RotateViewTool {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.drag = cx.space().map(|space| (ViewTurn::begin(&space.view, pointer.pos), space.view));
+        self.dragged = false;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some((turn, start)) = &self.drag else { return };
+        self.dragged = true;
         let mut view = *start;
         view.rotation = turn.drag(pointer.pos, pointer.mods.shift, start.flip_x);
         let rows = angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation);
-        cx.set_view(view);
+        cx.rotate_view(view);
         cx.readout(rows);
     }
 
@@ -746,7 +749,11 @@ impl CanvasTool for RotateViewTool {
         let Some((turn, start)) = self.drag.take() else { return };
         let mut view = start;
         view.rotation = if pointer.clicks >= 2 { 0.0 } else { turn.drag(pointer.pos, pointer.mods.shift, start.flip_x) };
-        cx.set_view(view);
+        if std::mem::take(&mut self.dragged) && pointer.clicks < 2 {
+            cx.rotate_view(view);
+        } else {
+            cx.set_view(view);
+        }
     }
 
     /// Escape puts the angle back to 0 (not during a drag: that cancels it).
@@ -762,6 +769,7 @@ impl CanvasTool for RotateViewTool {
     }
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.dragged = false;
         if let Some((_, view)) = self.drag.take() {
             cx.set_view(view);
         }

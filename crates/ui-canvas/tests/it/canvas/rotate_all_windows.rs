@@ -1,0 +1,124 @@
+//! Rotate All Windows exposes a checkbox and reports only the tool's absolute drag angles (#18739).
+
+use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::{CanvasView, Mixed};
+use craft_ui::canvas::{Canvas, Momentary, MomentaryCommands, NavigateBar, NavigationOptions, NoTool, RotateViewTool, ToolHost, tool_pass};
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::runtime::commands::FirePhase;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, Pos2, Rect};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+#[trial]
+fn rotation_checkbox_is_named_after_reset_and_changes_the_default_off_option() {
+    let options = Rc::new(RefCell::new(NavigationOptions::default()));
+    let shown = Rc::clone(&options);
+    let mut view = CanvasView::new(Rect::NOTHING, Point::new(1500.0, 1000.0), 0.25);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shown.borrow_mut();
+        NavigateBar::rotate_view(Bind::bound(&mut view)).rotation_options(&mut options).show(ui);
+        Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(Bind::bound(&mut view)).navigation(*options).show(ui, |_, _| {});
+    });
+    fixture.room(egui::vec2(1000.0, 500.0)).window(egui::vec2(1000.0, 500.0)).settle();
+    let checkbox = fixture.by_label("Rotate All Windows").expect("the named checkbox");
+    let reset = fixture.by_label("Reset View").expect("Reset View");
+    assert_eq!(fixture.tree().role_of(checkbox.node), Some(Role::CHECK_BOX));
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(false)));
+    assert!(checkbox.rect.left() > reset.rect.right(), "the checkbox follows Reset View");
+    assert!(!options.borrow().rotate_all_windows);
+    assert!(!fixture.tree().is_disabled_key(reset.node), "Reset View remains available at zero");
+    fixture.click(&checkbox).idle(2);
+    assert!(options.borrow().rotate_all_windows);
+    let checkbox = fixture.by_label("Rotate All Windows").expect("the checked checkbox");
+    assert_eq!(fixture.tree().toggled_of(checkbox.node), Some(Mixed::Same(true)));
+    let reset = fixture.by_label("Reset View").expect("Reset View");
+    assert!(!fixture.tree().is_disabled_key(reset.node), "other windows may need resetting while this view is upright");
+    // A clicked control's tooltip stays hidden until the pointer leaves it.
+    fixture.frame(vec![pointer::moved(Pos2::new(980.0, 480.0))]);
+    fixture.frame(vec![pointer::moved(checkbox.center())]).advance(1.0).settle();
+    assert!(fixture.texts().iter().any(|run| run.text.contains("Rotate all open document windows")), "the checkbox explains the tool's scope");
+}
+
+struct Rig {
+    fixture: Fixture,
+    view: Rc<Cell<Option<CanvasView>>>,
+    angle: Rc<Cell<Option<f64>>>,
+}
+
+impl Rig {
+    fn new(momentary: bool, rotation: f64) -> Self {
+        let view = Rc::new(Cell::new(None::<CanvasView>));
+        let angle = Rc::new(Cell::new(None));
+        let (shown_view, shown_angle) = (Rc::clone(&view), Rc::clone(&angle));
+        let mut rotate = RotateViewTool::default();
+        let mut none = NoTool;
+        let mut held = Momentary::new(NavigationOptions::default());
+        if momentary {
+            held.fired(MomentaryCommands::RotateView, FirePhase::Press);
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_view
+                .get()
+                .unwrap_or_else(|| CanvasView::new(ui.available_rect_before_wrap(), Point::new(1500.0, 1000.0), 0.25).rotation(rotation));
+            let mut reply = None;
+            let shown = Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(current).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    reply = Some(if momentary {
+                        ToolHost::new().momentary(&mut held).run(ui, &pass, &mut none)
+                    } else {
+                        ToolHost::new().run(ui, &pass, &mut rotate)
+                    });
+                }
+            });
+            let reply = reply.unwrap_or_default();
+            shown_angle.set(reply.rotation);
+            shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+        });
+        fixture.settle();
+        Self { fixture, view, angle }
+    }
+
+    fn at(&self, degrees: f32) -> Pos2 {
+        self.view.get().expect("the canvas's view").rect.center() + egui::vec2(degrees.to_radians().cos(), degrees.to_radians().sin()) * 100.0
+    }
+
+    fn press(&mut self) {
+        let at = self.at(0.0);
+        self.fixture.frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]);
+    }
+}
+
+#[trial]
+fn a_drag_reports_its_absolute_angle_including_the_final_release_position() {
+    for momentary in [false, true] {
+        let mut rig = Rig::new(momentary, 0.0);
+        rig.press();
+        assert_eq!(rig.angle.get(), None, "a plain press changes no other window");
+        let at = rig.at(-30.0);
+        rig.fixture.frame(vec![pointer::moved(at)]);
+        assert!((rig.angle.get().expect("the drag's angle") + 30.0).abs() < 0.01);
+        let at = rig.at(-60.0);
+        rig.fixture.frame(vec![pointer::release(at)]);
+        assert!((rig.angle.get().expect("the final angle") + 60.0).abs() < 0.01, "the release may carry the final pointer position");
+    }
+}
+
+#[trial]
+fn escape_and_direct_angle_edits_report_no_shared_rotation() {
+    for momentary in [false, true] {
+        let mut rig = Rig::new(momentary, 40.0);
+        rig.press();
+        let at = rig.at(-30.0);
+        rig.fixture.frame(vec![pointer::moved(at)]);
+        rig.fixture.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.angle.get(), None, "cancelling the drag affects only its view");
+        rig.fixture.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(rig.angle.get(), None, "the idle Escape reset stays local");
+        let mut view = rig.view.get().expect("the canvas view");
+        view.rotation = 17.0;
+        rig.view.set(Some(view));
+        rig.fixture.frame(Vec::new());
+        assert_eq!(rig.angle.get(), None, "a direct field edit stays local");
+    }
+}

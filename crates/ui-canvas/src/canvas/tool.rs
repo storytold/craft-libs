@@ -241,6 +241,8 @@ pub(crate) struct ToolRequests {
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
+    /// An absolute angle produced by a Rotate View drag, from [`ToolContext::rotate_view`].
+    pub(crate) rotation: Option<f64>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
     pub(crate) hud: Option<Vec<(Label, String)>>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -535,6 +537,13 @@ impl<'a> ToolContext<'a> {
     pub fn pan_view(&mut self, view: CanvasView, scroll_all: bool) {
         self.set_view(view);
         self.requests.pan = Some(scroll_all);
+    }
+
+    /// Sets the view during a Rotate View drag and reports its absolute angle to the app. Direct field edits,
+    /// Escape and view commands use [`set_view`](Self::set_view), so apps can synchronize only tool drags.
+    pub fn rotate_view(&mut self, view: CanvasView) {
+        self.set_view(view);
+        self.requests.rotation = Some(view.rotation);
     }
 
     /// A canvas control the tool shows asks the app to scroll: the host reports `past_edge` for `pointer` through the

@@ -295,6 +295,9 @@ pub struct ToolHostResponse {
     pub context: Option<ContextRequest>,
     /// The document distance the view centre moved this pass from a `pan_view`, after the Overscroll clamp.
     pub pan: Option<ViewPan>,
+    /// The absolute angle of a Rotate View drag this pass, including its release. A cancelled drag, Escape and
+    /// direct edits of a rotation field report none. An app uses this for Rotate All Windows.
+    pub rotation: Option<f64>,
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
@@ -657,6 +660,7 @@ impl<'m> ToolHost<'m> {
             run.menu_key();
         }
         let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
+        response.rotation = requests.rotation.filter(|_| !response.cancelled);
         keep_gesture_box(&mut state, &mut requests, answered);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -1128,6 +1132,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.snapped.extend(asked.snapped);
         self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
+        self.requests.rotation = asked.rotation.or(self.requests.rotation);
         if let Some(request) = asked.drag {
             self.request_session(request);
         }
