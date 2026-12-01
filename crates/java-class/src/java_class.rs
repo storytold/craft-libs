@@ -753,6 +753,22 @@ fn class_name_at(pool: &[Const], idx: u16) -> String {
     }
 }
 
+/// Owner, name and descriptor of a method handle's field/method reference, only when the owner is a
+/// `Class` and the owner name, member name and descriptor are all `Utf8` entries.
+fn method_handle_target(pool: &[Const], target: u16) -> Option<(&str, &str, &str)> {
+    let utf8 = |idx: u16| match pool.get(idx as usize) {
+        Some(Const::Utf8(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let (class_idx, nat_idx) = match pool.get(target as usize)? {
+        Const::FieldRef(c, n) | Const::MethodRef(c, n) | Const::InterfaceMethodRef(c, n) => (*c, *n),
+        _ => return None,
+    };
+    let Const::Class(owner_idx) = pool.get(class_idx as usize)? else { return None };
+    let Const::NameAndType(name_idx, desc_idx) = pool.get(nat_idx as usize)? else { return None };
+    Some((utf8(*owner_idx)?, utf8(*name_idx)?, utf8(*desc_idx)?))
+}
+
 /// Render a loadable constant (for `ldc`/`ConstantValue`) to text.
 fn const_display(pool: &[Const], idx: u16) -> String {
     match pool.get(idx as usize) {
@@ -775,22 +791,10 @@ fn const_display(pool: &[Const], idx: u16) -> String {
                 9 => "REF_invokeInterface",
                 _ => return format!("MethodHandle(kind {k})"),
             };
-            let resolved = match pool.get(*target as usize) {
-                Some(Const::FieldRef(c, n)) | Some(Const::MethodRef(c, n)) | Some(Const::InterfaceMethodRef(c, n)) => {
-                    let owner = class_name_at(pool, *c);
-                    match pool.get(*n as usize) {
-                        Some(Const::NameAndType(name_idx, desc_idx)) => {
-                            Some((owner, utf8_of(pool, *name_idx).to_string(), utf8_of(pool, *desc_idx).to_string()))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            match resolved {
+            match method_handle_target(pool, *target) {
                 Some((owner, name, desc)) => {
-                    let owner = internal_to_dotted(&owner);
-                    let ty = if desc.starts_with('(') { desc } else { field_type(&desc) };
+                    let owner = internal_to_dotted(owner);
+                    let ty = if desc.starts_with('(') { desc.to_string() } else { field_type(desc) };
                     format!("MethodHandle({kind_name} {owner}.{name}:{ty})")
                 }
                 None => format!("MethodHandle(kind {k})"),
@@ -1220,5 +1224,36 @@ mod tests {
         assert!(complete, "{ins:?}");
         let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
         assert!(text.iter().any(|t| t.contains("MethodHandle(REF_invokeStatic") && t.contains("p.MHMin.target:()V")), "{text:?}");
+    }
+
+    #[test]
+    fn methodhandle_with_unresolvable_target_parts_uses_kind_fallback() {
+        use Const::*;
+        // #1 owner name, #2 Class(#1), #3 member name, #4 descriptor, #5 NameAndType(#3, #4),
+        // #6 Integer, #7 Class(#6), #8 NameAndType(#6, #4), #9 NameAndType(#3, #6).
+        let base = vec![
+            Unusable,
+            Utf8("p/Owner".into()),
+            Class(1),
+            Utf8("target".into()),
+            Utf8("()V".into()),
+            NameAndType(3, 4),
+            Integer(7),
+            Class(6),
+            NameAndType(6, 4),
+            NameAndType(3, 6),
+        ];
+        let show = |target: Const| {
+            let mut pool = base.clone();
+            pool.push(target); // #10
+            pool.push(MethodHandle(6, 10)); // #11
+            const_display(&pool, 11)
+        };
+        // A valid target keeps the detailed form.
+        assert_eq!(show(MethodRef(2, 5)), "MethodHandle(REF_invokeStatic p.Owner.target:()V)");
+        // Owner is not a Class, owner Class name is not Utf8, member name or descriptor is not Utf8.
+        for target in [MethodRef(6, 5), MethodRef(7, 5), MethodRef(2, 8), MethodRef(2, 9), MethodRef(99, 5)] {
+            assert_eq!(show(target.clone()), "MethodHandle(kind 6)", "{target:?}");
+        }
     }
 }
