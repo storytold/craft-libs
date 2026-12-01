@@ -21,6 +21,7 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
+use super::KeyboardPlace;
 use super::state::{DialogState, Env};
 use super::words::Say;
 
@@ -673,6 +674,19 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
     let mut assign = false;
     let mods = state.keyboard.mods;
     let index = state.keyboard.index(env.keymap);
+    // Over the commands, the legend reads under the keys it explains; under them, it heads the pane.
+    let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
+    // The legend: each word on the solid fill its keys take.
+    let legend = |ui: &mut Ui| {
+        for (tone, word) in [
+            (Tone::Accent, &words.application),
+            (Tone::Warn, &words.panel_or_context),
+            (Tone::Bad, &words.both),
+            (Tone::Info, &words.modifier_on),
+        ] {
+            Badge::new(word.clone()).variant(Variant::look(Emphasis::Solid, tone)).id_salt(("shortcuts.legend", word.as_str())).show(ui);
+        }
+    };
     Stack::new().fill_width().show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let layout = if mac { &words.keyboard_us_macos } else { &words.keyboard_us };
@@ -684,14 +698,8 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
                     toggled = Some(m);
                 }
             }
-            // The legend: each word on the solid fill its keys take.
-            for (tone, word) in [
-                (Tone::Accent, &words.application),
-                (Tone::Warn, &words.panel_or_context),
-                (Tone::Bad, &words.both),
-                (Tone::Info, &words.modifier_on),
-            ] {
-                Badge::new(word.clone()).variant(Variant::look(Emphasis::Solid, tone)).id_salt(("shortcuts.legend", word.as_str())).show(ui);
+            if !legend_below {
+                legend(ui);
             }
         });
         // The keys take most of the width; the clicked key's shortcuts the rest, under the keys' own height.
@@ -710,6 +718,9 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
             });
             Stack::new().fill_width().show(ui, |ui, _| key_list(ui, env, state, &index.1, mods, &mut go, &mut assign));
         });
+        if legend_below {
+            Row::new().show(ui, |ui, _| legend(ui));
+        }
     });
     if let Some(m) = toggled {
         m.flip(&mut state.keyboard.mods);

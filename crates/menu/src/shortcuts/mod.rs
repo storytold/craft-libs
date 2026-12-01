@@ -305,6 +305,18 @@ pub enum KeyboardPlace {
     Above,
 }
 
+/// How large the editable dialog opens when [`Options::size`] gives no size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialogFit {
+    /// From its content, up to the share of the window every dialog is capped at.
+    #[default]
+    Content,
+    /// Across the whole window but the screen inset every layer keeps from its edges, so the keyboard and the table
+    /// get the window's room.
+    Window,
+}
+
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
@@ -356,6 +368,8 @@ pub struct Options {
     pub keyboard: bool,
     /// [`KeyboardPlace::Below`]: where the keyboard pane sits.
     pub keyboard_place: KeyboardPlace,
+    /// [`DialogFit::Content`]: how large the editable dialog opens when [`size`](Self::size) gives no size.
+    pub fit: DialogFit,
     /// Read-only rows for keys outside the catalog.
     pub fixed: Vec<FixedRow>,
     /// Formats the app can read, besides the built-in ones.
@@ -393,6 +407,7 @@ impl Default for Options {
             visible: None,
             keyboard: false,
             keyboard_place: KeyboardPlace::Below,
+            fit: DialogFit::Content,
             fixed: Vec::new(),
             import_formats: Vec::new(),
             export_formats: Vec::new(),
@@ -768,7 +783,10 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
     // window's; the user's own resize is still remembered.
     let reference = !env.options.editable;
     let asked = env.options.size.filter(|size| size.is_finite());
-    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT)));
+    let window = !reference && env.options.fit == DialogFit::Window;
+    // The whole window, which the dialog's placement holds to the room inside the screen inset.
+    let window_size = window.then(|| ui.ctx().content_rect().size());
+    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT))).or(window_size);
     let session = RefCell::new(Session { env, state });
     let dialog = Dialog::new(title);
     let dialog = match key {
