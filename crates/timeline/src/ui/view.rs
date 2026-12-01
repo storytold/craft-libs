@@ -469,6 +469,13 @@ impl<'a> TimelineView<'a> {
         self
     }
 
+    /// A view that fills its room with no sunken time area and no bar, for lanes that stand on the surface of the rows
+    /// beside them and show a view their host fits (an inspector's keyframe lanes over one clip).
+    pub(super) fn plain(mut self) -> Self {
+        self.chrome = Chrome::Strip;
+        self
+    }
+
     /// The chrome the view draws: a strip with [`bar`](Self::bar) keeps the bar.
     fn chrome(&self) -> Chrome {
         match self.chrome {

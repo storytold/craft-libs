@@ -232,8 +232,8 @@ pub enum Cell {
 }
 
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`]: the `LIST`
-/// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
-/// [`KeyGroup`] and the marquee is resolved after the rows.
+/// column resizable and frozen, the `LANE` column filling on the rows' surface, with no zoom bar (the host fits the
+/// view); every property row's lane joins one [`KeyGroup`] and the marquee is resolved after the rows.
 #[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
@@ -338,7 +338,13 @@ impl<'a> PropertyRows<'a> {
         let group = group.shown(dragged);
 
         let overlay = Overlay::keyed(None);
-        let area = TimelineView::new(label.clone(), view, format, end).header_extent(list_width).overlay(&overlay);
+        // The lanes stand on the rows' surface and show the host's view of the clip: no sunken area and no zoom bar.
+        // The playhead's line runs down the lanes; the host's view stays where it is.
+        let area = TimelineView::new(label.clone(), view, format, end)
+            .plain()
+            .follow(crate::clock::FollowMode::None, false, playhead)
+            .header_extent(list_width)
+            .overlay(&overlay);
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
@@ -917,8 +923,6 @@ pub struct RowItemStyle {
     name: TextLook,
     /// A group's icon.
     icon: StyleColor,
-    /// The name of a group whose switch is off (a bypassed effect): dimmed, beside its struck-out switch.
-    bypassed: StyleColor,
     /// A selected row's fill.
     selected: StyleColor,
     /// The rule above a row that starts a section.
@@ -960,10 +964,10 @@ impl<'r> RowItem<'r> {
         self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes, self.need, self.rtl))
     }
 
-    /// The thin band over the row's top where its separator rule stands.
+    /// The thin band over the top of the row's list cell where its separator rule stands; the lane runs on unbroken.
     fn separator(&self, thickness: f32) -> Rect {
-        let row = self.row();
-        Rect::from_min_size(row.min, vec2(row.width(), thickness))
+        let list = self.cell(&LIST).unwrap_or_else(|| self.row());
+        Rect::from_min_size(list.min, vec2(list.width(), thickness))
     }
 }
 
@@ -980,7 +984,6 @@ impl Component for RowItem<'_> {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             icon: cx.color(color.text.muted),
-            bypassed: cx.color(color.text.muted),
             selected: cx.color(color.accent.soft),
             accent: cx.color(color.accent.solid),
             rule: cx.tokens.stroke.thin,
@@ -1057,10 +1060,7 @@ impl Component for RowItem<'_> {
         }
         if let Some(name) = places.name {
             let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
-            let run = TextRun::new(self.info.label.as_str()).role(role).elide();
-            // A bypassed effect's name is dimmed as well as its switch struck out, so the state is not the glyph alone.
-            let run = if matches!(self.info.kind, RowKind::Group { gate: Some(false), .. }) { run.color(style.bypassed) } else { run };
-            draw.text(name, &run);
+            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).elide());
         }
     }
 

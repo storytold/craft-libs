@@ -53,9 +53,10 @@ pub struct FooterBar {
     #[container]
     props: ContainerProps,
     content: Content,
-    /// A bar of panel actions: it draws the rule that separates a panel's footer from its body.
+    /// The bar draws the rule that separates a panel's footer from its body: a bar of panel actions, or a body bar
+    /// whose edge is [`FooterEdge::Ruled`].
     #[style_key]
-    actions: bool,
+    ruled: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
     /// default button (the first enabled `Accept` one) like a click on it.
     #[prop(name = "enter_activates")]
@@ -676,6 +677,19 @@ struct Arming {
     dialog: Option<Id>,
 }
 
+/// What stands between a body footer and the panel body above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FooterEdge {
+    /// Nothing: the footer's content follows the body.
+    #[default]
+    Open,
+    /// A divider rule along the footer's top edge, with the control padding above and under the content, as a bar of
+    /// panel actions has: a panel whose footer holds settings that apply to the whole panel (a clip's volume under
+    /// its sections).
+    Ruled,
+}
+
 #[derive(Default)]
 enum Content {
     #[default]
@@ -710,7 +724,7 @@ impl FooterBar {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row().align(RowAlign::End)),
             content: Content::Body,
-            actions: false,
+            ruled: false,
             enter: false,
             column: false,
             start: 0,
@@ -718,6 +732,13 @@ impl FooterBar {
             armed_for: 0.0,
             owner_key: None,
         }
+    }
+
+    /// What separates the bar from the body above it. A bar of panel actions is always ruled.
+    #[must_use]
+    pub fn edge(mut self, edge: FooterEdge) -> Self {
+        self.ruled = self.ruled || edge == FooterEdge::Ruled;
+        self
     }
 
     /// The members stand in a column at the top of the bar, each as wide as the widest: the buttons of a dialog whose
@@ -737,7 +758,7 @@ impl FooterBar {
     pub fn actions(actions: impl IntoIterator<Item = FooterAction>) -> Self {
         let body = FooterBar::body();
         let props = body.props.child_glyphs(GlyphRole::Tool);
-        FooterBar { content: Content::Actions(actions.into_iter().collect()), actions: true, props, ..body }
+        FooterBar { content: Content::Actions(actions.into_iter().collect()), ruled: true, props, ..body }
     }
 
     /// The first `count` actions sit at the start edge in the given order and the rest from the end edge as
@@ -971,7 +992,7 @@ impl FooterBar {
             common: self.common.clone(),
             props: self.props.clone(),
             content: Content::Body,
-            actions: self.actions,
+            ruled: self.ruled,
             enter: false,
             column: self.column,
             start: self.start,
@@ -1154,7 +1175,7 @@ impl Component for FooterBar {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: FooterBarStyleKey) -> FooterBarStyle {
-        if key.actions {
+        if key.ruled {
             FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(cx.tokens.space.pad.control)), rule: true }
         } else {
             FooterBarStyle::default()

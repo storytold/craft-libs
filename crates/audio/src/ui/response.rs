@@ -260,6 +260,11 @@ fn multiples(range: &RangeInclusive<f64>, step: f64) -> Vec<f64> {
     (first..=last).map(|n| n as f64 * step).collect()
 }
 
+/// No decimals for a whole `n`, else `decimals`: an axis label is as precise as its value needs.
+fn whole_or(n: f64, decimals: usize) -> usize {
+    if n.fract() == 0.0 { 0 } else { decimals }
+}
+
 /// `n` with its sign shown, a plus too: a level in decibels.
 fn signed(number: &dyn Fn(f64, usize) -> String, n: f64, decimals: usize) -> String {
     let text = number(n.abs(), decimals);
@@ -298,6 +303,8 @@ impl ResponsePlot<'_> {
             PlotAxis::LogFrequency => FREQUENCY_LINES.to_vec(),
             PlotAxis::Linear(range) => multiples(range, self.y_step),
         };
+        // A label that would run into the one before it is left out: its line still shows.
+        let mut free_from = f32::NEG_INFINITY;
         for value in verticals {
             let x = map.x_at(value);
             if x <= area.left() || x >= area.right() {
@@ -305,12 +312,26 @@ impl ResponsePlot<'_> {
             }
             draw.rule(RuleKind::Grid, pos2(x, area.top()), pos2(x, area.bottom()));
             if matches!(self.x, PlotAxis::LogFrequency) {
-                let text = if value >= 1_000.0 { words.kilohertz.fill(&[("n", number(value / 1_000.0, 1).as_str())]) } else { number(value, 0) };
-                caption(draw, &label(&text, role, ink), |size| pos2(x - size.x / 2.0, area.bottom() - size.y));
+                let text = if value >= 1_000.0 {
+                    let thousands = value / 1_000.0;
+                    words.kilohertz.fill(&[("n", number(thousands, whole_or(thousands, 1)).as_str())])
+                } else {
+                    number(value, 0)
+                };
+                let run = label(&text, role, ink);
+                let width = draw.layout(&run, f32::INFINITY).size().x;
+                if x - width / 2.0 >= free_from {
+                    free_from = x + width / 2.0 + style.gap;
+                    caption(draw, &run, |size| pos2(x - size.x / 2.0, area.bottom() - size.y));
+                }
             }
         }
-        // The horizontal lines, the zero line in the axis ink.
-        for value in multiples(&self.y, self.y_step) {
+        // The horizontal lines, the zero line in the axis ink; the labels as precise as the step, from the top down.
+        let decimals = whole_or(self.y_step, 1);
+        let mut free_below = f32::NEG_INFINITY;
+        let mut levels = multiples(&self.y, self.y_step);
+        levels.sort_by(|a, b| map.y_at(*a).total_cmp(&map.y_at(*b)));
+        for value in levels {
             let y = map.y_at(value);
             let on_edge = y <= area.top() || y >= area.bottom();
             if value == 0.0 {
@@ -319,7 +340,13 @@ impl ResponsePlot<'_> {
                 draw.rule(RuleKind::Grid, pos2(area.left(), y), pos2(area.right(), y));
             }
             if self.y_labels && !on_edge {
-                caption(draw, &label(&signed(&number, value, 1), role, ink), |size| pos2(area.left() + style.gap, y - size.y));
+                let text = signed(&number, value, decimals);
+                let run = label(&text, role, ink);
+                let height = draw.layout(&run, f32::INFINITY).size().y;
+                if y - height >= free_below {
+                    free_below = y;
+                    caption(draw, &run, |size| pos2(area.left() + style.gap, y - size.y));
+                }
             }
         }
         if self.diagonal {

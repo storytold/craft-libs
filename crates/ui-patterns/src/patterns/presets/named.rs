@@ -15,7 +15,9 @@ use super::panel_menu::PresetCommands;
 use super::picker::PresetPicker;
 use super::words::PresetWords;
 use crate::buttons::{Button, IconButton};
-use crate::contract::{Bind, MemoKey, MemoProps, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger, Validity, clicked};
+use crate::contract::{
+    Bind, FieldLayout, MemoKey, MemoProps, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, Trigger, Validity, clicked,
+};
 use crate::display::Divider;
 use crate::form::Field;
 use crate::layout_components::Row;
@@ -257,6 +259,10 @@ pub struct NamedPresetRow<'a, K: Value + Eq + Hash + crate::contract::MemoProps 
     /// How the commands are laid out.
     #[prop]
     style: NamedPresetStyle,
+    /// Where the label sits: beside the picker and its commands (the field's default), or above them, so the picker
+    /// and its commands share the full width on one line.
+    #[prop]
+    layout: Option<FieldLayout>,
     /// Names the row's parts for automation under `key`: `<key>.save` (New… or Save as New Preset…), `<key>.delete`,
     /// the file entries `<key>.import` (Load…), `<key>.replace`, `<key>.export` (Save…) and `<key>.folder`, and the
     /// name prompt's `<key>.name` field and `<key>.ok` button.
@@ -275,13 +281,14 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             built_in: None,
             files: None,
             style: NamedPresetStyle::default(),
+            layout: None,
             automation_key: None,
         }
     }
 
     /// Shows the row and reports what the host carries out.
     pub fn show(self, ui: &mut Ui) -> NamedPresetOutput<K> {
-        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style, automation_key } = self;
+        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style, layout, automation_key } = self;
         let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
@@ -295,7 +302,12 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
         let mut events: Vec<NamedPresetEvent<K>> = Vec::new();
         let mut from_picker: Vec<PresetEvent<K>> = Vec::new();
 
-        let shown = Field::new(label.clone()).command_scope(NamedPresetCommands::SCOPE).show(ui, |ui, body| {
+        let field = Field::new(label.clone()).command_scope(NamedPresetCommands::SCOPE);
+        let field = match layout {
+            Some(layout) => field.layout(layout),
+            None => field,
+        };
+        let shown = field.show(ui, |ui, body| {
             if let Some(shown) = picker.as_mut() {
                 held = shown.held_key(body);
             }

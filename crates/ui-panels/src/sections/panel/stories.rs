@@ -6,7 +6,7 @@ use crate::contract::{Props as _, Show as _, ShowContainer as _};
 use crate::menu::MenuItem;
 use crate::primitives::IconSpec;
 use crate::sections::sample::body;
-use crate::sections::{HeaderAction, HeaderCommand};
+use crate::sections::{FooterEdge, HeaderAction, HeaderCommand};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::IconId;
 use egui::Ui;
@@ -48,6 +48,18 @@ fn panel_with_actions_and_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 #[story(Panel<'static>, covers = [], drive = Drive::Never)]
 fn panel_with_footer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Panel::new("Layers")
+        .footer(|ui, _| {
+            Button::new("Apply").show(ui);
+        })
+        .show(ui, |ui, _| body(ui))
+        .output
+        .into()
+}
+
+#[story(Panel<'static>, covers = [], drive = Drive::Never)]
+fn panel_with_ruled_footer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Panel::new("Sound")
+        .footer_edge(FooterEdge::Ruled)
         .footer(|ui, _| {
             Button::new("Apply").show(ui);
         })
