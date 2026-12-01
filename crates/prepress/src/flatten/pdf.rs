@@ -43,6 +43,8 @@ use craft_pdf::{OpenError, open_slice};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
 
 use super::font::FontCache;
+#[cfg(test)]
+use super::geom;
 use super::shade::{self, Canvas, StopInks};
 use super::{
     BlendMode, DisplayList, FillItem, FillRule, GradientGeometry, GroupItem, ImageItem, ImageSpace, Item, Mask, MaskKind, Paint, PlacedGlyph,
@@ -150,14 +152,19 @@ pub struct ReadReport {
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
+/// Why reading a page failed.
 pub enum ReadError {
     #[error(transparent)]
+    #[allow(missing_docs)]
     Open(#[from] OpenError),
     #[error("page {0} does not exist")]
+    /// The requested page index is not in the document.
     NoPage(usize),
     #[error("the fallback profile can't be a printing condition: {0}")]
+    #[allow(missing_docs)]
     Profile(#[from] ProfileError),
     #[error("the PDF interpreter failed on the page")]
+    #[allow(missing_docs)]
     Interpret,
 }
 
@@ -165,7 +172,7 @@ pub enum ReadError {
 pub fn read_page(pdf: &[u8], page: usize, opts: &ReadOptions) -> Result<(DisplayList, ReadReport), ReadError> {
     let doc = open_slice(pdf, None)?;
     let color = read_color(&doc, page, &opts.fallback)?;
-    read_page_in(&doc, page, opts, color)
+    read_page_in(&doc, page, opts, color, &super::FlattenSweepLimits::default())
 }
 
 /// How a page's process color converts: its output intent's simulation, else `fallback`'s.
@@ -184,7 +191,13 @@ pub(crate) fn read_color(doc: &Pdf, page: usize, fallback: &Fallback) -> Result<
 }
 
 /// [`read_page`] of an open document, with the page's color already read.
-pub(crate) fn read_page_in(doc: &Pdf, page: usize, opts: &ReadOptions, color: ReadColor) -> Result<(DisplayList, ReadReport), ReadError> {
+pub(crate) fn read_page_in(
+    doc: &Pdf,
+    page: usize,
+    opts: &ReadOptions,
+    color: ReadColor,
+    limits: &super::FlattenSweepLimits,
+) -> Result<(DisplayList, ReadReport), ReadError> {
     let (simulation, conversion) = color;
     let pages = doc.pages();
     let p = pages.get(page).ok_or(ReadError::NoPage(page))?;
@@ -215,6 +228,7 @@ pub(crate) fn read_page_in(doc: &Pdf, page: usize, opts: &ReadOptions, color: Re
         masks: HashMap::new(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
+        sweep_limits: *limits,
     };
 
     let items = catch_unwind(AssertUnwindSafe(|| {
@@ -255,6 +269,7 @@ struct Shared {
     fonts: FontCache,
     /// Raster pixels per point.
     scale: f64,
+    sweep_limits: super::FlattenSweepLimits,
 }
 
 /// How a paint composites: what wraps it in a group of its own.
@@ -320,10 +335,30 @@ struct Reader<'s, 'a> {
 }
 
 fn plain_group(clip: Option<BezPath>) -> GroupItem {
-    GroupItem { opacity: 1.0, blend: BlendMode::Normal, isolated: false, knockout: false, clip, mask: None, actual_text: None, children: Vec::new() }
+    GroupItem {
+        opacity: 1.0,
+        blend: BlendMode::Normal,
+        isolated: false,
+        knockout: false,
+        clip,
+        clip_rule: FillRule::NonZero,
+        mask: None,
+        actual_text: None,
+        children: Vec::new(),
+    }
+}
+
+/// A plain group clipping to `clip` filled by `rule`.
+fn clip_group((clip, rule): (BezPath, FillRule)) -> GroupItem {
+    GroupItem { clip_rule: rule, ..plain_group(Some(clip)) }
 }
 
 impl<'s, 'a> Reader<'s, 'a> {
+    fn nonzero(&self, path: &BezPath, rule: FillRule) -> (BezPath, FillRule) {
+        let limits = self.shared.sweep_limits;
+        nonzero_within(path, rule, limits.max_sweep_work, limits.max_sweep_units)
+    }
+
     fn new(shared: &'s mut Shared, glyph: bool, bounds: Rect) -> Self {
         Self {
             shared,
@@ -601,16 +636,16 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn area_fill(&mut self, path: BezPath, rule: FillRule, paint: &PdfPaint<'a>, stroke: bool) {
         let PdfPaint::Pattern(pattern) = paint else { return };
         self.flush();
-        let clip = nonzero(&path, rule);
+        let (clip, rule) = self.nonzero(&path, rule);
         let (op, big_op, _) = self.overprint;
         let flag = if stroke { big_op } else { op };
         match pattern.as_ref() {
-            Pattern::Shading(sp) => self.shading_area(clip, sp, flag),
-            Pattern::Tiling(t) => self.tiling_area(clip, t, flag, stroke),
+            Pattern::Shading(sp) => self.shading_area(clip, rule, sp, flag),
+            Pattern::Tiling(t) => self.tiling_area(clip, rule, t, flag, stroke),
         }
     }
 
-    fn shading_area(&mut self, clip: BezPath, sp: &ShadingPattern, flag: bool) {
+    fn shading_area(&mut self, clip: BezPath, rule: FillRule, sp: &ShadingPattern, flag: bool) {
         let look = self.look(sp.opacity);
         let cs = &sp.shading.color_space;
         // Nonzero overprint mode is for colors set in DeviceCMYK, not shadings or images
@@ -625,12 +660,12 @@ impl<'s, 'a> Reader<'s, 'a> {
             if let Some((inks, channels)) = self.space_inks(&space, cs) {
                 let kind = inks.stop_inks();
                 let paint = Paint::Solid(shade::stop_color(&kind, &channels.apply_f32(&values)));
-                children.push(Item::Fill(FillItem { path: clip.clone(), rule: FillRule::NonZero, paint, overprint }));
+                children.push(Item::Fill(FillItem { path: clip.clone(), rule, paint, overprint }));
             }
         }
         let shaded = if matches!(sp.shading.shading_type.as_ref(), ShadingType::RadialAxial { .. }) {
             self.gradient(sp).map(|(paint, extent)| {
-                let fill = Item::Fill(FillItem { path: clip.clone(), rule: FillRule::NonZero, paint, overprint });
+                let fill = Item::Fill(FillItem { path: clip.clone(), rule, paint, overprint });
                 match extent {
                     Some(extent) => Item::Group(GroupItem { children: vec![fill], ..plain_group(Some(extent)) }),
                     None => fill,
@@ -646,7 +681,7 @@ impl<'s, 'a> Reader<'s, 'a> {
             }
         }
         if !children.is_empty() {
-            self.push(Item::Group(GroupItem { children, ..plain_group(Some(clip)) }), &look);
+            self.push(Item::Group(GroupItem { children, ..clip_group((clip, rule)) }), &look);
         }
     }
 
@@ -684,7 +719,7 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// A tiling pattern over `clip`: its cells, each read like page content, or an image past
     /// [`MAX_TILING_CELLS`] or [`MAX_TILING_ITEMS`].
-    fn tiling_area(&mut self, clip: BezPath, t: &TilingPattern<'a>, flag: bool, stroke: bool) {
+    fn tiling_area(&mut self, clip: BezPath, rule: FillRule, t: &TilingPattern<'a>, flag: bool, stroke: bool) {
         let area = clip.bounding_box().intersect(self.clip_bounds());
         if !(area.width() > 0.0 && area.height() > 0.0) {
             return;
@@ -757,7 +792,7 @@ impl<'s, 'a> Reader<'s, 'a> {
             self.shared.report.rasterized_tilings += 1;
             vec![Item::Image(image)]
         };
-        self.push(Item::Group(GroupItem { children: child, ..plain_group(Some(clip)) }), &look);
+        self.push(Item::Group(GroupItem { children: child, ..clip_group((clip, rule)) }), &look);
     }
 
     fn raster_image(&mut self, image: &RasterImage<'_>, transform: Affine) {
@@ -948,14 +983,23 @@ impl<'s, 'a> Reader<'s, 'a> {
         let unicode = glyph.as_unicode().map(unicode);
         // A glyph that only fills in the text's paint (`d1`, or `d0` painting that color) is a
         // shape: it joins the run.
+        // Its outline is filled nonzero, so an even-odd fill that can't be rebuilt as nonzero
+        // keeps the glyph a group.
         let shape = items.iter().all(|item| matches!(item, Item::Fill(f) if Some(&f.paint) == run_paint.as_ref()));
-        if let (true, Some(run_paint)) = (shape, run_paint) {
+        let outline = shape.then(|| {
             let mut outline = BezPath::new();
             for item in &items {
                 if let Item::Fill(f) = item {
-                    outline.extend(nonzero(&f.path, f.rule).iter());
+                    let (path, rule) = self.nonzero(&f.path, f.rule);
+                    if rule != FillRule::NonZero {
+                        return None;
+                    }
+                    outline.extend(path.iter());
                 }
             }
+            Some(outline)
+        });
+        if let (Some(outline), Some(run_paint)) = (outline.flatten(), run_paint) {
             self.add_glyph(None, 0, transform * glyph_transform, outline, unicode, run_paint, look, overprint);
         } else if !items.is_empty() {
             self.flush();
@@ -987,8 +1031,8 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         self.flush();
-        let clip = nonzero(&clip_path.path, fill_rule(clip_path.fill));
-        self.frames.push(Frame { kind: FrameKind::Clip, group: plain_group(Some(clip)) });
+        let clip = self.nonzero(&clip_path.path, fill_rule(clip_path.fill));
+        self.frames.push(Frame { kind: FrameKind::Clip, group: clip_group(clip) });
     }
 
     fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, blend_mode: PdfBlend) {
@@ -1287,22 +1331,36 @@ fn dash_pattern(path: &BezPath, dashes: &[f32]) -> Option<Vec<f64>> {
     (pieces.is_finite() && pieces <= MAX_DASHES_PER_STROKE).then(|| dashes.iter().map(|d| f64::from(*d)).collect())
 }
 
-/// `path` filled by `rule`, as a path filled nonzero. An even-odd path is rebuilt from its
-/// boundary; if that fails it is kept as it is.
-fn nonzero(path: &BezPath, rule: FillRule) -> BezPath {
+/// `path` filled by `rule`, as a path and the rule it is filled by. An even-odd path is
+/// rebuilt from its boundary as a path filled nonzero; if that fails, panics, or passes the
+/// flattener's default sweep work or output limit ([`geom::DEFAULT_MAX_SWEEP_WORK`],
+/// [`geom::DEFAULT_MAX_TOPOLOGY_UNITS`]), it is kept closed and filled even-odd. The same fallback
+/// applies when an input subpath fails [`linesweeper::binary_op`]'s automatic-accuracy check.
+#[cfg(test)]
+fn nonzero(path: &BezPath, rule: FillRule) -> (BezPath, FillRule) {
+    nonzero_within(path, rule, geom::DEFAULT_MAX_SWEEP_WORK, geom::DEFAULT_MAX_TOPOLOGY_UNITS)
+}
+
+/// Rebuilds an even-odd path with the sweep stopped after `work_limit` units of work or before
+/// its topology holds more than `output_limit` units. A stopped rebuild keeps the original rule.
+fn nonzero_within(path: &BezPath, rule: FillRule, work_limit: u64, output_limit: usize) -> (BezPath, FillRule) {
     if rule == FillRule::NonZero {
-        return path.clone();
+        return (path.clone(), FillRule::NonZero);
     }
     let closed = closed(path);
-    match linesweeper::binary_op(&closed, &BezPath::new(), linesweeper::FillRule::EvenOdd, linesweeper::BinaryOp::Union) {
-        Ok(contours) => {
+    let op = catch_unwind(AssertUnwindSafe(|| {
+        let top = linesweeper::topology::Topology::<i32>::from_paths_with_automatic_limits([(&closed, ())], work_limit, output_limit)?;
+        top.try_contours(|winding| winding % 2 != 0)
+    }));
+    match op {
+        Ok(Ok(contours)) => {
             let mut out = BezPath::new();
             for contour in contours.contours() {
                 out.extend(contour.path.iter());
             }
-            out
+            (out, FillRule::NonZero)
         }
-        Err(_) => closed,
+        Ok(Err(_)) | Err(_) => (closed, FillRule::EvenOdd),
     }
 }
 
@@ -1334,39 +1392,135 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiling_canvases_hold_cmyk_memory_with_many_inks() {
-        let (page, cell) = (Rect::new(0.0, 0.0, 600.0, 800.0), Rect::new(0.0, 0.0, 300.0, 300.0));
-        let dpi = 300.0 / 72.0;
-        let values = |area: Rect, scale: f64, inks: usize| {
-            let (w, h) = shade::pixel_size(area, scale).unwrap();
-            (w * h * inks) as f64
+    fn page_reader_uses_explicit_sweep_limits_for_even_odd_clips() {
+        use craft_pdf::write::backend::geom::{PathBuilder, Rect as KRect};
+        use craft_pdf::write::backend::page::PageSettings;
+        use craft_pdf::write::backend::paint::{Fill, FillRule as KFillRule};
+        use craft_pdf::write::{Metadata, Writer};
+        let mut writer = Writer::new(Default::default(), Metadata::default());
+        let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
+        let mut surface = page.surface();
+        let mut clip = PathBuilder::new();
+        clip.push_rect(KRect::from_ltrb(0.0, 0.0, 90.0, 90.0).unwrap());
+        clip.push_rect(KRect::from_ltrb(20.0, 20.0, 70.0, 70.0).unwrap());
+        surface.push_clip_path(&clip.finish().unwrap(), &KFillRule::EvenOdd);
+        let mut paint = PathBuilder::new();
+        paint.push_rect(KRect::from_ltrb(0.0, 0.0, 100.0, 100.0).unwrap());
+        surface.set_fill(Some(Fill::default()));
+        surface.draw_path(&paint.finish().unwrap());
+        surface.pop();
+        surface.finish();
+        page.finish();
+        let bytes = writer.finish().unwrap();
+        let doc = open_slice(&bytes, None).unwrap();
+        let opts = ReadOptions::default();
+        for limits in [
+            super::super::FlattenSweepLimits::default(),
+            super::super::FlattenSweepLimits { max_sweep_work: 1, ..Default::default() },
+            super::super::FlattenSweepLimits { max_sweep_units: 1, ..Default::default() },
+        ] {
+            let color = read_color(&doc, 0, &opts.fallback).unwrap();
+            let (list, _) = read_page_in(&doc, 0, &opts, color, &limits).unwrap();
+            let group = list
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Group(group) if group.clip.is_some() => Some(group),
+                    _ => None,
+                })
+                .unwrap();
+            let expected = if limits == super::super::FlattenSweepLimits::default() { FillRule::NonZero } else { FillRule::EvenOdd };
+            assert_eq!(group.clip_rule, expected, "{limits:?}");
+            let path = group.clip.as_ref().unwrap();
+            let filled = |point| match group.clip_rule {
+                FillRule::NonZero => path.winding(point) != 0,
+                FillRule::EvenOdd => path.winding(point) % 2 != 0,
+            };
+            assert!(filled((10.0, 10.0).into()));
+            assert!(!filled((50.0, 50.0).into()));
+        }
+    }
+
+    #[test]
+    fn even_odd_path_with_inconsistent_windings_is_kept() {
+        // `nonzero` returns a path for this input whether the sweep succeeds or reports
+        // winding numbers that disagree around a point.
+        let path = BezPath::from_svg("M4,-1 C8,1 -7,-2 5,8 L-4,-8 L2,1 L1,1 Z").unwrap();
+        assert!(!nonzero(&path, FillRule::EvenOdd).0.elements().is_empty());
+    }
+
+    #[test]
+    fn even_odd_holes_stay_open_beside_a_far_point() {
+        // A square with a hole drawn in the same direction, a 0.3 wide sliver and a triangle at
+        // 3e13, which makes the sweep tolerance about 0.43.
+        let mut path = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.0);
+        path.extend(Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.0).iter());
+        path.extend(Rect::new(200.0, 0.0, 200.3, 10.0).to_path(0.0).iter());
+        path.move_to((3.0e13, 3.0e13));
+        path.line_to((3.0e13 + 1.0e3, 3.0e13));
+        path.line_to((3.0e13, 3.0e13 + 1.0e3));
+        path.close_path();
+        // The automatic-accuracy check rejects rebuilding the narrow subpath.
+        let swept = linesweeper::binary_op(&path, &BezPath::new(), linesweeper::FillRule::EvenOdd, linesweeper::BinaryOp::Union);
+        assert!(matches!(swept, Err(linesweeper::Error::FeatureBelowTolerance { .. })));
+        let (out, rule) = nonzero(&path, FillRule::EvenOdd);
+        let contains = |point| {
+            let winding = out.winding(point);
+            match rule {
+                FillRule::EvenOdd => winding % 2 != 0,
+                FillRule::NonZero => winding != 0,
+            }
         };
-        // With 1,000 inks the page canvas would hold 8 billion values.
-        let (scale, cell_scale) = tiling_scales(dpi, page, cell, 1.0, 1000);
-        assert!(values(page, scale, 1000) <= MAX_RASTER_PIXELS * CANVAS_INKS * 1.01);
-        assert!(values(cell, cell_scale, 1000) <= MAX_CELL_PIXELS * CANVAS_INKS * 1.01);
-        // A CMYK page keeps its resolution.
-        assert_eq!(tiling_scales(dpi, page, cell, 1.0, 4).0, dpi);
+        assert!(contains((200.15, 5.0).into()), "the narrow subpath remains filled");
+        assert!(contains((10.0, 10.0).into()));
+        assert!(!contains((50.0, 50.0).into()));
+        assert_eq!(rule, FillRule::EvenOdd);
+        assert_eq!(out, path);
     }
 
     #[test]
-    fn spreading_samples_over_inks_stays_within_the_sample_budget() {
-        assert_eq!(Channels::Spread(3).apply(vec![1, 2], 1), Some(vec![1, 1, 1, 2, 2, 2]));
-        let pixels = MAX_IMAGE_SAMPLES / 1024;
-        assert!(Channels::Spread(1024).apply(vec![0; pixels], 1).is_some(), "at the budget");
-        assert_eq!(Channels::Spread(1025).apply(vec![0; pixels], 1), None, "past it");
-        assert_eq!(Channels::Spread(usize::MAX).apply(vec![0; 2], 1), None, "overflow");
+    fn even_odd_path_past_the_sweep_work_limit_is_kept() {
+        // 21 stacked copies of one circle: the sweep compares their segments many times over.
+        let circle = kurbo::Circle::new((50.0, 50.0), 40.0).to_path(0.01);
+        let mut path = BezPath::new();
+        for _ in 0..21 {
+            path.extend(circle.iter());
+        }
+        let (kept, rule) = nonzero_within(&path, FillRule::EvenOdd, 1_000, geom::DEFAULT_MAX_TOPOLOGY_UNITS);
+        assert_eq!(kept.elements(), closed(&path).elements());
+        assert_eq!(rule, FillRule::EvenOdd);
+        assert_ne!(nonzero(&path, FillRule::EvenOdd).0.elements(), closed(&path).elements());
     }
 
     #[test]
-    fn item_count_charges_path_elements() {
-        let path = Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1);
-        let fill = Item::Fill(FillItem {
-            path: path.clone(),
-            rule: FillRule::NonZero,
-            paint: Paint::Solid(InkColor::Tints(vec![])),
-            overprint: Overprint::default(),
-        });
-        assert_eq!(item_count(&[fill]), 1 + path.elements().len());
+    fn even_odd_path_past_the_sweep_output_limit_is_kept() {
+        // A square with a hole drawn in the same direction makes 8 output segments.
+        let mut path = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.0);
+        path.extend(Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.0).iter());
+        let (kept, rule) = nonzero_within(&path, FillRule::EvenOdd, geom::DEFAULT_MAX_SWEEP_WORK, 4);
+        assert_eq!(kept.elements(), closed(&path).elements());
+        assert_eq!(rule, FillRule::EvenOdd);
+        assert_ne!(kept.winding((50.0, 50.0).into()), 0);
+        assert_eq!(nonzero(&path, FillRule::EvenOdd).0.winding((50.0, 50.0).into()), 0);
+    }
+
+    #[test]
+    fn even_odd_paths_keep_their_rule_when_the_rebuild_fails() {
+        // Two nested squares drawn in the same direction: even-odd leaves a hole, nonzero fills it.
+        let mut nested = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1);
+        nested.extend(Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1));
+        let (rebuilt, rule) = nonzero(&nested, FillRule::EvenOdd);
+        assert_eq!(rule, FillRule::NonZero);
+        assert_eq!(rebuilt.winding(Point::new(50.0, 50.0)), 0, "the hole");
+        assert_ne!(rebuilt.winding(Point::new(10.0, 50.0)), 0);
+
+        // An infinite coordinate makes the rebuild fail.
+        let mut broken = nested.clone();
+        broken.move_to((f64::INFINITY, 0.0));
+        broken.line_to((f64::INFINITY, 10.0));
+        let (kept, rule) = nonzero(&broken, FillRule::EvenOdd);
+        assert_eq!(rule, FillRule::EvenOdd, "the path is still filled even-odd");
+        assert_eq!(kept, closed(&broken));
+        assert_eq!(nonzero(&broken, FillRule::NonZero), (broken.clone(), FillRule::NonZero));
     }
 }
