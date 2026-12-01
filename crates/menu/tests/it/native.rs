@@ -202,8 +202,9 @@ fn key_equivalents_become_one_key_tap() {
     );
 }
 
-/// Each key-up is one press's release: two ⌘Z in one poll, with ⌘S between them, are two whole
-/// taps in the order they came, and a key-up of Z the window delivered is the first one's only.
+/// Each key-up is one press's release: two ⌘Z in one poll, with ⌘S between them and no key-up
+/// delivered, are whole taps in the order they came; a key-up of Z the window delivered is the
+/// release of the first ⌘Z only, which goes ahead of it, and the second is a whole tap after it.
 #[trial]
 fn two_taps_of_a_key_in_one_frame_keep_their_own_releases() {
     let mut frames = Frames::new();
