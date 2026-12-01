@@ -12,7 +12,7 @@ description = "Small platform lifecycle services for the Craft suite"
 workspace = true
 
 [features]
-default = []
+default = ["watch-events"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
@@ -32,7 +32,8 @@ clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
-# kqueue) through `notify` instead of looking at every file every 250 ms; off, it polls.
+# kqueue) through `notify` instead of looking at every file every 250 ms. On by default: the watcher
+# starts only when an app watches a file, and falls back to polling. Off, it polls.
 watch-events = ["dep:notify"]
 
 [dependencies]
