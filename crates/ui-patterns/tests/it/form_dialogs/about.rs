@@ -89,6 +89,28 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
 }
 
+// In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
+// lines of one block.
+#[trial]
+fn every_about_layout_sets_its_tabs_apart_from_the_content() {
+    for (layout, first) in [(AboutLayout::Centred, "An image editor."), (AboutLayout::Listed, "PhotoCraft"), (AboutLayout::Column, "PhotoCraft")] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(layout).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let tabs = fixture.by_role(Role::TAB).into_iter().map(|tab| tab.rect).reduce(|a, b| a.union(b)).expect("the tabs show");
+        let painted = |text: &str| {
+            fixture.texts().iter().filter(|painted| painted.text == text && painted.rect.top() >= tabs.bottom()).map(|painted| painted.rect).next()
+        };
+        let line = painted(first).expect("the first line shows under the tabs");
+        let gap = line.top() - tabs.bottom();
+        let row = painted("Version 1.0").expect("the version shows");
+        let blurb = painted("An image editor.").expect("the blurb shows");
+        let step = (row.top() - blurb.bottom()).abs().min((blurb.top() - row.bottom()).abs());
+        assert!(gap > step + 1.0, "{layout:?}: the tabs stand apart from the content: {gap} against {step}");
+    }
+}
+
 // The listed layout sets its three blocks apart, as WordCraft's About: the gap from the blurb to the first link and
 // from the last link to the built-with line is wider than the gap between two lines of one block.
 #[trial]
