@@ -14,10 +14,10 @@ mod decode_warnings;
 #[cfg(feature = "exr")]
 mod deep_exr;
 mod detect_caps;
-#[cfg(feature = "dpx")]
-mod dpx;
 #[cfg(feature = "dicom")]
 mod dicom;
+#[cfg(feature = "dpx")]
+mod dpx;
 #[cfg(feature = "exr")]
 mod exr_cryptomatte;
 #[cfg(feature = "exr")]
