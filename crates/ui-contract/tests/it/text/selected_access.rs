@@ -967,17 +967,19 @@ fn a_stale_request_to_a_rebound_owner_preserves_the_focus_after_tab() {
 fn an_app_reset_completion_clears_the_fence_in_replay_order() {
     for deferred in [false, true] {
         let inputs = Rc::new(RefCell::new(Vec::new()));
+        let other_inputs = Rc::new(RefCell::new(Vec::new()));
         let id = Rc::new(Cell::new(Id::NULL));
         let ask = Rc::new(Cell::new(false));
         let reset = Rc::new(Cell::new(None));
         let answers = Rc::new(RefCell::new(Vec::new()));
         let (kept, seen, requested, own, delivered) = (inputs.clone(), id.clone(), ask.clone(), reset.clone(), answers.clone());
+        let kept_other = other_inputs.clone();
         let document = Rc::new(RefCell::new(String::from("First")));
         let other = Rc::new(RefCell::new(String::from("Second")));
         let mut fixture = Fixture::new(move |ui| {
             let out = Editor { common: Common::new(), inputs: kept.clone(), value: Some(document.clone()), mask: false }.label("Source").show(ui);
             seen.set(out.id);
-            Editor { common: Common::new(), inputs: kept.clone(), value: Some(other.clone()), mask: false }.label("Other").show(ui);
+            Editor { common: Common::new(), inputs: kept_other.clone(), value: Some(other.clone()), mask: false }.label("Other").show(ui);
             delivered.borrow_mut().extend(
                 ui.input(|input| input.events.iter().filter(|event| matches!(event, Event::ImeResetCompleted { .. })).cloned().collect::<Vec<_>>()),
             );
@@ -997,6 +999,7 @@ fn an_app_reset_completion_clears_the_fence_in_replay_order() {
         let reset = reset.get().expect("the app's published reset");
         assert_eq!(fixture.ime().and_then(|ime| ime.reset), Some(reset));
         inputs.borrow_mut().clear();
+        other_inputs.borrow_mut().clear();
         let completion = Event::ImeResetCompleted { request_id: reset };
         let mut events = vec![
             Event::Ime(egui::ImeEvent::Commit("late".into())),
@@ -1009,20 +1012,28 @@ fn an_app_reset_completion_clears_the_fence_in_replay_order() {
         events.push(completion.clone());
         events.push(Event::Ime(egui::ImeEvent::Commit("fresh".into())));
         fixture.frame(events);
-        let stale = || {
-            inputs.borrow().iter().any(|input| {
+        let stale = |log: &Rc<RefCell<Vec<EditorInput>>>| {
+            log.borrow().iter().any(|input| {
                 matches!(input, EditorInput::Text(text) if &**text == "late")
                     || matches!(input, EditorInput::Preedit { text, .. } if &**text == "stale")
             })
         };
-        let fresh = || inputs.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "fresh"));
-        assert!(!stale(), "deferred {deferred}: the input from before the reset is dropped: {:?}", inputs.borrow());
+        let fresh =
+            |log: &Rc<RefCell<Vec<EditorInput>>>| log.borrow().iter().any(|input| matches!(input, EditorInput::Text(text) if &**text == "fresh"));
+        for log in [&inputs, &other_inputs] {
+            assert!(!stale(log), "deferred {deferred}: the input from before the reset is dropped: {:?}", log.borrow());
+        }
         assert_eq!(answers.borrow().contains(&completion), !deferred, "deferred {deferred}: the completion reaches the app in the first pass");
-        assert_eq!(fresh(), !deferred, "deferred {deferred}: the commit after the completion arrives in the first pass");
+        assert_eq!(fresh(&inputs), !deferred, "deferred {deferred}: the commit after the completion reaches Source in the first pass");
+        assert!(!fresh(&other_inputs), "deferred {deferred}: no commit reaches Other in the first pass");
         fixture.settle();
-        assert!(!stale(), "deferred {deferred}: the replay does not deliver the input from before the reset: {:?}", inputs.borrow());
+        for log in [&inputs, &other_inputs] {
+            assert!(!stale(log), "deferred {deferred}: the replay does not deliver the input from before the reset: {:?}", log.borrow());
+        }
         assert!(answers.borrow().contains(&completion));
-        assert!(fresh());
+        // Tab moves the focus to Other before the deferred commit replays; without Tab, Source keeps it.
+        assert_eq!(fresh(&other_inputs), deferred, "deferred {deferred}: Other's inputs are {:?}", other_inputs.borrow());
+        assert_eq!(fresh(&inputs), !deferred, "deferred {deferred}: Source's inputs are {:?}", inputs.borrow());
     }
 }
 
