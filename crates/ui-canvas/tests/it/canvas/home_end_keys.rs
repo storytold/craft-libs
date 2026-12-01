@@ -59,6 +59,43 @@ fn shifted_and_alt_home_end_keys_keep_their_existing_behavior() {
 }
 
 #[trial]
+fn ctrl_corner_jumps_keep_a_fitting_rotated_image_fully_visible() {
+    let document = Size::new(40.0, 40.0);
+    let corners = [Point::ORIGIN, Point::new(40.0, 0.0), Point::new(40.0, 40.0), Point::new(0.0, 40.0)];
+    for overscroll in [false, true] {
+        for mirrored in [false, true] {
+            let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(20.0, 20.0), 1.0).rotation(45.0).flip_x(mirrored)));
+            let shown = Rc::clone(&view);
+            let mut options = NavigationOptions::default();
+            options.overscroll = overscroll;
+            let mut fixture = Fixture::new(move |ui| {
+                let mut given = shown.get();
+                given.rect = ui.available_rect_before_wrap();
+                let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
+                shown.set(canvas.output.view.unwrap_or(given));
+            });
+            fixture.room(vec2(60.0, 60.0)).settle();
+            let initial = view.get();
+            assert!(corners.iter().all(|corner| initial.rect.contains(initial.to_screen(*corner))), "the whole projected image initially fits");
+            fixture.key(Key::Tab, Modifiers::NONE);
+            for key in [Key::Home, Key::End] {
+                fixture.key(key, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+                let next = view.get();
+                for corner in corners {
+                    let at = next.to_screen(corner);
+                    assert!(
+                        next.rect.expand(0.001).contains(at),
+                        "{key:?} overscroll={overscroll} mirrored={mirrored}: {corner:?} is clipped at {at:?}"
+                    );
+                }
+                assert_eq!(next.zoom, initial.zoom);
+                assert_eq!(next.rotation, initial.rotation);
+            }
+        }
+    }
+}
+
+#[trial]
 fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off() {
     for overscroll in [false, true] {
         for zoom in [0.39, 1.0, 4.0] {

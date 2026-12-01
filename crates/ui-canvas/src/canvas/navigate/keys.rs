@@ -1,8 +1,8 @@
 //! Page keys: Photoshop's keyboard scrolling of a canvas, read from the intents a focused canvas takes.
 
-use super::pan;
+use super::{document_bounds, pan};
 use crate::canvas::scrollbars::KEPT_IN_VIEW;
-use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
+use craft_behavior::kurbo::{Point, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, MoveMods, NavMove};
 use egui::Vec2;
 
@@ -72,9 +72,22 @@ impl PageKey {
                 let canvas = view.rect.size();
                 let at = if limit {
                     // Keep the same 100-point strip as the scroll bars, or the whole image if it is smaller.
-                    let extent = view.extent(DocRect::from_origin_size(Point::ORIGIN, size));
+                    let Some(bounds) = document_bounds(view, size) else { return false };
+                    let extent = bounds.size();
                     let kept = extent.min(canvas).min(Vec2::splat(KEPT_IN_VIEW as f32));
-                    Vec2::new(dir.x.signum() * (canvas.x / 2.0 - kept.x), dir.y.signum() * (canvas.y / 2.0 - kept.y))
+                    let mut at = Vec2::new(dir.x.signum() * (canvas.x / 2.0 - kept.x), dir.y.signum() * (canvas.y / 2.0 - kept.y));
+                    // A corner of the document can lie inside its projected bounding box. Keep a wholly retained
+                    // axis in view by including that corner's offset from the bounding-box edge.
+                    if !view.axis_aligned() {
+                        let offset = view.to_screen(corner) - bounds.center();
+                        if kept.x == extent.x {
+                            at.x += offset.x + dir.x.signum() * extent.x / 2.0;
+                        }
+                        if kept.y == extent.y {
+                            at.y += offset.y + dir.y.signum() * extent.y / 2.0;
+                        }
+                    }
+                    at
                 } else {
                     Vec2::new(-dir.x.signum() * canvas.x / 2.0, -dir.y.signum() * canvas.y / 2.0)
                 };
