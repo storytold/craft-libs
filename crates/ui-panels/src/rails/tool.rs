@@ -462,6 +462,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
     let sent = &mut props.sent;
     // The grid of buttons sits at the centre of the rail's width.
     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+        // The centred row may run its body more than once in a pass (a measuring run first); the last run's buttons
+        // are the ones shown.
+        (edit_toolbar, shown_at) = (None, Vec::with_capacity(visible.len()));
         Stack::new().gap(Gap::Inline).show(ui, |ui, _| {
             for group in row_groups(slots, &at, cells, columns) {
                 let caption = captions.then(|| caption_of(&group)).flatten();
