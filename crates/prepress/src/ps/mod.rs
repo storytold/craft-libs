@@ -18,7 +18,8 @@
 //!   The plates are the four process inks and each spot ink that prints on its own plate.
 //!
 //! Every page keeps its full visible area (marks and bleed included) as the PostScript page,
-//! and its TrimBox and BleedBox as `/PAGE` pdfmarks. Text in TrueType fonts stays text, as
+//! and its TrimBox and BleedBox as `/PAGE` pdfmarks; an EPS marks them only where `pdfmark` is
+//! defined. Text in TrueType fonts stays text, as
 //! Type 42 fonts ([`PsFonts::TrueType42`]) or CIDFontType 2 fonts under `Identity-H`
 //! ([`PsFonts::Cid`]); text in other fonts, and text painted with a gradient, is drawn from its
 //! outlines and counted in [`PsReport::outlined_runs`]. JPEG images in DeviceGray or DeviceCMYK
@@ -288,7 +289,7 @@ pub fn eps_document(pdf: &[u8], opts: &PsOptions) -> Result<(PsOutput, PsReport)
     let program = header.eps(geometry, &body, &spots);
     let bytes = match opts.preview {
         Some(preview) => {
-            let tiff = preview::tiff(&doc, range.start, preview.dpi)?;
+            let tiff = preview::tiff(&doc, range.start, preview.dpi, opts.read.annotations)?;
             craft_eps::wrap(&program, Some(&tiff), None).map_err(|e| PsError::Preview(e.to_string()))?
         }
         None => program,
@@ -482,14 +483,7 @@ impl Header {
             let mut s = format!("%%Page: {0} {0}\n%%PageBoundingBox: 0 0 {1} {2}\n", n + 1, w.ceil(), h.ceil());
             s.push_str("%%BeginPageSetup\n");
             s.push_str(&format!("/setpagedevice where {{ pop << /PageSize [{} {}] >> setpagedevice }} if\n", num(w), num(h)));
-            let mut marks = String::new();
-            for (key, r) in [("TrimBox", geometry.trim), ("BleedBox", geometry.bleed)] {
-                if let Some(r) = r {
-                    let [x0, y0, x1, y1] = geometry.user_space(r);
-                    marks.push_str(&format!(" /{key} [{} {} {} {}]", num(x0), num(y0), num(x1), num(y1)));
-                }
-            }
-            if !marks.is_empty() {
+            if let Some(marks) = page_boxes(geometry) {
                 s.push_str(&format!("[{marks} /PAGE pdfmark\n"));
             }
             s.push_str("%%EndPageSetup\n");
@@ -513,10 +507,28 @@ impl Header {
         out.extend_from_slice(b"%%EndComments\n");
         Self::prolog(&mut out, false);
         out.extend_from_slice(b"%%Page: 1 1\n");
+        // The prolog defines no `pdfmark` fallback (an EPS leaves `userdict` alone), so the
+        // boxes are only marked where `pdfmark` exists.
+        if let Some(marks) = page_boxes(&geometry) {
+            out.extend_from_slice(format!("%%BeginPageSetup\n/pdfmark where {{ pop [{marks} /PAGE pdfmark }} if\n%%EndPageSetup\n").as_bytes());
+        }
         out.extend_from_slice(body);
         out.extend_from_slice(b"showpage\n%%Trailer\n%%EOF\n");
         out
     }
+}
+
+/// The page's TrimBox and BleedBox as `/PAGE` pdfmark entries in default user space; `None`
+/// when it has neither.
+fn page_boxes(geometry: &Geometry) -> Option<String> {
+    let mut marks = String::new();
+    for (key, r) in [("TrimBox", geometry.trim), ("BleedBox", geometry.bleed)] {
+        if let Some(r) = r {
+            let [x0, y0, x1, y1] = geometry.user_space(r);
+            marks.push_str(&format!(" /{key} [{} {} {} {}]", num(x0), num(y0), num(x1), num(y1)));
+        }
+    }
+    (!marks.is_empty()).then_some(marks)
 }
 
 /// `text` for a DSC comment: printable ASCII, other characters as `?`.

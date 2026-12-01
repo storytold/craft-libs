@@ -269,6 +269,57 @@ fn pages_keep_their_size_and_boxes_and_every_page_is_written() {
     assert!(ps.contains("/PageSize [200 100]") && ps.contains("/PageSize [100 150]"));
     assert!(ps.contains("/TrimBox [10 10 190 90] /PAGE pdfmark"));
     assert_eq!(ps.matches("/PAGE pdfmark").count(), 1, "only page 1 has boxes");
+
+    // An EPS of each page keeps the same boxes, and still runs.
+    for (page, boxed) in [(0, true), (1, false)] {
+        let (eps, _) = eps_document(&pdf, &PsOptions { pages: Some(page..page + 1), ..PsOptions::default() }).unwrap();
+        let text = String::from_utf8(eps.bytes.clone()).unwrap();
+        assert_eq!(text.contains("/TrimBox [10 10 190 90] /PAGE pdfmark"), boxed, "EPS of page {page}");
+        assert!(craft_ps::read::eps_to_pdf(&eps.bytes, craft_ps::read::Limits::default()).is_ok(), "EPS of page {page}");
+    }
+}
+
+/// A 100 pt page with nothing in its content and one printing annotation whose appearance
+/// fills the page black.
+fn annotated_page() -> Vec<u8> {
+    let appearance = "0 g 0 0 100 100 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Annots [5 0 R] >>".to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        "<< /Type /Annot /Subtype /Square /Rect [0 0 100 100] /F 4 /AP << /N 6 0 R >> >>".to_string(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{appearance}\nendstream", appearance.len()),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", n + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+#[test]
+fn an_eps_preview_shows_annotations_only_when_the_program_has_them() {
+    let pdf = annotated_page();
+    let dark = |annotations: bool| {
+        let read = ReadOptions { annotations, ..ReadOptions::default() };
+        let opts = PsOptions { preview: Some(PsPreview { dpi: 36.0 }), read, ..PsOptions::default() };
+        let (eps, report) = eps_document(&pdf, &opts).unwrap();
+        assert_eq!(report.flatten.dropped_annotations > 0, !annotations);
+        let tiff = craft_eps::sections(&eps.bytes).unwrap().tiff.unwrap();
+        // The pixels are the TIFF's last 50 × 50 × 3 bytes.
+        tiff[tiff.len() - 50 * 50 * 3..].iter().filter(|v| **v < 128).count()
+    };
+    assert_eq!(dark(false), 0, "the annotation is left out of the program, so out of the preview");
+    assert!(dark(true) > 0, "the annotation is in the program, so in the preview");
 }
 
 #[test]

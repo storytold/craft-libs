@@ -7,8 +7,9 @@ use craft_pdf::syntax::Pdf;
 
 use super::PsError;
 
-/// Page `page` of `doc` at `dpi` as a TIFF.
-pub(super) fn tiff(doc: &Pdf, page: usize, dpi: f32) -> Result<Vec<u8>, PsError> {
+/// Page `page` of `doc` at `dpi` as a TIFF, with its annotations only when the program has them
+/// too ([`ReadOptions::annotations`](crate::flatten::pdf::ReadOptions::annotations)).
+pub(super) fn tiff(doc: &Pdf, page: usize, dpi: f32, annotations: bool) -> Result<Vec<u8>, PsError> {
     if !(dpi.is_finite() && dpi > 0.0) {
         return Err(PsError::Options("the preview's resolution must be positive"));
     }
@@ -16,7 +17,8 @@ pub(super) fn tiff(doc: &Pdf, page: usize, dpi: f32) -> Result<Vec<u8>, PsError>
     let scale = dpi / 72.0;
     let options = raster::Options { scale: [scale, scale], background: [255, 255, 255, 255], ..Default::default() };
     let cache = RenderCache::new();
-    let rendered = raster::render(p, &cache, &InterpreterSettings::default(), &options).map_err(|e| PsError::Preview(e.to_string()))?;
+    let settings = InterpreterSettings { render_annotations: annotations, ..Default::default() };
+    let rendered = raster::render(p, &cache, &settings, &options).map_err(|e| PsError::Preview(e.to_string()))?;
     // Over an opaque background every pixel is opaque, so premultiplied RGB is RGB.
     let rgb: Vec<u8> = rendered.bytes().as_chunks::<4>().0.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]).collect();
     encode(rendered.width, rendered.height, dpi, &rgb).ok_or(PsError::Preview("the preview is too large for a TIFF".into()))
