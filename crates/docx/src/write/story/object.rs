@@ -662,7 +662,15 @@ impl Writer<'_> {
                 InlineObject::Group { .. } if depth < MAX_DEPTH => {
                     let id = self.next_docpr();
                     let link = member_link(c.link.as_deref(), rels);
-                    self.write_inner_group(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, props, rels, depth + 1, remaining);
+                    self.write_inner_group(
+                        w,
+                        &c.obj,
+                        MemberInfo { id: Some(&id), off: at, link: link.as_deref() },
+                        props,
+                        rels,
+                        depth + 1,
+                        remaining,
+                    );
                 }
                 // Native ink kept from the file, with its fallback, at the member's place.
                 InlineObject::Graphic { w: iw, h: ih, float, graphic, .. } if graphic.kind == craft_wordmodel::graphic::GraphicKind::Ink => {
@@ -679,7 +687,17 @@ impl Writer<'_> {
     }
 
     /// A nested group is an inner `wpg:grpSp`, never another run or drawing anchor.
-    fn write_inner_group(&mut self, w: &mut W, o: &InlineObject, member: MemberInfo<'_>, props: &CharProps, rels: &mut PartRels, depth: usize, remaining: &mut usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn write_inner_group(
+        &mut self,
+        w: &mut W,
+        o: &InlineObject,
+        member: MemberInfo<'_>,
+        props: &CharProps,
+        rels: &mut PartRels,
+        depth: usize,
+        remaining: &mut usize,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
