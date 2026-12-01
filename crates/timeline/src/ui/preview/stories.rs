@@ -1,9 +1,10 @@
 //! Stories of the frame preview.
 
-use super::{FrameFit, FramePreview};
+use super::{FrameFit, FramePreview, Letterbox};
 use craft_theme::variant::Tone;
 use craft_ui::contract::Show as _;
 use craft_ui::primitives::TextureCache;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::pictures::{TEST_CARD_SIZE, test_card};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_fitting, story};
 use egui::{TextureId, Ui, Vec2, vec2};
@@ -47,6 +48,20 @@ fn frame_preview_offline(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn frame_preview_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let frame = Some(card(ui));
     staged(ui, FramePreview::new("Program frame", frame).outline(Tone::Warn))
+}
+
+/// The app-wide [`Letterbox::Surface`]: no bars beside the frame, which stands on the surface under the preview, its
+/// outline whole inside the frame.
+#[story(FramePreview<'static>, covers = [], drive = Drive::Never, title = "On the surface")]
+fn frame_preview_on_surface(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let frame = Some(card(ui));
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(Letterbox::Surface);
+        },
+        |ui| staged(ui, FramePreview::new("Program frame", frame).outline(Tone::Accent)),
+    )
 }
 
 /// A host's frame provider, asked with the laid-out area, gives the frame.

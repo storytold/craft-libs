@@ -38,6 +38,19 @@ pub fn frame_rect(area: Rect, size: Vec2, fit: FrameFit) -> (Rect, Rect) {
     }
 }
 
+/// What shows beside a fitted frame in the room its aspect leaves, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); the previews read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum Letterbox {
+    /// Black bars, which belong to the picture, as a video player shows them.
+    #[default]
+    Black,
+    /// No bars: the frame stands on the surface under the preview, as an editor's monitor panels show it (FilmCraft's).
+    Surface,
+}
+
 pub(crate) fn fill_letterbox(ui: &mut PaintUi<'_>, rect: Rect) {
     // design: allow[raw-colour/const](the bars belong to the picture, as in a video player, so they are black in every theme)
     ui.draw().data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), DataColor::new(Color32::BLACK));
@@ -59,9 +72,10 @@ pub struct PreviewStyle {
     #[style(text)]
     status: TextLook,
     outline: Option<StyleColor>,
+    letterbox: Letterbox,
 }
 
-/// A preview panel: the frame fitted on black and, under it, a status line in the caption role ("Movie.mov \u{b7}
+/// A preview panel: the frame fitted on black (or on the surface under the app's [`Letterbox::Surface`]) and, under it, a status line in the caption role ("Movie.mov \u{b7}
 /// 00:01:02:03", "Offline", a decode error). Without a frame it shows the status alone, centred. Not interactive;
 /// AccessKit: an image named by the status.
 #[derive(craft_ui::contract::Component, Props)]
@@ -80,7 +94,7 @@ pub struct FramePreview<'a> {
     /// The status line text; an empty text shows no line.
     #[prop(into)]
     status: Option<Label>,
-    /// Strokes the fitted frame rect outside the frame in this tone's ink.
+    /// Strokes the fitted frame rect, just inside the frame, in this tone's ink.
     #[style_key]
     #[prop]
     outline: Option<Tone>,
@@ -118,6 +132,7 @@ impl Component for FramePreview<'_> {
             metrics: Metrics::new(),
             status: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             outline: key.outline.map(|tone| cx.tone(tone)),
+            letterbox: cx.env::<Letterbox>(),
         }
     }
 
@@ -147,11 +162,14 @@ impl Component for FramePreview<'_> {
         };
         match (frame, run, line) {
             (Some((texture, size)), run, line) => {
-                fill_letterbox(ui, area);
+                if cx.style.letterbox == Letterbox::Black {
+                    fill_letterbox(ui, area);
+                }
                 let (target, uv) = frame_rect(area, size, self.fit);
                 ui.content_painter(cx).picture(texture, target, uv, 0.0);
+                // Inside the frame, so a frame that spans its box keeps all four sides of its outline in view.
                 if let Some(color) = cx.style.outline {
-                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, color);
+                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
                 }
                 if let (Some(run), Some(line)) = (run, line) {
                     let at = Rect::from_min_size(pos2(rect.center().x - line.x / 2.0, rect.max.y - line.y), line);
@@ -160,7 +178,7 @@ impl Component for FramePreview<'_> {
             }
             (None, run, line) => {
                 if let Some(color) = cx.style.outline {
-                    ui.draw().stroke_placed(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, color);
+                    ui.draw().stroke_placed(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokePlace::Inside, StrokeWidth::Medium, color);
                 }
                 if let (Some(run), Some(line)) = (run, line) {
                     ui.draw().text(Rect::from_center_size(rect.center(), line), &run);
