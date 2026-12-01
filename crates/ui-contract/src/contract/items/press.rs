@@ -262,7 +262,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .is_none()
                     && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
                 {
-                    let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, local(pos));
+                    let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }
                 match self.drags.slow.as_mut() {
@@ -359,7 +359,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             self.move_lead(at, LeadSource::Pointer);
-            let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, local(pos));
+            let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
             request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
             self.ask_menu(request);
         }
@@ -391,13 +391,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The request for the menu of the row `at`, opened by a pointer at `point` (the layout's coordinates): at the
-    /// row's bottom start corner, with the column the point lies in.
-    fn menu_request(&self, layout: &C::ItemLayout, at: Placement, row: usize, point: Pos2) -> ContextMenuRequest<C::Key> {
+    /// The request for the menu of the row `at`, opened by a pointer at `pointer` on the screen and `point` in the
+    /// layout's coordinates: at the row's bottom start corner, with the column the point lies in.
+    fn menu_request(&self, layout: &C::ItemLayout, at: Placement, row: usize, pointer: Pos2, point: Pos2) -> ContextMenuRequest<C::Key> {
         let Placement { rect, offset, rtl } = at;
         let place = self.on_screen(self.screen(layout, rect, row, offset, rtl).left_bottom());
         let column = self.row_cells(layout, row, offset).into_iter().find(|(_, cell)| cell.contains(point)).map(|(column, _)| column);
-        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None }
+        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None, pointer: Some(pointer) }
     }
 
     /// Reports a request for the menu of a row; the row keeps its menu button shown while a menu hung from the
@@ -414,7 +414,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         if let Some(rect) = output.menu_request() {
             crate::runtime::keys::request_context(ctx, id, rect, None);
-            self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None });
+            self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None, pointer: None });
         }
         if let Some(event) = output.into_event() {
             self.events.push(CollectionEvent::Item(key.clone(), event));

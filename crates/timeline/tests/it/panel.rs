@@ -1238,6 +1238,31 @@ fn a_secondary_click_on_a_switch_reports_the_rows_context_menu_and_toggles_nothi
     assert_eq!(panel.switches(), 0, "a secondary click on a host button toggles nothing");
 }
 
+/// A secondary click on a track header asks for the track's menu at the pointer, where a context menu opens, not at a
+/// corner of the row.
+#[trial]
+fn a_secondary_click_on_a_track_header_asks_for_its_menu_at_the_pointer() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.source_patch = Some(V1));
+    let v1 = panel.row("V1");
+    let cell = panel.in_row("Source patch", v1);
+    panel.clear();
+    panel.secondary_click(cell.center());
+    let pointers: Vec<Option<Pos2>> = panel
+        .edits()
+        .into_iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::ContextMenu { track: Some(V1), target: None, pointer, .. } => Some(pointer),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(pointers.as_slice(), [Some(at)] if at.distance(cell.center()) <= 1.0),
+        "the menu opens where the click was, {:?}: {pointers:?}",
+        cell.center()
+    );
+}
+
 /// AccessKit's context-menu action on a header switch's node, the source patch's, asks for the row's menu as a
 /// secondary click on the switch does: the node offers the action, and the switch stays as it was.
 #[trial]

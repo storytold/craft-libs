@@ -915,7 +915,7 @@ impl Mapping<'_> {
             let CollectionEvent::ContextMenu(request) = event else { continue };
             if !with_clip.contains(&request.key) && self.pane.iter().any(|track| track.id == request.key) {
                 let Some(anchor) = out.shown.iter().find(|row| row.key == request.key).map(|row| row.rect) else { continue };
-                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: Some(request.at) });
+                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: request.pointer });
             }
         }
     }
