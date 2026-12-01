@@ -308,6 +308,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
 /// A popup that takes keys (a menu, a flyout) takes the OS focus; a tooltip takes none and lets the pointer through.
 fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
+    // The layer's body runs in the popup window's pass, which no record of the opener's holds: a replay of a record
+    // around the opener would show no window, so egui closes it, and its input never reaches the body.
+    crate::runtime::replay::block(ctx);
     let appears = overlay::note_appeared(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
     let opened = opened_overlay(ctx, layer.overlay, memory.opening);

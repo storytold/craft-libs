@@ -292,12 +292,15 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
+    numeric_parts: Vec<PartRef>,
     /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
     scalar_moves: Vec<(NavMove, MoveMods)>,
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
+    /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
+    access_click: Option<Option<PartRef>>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
@@ -307,6 +310,7 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    numeric: bool,
     /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
     enabled: bool,
     /// The node's expanded state this pass, `None` when it has none.
