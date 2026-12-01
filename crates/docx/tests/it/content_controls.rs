@@ -106,6 +106,37 @@ fn by_id(d: &Document, id: i64) -> ContentControl {
     controls(d).into_iter().find(|c| c.id == Some(id)).unwrap_or_else(|| panic!("control {id}"))
 }
 
+fn radio_choices() -> Document {
+    let mut doc = read(&package(&p(&format!(
+        "{}{}",
+        sdt(r#"<w:id w:val="1"/><w:alias w:val="North"/><w:tag w:val="Direction"/><w14:checkbox><w14:checked w14:val="0"/><w14:checkedState w14:val="25C9"/><w14:uncheckedState w14:val="25CB"/></w14:checkbox>"#, &t("○")),
+        sdt(r#"<w:id w:val="2"/><w:alias w:val="South"/><w:tag w:val="Direction"/><w14:checkbox><w14:checked w14:val="1"/><w14:checkedState w14:val="25C9"/><w14:uncheckedState w14:val="25CB"/></w14:checkbox>"#, &t("◉"))
+    )))).unwrap();
+    for r in doc.control_ranges(StoryRef::Body) {
+        let c = doc.control_mut(&r.start).unwrap();
+        c.radio = Some(craft_wordmodel::control::RadioState { form: 1, group: "Direction".into(), default_selected: c.title == "North" });
+    }
+    doc
+}
+
+#[test]
+fn radio_choices_require_an_explicit_noninteractive_conversion() {
+    let doc = radio_choices();
+    assert!(doc.has_radio_controls());
+    assert!(write(&doc).is_err(), "a radio group must not silently become independent editable checkboxes");
+    let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
+    let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
+    let xml = document_xml(&bytes);
+    assert!(!xml.contains("<w14:checkbox"), "{xml}");
+    assert_eq!(xml.matches(r#"<w:lock w:val="contentLocked"/>"#).count(), 2, "{xml}");
+    let restored = read(&bytes).unwrap();
+    let ranges = restored.control_ranges(StoryRef::Body);
+    assert_eq!(restored.control_text(&ranges[0]), "North ○");
+    assert_eq!(restored.control_text(&ranges[1]), "South ◉");
+    assert!(ranges.iter().all(|r| !r.control.lock.can_edit() && matches!(r.control.kind, ControlKind::RichText)));
+    assert!(doc.has_radio_controls(), "conversion must leave the native document editable");
+}
+
 #[test]
 fn every_kind_reads_with_its_properties() {
     let d = read(&form()).unwrap();

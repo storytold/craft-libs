@@ -218,6 +218,18 @@ impl ControlKind {
     }
 }
 
+/// An ODF radio button's group and stored default. Its current selection is the checkbox
+/// state's `checked` bit; changing that bit must not overwrite this default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RadioState {
+    /// Identity of the containing ODF form, distinct even when two forms have the same name.
+    pub form: u32,
+    /// The original `form:name`, shared by mutually exclusive choices (ODF 1.3 §13.5.18).
+    pub group: String,
+    pub default_selected: bool,
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -237,6 +249,9 @@ pub struct ContentControl {
     /// The control goes away once its content is edited (`w:temporary`).
     pub temporary: bool,
     pub kind: ControlKind,
+    /// Radio-button semantics from ODF, independent of its round checkbox symbols.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radio: Option<RadioState>,
     /// The text shown while the control is empty.
     pub placeholder_text: String,
     /// Around whole paragraphs rather than inside one.
@@ -269,6 +284,11 @@ pub struct ContentControl {
 }
 
 impl ContentControl {
+    /// Radio semantics apply only while this control remains a checkbox state.
+    pub fn radio_state(&self) -> Option<&RadioState> {
+        if matches!(self.kind, ControlKind::CheckBox { .. }) { self.radio.as_ref() } else { None }
+    }
+
     pub fn new(kind: ControlKind) -> ContentControl {
         let placeholder_text = kind.default_placeholder().to_string();
         ContentControl { kind, placeholder_text, ..Default::default() }
@@ -508,6 +528,11 @@ fn balance_list(bl: &mut Blocks) -> usize {
 }
 
 impl Document {
+    /// Whether a whole control in any story retains editable radio-button semantics.
+    pub fn has_radio_controls(&self) -> bool {
+        self.control_stories().into_iter().any(|story| self.control_ranges(story).iter().any(|r| r.control.radio_state().is_some()))
+    }
+
     fn control_stories(&self) -> Vec<StoryRef> {
         std::iter::once(StoryRef::Body).chain(self.parts.keys().map(|k| StoryRef::Part(*k))).collect()
     }
