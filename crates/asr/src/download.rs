@@ -5,10 +5,10 @@
 //! is written to a hidden temporary file this call owns, bounded by the size the manifest
 //! records, checked against that size and SHA-256, and only then renamed.
 //!
-//! One install owns a directory at a time: a hidden lock file, held from the first cache check to
-//! the published sidecar, refuses a concurrent call with [`DownloadError::Busy`] instead of letting
-//! two manifests interleave their files. A lock a crashed call left behind is stolen once its
-//! lease passes without a heartbeat.
+//! One install owns a directory at a time: an operating-system lock on a hidden file, held from the
+//! first cache check to the published sidecar, refuses a concurrent call with
+//! [`DownloadError::Busy`] instead of letting two manifests interleave their files. The kernel
+//! releases it if the holder dies, so there is no stale lock to reclaim.
 //!
 //! A failed or interrupted download is not rolled back: files that finished stay installed, so a
 //! retry re-verifies them instead of fetching them again. It publishes no new provenance — the
@@ -113,66 +113,42 @@ impl From<std::io::Error> for DownloadError {
     }
 }
 
-/// The hidden lock file that keeps two installs out of one model directory. A manifest name can
-/// never be this (it starts with a dot), and only a `create_new` can create it.
+/// The hidden file a directory's install lock is taken on. A manifest name can never be this (it
+/// starts with a dot), and the file itself carries no state: the lock is held by the operating
+/// system, which releases it when the holder exits.
 const LOCK: &str = ".craft-asr-install.lock";
-/// A lock whose heartbeat has not moved for this long cannot belong to a live download:
-/// [`HttpTransport`] bounds one body at an hour and every installed file moves the heartbeat.
-const LOCK_LEASE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The right to install into one directory, held from the first cache check to the sidecar.
 ///
 /// Without it two accepted manifests with the same file names and different digests can
 /// interleave — A installs `a.bin`, B installs both and publishes its sidecar, then A renames
-/// its `b.bin` over B's — and both return success over a directory that matches neither. A
+/// its `b.bin` over B's — and both return success over a directory that matches neither.
+///
+/// The exclusion is an advisory lock the operating system holds on the lock file, so there is no
+/// lease to expire and no reclamation to race: a holder that crashes, is killed, or is suspended
+/// cannot be mistaken for a dead one, and a former holder that resumes still holds nothing. A
 /// second call is refused with [`DownloadError::Busy`] rather than waited on, so an unattended
-/// install never blocks. A lock left by a crashed call is stolen once its lease has passed
-/// without a heartbeat.
+/// install never blocks. The lock file may remain after an install; it is empty, hidden, and names
+/// nothing.
 struct DirectoryLock {
-    path: PathBuf,
+    file: std::fs::File,
 }
 
 impl DirectoryLock {
     fn acquire(dir: &Path) -> Result<Self, DownloadError> {
-        let path = dir.join(LOCK);
-        match create_lock(&path) {
-            Ok(()) => return Ok(DirectoryLock { path }),
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error.into()),
-            Err(_) => {}
-        }
-        if !lock_is_stale(&path) {
-            return Err(DownloadError::Busy(dir.to_path_buf()));
-        }
-        // The holder is gone: a dead process cannot release the lock, so take it over once.
-        std::fs::remove_file(&path)?;
-        match create_lock(&path) {
-            Ok(()) => Ok(DirectoryLock { path }),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(DownloadError::Busy(dir.to_path_buf())),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Move the heartbeat, so a long install is not mistaken for an abandoned one.
-    fn heartbeat(&self) {
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&self.path) {
-            let _ = file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+        match file.try_lock() {
+            Ok(()) => Ok(DirectoryLock { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(DownloadError::Busy(dir.to_path_buf())),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
         }
     }
 }
 
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
     }
-}
-
-fn create_lock(path: &Path) -> std::io::Result<()> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(|_file| ())
-}
-
-/// Whether a lock file has gone a whole lease without a heartbeat.
-fn lock_is_stale(path: &Path) -> bool {
-    std::fs::metadata(path).and_then(|meta| meta.modified()).is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > LOCK_LEASE))
 }
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
@@ -196,12 +172,12 @@ pub fn download_with<T: Transport>(
     }
     std::fs::create_dir_all(dir)?;
     // Held from the first cache check to the sidecar: two installs cannot interleave here, so a
-    // successful return leaves the directory consistent with the sidecar it published.
-    let lock = DirectoryLock::acquire(dir)?;
+    // successful return leaves the directory consistent with the sidecar it published. The binding
+    // has to live to the end of the function, not be dropped here.
+    let _lock = DirectoryLock::acquire(dir)?;
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
-        lock.heartbeat();
         let name = file.safe_name().ok_or_else(|| ManifestError::UnsafeName(file.name.clone()))?;
         let destination = dir.join(name);
         // The guard comes before the cache check: a symlink whose target happens to match the
@@ -523,28 +499,21 @@ mod tests {
         assert!(!target.join("model.bin").exists(), "and installs nothing");
         drop(held);
         download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("the directory is free again");
-        assert!(!target.join(LOCK).exists(), "the lock is released once the install ends");
+        DirectoryLock::acquire(&target).expect("the lock is released once the install ends");
     }
 
     #[test]
-    fn an_abandoned_lock_ages_out() {
+    fn a_leftover_lock_file_is_not_a_held_lock() {
+        // The kernel releases an install's lock when its holder exits; the empty file stays, and
+        // the next install must proceed.
         let dir = tempfile::tempdir().expect("tempdir");
         let manifest = manifest(b"weights");
         let consent = accepted(&manifest);
         let transport = FakeTransport::new(&[("https://huggingface.co/owner/test/model.bin", b"weights")]);
         let target = dir.path().join("model");
         std::fs::create_dir_all(&target).expect("mkdir");
-        let stale = target.join(LOCK);
-        std::fs::write(&stale, b"").expect("write");
-        let long_ago = std::time::SystemTime::now().checked_sub(LOCK_LEASE + std::time::Duration::from_secs(60)).expect("a time in the past");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&stale)
-            .expect("open")
-            .set_times(std::fs::FileTimes::new().set_modified(long_ago))
-            .expect("age the lock");
-        assert!(lock_is_stale(&stale));
-        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a stale lock does not block an install");
+        std::fs::write(target.join(LOCK), b"").expect("write");
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a leftover lock file does not block an install");
         assert_eq!(std::fs::read(target.join("model.bin")).expect("installed"), b"weights");
     }
 

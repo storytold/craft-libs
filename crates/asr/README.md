@@ -42,11 +42,11 @@ recognizer.finish()?;
 - `download_with` writes each file to a hidden, per-call temporary file beside its final name,
   refuses a body past the manifest's size, verifies size and digest, then renames. A failure
   removes its own temporary file and writes no provenance sidecar; files that finished stay
-  installed for a retry. One install owns a model directory at a time: a hidden lock file makes a
-  concurrent call return `Busy` instead of letting two manifests interleave their files, and a
-  crashed call's lock is stolen after an hour without a heartbeat. `Transport` is injectable, so
-  tests never touch the network; the `download` feature adds an HTTPS-only `HttpTransport` with
-  connect, read and body timeouts.
+  installed for a retry. One install owns a model directory at a time: an operating-system lock on
+  a hidden file makes a concurrent call return `Busy` instead of letting two manifests interleave
+  their files, and the kernel releases it if the holder dies, so no stale lock can block a retry.
+  `Transport` is injectable, so tests never touch the network; the `download` feature adds an
+  HTTPS-only `HttpTransport` with connect, read and body timeouts.
 
 ## Features
 
