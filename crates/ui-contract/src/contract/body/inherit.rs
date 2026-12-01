@@ -85,7 +85,7 @@ impl BodyHooks<'_> {
         scoped.start_room();
         // An inside label and a filling cell are their control's alone: a container shows neither to what it holds.
         scoped.inside_label = None;
-        scoped.cell_fills = false;
+        scoped.cell_fills = crate::runtime::env::CellFill::Own;
         // Along a width the container takes from its content, its regions measure at their content widths: a child
         // that fills takes what it needs, not the whole room. A container given its width (a rect, a column's width it
         // passes on, or the width its column settled on) lays its regions out across it in both runs: its bands are as

@@ -5,13 +5,14 @@ use super::{Field, FieldGroup};
 use crate::buttons::Link;
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _, SideLabel,
-    Validity,
+    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
+    ShowContainer as _, SideLabel, Validity,
 };
 use crate::layout_components::{Row, Stack};
+use crate::pickers::Select;
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use crate::text::{HexField, NumberField};
+use crate::text::{HexField, NumberField, TextField};
 use craft_behavior::IconId;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -167,6 +168,27 @@ fn field_group_uncaptioned_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
                 crate::choice::Checkbox::new(data.bind("hold", true)).label("Hold On").show(ui);
                 Field::new("Timecode").show(ui, |ui, _| NumberField::new("Timecode", data.bind("frame", Some(23.0))).show(ui));
                 crate::choice::Checkbox::new(data.bind("filters", false)).label("Hold Filters").show(ui);
+            });
+        },
+    );
+    StoryOutput::default()
+}
+
+/// A form of an app that sets `FormControls::Fill` at its root: the select and the text field fill the width their
+/// captions leave and end at one edge; the number field keeps its own width.
+#[story(FieldGroup, covers = [], drive = Drive::Never, title = "Form controls that fill")]
+fn field_group_controls_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC"), Entry::new(2, "ProRes")];
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(FormControls::Fill);
+        },
+        |ui| {
+            FieldGroup::new("Export").show(ui, |ui, _| {
+                Field::new("File Name").show(ui, |ui, _| TextField::new("File Name", data.bind("name", String::from("Main Edit"))).show(ui));
+                Field::new("Format").show(ui, |ui, _| Select::new("Format", data.bind("format", 0u8), &formats).show(ui));
+                Field::new("Quality").show(ui, |ui, _| NumberField::new("Quality", data.bind("quality", Some(80.0))).show(ui));
             });
         },
     );
