@@ -651,6 +651,12 @@ fn interpret_window<'a>(
                 )
                 .to_path(0.1);
                 context.path_mut().extend(rect);
+                // Craft patch (re start): `re` is `x y m`, three `l` and `h` (ISO 32000-2 Table
+                // 59), so a segment after it begins a new subpath at (x, y). PdfCraft patch (61)'s
+                // `begin_subpath_after_close` starts it from `last_point`.
+                let start = Point::new(r.0.as_f64(), r.1.as_f64());
+                *(context.last_point_mut()) = start;
+                *(context.sub_path_start_mut()) = start;
             }
             TypedInstruction::MoveTo(m) => {
                 let p = Point::new(m.0.as_f64(), m.1.as_f64());

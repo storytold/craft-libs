@@ -41,6 +41,8 @@ mod function;
 mod interpret;
 mod ocg;
 #[cfg(test)]
+mod path_tests;
+#[cfg(test)]
 mod self_draw_tests;
 mod soft_mask;
 mod types;
