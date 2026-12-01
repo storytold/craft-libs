@@ -209,3 +209,39 @@ fn accept_ok_and_leaving_take_a_press_still_waiting_for_a_double() {
         assert_eq!(rig.bindings("file.save"), ["F11"], "{finish}: the press the cell showed");
     }
 }
+
+/// Accept and Go to Conflict commits the chord its notice names, not a newer press still waiting for a double.
+#[trial]
+fn accept_and_go_to_conflict_commits_the_chord_it_names() {
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.double_press = true;
+    });
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    rig.fixture.advance(1.0);
+    rig.pass();
+    assert!(says(&rig, "is used by Save"));
+    rig.press(Modifiers::NONE, Key::F11);
+    rig.click("Accept and Go to Conflict");
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"], "the named chord is committed");
+    let shared = rig.shared.borrow();
+    assert_eq!(shared.state.snapshot(&shared.km).unwrap().selected, Some(CommandRef::from("file.save")), "and its holder selected");
+}
+
+/// OK keeps the dialog open to show why when the press it takes from the cell is refused.
+#[trial]
+fn ok_stays_open_when_the_waiting_press_is_refused() {
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.double_press = true;
+        options.accept = Some(Box::new(|_, binding| if binding.to_string() == "F11" { Err("F11 is taken by the app".into()) } else { Ok(()) }));
+    });
+    press_into_save(&mut rig, Modifiers::NONE, Key::F12);
+    rig.fixture.advance(1.0);
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::F11);
+    rig.click("OK");
+    assert!(rig.is_open(), "the dialog stays open");
+    assert!(says(&rig, "F11 is taken by the app"), "and says why");
+}
