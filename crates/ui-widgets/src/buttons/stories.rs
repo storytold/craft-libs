@@ -476,6 +476,23 @@ fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// Labelled toggles that ask for their own on look, off and on: [`ActiveLook::Solid`](super::ActiveLook::Solid), a
+/// track's name on its targeting switch, a solid accent tile while on.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Own on look")]
+fn toggle_button_own_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (key, on) in [("V1", false), ("A1", true)] {
+            ToggleButton::new(key, data.bind(key, on))
+                .variant(Variant::GHOST)
+                .active_look(super::ActiveLook::Solid)
+                .size(ControlSize::Sm)
+                .id_salt(key)
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);

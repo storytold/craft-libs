@@ -79,6 +79,12 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     meaning: Option<SwitchMeaning>,
+    /// How the button shows that it is on, in place of the place's: a labelled toggle otherwise takes the accent's
+    /// soft plate, and an icon-only one the scope's [`ActiveLook`](super::ActiveLook). A track's targeting switch that
+    /// shows the track's name is a solid accent tile while on (`HeaderLayout::LabelTarget` in the timeline).
+    #[style_key]
+    #[prop]
+    active_look: Option<super::ActiveLook>,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -96,6 +102,7 @@ impl<'a> ToggleButton<'a> {
             spoken: None,
             arrangement: Arrangement::default(),
             meaning: None,
+            active_look: None,
         }
         .label(label)
     }
@@ -114,6 +121,7 @@ impl<'a> ToggleButton<'a> {
             spoken: None,
             arrangement: Arrangement::default(),
             meaning: None,
+            active_look: None,
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -162,13 +170,19 @@ impl Component for ToggleButton<'_> {
         } else {
             super::placed(cx)
         };
-        let (off, on) = (face::arranged_look(cx, key.arrangement), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
+        let on = match (tone, key.active_look) {
+            (Some(tone), _) => face::tone_parts(cx, tone),
+            (None, Some(look)) => face::active_parts(cx, look),
+            (None, None) => face::on_parts(cx),
+        };
+        let off = face::arranged_look(cx, key.arrangement);
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
             // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
-            let face = match tone {
-                Some(tone) => face::tone_icon_face(cx, tone),
-                None => face::icon_face(cx),
+            let face = match (tone, key.active_look) {
+                (Some(tone), _) => face::tone_icon_face(cx, tone),
+                (None, Some(_)) => face::icon_face_on(cx, &on),
+                (None, None) => face::icon_face(cx),
             };
             icon = face.glyph;
             (face.surface, face.metrics)

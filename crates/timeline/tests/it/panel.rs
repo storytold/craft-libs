@@ -8,8 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
-use craft_timeline::ui::{ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool};
-use craft_timeline::ui::{SwitchFaces, stack};
+use craft_timeline::ui::{
+    ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
+};
+use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
 use craft_timeline::{ActionId, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
 use craft_ui::buttons::{Button, IconButton};
@@ -1238,6 +1240,26 @@ fn a_secondary_click_on_a_switch_reports_the_rows_context_menu_and_toggles_nothi
     assert_eq!(panel.switches(), 0, "a secondary click on a host button toggles nothing");
 }
 
+/// A click on a track's source patch reaches the app as that switch turned off, as the other switches' clicks do.
+#[trial]
+fn a_click_on_the_source_patch_reports_the_patch_switch() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.source_patch = Some(V1));
+    let v1 = panel.row("V1");
+    let cell = panel.in_row("Source patch", v1);
+    panel.clear();
+    panel.fixture.click_at(cell.center());
+    let patched: Vec<bool> = panel
+        .edits()
+        .into_iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::Switch { track: V1, switch: TrackSwitch::SourcePatch, value, .. } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(patched, vec![false], "the click turns V1's source patch off");
+}
+
 /// A secondary click on a track header asks for the track's menu at the pointer, where a context menu opens, not at a
 /// corner of the row.
 #[trial]
@@ -1365,6 +1387,39 @@ fn lettered_mute_and_solo_faces_are_wider_than_an_icon_switch() {
             lock.rect
         );
     }
+}
+
+/// Under the labelled layout the track's name moves onto its targeting switch, and the header's name column (its
+/// height toggle) follows the switches; the switch keeps its key under the track and its name.
+#[trial]
+fn labelled_targets_keep_their_key_and_name_and_the_name_column_follows_the_switches() {
+    let mut panel = panel();
+    let shown = panel.sequence.clone();
+    panel.fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(HeaderLayout::LabelTarget);
+            },
+            |ui| show(&shown, ui),
+        );
+    });
+    panel.fixture.room(PANEL_ROOM);
+    panel.fixture.settle();
+    let v1 = panel.row("V1");
+    let target = panel.in_row("Toggle track targeting", v1);
+    let tree = panel.fixture.tree();
+    let key = tree.key_of(target.node).map(str::to_owned).expect("the targeting switch has a key");
+    assert!(key.ends_with(".target"), "the targeting switch keeps its key under the track: {key}");
+    let header = tree
+        .keys()
+        .into_iter()
+        .filter(|node| tree.name_of(*node) == Some("V1"))
+        .filter_map(|node| panel.fixture.target(node))
+        .map(|node| node.rect)
+        .find(|rect| rect.width() < v1.width() && v1.contains(rect.center()))
+        .expect("the header keeps its node named for the track");
+    assert!(header.left() >= target.rect.right() - 0.5, "the name column follows the targeting switch: {header:?} against {:?}", target.rect);
 }
 
 /// A host that names its own part for a switch column finds that column's switches by it, still under the track: an
