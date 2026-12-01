@@ -287,6 +287,12 @@ impl Component for Slider<'_> {
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
+        // Over a picture the thumb is a small dot in the scrim's ink, so the picture reads round it.
+        let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
+        } else {
+            (track::knob(cx), track::knob_size(cx))
+        };
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new().min_size(Vec2::new(length, control.height)).least_width(control.height),
@@ -294,9 +300,9 @@ impl Component for Slider<'_> {
             mark_text: track::mark_text(cx),
             track: cx.track(),
             space: MarkSpace::new(cx),
-            knob: track::knob(cx),
+            knob,
             ring: ThumbRing::new(cx),
-            thumb: track::knob_size(cx),
+            thumb,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),

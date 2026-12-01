@@ -1,20 +1,79 @@
 //! Stories of `TileGrid`.
 
-use super::{GridEvent, GridZoom, RatingKeys, TileGrid, TileGridOutput, TileGroup};
+use super::{ColumnRule, GridEvent, GridZoom, RatingKeys, TileGrid, TileGridOutput, TileGroup};
 use crate::contract::{Bind, CollectionEvent, MiddleButton, ShowCollection as _, SpaceAction};
 use crate::list::ThumbAspect;
 use crate::runtime::env::Label;
 use crate::testing::pictures::StoryPictures;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use crate::tile_grid::stories::{ACTIONS, TileStoryCommand};
-use crate::tile_grid::{BadgeKind, BadgeSlot, Tile, TileActionPlace, TileBadge, TileFlag, TilePartEvent, TileZoom};
-use craft_behavior::{DisplayOrder, IconId, ItemSource, SizeHint};
+use crate::tile_grid::{
+    BadgeKind, BadgeSlot, CaptionPlace, PictureEdge, Tile, TileActionPlace, TileBadge, TileFlag, TileMark, TilePartEvent, TileZoom,
+};
+use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection, SizeHint};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Key, Modifiers, Ui, Vec2};
 
 /// The keys of the group header rows, apart from the tiles' own.
 const GROUP_KEYS: [usize; 3] = [1000, 1001, 1002];
+
+fn editable_groups(ui: &mut Ui, data: &mut StoryData, moving: bool) -> StoryOutput {
+    let mut order = data.value("group order", vec![0usize, 1, 2]).clone();
+    let mut titles = data.value("group titles", vec!["Landscape".to_owned(), "Portrait".to_owned(), "Travel".to_owned()]).clone();
+    let groups: Vec<_> = order.iter().enumerate().map(|(at, &group)| TileGroup::new(GROUP_KEYS[group], at * 3, 3, titles[group].clone())).collect();
+    let keys: Vec<_> = order.iter().flat_map(|&group| group * 3..group * 3 + 3).collect();
+    let source = craft_behavior::keyed(&keys, |key: &usize| *key);
+    let pictures = StoryPictures::of(ui.ctx());
+    let grid = TileGrid::new("Library").groups(&groups).can_rename_groups();
+    let grid = if moving { grid.can_move_groups() } else { grid };
+    let mut ratings = Ratings::of(data, keys.len());
+    let out = grid.show_items(ui, &source, &mut |key, _| photo(&pictures, *key, ratings.0[*key]));
+    ratings.apply(&out.events);
+    for event in &out.events {
+        match event {
+            GridEvent::GroupRenamed { group, title, .. } => titles[order[*group]] = title.clone(),
+            GridEvent::GroupMoved { group, to, .. } => {
+                let key = order.remove(*group);
+                order.insert(*to, key);
+            }
+            _ => {}
+        }
+    }
+    *data.value("group order", Vec::<usize>::new()) = order;
+    *data.value("group titles", Vec::<String>::new()) = titles;
+    out.into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_renaming_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    editable_groups(ui, data, false)
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_moving_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    editable_groups(ui, data, true)
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_one_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)), 9, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_capped_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(3)).max_rows(2), 24, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn fit_to_view_few(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::FitToView { most_columns: 8 }), 7, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn fit_to_view_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::FitToView { most_columns: 8 }), 48, 1.0).into()
+}
 
 /// Tiles keyed by position, each with a picture aspect that cycles through the usual photo shapes.
 struct Photos(usize);
@@ -218,6 +277,41 @@ fn tile_grid_band_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     }
     let readout = format!("Last action: {}", last.as_deref().unwrap_or("none"));
     StoryOutput::from(out).readout(readout)
+}
+
+/// Slides in one column with their numbers at the start, each picture framed as a slide on the pane, the fourth
+/// selected with a rounded ring that stands off its picture; every third slide has a mark under its number, and the
+/// fifth is hidden, its picture faded into the pane.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let pictures = StoryPictures::of(ui.ctx());
+    let selection = data.value("selection", Selection::single(3usize));
+    let grid = TileGrid::new("Slides")
+        .column_rule(ColumnRule::Exactly(1))
+        .caption(CaptionPlace::Start)
+        .aspect(16.0 / 9.0)
+        .picture_edge(PictureEdge::Framed)
+        .selection(Bind::bound(selection));
+    grid.show_items(ui, &Photos(PAGES), &mut |key, _| {
+        let mut tile = Tile::new(format!("{}", key + 1)).thumb(ThumbAspect::new(16, 9), pictures.thumb(*key as u64));
+        if key % 3 == 0 {
+            tile = tile.mark(TileMark::new(IconId::new("star_filled"), "Has animation"));
+        }
+        if *key == 4 { tile.hidden() } else { tile }
+    })
+    .into()
+}
+
+/// Sections of slides whose headers scroll away with their slides instead of pinning at the top.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_headers_scroll_with_tiles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = [
+        TileGroup::new(GROUP_KEYS[0], 0, 12, "Introduction (12)"),
+        TileGroup::new(GROUP_KEYS[1], 12, 8, "Science (8)"),
+        TileGroup::new(GROUP_KEYS[2], 20, 10, "In the Field (10)"),
+    ];
+    let slides = TileGrid::new("Slides").column_rule(ColumnRule::Exactly(1)).groups(&groups).header_scroll(super::HeaderScroll::WithTiles);
+    grid(ui, data, slides, 30, 1.0).into()
 }
 
 /// Photos of the insert gap story.

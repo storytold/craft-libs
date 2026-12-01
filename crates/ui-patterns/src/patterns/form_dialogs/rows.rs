@@ -181,6 +181,20 @@ pub struct ParamRows<'a> {
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
     heading: Option<Label>,
+    radios: RadioLayout,
+}
+
+/// How a radio row of a document dialog (`LabelScheme::Inline`) arranges its caption and options. Rows with
+/// [`options_in_row`](Param::options_in_row) or [`stacked_options`](Param::stacked_options) keep their own arrangement,
+/// and other label schemes always put the caption over a column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RadioLayout {
+    /// The caption and its options share one line, wrapping when the room is short, so a document dialog stays short.
+    #[default]
+    Line,
+    /// The caption heads the options, one per line (DeckCraft's Set Up Show and Paste Special).
+    Column,
 }
 
 impl<'a> ParamRows<'a> {
@@ -198,7 +212,14 @@ impl<'a> ParamRows<'a> {
             sliders: SliderFieldLayout::Inline,
             labels: None,
             heading: None,
+            radios: RadioLayout::Line,
         }
+    }
+
+    /// How a document dialog's radio rows arrange their caption and options ([`RadioLayout`]).
+    pub fn radios(mut self, layout: RadioLayout) -> Self {
+        self.radios = layout;
+        self
     }
 
     /// The heading the rows stand under, when the host shows one. In a `LabelScheme::Inline` form a radio row of the
@@ -258,7 +279,7 @@ impl<'a> ParamRows<'a> {
 
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
-        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading } = self;
+        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading, radios } = self;
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
         let units = env.units();
@@ -266,6 +287,7 @@ impl<'a> ParamRows<'a> {
         let mut pass = Pass::new(&words, &units, patterns, canvas);
         pass.previews = preview_colors;
         pass.sliders = sliders;
+        pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
         let mut changed = false;
@@ -397,6 +419,8 @@ struct Pass<'p> {
     previews: &'p [(String, Srgba)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
+    /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
+    radios: RadioLayout,
     /// The pass's edits of the whole values, lifted from the rows' controls.
     events: EditEvents<DialogFields>,
     /// A number or length field holds text that does not parse.
@@ -431,7 +455,7 @@ struct Line<'r> {
     helped: Cell<bool>,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
-    /// The rows that stand under this radio row's options ([`Param::under_option`]); empty for other rows.
+    /// The rows that stand under this head's radio options or Bool key.
     nested: &'r [Param],
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
@@ -567,6 +591,7 @@ impl<'p> Pass<'p> {
             canvas,
             previews: &[],
             sliders: SliderFieldLayout::Inline,
+            radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
             help_link: None,
@@ -656,7 +681,7 @@ impl<'p> Pass<'p> {
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// rows marked [`Param::under_option`] stay nested under their radio row, and footer rows are skipped.
+    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped.
     fn shown<'r>(&self, rows: &'r [Param]) -> Vec<Unit<'r>> {
         let mut units = Vec::new();
         let mut rest = rows;
@@ -675,9 +700,12 @@ impl<'p> Pass<'p> {
                 }
                 continue;
             }
-            // The rows under a radio row's options stand with them, in the radio row.
-            let nested =
-                if matches!(head.kind, ParamKind::Radio { .. }) { tail.iter().take_while(|param| param.nested_under().is_some()).count() } else { 0 };
+            // A hidden head leaves no orphaned nested rows.
+            let nested = match &head.kind {
+                ParamKind::Radio { .. } => tail.iter().take_while(|param| param.nested_under().is_some()).count(),
+                ParamKind::Bool { .. } => tail.iter().take_while(|param| param.nested_under() == Some(head.key.as_str())).count(),
+                _ => 0,
+            };
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
                 if head.visible(&self.work) {
@@ -804,14 +832,17 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
-        self.show_row(ui, &line);
+        param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
         if let Some(own) = own {
             self.work = own;
         }
-        param.drop_dependents(held.as_ref(), &mut self.work);
+        param.changed(held.as_ref(), &mut self.work);
         self.lift(line.key, held);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
+        }
+        if matches!(param.kind, ParamKind::Bool { .. }) {
+            self.under(ui, nested, line.key, false);
         }
     }
 
@@ -1007,6 +1038,9 @@ impl<'p> Pass<'p> {
             if let Some(arrows) = option.step_arrows() {
                 field = field.step_arrows(arrows);
             }
+            if option.whole_only() {
+                field = field.whole_only(true);
+            }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
@@ -1037,6 +1071,9 @@ impl<'p> Pass<'p> {
                         .id_salt("field");
                 if let Some(range) = range.clone() {
                     field = field.range(range);
+                }
+                if option.whole_only() {
+                    field = field.whole_only(true);
                 }
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -1230,12 +1267,19 @@ impl<'p> Pass<'p> {
     }
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
-    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
-    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
+    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side; where the form's
+    /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
+    /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
-        let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
+        let env = Env::of(ui);
+        let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
+        let inline = scheme == LabelScheme::Inline && self.radios == RadioLayout::Line;
         if line.param.option().options_in_row() {
-            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            if shared && !line.bare && !line.compact {
+                line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
+            } else {
+                line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            }
             return;
         }
         if line.param.option().stacked_options() {
@@ -1504,7 +1548,8 @@ impl<'p> Pass<'p> {
     fn text(&mut self, ui: &mut Ui, line: &Line<'_>, default: &str) {
         let value = self.work.text(line.key).unwrap_or(default).to_owned();
         let browse = line.param.browse.clone();
-        line.show(ui, |ui| {
+        let across = line.param.option().full_width();
+        line.show_body(ui, |ui| {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
@@ -1521,7 +1566,7 @@ impl<'p> Pass<'p> {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
                     let options = line.param.option();
                     if let Some(lines) = options.lines() {
-                        field = field.lines(lines);
+                        field = field.lines(lines).open_at_start();
                     }
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
@@ -1537,6 +1582,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(hint) = line.param.hint_text() {
                         field = field.placeholder(hint.clone());
+                    }
+                    if across {
+                        field = field.sizing(Sizing::FillWidth);
                     }
                     field.show(ui).value().cloned()
                 }
@@ -1586,6 +1634,7 @@ impl<'p> Pass<'p> {
         line.show_body(ui, |ui| {
             let _ = row.draw(ui, &mut self.work, &mut context);
         });
+        self.unparsed |= context.is_unparsed();
         for step in context.take_gestures() {
             self.events.push(lifted_edit(step, &before, &self.work, &line.name));
         }
