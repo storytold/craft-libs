@@ -223,9 +223,13 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
             Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
         }
         (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
-        (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
-        (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
-        (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
+        (ItemDisplay::IconText, Some(icon)) if toggle => {
+            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon), item)))
+        }
+        (ItemDisplay::IconText, Some(icon)) => {
+            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon), item)))
+        }
+        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()), item))),
         (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()), item))),
         (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST), item))),
     };
@@ -234,6 +238,13 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
         Face::Action(face) => Face::Action(Box::new((*face).label(label.clone()))),
         Face::Toggle(face) => Face::Toggle(Box::new((*face).label(label.clone()))),
         Face::Text(face) => Face::Text(Box::new((*face).label(label.clone()))),
+    }
+}
+
+fn painted_toggle(button: ToggleButton<'static>, item: &BarItem) -> ToggleButton<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()),
+        None => button,
     }
 }
 

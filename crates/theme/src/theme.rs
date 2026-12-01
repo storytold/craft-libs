@@ -88,7 +88,7 @@ impl ThemeDef {
     pub fn with_accents(&self, seeds: AccentSeeds) -> ThemeDef {
         let mut theme = self.clone();
         theme.seeds.accent = seeds.dark;
-        theme.mode_seeds.light.accent = Some(seeds.light);
+        theme.mode_seeds.light.accent = (theme.variants.mode_for(Mode::Light) == Mode::Light).then_some(seeds.light);
         theme.mode_seeds.dark.accent = None;
         for mode in [Mode::Light, Mode::Dark] {
             let derived = self.accent_derived(mode);
