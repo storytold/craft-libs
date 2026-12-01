@@ -448,6 +448,68 @@ fn a_footer_bar_wraps_its_actions_beside_a_leading_control_in_the_first_frame() 
     }
 }
 
+/// A leading control that keeps its state in the bar's memory is measured with that state: once a click widens it,
+/// the bar's end group continues on more lines and stays inside the bar, for a bar of actions and a bar of dialog
+/// buttons.
+#[trial]
+fn a_footer_bar_places_its_end_group_by_the_leading_controls_remembered_state() {
+    use craft_ui::contract::Remember as _;
+    for buttons in [false, true] {
+        let seen = Rc::new(RefCell::new(Rect::NOTHING));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let leading = |ui: &mut Ui, cx: &mut craft_ui::contract::BodyCx<'_>| {
+                let wide = *cx.memory::<bool>();
+                if craft_ui::contract::clicked(&IconButton::new(IconId::new("more")).label("More").show(ui)) {
+                    *cx.memory::<bool>() = true;
+                }
+                if wide {
+                    for icon in ["ban", "check", "copy", "list", "grid", "settings"] {
+                        IconButton::new(IconId::new(icon)).label(icon).show(ui);
+                    }
+                }
+            };
+            let output = if buttons {
+                let roles = [DialogRole::Other, DialogRole::Alternate, DialogRole::Cancel, DialogRole::Accept];
+                FooterBar::buttons(DIALOG_BUTTONS.into_iter().zip(roles).map(|(label, role)| FooterButton::new(label, role)))
+                    .show_footer_leading(ui, leading)
+                    .0
+            } else {
+                let icons = ["trash", "plus", "new_folder"];
+                FooterBar::actions(icons.into_iter().map(|icon| FooterAction::new(IconId::new(icon), icon))).show_footer_leading(ui, leading).0
+            };
+            *out.borrow_mut() = output.response.rect;
+        });
+        let labels: &[&str] = if buttons { &DIALOG_BUTTONS } else { &["trash", "plus", "new_folder"] };
+        let line =
+            |fixture: &Fixture| labels.iter().map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect)).collect::<Vec<_>>();
+        fixture.room(Vec2::new(900.0, 200.0)).settle();
+        let wide = line(&fixture);
+        let more = fixture.by_label("More").expect("the leading control").rect;
+        let width = wide.iter().map(|rect| rect.width()).sum::<f32>() + more.width() + 48.0;
+        fixture.room(Vec2::new(width, 400.0)).settle();
+        let one = line(&fixture);
+        let more = fixture.by_label("More").expect("the leading control");
+        assert!(
+            one.iter().all(|rect| rect.min.y < more.rect.max.y - 0.5 && rect.max.y > more.rect.min.y + 0.5),
+            "buttons {buttons}: one line beside the narrow control {:?}: {one:?}",
+            more.rect
+        );
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &more).settle();
+        assert!(fixture.by_label("settings").is_some(), "buttons {buttons}: the click widened the leading control");
+        let bar = *seen.borrow();
+        let more = fixture.by_label("More").expect("the leading control").rect;
+        let shown = line(&fixture);
+        assert!(
+            shown.iter().any(|rect| rect.min.y >= more.max.y - 0.5),
+            "buttons {buttons}: the end group moves below the widened control: {shown:?}"
+        );
+        for rect in shown {
+            assert!(bar.expand(0.5).contains_rect(rect), "buttons {buttons}: {rect:?} lies outside the bar {bar:?} beside the widened control");
+        }
+    }
+}
+
 const DIALOG_BUTTONS: [&str; 4] = ["Reset", "Don't Save", "Cancel", "OK"];
 
 #[trial]

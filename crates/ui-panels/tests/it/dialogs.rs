@@ -111,6 +111,55 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// A dialog holding requests for its app, which never finishes by itself.
+struct Emitter {
+    actions: Vec<serde_json::Value>,
+}
+
+impl StackDialog for Emitter {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("emitter")
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
+    }
+
+    fn confirm(&mut self, _: &egui::Context) -> Option<()> {
+        Some(())
+    }
+
+    fn take_actions(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+/// A request a dialog raised and the app has not taken reaches the app once, whether the dialog confirmed, was
+/// cancelled or was replaced by another of its type.
+#[trial]
+fn a_dialogs_undrained_actions_survive_every_way_it_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = dialog_id("emitter");
+    for way in 0..3 {
+        let raised = vec![json!({ "add": way })];
+        host.open(Emitter { actions: raised.clone() });
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.confirm::<Emitter>(&frames.ctx)),
+            1 => assert!(host.cancel::<Emitter>(&frames.ctx)),
+            _ => {
+                host.open(Emitter { actions: Vec::new() });
+                assert!(host.cancel::<Emitter>(&frames.ctx));
+            }
+        }
+        assert_eq!(host.take_actions(id), raised, "way {way}");
+        assert!(host.take_actions(id).is_empty(), "each action is delivered once");
+    }
+}
+
 /// A dialog that asks for a `Probe<3>` child in the show after `ask` is set, and finishes with `finish` once set.
 struct Asker {
     ask: bool,
@@ -950,6 +999,25 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     fixture.idle(4);
     assert!(fixture.by_label("Close").is_none(), "the close x is gone once the app turned it off");
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
+}
+
+/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
+/// the title.
+#[trial]
+fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+    });
+    fixture.idle(4);
+    let close = fixture.by_label("Close").expect("the close x").rect;
+    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
+    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
+    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+    assert!(
+        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
+        "the close x is an outlined standard-size icon button"
+    );
 }
 
 /// The title of the hosted modal the nudge and popup trials open.

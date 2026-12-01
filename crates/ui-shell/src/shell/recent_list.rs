@@ -19,7 +19,6 @@ use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
 use crate::runtime::commands::{self, CommandSet as _, Commands as _};
 use crate::runtime::env::{Env, Label};
-use crate::sections::Section;
 use crate::tile_grid::{Tile, TilePartEvent};
 use craft_behavior::{IconId, keyed};
 use craft_theme::variant::Tone;
@@ -28,23 +27,78 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+type HeaderControls<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
+
+/// When a recent row of a list shows its remove button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RecentRemove {
+    /// On a hovered or selected row, or while the button has focus: a quiet list.
+    #[default]
+    Revealed,
+    /// On every row, so the list says at a glance that each file can be taken off it: DeckCraft's File page.
+    Always,
+}
+
 /// The recent files as rows, with the commands of a recent file and its context menu. The files arrive in the order
 /// the app wants them shown; the list does not sort.
 #[must_use = "show the list with `show`"]
 #[derive(crate::contract::Pattern)]
 pub struct RecentList<'a> {
     recent: &'a [RecentFile],
+    heading: Option<Label>,
+    controls: Option<HeaderControls<'a>>,
     max_recent: usize,
     empty: Option<Label>,
     now: Option<i64>,
     thumbnails: Option<ThumbHost<'a>>,
     picture: (u16, u16),
+    remove: RecentRemove,
+    heading_sections: bool,
 }
 
 impl<'a> RecentList<'a> {
     /// A list of `recent` files.
     pub fn new(recent: &'a [RecentFile]) -> Self {
-        RecentList { recent, max_recent: usize::MAX, empty: None, now: None, thumbnails: None, picture: (PICTURE_WIDE, PICTURE_HIGH) }
+        RecentList {
+            recent,
+            heading: None,
+            controls: None,
+            max_recent: usize::MAX,
+            empty: None,
+            now: None,
+            thumbnails: None,
+            picture: (PICTURE_WIDE, PICTURE_HIGH),
+            remove: RecentRemove::default(),
+            heading_sections: false,
+        }
+    }
+
+    /// When a row shows its remove button (default `RecentRemove::Revealed`).
+    pub fn remove(mut self, remove: RecentRemove) -> Self {
+        self.remove = remove;
+        self
+    }
+
+    /// The title of the existing section, in place of its localized Recent title.
+    pub fn heading(mut self, heading: impl Into<Label>) -> Self {
+        self.heading = Some(heading.into());
+        self
+    }
+
+    /// The heading in the heading strength with no rule above it, as `StartScreen::heading_sections` shows its
+    /// sections: a list that is a page's own section (DeckCraft's Open page). By default the heading is a panel
+    /// section's, under a rule.
+    pub fn heading_sections(mut self) -> Self {
+        self.heading_sections = true;
+        self
+    }
+
+    /// The trailing header controls of the section, which keep their own input and focus.
+    /// The callback runs per pass; controls apply only the input delivered to that pass.
+    pub fn controls(mut self, controls: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.controls = Some(Box::new(controls));
+        self
     }
 
     /// At most this many recent files show.
@@ -81,7 +135,7 @@ impl<'a> RecentList<'a> {
 
     /// Shows the rows in their own section and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> StartOutput {
-        let RecentList { recent, max_recent, empty, now, thumbnails, picture } = self;
+        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove, heading_sections } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
@@ -101,11 +155,18 @@ impl<'a> RecentList<'a> {
             templates_title: None,
             new_label: None,
             open_label: None,
-            heading_sections: false,
+            heading_sections,
+            remove,
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
-        let shown = Section::fixed(words.recent.clone()).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE).show(ui, |ui, cx| {
+        let section =
+            page.section(heading.unwrap_or_else(|| words.recent.clone())).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
+        let section = match controls {
+            Some(controls) => section.controls(controls),
+            None => section,
+        };
+        let shown = section.show(ui, |ui, cx| {
             // A list on a page says it is empty in a muted line at the reading start under its heading, where its
             // rows would begin; the start screen's empty state stays the centred notice of `recent_body`.
             if files.is_empty() {
@@ -200,15 +261,15 @@ pub(super) fn recent_body(
             .show_items(ui, &source, &mut |path, _| {
                 let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
                 let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path)).tooltip(file.path.display().to_string());
-                let row = match page.recent_detail(file) {
-                    Some(age) => row.trailing(age),
-                    None => row,
+                let detail = page.recent_detail(file);
+                let (face, name) =
+                    (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
+                // The first trailing item is the outermost: an always-shown remove part comes first, so every row's
+                // remove keeps the end column and a row's age or note stands before it.
+                let row = match page.remove {
+                    RecentRemove::Revealed => with_detail(row, detail).trailing_part_revealed(REMOVE, face, name),
+                    RecentRemove::Always => with_detail(row.trailing_part(REMOVE, face, name), detail),
                 };
-                let row = row.trailing_part_revealed(
-                    REMOVE,
-                    TrailingFace::Icon(IconSpec::svg(IconId::new("close"))),
-                    words.remove_recent.fill(&[("name", file.name.as_str())]),
-                );
                 match page.thumbnails {
                     Some((thumbnails, source)) => {
                         let key = ThumbKey::Recent(file.path.clone());
@@ -247,4 +308,12 @@ pub(super) fn recent_body(
         });
     }
     cx.keep::<Leads>().recent = lead;
+}
+
+/// `row` with its age or note, when it has one, as its next trailing text.
+fn with_detail(row: ListRow<'_>, detail: Option<String>) -> ListRow<'_> {
+    match detail {
+        Some(detail) => row.trailing(detail),
+        None => row,
+    }
 }

@@ -98,6 +98,7 @@ pass_state! {
         fill_leasts: crate::layout::body::FillLeasts,
         row_shortfalls: crate::layout::body::RowShortfalls,
         surface_frames: crate::primitives::SurfaceFrames,
+        held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
         view_fills: crate::layout::body::ViewFills,
         held_widths: crate::layout::body::HeldWidths,
@@ -217,6 +218,12 @@ fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
 }
 
+/// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
+/// server or agent link thread never may.
+pub(crate) fn in_pass_here(ctx: &Context) -> bool {
+    bound(ctx) || crate::runtime::frame::running(ctx).is_some()
+}
+
 pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
     let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
     let Some(entry) = entry else { return run() };
@@ -317,20 +324,32 @@ fn with_entry<R>(ctx: &Context, f: impl FnOnce(&Held) -> R) -> Option<R> {
 /// Runs `f` on the context's pass state: inside its component tree, straight from the binding.
 fn with_state<R>(ctx: &Context, f: impl FnOnce(&PassState) -> R) -> R {
     let mut call = Some(f);
-    if RUNNING.is_set()
-        && let Some(out) = RUNNING.with(|entry| if entry.ctx == *ctx { call.take().map(|f| f(&entry.state)) } else { None })
-    {
-        return out;
-    }
-    note_unbound();
     let mut out = None;
-    visit(ctx, &mut |state| {
+    with_state_dyn(ctx, &mut |state| {
         if let Some(f) = call.take() {
             out = Some(f(state));
         }
     });
-    #[expect(clippy::expect_used, reason = "visit calls its callback once on both the held and parked paths")]
+    #[expect(clippy::expect_used, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
     out.expect("the pass state was visited")
+}
+
+/// The body of `with_state` over a callback that is not generic, so it compiles once: calls `f` once on the context's
+/// pass state, straight from the binding inside its component tree.
+fn with_state_dyn(ctx: &Context, f: &mut dyn FnMut(&PassState)) {
+    if RUNNING.is_set()
+        && RUNNING.with(|entry| {
+            let ours = entry.ctx == *ctx;
+            if ours {
+                f(&entry.state);
+            }
+            ours
+        })
+    {
+        return;
+    }
+    note_unbound();
+    visit(ctx, f);
 }
 
 #[cfg(feature = "testing")]

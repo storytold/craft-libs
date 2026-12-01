@@ -1,5 +1,6 @@
 //! `Draw`: what a component paints content with. It takes only `StyleColor` or `DataColor`.
 
+use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
@@ -211,6 +212,8 @@ pub struct DrawEnv<'a> {
     pub tokens: &'a UiTokens,
     pub direction: Direction,
     pub ink: Ink,
+    /// The shape used to paint the layout's flagged spans.
+    pub mark: FlagMark,
 }
 
 /// How a `Draw` paints colours from data.
@@ -441,6 +444,26 @@ impl<'a> Draw<'a> {
             let shape = egui::epaint::TextShape::new(pos, layout.galley.clone(), ink).with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
             self.painter.add(shape);
         }
+        if !layout.flags.is_empty() {
+            let flags: Vec<_> =
+                layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
+            super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
+        }
+    }
+
+    /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
+    pub fn flag_mark(&self, a: Pos2, b: Pos2, mark: FlagMark, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let stroke = self.line(width.into(), color.into());
+        super::paint_flag_mark(self.painter, a, b, mark, stroke.color, stroke.width);
+    }
+
+    /// Paints a shared handle in `state`, inheriting this draw's clipping and opacity.
+    pub fn handle(&self, look: &crate::style::HandleLook, shape: super::HandleShape, center: Pos2, state: &crate::style::StateSet) {
+        let mut shapes = super::Handle::shapes(look, shape, center, state);
+        for shape in &mut shapes {
+            self.data.shape(self.env.tokens, shape);
+        }
+        self.painter.extend(shapes);
     }
 
     /// Paints `icon` centred in `rect`, in the colour or ink the spec names, mirrored under right-to-left when it is
