@@ -314,6 +314,62 @@ fn about_tab_is_a_field() {
     assert_eq!(fields, Some(json!({ "tab": "contributors" })), "the field lists the tab a click picked");
 }
 
+/// The header cell of the column `head`.
+fn header(fixture: &Fixture, head: &str) -> craft_ui::testing::Target {
+    fixture.by_role(Role::COLUMN_HEADER).into_iter().find(|cell| fixture.tree().name_of(cell.node) == Some(head)).expect("the table has the column")
+}
+
+/// Drags the end edge of the column `head` by `by` and returns the column's width before and after.
+fn drag_edge(fixture: &mut Fixture, head: &str, by: f32) -> (f32, f32) {
+    let before = header(fixture, head).rect;
+    fixture.drag_at(egui::Pos2::new(before.max.x - 1.0, before.center().y), Vec2::new(by, 0.0)).idle(10);
+    (before.width(), header(fixture, head).rect.width())
+}
+
+/// The text the tooltip of the column `head` paints after the pointer rests on its header.
+fn header_tip(fixture: &mut Fixture, head: &str) -> String {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer;
+    let before: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    let cell = header(fixture, head);
+    fixture.frame(vec![pointer::moved(cell.rect.center())]);
+    fixture.advance(DELAY * 2.0).settle();
+    let mut fresh: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).filter(|text| !before.contains(text)).collect();
+    fresh.dedup();
+    fresh.join(" ")
+}
+
+/// The Models table's columns resize by a drag of a header's edge, and the header's tooltip names only that, since the
+/// table neither sorts nor moves its columns.
+#[trial]
+fn the_models_tables_columns_resize_by_their_header_edge() {
+    let credits = Credits::new(Vec::new(), vec![ModelCredit::new("Anthropic", "Writer", "2").work(4, 100, 10)], 4);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &credits).tab(Bind::given(AboutTab::Models)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let (before, after) = drag_edge(&mut fixture, "Company", 60.0);
+    assert!(after > before + 30.0, "a drag of the Company edge widens the column: {before} to {after}");
+    let (before, after) = drag_edge(&mut fixture, "Company", -40.0);
+    assert!(after < before - 20.0, "a drag back narrows it: {before} to {after}");
+    assert_eq!(header_tip(&mut fixture, "Company"), "Drag its edge to resize it.", "the tooltip names only the resize");
+}
+
+/// The Contributors table's columns resize by a drag of a header's edge, and the header's tooltip names the sort and
+/// the resize, without a move the table does not offer.
+#[trial]
+fn the_contributors_tables_columns_resize_by_their_header_edge() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let (before, after) = drag_edge(&mut fixture, "Name", 60.0);
+    assert!(after > before + 30.0, "a drag of the Name edge widens the column: {before} to {after}");
+    assert_eq!(header_tip(&mut fixture, "Name"), "Click to sort. Drag its edge to resize it.", "the tooltip names the sort and the resize");
+}
+
 /// Guards the app tabs of the About dialog: an app tab is listed after Models, `tab` takes its name and shows its
 /// body, a click on it reports its name in the field, and a name that is neither built in nor an app tab's is refused.
 #[trial]
