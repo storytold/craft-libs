@@ -268,7 +268,7 @@ for file in &files {
 | `data_format` | `Ascii` (ASCII85, 7-bit clean; default) or `Binary` (inside `%%BeginData`) |
 | `fonts` | `TrueType42` (Type 42, default) or `Cid` (CIDFontType 2 under `Identity-H`; LanguageLevel 3) |
 | `color` | `Composite` (one file) or `Separations` (one file per plate) |
-| `preview` | `eps_document` only: a TIFF preview at `dpi`, behind the binary header |
+| `preview` | `eps_document` only: a TIFF preview at `dpi`, behind the binary header, showing annotations only when `read.annotations` puts them in the program |
 
 - **Composite**: process colors are DeviceCMYK, a spot ink alone a `Separation` space with its
   CMYK alternate, a mix a `DeviceN` space. Overprint is `setoverprint`; an overprinting process
@@ -278,7 +278,7 @@ for file in &files {
   own plate, each painting that plate's tint in DeviceGray. Overprint is decided per plate as
   `plates` decides it, so each file prints what the Separations Preview shows for that ink.
 - **Pages** keep their full visible area (marks and bleed included) as the PostScript page, and
-  their TrimBox and BleedBox as `/PAGE` pdfmarks.
+  their TrimBox and BleedBox as `/PAGE` pdfmarks (in an EPS, only where `pdfmark` is defined).
 - **Text** in TrueType fonts stays text: a subset of the glyphs a page shows, written as Type 42
   or CIDFontType 2 fonts. Other fonts, and text painted with a gradient, are drawn from their
   outlines (`outlined_runs`).
