@@ -476,6 +476,14 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size) -> bool {
+        let moved = key.apply(view, document);
+        if matches!(key, PageKey::Scroll(_)) {
+            self.limit_scroll(view);
+        }
+        moved
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease.
@@ -602,10 +610,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                jumped |= key.apply(&mut view, document);
-                if matches!(key, PageKey::Scroll(_)) {
-                    self.limit_scroll(&mut view);
-                }
+                jumped |= self.apply_page_key(&mut view, key, document);
             }
         }
         // A pan or a scroll takes over from an ease, here or in a tool.
