@@ -406,6 +406,8 @@ pub use craft_time as time;
 pub use craft_timeline as timeline;
 #[cfg(feature = "tracked")]
 pub use craft_tracked as tracked;
+#[cfg(feature = "udf")]
+pub use craft_udf as udf;
 #[cfg(feature = "ui")]
 pub use craft_ui as ui;
 #[cfg(feature = "update")]
