@@ -42,6 +42,7 @@ pub(crate) struct EditorInfo {
     pub purpose: EditorPurpose,
     pub focused: bool,
     pub read_only: bool,
+    pub disabled: bool,
     pub commit_now: bool,
 }
 
@@ -117,12 +118,13 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
             can
         });
     }
-    core.editor = Some(EditorInfo { widget, rect: decl.rect, purpose: decl.purpose, focused, read_only, commit_now: step.commit_now });
+    let disabled = !core.resolved.enabled;
+    core.editor = Some(EditorInfo { widget, rect: decl.rect, purpose: decl.purpose, focused, read_only, disabled, commit_now: step.commit_now });
     core.editor_inputs = inputs;
 }
 
-/// The editor part's widget, rect, purpose, focus and read-only state of this pass, which a body that runs inside a
-/// component reports through for the component's editor part.
+/// The editor part's widget, rect, purpose, focus, read-only and disabled state of this pass, which a body that runs
+/// inside a component reports through for the component's editor part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorHandle {
     widget: egui::Id,
@@ -130,12 +132,20 @@ pub struct EditorHandle {
     purpose: EditorPurpose,
     focused: bool,
     read_only: bool,
+    disabled: bool,
 }
 
 impl EditorHandle {
     /// The handle of the editor part step 8b set up.
     fn of(info: &EditorInfo) -> EditorHandle {
-        EditorHandle { widget: info.widget, rect: info.rect, purpose: info.purpose, focused: info.focused, read_only: info.read_only }
+        EditorHandle {
+            widget: info.widget,
+            rect: info.rect,
+            purpose: info.purpose,
+            focused: info.focused,
+            read_only: info.read_only,
+            disabled: info.disabled,
+        }
     }
 
     /// Whether the editor part holds the key focus this pass, whether or not its window has the system's.
@@ -204,7 +214,7 @@ impl EditorHandle {
             .collect();
         let text = state.lines.iter().map(|line| line.text).collect::<Vec<_>>().join("\n");
         let selection = state.selection.or(Some((state.caret_at, state.caret_at)));
-        Some(TextFacts { widget: self.widget, text, masked, editable: !self.read_only, disabled: false, lines, selection })
+        Some(TextFacts { widget: self.widget, text, masked, editable: !self.read_only, disabled: self.disabled, lines, selection })
     }
 }
 

@@ -125,6 +125,108 @@ fn the_horizontal_bar_shows_only_when_the_pages_are_wider_than_the_view() {
     assert!(has_horizontal_bar(3.0), "pages wider than the view scroll sideways");
 }
 
+#[trial]
+fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
+    let measure = |align: bool, ppp: f32| {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let rects = Rc::new(RefCell::new((egui::Rect::NOTHING, egui::Rect::NOTHING)));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let view = PageView::new("Pages", &pages, &mut state, PAPER);
+            let view = if align { view.pixel_aligned_pages() } else { view };
+            let out = view.show(ui, |_, body| result.borrow_mut().0 = body.pages[0].rect);
+            result.borrow_mut().1 = out.pages[0].rect;
+        });
+        fixture.room(vec2(907.0, 631.0)).idle(4);
+        *rects.borrow()
+    };
+    for ppp in [1.0, 1.25, 2.0] {
+        let (tool, draw) = measure(true, ppp);
+        let (_, original) = measure(false, ppp);
+        assert_eq!(tool, draw);
+        for edge in [draw.left(), draw.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.0001);
+        }
+        assert!((draw.size() - original.size()).length() < 0.001);
+    }
+}
+
+#[trial]
+fn gapless_raster_pages_meet_on_device_pixels() {
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        let pages = DemoPages::new(3);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.43;
+            s.page_gaps = false;
+            s.continuous = true;
+        });
+        let rects = Rc::new(RefCell::new(Vec::new()));
+        let result = Rc::clone(&rects);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_pixels_per_point(ppp);
+            let out = PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, _| {});
+            *result.borrow_mut() = out.pages.iter().map(|p| p.rect).collect();
+        });
+        fixture.room(vec2(907.0, 831.0)).idle(4);
+        let rects = rects.borrow();
+        assert!(rects.len() >= 2);
+        for pair in rects.windows(2) {
+            assert_eq!(pair[0].bottom(), pair[1].top());
+        }
+    }
+}
+
+#[trial]
+fn floating_page_scrollbars_use_narrower_tracks_and_keep_the_same_page_layout() {
+    let measure = |floating: bool| {
+        let pages = DemoPages::new(4);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        });
+        let page = Rc::new(RefCell::new(egui::Rect::NOTHING));
+        let drawn = Rc::clone(&page);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = PageView::new("Pages", &pages, &mut state, PAPER);
+            let shown = if floating { view.floating_scrollbars() } else { view }.show(ui, |_, _| {});
+            *drawn.borrow_mut() = shown.pages[0].rect;
+        });
+        fixture.room(vec2(900.0, 600.0)).idle(3);
+        let horizontal = horizontal_bar(&fixture).expect("wide pages scroll sideways");
+        let vertical = fixture
+            .by_role(Role::SCROLL_BAR)
+            .into_iter()
+            .map(|node| node.rect)
+            .find(|rect| rect.height() > rect.width())
+            .expect("long documents scroll vertically");
+        let initial = *page.borrow();
+        if floating {
+            // Hover the thumb at the start of each track, then drag from inside its hover area.
+            for (grab, delta) in [
+                (pos2(horizontal.left() + 4.0, horizontal.center().y), vec2(35.0, 0.0)),
+                (pos2(vertical.center().x, vertical.top() + 4.0), vec2(0.0, 35.0)),
+            ] {
+                fixture.frame(vec![craft_ui::testing::pointer::moved(grab)]);
+                let before = page.borrow().min;
+                fixture.drag_hold_at(grab, delta).release_at(grab + delta).idle(2);
+                let moved = before - page.borrow().min;
+                assert!(moved.dot(delta) > 1.0, "the thumb drag must scroll its own axis: {delta:?} -> {moved:?}");
+            }
+        }
+        (horizontal.height(), vertical.width(), initial)
+    };
+    let (float_h, float_v, float_page) = measure(true);
+    let (dock_h, dock_v, dock_page) = measure(false);
+    assert!(float_h < dock_h && float_v < dock_v);
+    assert_eq!(float_page, dock_page);
+}
+
 /// The horizontal scroll bar the fixture shows, if any.
 fn horizontal_bar(fixture: &Fixture) -> Option<egui::Rect> {
     fixture.by_role(Role::SCROLL_BAR).iter().map(|bar| bar.rect).find(|rect| rect.width() > rect.height())
@@ -487,6 +589,29 @@ fn assert_centre_kept(out: &Out, before: (usize, kurbo::Point), what: &str) {
         (now.x - centre.x).abs() < 1.0 && (now.y - centre.y).abs() < 1.0,
         "{what}: {point:?} of page {page} is at {now:?}, the centre at {centre:?}"
     );
+}
+
+/// A zoom entered in a toolbar draws the page in its final position immediately. A pass at
+/// the new scale with the old offset makes the page jump sideways and vertically on the next frame.
+#[trial]
+fn a_written_zoom_draws_the_anchored_page_on_its_first_frame() {
+    let mut view = rig(
+        5,
+        state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 1.0;
+        }),
+    );
+    for (fit, zoom) in [(Fit::None, 2.0), (Fit::None, 1.0), (Fit::Width, 1.0), (Fit::None, 2.0)] {
+        view.state.borrow_mut().fit = fit;
+        view.state.borrow_mut().zoom = zoom;
+        view.fixture.idle(1);
+        let first = view.out.borrow().pages[0].rect;
+        view.fixture.idle(2);
+        let settled = view.out.borrow().pages[0].rect;
+        assert!((first.min - settled.min).length() < 1.0, "at {zoom}: first {first:?}, settled {settled:?}");
+        assert!((first.size() - settled.size()).length() < 1.0);
+    }
 }
 
 /// A written zoom keeps the point at the centre; a new room (a panel opened beside the view) refits and keeps the
@@ -1561,6 +1686,47 @@ impl PageSource for Regions {
     fn page_size(&self, page: usize) -> kurbo::Size {
         self.pictures.page_size(page)
     }
+}
+
+/// In a discrete layout only one spread is painted, but the vertical thumb can reach every spread.
+#[trial]
+fn discrete_scrollbar_turns_pages_and_spreads_in_both_directions() {
+    for (display, cover, last) in [(PageDisplay::Single, false, 6), (PageDisplay::TwoUp, true, 5)] {
+        let Rig { mut fixture, state, .. } = rig(
+            7,
+            state_with(|s| {
+                s.display = display;
+                s.cover = cover;
+                s.continuous = false;
+                s.fit = Fit::Page;
+            }),
+        );
+        let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).expect("discrete document bar").rect;
+        let top = pos2(bar.center().x, bar.top() + 4.0);
+        let bottom = pos2(bar.center().x, bar.bottom() - 4.0);
+        fixture.drag_at(top, bottom - top).settle();
+        assert_eq!(state.borrow().current, last, "end of {display:?} document");
+        fixture.drag_at(bottom, top - bottom).settle();
+        assert_eq!(state.borrow().current, 0, "return to first page or cover");
+    }
+}
+
+#[trial]
+fn discrete_scrollbar_pans_tall_pages_before_turning() {
+    let Rig { mut fixture, state, .. } = rig(
+        4,
+        state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::None;
+            s.zoom = 3.0;
+        }),
+    );
+    let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().find(|b| b.rect.height() > b.rect.width()).unwrap().rect;
+    let start = pos2(bar.center().x, bar.top() + 4.0);
+    let before = state.borrow().offset.1;
+    fixture.drag_at(start, vec2(0.0, bar.height() / 18.0)).settle();
+    assert_eq!(state.borrow().current, 0);
+    assert!(state.borrow().offset.1 > before, "the first part of the track pans the first tall page");
 }
 
 #[trial]

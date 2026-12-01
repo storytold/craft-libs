@@ -5,11 +5,11 @@ use std::sync::mpsc::{Receiver, channel};
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse};
 use craft_automation::dialogs::{MAX_DIALOG_FIELDS, dialog_method, dialog_reply, inspect};
 use craft_ui::contract::{Bind, SaveKey};
-use craft_ui::dialog::{DialogHost, DialogId, DialogResult, PromptChoice, PromptKind, StandardPrompt};
+use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, PromptChoice, PromptKind, StackDialog, StandardPrompt};
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft_ui::runtime::env::{Label, Word};
 use craft_ui::testing::trial;
-use egui::Context;
+use egui::{Context, Ui};
 use serde_json::{Value, json};
 
 fn call(host: &mut DialogHost, ctx: &Context, method: &str, params: Value) -> Result<Value, String> {
@@ -129,6 +129,56 @@ fn param_dialog_automation_follows_its_rows() {
 }
 
 const TAKEN: Word = Word::keyed("craft_automation.nameTaken", "A preset with that name exists");
+
+struct OtherDialog(DialogId);
+
+impl StackDialog for OtherDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        self.0
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        None
+    }
+}
+
+/// Another type open under the same stable ID, before or after the confirm, doesn't answer the confirm whose OK
+/// is waiting.
+#[trial]
+fn a_new_dialog_with_the_same_id_does_not_answer_a_pending_confirm() {
+    let ctx = Context::default();
+    for other_was_open in [false, true] {
+        let mut host = DialogHost::new();
+        let (_requests, rx) = channel();
+        let mut control = ControlChannel::new(rx);
+        let id = host.open(
+            HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+                ParamDialog::new("blur", "Blur", Param::parse_list(r#"{"radius":0.1..1000=1}"#)).values(Bind::bound(fields))
+            })
+            .held_ok(),
+        );
+        if other_was_open {
+            host.open(OtherDialog(id));
+        }
+        let (request, reply) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value()}));
+        let outcome = dialog_reply(&mut host, &ctx, &request.method, &request.params).expect("the confirm command");
+        control.settle(request, outcome, None, 0.0);
+        if !other_was_open {
+            host.open(OtherDialog(id));
+        }
+        assert_eq!(host.open_dialogs().len(), 2);
+        control.poll_held(&host);
+        assert_eq!(control.waiting(), 1, "the dialog that got the confirm is still waiting for the app (other open first: {other_was_open})");
+        assert_eq!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+
+        assert!(held(&mut host, id).take_ok().is_some());
+        held(&mut host, id).answer_ok(Ok(()));
+        control.poll_held(&host);
+        assert_eq!(reply.try_recv(), Ok(json!({"ok": true, "result": null})));
+    }
+}
 
 /// The open parameter dialog `id` names.
 fn held(host: &mut DialogHost, id: DialogId) -> &mut HostedParamDialog {

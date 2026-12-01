@@ -2,7 +2,7 @@
 
 use super::BodyHooks;
 use super::placement::overlay_of;
-use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end};
+use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
 use super::scroll::scroll_of;
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
@@ -26,6 +26,8 @@ pub(super) struct MeasureKey {
     /// Whether the body is laid out across its room (`wide`): a transcript measured content-sized never serves a
     /// measure across the same room.
     wide: bool,
+    /// Whether an end-region footer stood its buttons in a row (`BodyCx::footer_across`).
+    squeezed: bool,
     width: Option<f32>,
     /// Whether the body shows, and how much of it an animated collapse shows.
     shows: (bool, f32),
@@ -33,6 +35,13 @@ pub(super) struct MeasureKey {
     /// Where its parent flow showed the container: as a row of a vertical flow (`label::in_column`), and with a rule
     /// just before it (a rule above its header is not drawn).
     flow: (bool, bool),
+}
+
+impl MeasureKey {
+    /// Whether `other` was measured under the same props and with the footer in the same orientation.
+    pub(super) fn same_layout(&self, other: &Self) -> bool {
+        self.props == other.props && self.squeezed == other.squeezed
+    }
 }
 
 /// The props a body was measured under, compared on the fields its measure reads.
@@ -100,6 +109,7 @@ impl<'b> BodyHooks<'b> {
             room: self.keyed_room(),
             given: self.given,
             wide: self.wide(),
+            squeezed: self.squeezed,
             width,
             shows: (self.open, self.presence.t),
             env: EnvFacts::of(env),
@@ -267,6 +277,27 @@ impl<'b> BodyHooks<'b> {
         ui.min_rect().size()
     }
 
+    /// Decides from this pass's measures whether a footer placed in the end region lays its buttons out in a row
+    /// (`BodyCx::footer_across`): the header and the end region's column with the footer in it, inside the container's
+    /// frame `frame`, are taller than the room, so the column's last buttons would lie outside it. In a row the buttons
+    /// stay in the room, and the body beside them scrolls.
+    ///
+    /// `column` is the footer as this pass measured it in a column, and `row` the footer as it measured in a row, when
+    /// a measuring run of the row has run; without one, a row is tried and then measured.
+    pub(super) fn decide_squeezed(&mut self, ctx: &Context, props: &ContainerProps, frame: Vec2, column: Vec2, row: Option<Vec2>) {
+        self.squeezed = false;
+        if !footer_in_end(props) || !self.room.y.is_finite() {
+            return;
+        }
+        let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
+        let height = self.regions_size(props, Vec2::ZERO, header, column, end).y;
+        let body = self.measured_body.unwrap_or(Vec2::ZERO);
+        let across = self.room.x.min(ctx.content_rect().width());
+        self.squeezed = column.y > 0.0
+            && height + frame.y > self.room.y
+            && row.is_none_or(|row| self.regions_size(props, body, header, row, end).x + frame.x <= across + 0.5);
+    }
+
     /// The size the regions take together, from what the body, header, footer and end region took (zero for a region
     /// the container lacks or that took the whole room). An inline header shares the line; a footer in the end region
     /// stacks with its content; a full-height end region stands beside the body and the footer.
@@ -292,6 +323,22 @@ impl<'b> BodyHooks<'b> {
         } else {
             Vec2::new(width.max(header.x), above + header.y + self.header_space(header.y) + height)
         }
+    }
+
+    /// The least width of the regions: `ContainerProps::least_width`, and on a layer whose body is a collection the
+    /// width its overlay asks for (`anchor_floor`) less the padding, within the layer's room, so a list layer is as wide
+    /// whether a run measures it or places it, whatever its rows took (an empty result too). A layer of other content
+    /// (a popover) takes its content's width once placed, its padding all round.
+    pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
+        let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
+        least_of(&env.tokens, props.least_width).max(floor)
+    }
+
+    /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;
+    /// 0 outside a layer.
+    pub(super) fn layer_floor(&self, props: &ContainerProps, tokens: &UiTokens) -> f32 {
+        let floor = overlay_of(props).map_or(0.0, crate::contract::overlay::anchor_floor);
+        (floor - 2.0 * self.pads(props, tokens).x).max(0.0)
     }
 
     /// The width the regions ask for in a content-sized container: what they took together in this pass's measuring run.
@@ -371,15 +418,15 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
-    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at.
+    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at;
+    /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
         let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
-        match overlay.fit {
-            crate::contract::overlay::OverlayFit::ContentCapped(share) => {
-                Rect::from_min_size(bounds.min, Vec2::new(bounds.width() * share.x, bounds.height() * share.y))
-            }
-            _ => bounds,
-        }
+        let room = match overlay.fit {
+            crate::contract::overlay::OverlayFit::ContentCapped(share) => Vec2::new(bounds.width() * share.x, bounds.height() * share.y),
+            _ => bounds.size(),
+        };
+        Rect::from_min_size(bounds.min, overlay.room_in(bounds, room))
     }
 }
 
