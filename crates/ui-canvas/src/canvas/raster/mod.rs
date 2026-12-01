@@ -559,10 +559,12 @@ impl Component for RasterDisplay<'_> {
         } else {
             DetailPlan::in_view_over(&space.view, bounds, factor, side, space.pixels_per_point).into_iter().collect()
         };
-        let repeats = wrap.is_some_and(|area| repeat_detail_axis(area.width(), size.width) || repeat_detail_axis(area.height(), size.height));
         let details = plans
             .iter()
             .map(|&plan| {
+                // A full-period stripe may be sampled repeatedly at far zoom. Keep its
+                // sampling store stable when the view crosses the repeat threshold.
+                let repeats = wrap.is_some() && (plan.region.width() == bounds.width() || plan.region.height() == bounds.height());
                 let (texture, read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Detail(plan), plan.region, (plan.factor, repeats));
                 self.read = self.read.union(&read);
                 (texture, plan)

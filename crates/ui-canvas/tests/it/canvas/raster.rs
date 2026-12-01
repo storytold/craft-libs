@@ -246,6 +246,30 @@ fn coarse_wrapped_detail_repeats_across_the_whole_far_zoom_view() {
     assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
 }
 
+/// Moving across the copy-count threshold keeps a full-period detail texture in the same
+/// sampling store, instead of doing another full-source reduction on the UI thread.
+#[trial]
+fn wrapped_detail_reuses_its_read_when_crossing_the_copy_threshold() {
+    let document = Document::new(8191, 8191);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.0, 4095.0), 0.0045)));
+    let (shown, held) = (Rc::clone(&document), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(held.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    assert!(document.reads.borrow().iter().any(|(_, factor)| *factor < 8191));
+    for zoom in [0.002, 0.0045] {
+        let mut given = view.get();
+        given.zoom = zoom;
+        view.set(given);
+        document.reads.borrow_mut().clear();
+        fixture.settle();
+        assert!(document.reads.borrow().is_empty(), "the plan is unchanged across copy threshold at {zoom}: {:?}", document.reads.borrow());
+    }
+}
+
 /// A huge prime-sided document has no factor to wrap at but its side: the uncapped display finds it from the sides'
 /// common divisors, not by trying every factor up to the side (a billion checks here), and reads detail finer than it.
 #[trial]

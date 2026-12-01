@@ -91,7 +91,7 @@ pub struct ViewTarget {
     pub scroll: ScrollBounds,
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
-    pub fit_margin: f64,
+    pub(crate) fit_margin: f64,
     pub(crate) fit_margin_override: Option<f64>,
     /// The rect fitted for a document with no edges.
     extent: Option<Rect>,
