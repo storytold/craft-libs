@@ -12,7 +12,14 @@ fn depth(bits: u32) -> Result<u8, FrameError> {
 }
 
 /// A sample aspect ratio with 0 meaning not signalled.
-#[cfg(any(feature = "h264-decode", feature = "hevc-decode", feature = "mpeg2-decode", feature = "dnx", feature = "theora-decode"))]
+#[cfg(any(
+    feature = "h264-decode",
+    feature = "hevc-decode",
+    feature = "mpeg2-decode",
+    feature = "dnx",
+    feature = "theora-decode",
+    feature = "vc2-decode"
+))]
 fn sar(num: u32, den: u32) -> Option<(u32, u32)> {
     (num != 0 && den != 0).then_some((num, den))
 }
@@ -662,4 +669,38 @@ fn paletted(width: usize, height: usize, indices: &[u8], palette: &[[u8; 3]; 256
     let mut f = VideoFrame::new(w, h, ColorFamily::Rgb, Subsampling::S444, planes, None)?;
     f.color.matrix = 0;
     Ok(f)
+}
+
+#[cfg(feature = "vc2-decode")]
+impl TryFrom<crate::vc2::Frame> for VideoFrame {
+    type Error = FrameError;
+
+    /// A 4:2:0, 4:2:2, or 4:4:4 YCbCr frame stored in 16-bit planar buffers at the stream's bit
+    /// depth (8, 10, or 12 bits).
+    fn try_from(p: crate::vc2::Frame) -> Result<Self, FrameError> {
+        let cw = p.chroma_width();
+        let ch = p.chroma_height();
+        let sub = match p.chroma {
+            crate::vc2::ChromaFormat::Yuv420 => Subsampling::S420,
+            crate::vc2::ChromaFormat::Yuv422 => Subsampling::S422,
+            crate::vc2::ChromaFormat::Yuv444 => Subsampling::S444,
+        };
+        let planes = vec![
+            Plane::packed(p.width, p.height, p.bit_depth, Samples::U16(p.y))?,
+            Plane::packed(cw, ch, p.bit_depth, Samples::U16(p.cb))?,
+            Plane::packed(cw, ch, p.bit_depth, Samples::U16(p.cr))?,
+        ];
+        let mut f = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, sub, planes, None)?;
+        f.color = ColorTags { primaries: p.color.primaries, transfer: p.color.transfer, matrix: p.color.matrix, full_range: p.color.full_range };
+        f.field_order = if !p.interlaced {
+            FieldOrder::Progressive
+        } else if p.top_field_first {
+            FieldOrder::TopFieldFirst
+        } else {
+            FieldOrder::BottomFieldFirst
+        };
+        f.sar = sar(p.par_num, p.par_den);
+        f.pts = Some(i64::from(p.picture_number));
+        Ok(f)
+    }
 }
