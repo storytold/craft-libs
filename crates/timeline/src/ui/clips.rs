@@ -365,7 +365,7 @@ pub struct ClipLook {
     pad: f32,
     /// How far a trim bracket stands in from the lane's top and bottom.
     bracket_inset: f32,
-    /// The height of the band the name is drawn in: a caption line with `pad` above and below.
+    /// The height of the band the name is drawn in: a caption line with a tight gap above and below.
     name_band: f32,
     /// The spacing of the locked stripes.
     hatch_step: f32,
@@ -395,7 +395,7 @@ impl ClipLook {
         let control = cx.control();
         let caption_line = tokens.typography.get(TypeRole::Caption).line_height;
         ClipLook {
-            name_band: caption_line + 2.0 * control.pad_x,
+            name_band: caption_line + 2.0 * tokens.space.gap.tight,
             ripple: cx.color(tokens.color.status.bad.solid),
             trim: cx.color(tokens.color.status.warn.solid),
             gap: cx.color(tokens.color.state.selected),
@@ -749,6 +749,7 @@ impl<'a> ClipLane<'a> {
             snap: self.snap,
             tolerance: look.snap_reach,
             name_band: look.name_band,
+            least_picture: look.zones.edge,
         }
     }
 
@@ -762,7 +763,7 @@ impl<'a> ClipLane<'a> {
         // A line measures its times from its band's left, so a clip's band is the lane's width over the clip's height
         // under its name (the whole height on a body too short for both), so a press on the name is the clip's.
         let band = |body: Rect| {
-            let top = if body.height() >= 2.0 * geometry.name_band { body.top() + geometry.name_band } else { body.top() };
+            let top = if geometry.splits(body.height()) { body.top() + geometry.name_band } else { body.top() };
             Rect::from_min_max(pos2(geometry.lane.left(), top), pos2(geometry.lane.right(), body.bottom()))
         };
         self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(geometry.body(clip)?)))).collect()
@@ -1253,11 +1254,8 @@ impl<'a> ClipLane<'a> {
             ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), fill_of(clip));
         }
         let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
-        let faces: Vec<(&ClipInfo<'_>, Rect, ClipFace)> = self
-            .clips
-            .iter()
-            .filter_map(|clip| Some((clip, geometry.body(clip)?, geometry.face(clip, fill_of(clip), look.name_band, hairline))))
-            .collect();
+        let faces: Vec<(&ClipInfo<'_>, Rect, ClipFace)> =
+            self.clips.iter().filter_map(|clip| Some((clip, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
         if let Some(content) = &self.content {
             let painter = ui.content_painter(cx);
             for (clip, visible, face) in &faces {
@@ -1571,9 +1569,19 @@ struct Lane<'a> {
     tolerance: f32,
     /// The height of the band a clip's name takes at its top.
     name_band: f32,
+    /// The least height left under the name band for a picture of its own: a hit target, so the value line drawn there
+    /// can be pressed clear of the row's edge.
+    least_picture: f32,
 }
 
 impl Lane<'_> {
+    /// Whether a body `height` tall has its name band at its top and its picture below it, as it has whenever the part
+    /// under the band is at least [`least_picture`](Self::least_picture) high; a shorter body draws its name over its
+    /// picture.
+    fn splits(&self, height: f32) -> bool {
+        height >= self.name_band + self.least_picture
+    }
+
     fn info(&self, id: ClipId) -> Option<&ClipInfo<'_>> {
         self.clips.iter().find(|clip| clip.id == id)
     }
@@ -1608,14 +1616,15 @@ impl Lane<'_> {
         span.is_positive().then_some(span)
     }
 
-    /// What the lane gives a clip's content: the name band at the top and the picture below it on a body at least two
-    /// bands high; on a shorter body the picture is the whole body inset by a `hairline`, with the band at its top, so
-    /// the name is drawn over the picture.
+    /// What the lane gives a clip's content: the name band at the top and the picture below it on a body that
+    /// [`splits`](Self::splits); on a shorter body the picture is the whole body inset by a `hairline`, with the band at
+    /// its top, so the name is drawn over the picture.
     // filmcraft: crates/ui-egui/src/panels/timeline/waveforms.rs:3 `waveform_zone_height`.
-    fn face(&self, clip: &ClipInfo<'_>, fill: DataColor, band: f32, hairline: f32) -> ClipFace {
+    fn face(&self, clip: &ClipInfo<'_>, fill: DataColor, hairline: f32) -> ClipFace {
         let whole = self.whole(clip);
+        let band = self.name_band;
         let top_band = |of: Rect| Rect::from_min_max(of.min, pos2(of.max.x, (of.top() + band).min(of.bottom())));
-        if whole.height() >= 2.0 * band {
+        if self.splits(whole.height()) {
             let name_band = top_band(whole);
             ClipFace { fill, name_band, picture: Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max) }
         } else {

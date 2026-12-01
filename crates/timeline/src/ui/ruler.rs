@@ -57,8 +57,9 @@ const LABEL_ROLE: TypeRole = TypeRole::Caption;
 const SPLIT_ARM_SHARE: f32 = 0.6;
 /// Where a split-edit tag sits from its bracket, in arms.
 const SPLIT_TAG_ARMS: f32 = 2.0;
-/// Labelled ticks are at least this many label heights apart.
-const LABEL_GAP_LINES: f32 = 7.0;
+/// Labelled ticks are at least this many label heights apart: room for a timecode label and the gap that keeps it apart
+/// from the next, as video editors space their rulers.
+const LABEL_GAP_LINES: f32 = 8.0;
 /// Ticks are at least this many label heights apart.
 const TICK_GAP_LINES: f32 = 0.75;
 
