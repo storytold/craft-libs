@@ -138,6 +138,53 @@ fn radio_choices_require_an_explicit_noninteractive_conversion() {
 }
 
 #[test]
+fn radio_wrappers_at_every_table_level_require_explicit_conversion() {
+    use craft_wordmodel::Table;
+    use std::sync::Arc;
+
+    let mut radio = radio_choices().control_ranges(StoryRef::Body)[1].control.clone();
+    radio.title.clear();
+    radio.block = true;
+    let mut bypassed = Vec::new();
+    for nesting in [0, 1, 3] {
+        for level in ["table", "row", "cell"] {
+            let mut table = Table::new(1, 1, 144.0);
+            table.rows[0].cells[0].blocks = Document::from_text("◉").body;
+            let wrap = match level {
+                "table" => &mut table.controls,
+                "row" => &mut table.rows[0].controls,
+                _ => &mut table.rows[0].cells[0].controls,
+            };
+            wrap.open.push(radio.clone());
+            wrap.close = 1;
+            let mut blocks = vec![Arc::new(Block::Table(table))];
+            for _ in 0..nesting {
+                let mut outer = Table::new(1, 1, 144.0);
+                outer.rows[0].cells[0].blocks = blocks;
+                blocks = vec![Arc::new(Block::Table(outer))];
+            }
+            let mut doc = Document::new();
+            doc.body = blocks;
+            // Exercise the actual default writer, not just its preflight helper. Collect all
+            // bypasses so a regression names every structural level it silently converted.
+            if !matches!(write(&doc), Err(craft_docx::DocxError::RadioControls)) {
+                bypassed.push(format!("{level}, nesting={nesting}"));
+            }
+            let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
+            let bytes = craft_docx::write_as_with_options(&doc, craft_docx::Flavor::Document, options).unwrap();
+            let xml = document_xml(&bytes);
+            assert!(!xml.contains("<w14:checkbox"), "{level}, nesting={nesting}: {xml}");
+            let restored = read(&bytes).unwrap();
+            let controls = controls(&restored);
+            assert_eq!(controls.len(), 1, "{level}, nesting={nesting}");
+            assert!(!controls[0].lock.can_edit() && matches!(controls[0].kind, ControlKind::RichText));
+            assert!(restored.plain_text(StoryRef::Body).contains('◉'));
+        }
+    }
+    assert!(bypassed.is_empty(), "default export silently flattened radio wrappers: {bypassed:?}");
+}
+
+#[test]
 fn every_kind_reads_with_its_properties() {
     let d = read(&form()).unwrap();
     assert_intro_control(&d);

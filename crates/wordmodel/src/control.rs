@@ -528,9 +528,15 @@ fn balance_list(bl: &mut Blocks) -> usize {
 }
 
 impl Document {
-    /// Whether a whole control in any story retains editable radio-button semantics.
+    /// Whether any retained control in any story has editable radio-button semantics.
     pub fn has_radio_controls(&self) -> bool {
-        self.control_stories().into_iter().any(|story| self.control_ranges(story).iter().any(|r| r.control.radio_state().is_some()))
+        self.control_stories().into_iter().filter_map(|story| self.story(story)).any(|blocks| {
+            let mut found = false;
+            // Positional ranges omit table/row/cell wrappers. Those wrappers are still written
+            // as SDTs, so they need the same explicit permission to lose radio interactivity.
+            walk_controls(blocks, &mut |control| found |= control.radio_state().is_some());
+            found
+        })
     }
 
     fn control_stories(&self) -> Vec<StoryRef> {
