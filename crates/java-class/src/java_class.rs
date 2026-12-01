@@ -236,7 +236,7 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
             }
         }
         AccessKind::Class | AccessKind::InnerClass => {
-            for (bit, name) in [
+            let class_flags = [
                 (0x0020u16, "super"),
                 (0x0200, "interface"),
                 (0x0400, "abstract"),
@@ -244,10 +244,13 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
                 (0x2000, "annotation"),
                 (0x4000, "enum"),
                 (0x8000, "module"),
-            ] {
+            ];
+            // Bits with a class name; unmapped bits (such as 0x0040) are not flags of note.
+            let named = common.iter().chain(class_flags.iter()).fold(0u16, |m, (bit, _)| m | bit);
+            for (bit, name) in class_flags {
                 if flags & bit != 0 {
                     // "super" is an internal marker on classes; hide it unless it is the only flag of note.
-                    if name == "super" && kind == AccessKind::Class && flags != 0x0020 {
+                    if name == "super" && kind == AccessKind::Class && flags & named != 0x0020 {
                         continue;
                     }
                     v.push(name);
@@ -1146,6 +1149,15 @@ mod tests {
         let normal = access_flags(0x0021, AccessKind::Class);
         assert!(normal.contains(&"public"), "{normal:?}");
         assert!(!normal.contains(&"super"), "{normal:?}");
+    }
+
+    #[test]
+    fn acc_super_ignores_unmapped_class_bits() {
+        // 0x0040 has no class meaning, so 0x0060 still has ACC_SUPER as its only flag of note.
+        assert_eq!(access_flags(0x0060, AccessKind::Class), ["super"]);
+        assert_eq!(access_flags(0x0120, AccessKind::Class), ["super"]);
+        // A mapped flag alongside it still hides ACC_SUPER.
+        assert_eq!(access_flags(0x0061, AccessKind::Class), ["public"]);
     }
 
     #[test]
