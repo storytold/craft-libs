@@ -377,17 +377,76 @@ impl Bvh {
             return Self::hit_tri_wide(t, o, d);
         }
         let s = o - t[0];
-        let u = s.dot(p) * inv;
+        let un = s.dot(p);
+        let u = un * inv;
         let q = s.cross(e1);
-        let v = d.dot(q) * inv;
+        let vn = d.dot(q);
+        let v = vn * inv;
         let w = 1.0 - u - v;
         if !(u.is_finite() && v.is_finite() && w.is_finite()) {
             return Self::hit_tri_wide(t, o, d);
         }
-        if u.min(v).min(w) < -NEAR {
-            return None;
-        }
-        if u.min(v).min(w) <= NEAR {
+        let min_weight = u.min(v).min(w);
+        if min_weight < -NEAR || min_weight > NEAR {
+            let p_products =
+                Vec3::new((d.y * e2.z).abs() + (d.z * e2.y).abs(), (d.z * e2.x).abs() + (d.x * e2.z).abs(), (d.x * e2.y).abs() + (d.y * e2.x).abs());
+            let products = e1.abs().dot(p_products);
+            // The determinant bound covers triple-product rounding and underflow.
+            let det_error = 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + e1.abs().element_sum());
+            if !det_error.is_finite() || det.abs() <= det_error {
+                return Self::hit_tri_wide(t, o, d);
+            }
+            // Each numerator bound covers coordinate differences, rounding, and underflow.
+            let bound_u = || {
+                let products = s.abs().dot(p_products);
+                (products, 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + s.abs().element_sum()))
+            };
+            let bound_v = || {
+                let q_products = Vec3::new(
+                    (s.y * e1.z).abs() + (s.z * e1.y).abs(),
+                    (s.z * e1.x).abs() + (s.x * e1.z).abs(),
+                    (s.x * e1.y).abs() + (s.y * e1.x).abs(),
+                );
+                let products = d.abs().dot(q_products);
+                (products, 16.0 * f32::EPSILON * products + f32::MIN_POSITIVE * (1.0 + d.abs().element_sum()))
+            };
+            let (mut u_bound, mut v_bound) = (None, None);
+            let sign = det.signum();
+            let (un_signed, vn_signed, wn_signed) = (un * sign, vn * sign, ((det - un) - vn) * sign);
+            if min_weight < -NEAR {
+                if u < -NEAR {
+                    let (_, error) = *u_bound.get_or_insert_with(bound_u);
+                    if error.is_finite() && un_signed < -error {
+                        return None;
+                    }
+                }
+                if v < -NEAR {
+                    let (_, error) = *v_bound.get_or_insert_with(bound_v);
+                    if error.is_finite() && vn_signed < -error {
+                        return None;
+                    }
+                }
+                if w >= -NEAR {
+                    return Self::hit_tri_wide(t, o, d);
+                }
+            }
+            let (u_products, u_error) = *u_bound.get_or_insert_with(bound_u);
+            let (v_products, v_error) = *v_bound.get_or_insert_with(bound_v);
+            // The remaining weight bound also covers the two numerator subtractions.
+            let w_error = 32.0 * f32::EPSILON * (products + u_products + v_products) + det_error + u_error + v_error;
+            if !(u_error.is_finite() && v_error.is_finite() && w_error.is_finite()) {
+                return Self::hit_tri_wide(t, o, d);
+            }
+            if min_weight < -NEAR {
+                if wn_signed < -w_error {
+                    return None;
+                }
+                return Self::hit_tri_wide(t, o, d);
+            }
+            if un_signed <= u_error || vn_signed <= v_error || wn_signed <= w_error {
+                return Self::hit_tri_wide(t, o, d);
+            }
+        } else {
             return Self::hit_tri_wide(t, o, d);
         }
         // A distance numerator that rounds to zero or below the normal range may still belong
@@ -401,37 +460,48 @@ impl Bvh {
     }
 
     fn hit_tri_wide(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
-        const EDGE: f64 = 1e-9;
         let (a, b, c) = (t[0].as_dvec3(), t[1].as_dvec3(), t[2].as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let (e1, e2) = (b - a, c - a);
         let p = d.cross(e2);
         let det = e1.dot(p);
-        let products = e1.abs().dot(glam::DVec3::new(
-            (d.y * e2.z).abs() + (d.z * e2.y).abs(),
-            (d.z * e2.x).abs() + (d.x * e2.z).abs(),
-            (d.x * e2.y).abs() + (d.y * e2.x).abs(),
-        ));
+        let p_products =
+            DVec3::new((d.y * e2.z).abs() + (d.z * e2.y).abs(), (d.z * e2.x).abs() + (d.x * e2.z).abs(), (d.x * e2.y).abs() + (d.y * e2.x).abs());
+        let products = e1.abs().dot(p_products);
         if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
             return Self::hit_tri_exact([a, b, c], o, d);
         }
-        let inv = 1.0 / det;
         let s = o - a;
-        let u = s.dot(p) * inv;
+        let un = s.dot(p);
         let q = s.cross(e1);
-        let v = d.dot(q) * inv;
-        if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
+        let vn = d.dot(q);
+        let wn = (det - un) - vn;
+        let q_products =
+            DVec3::new((s.y * e1.z).abs() + (s.z * e1.y).abs(), (s.z * e1.x).abs() + (s.x * e1.z).abs(), (s.x * e1.y).abs() + (s.y * e1.x).abs());
+        let u_products = s.abs().dot(p_products);
+        let v_products = d.abs().dot(q_products);
+        // Each triple product has at most eight roundings through the differences, cross and
+        // dot products. 16 EPSILON also covers rounding the absolute product sums and bounds.
+        let u_error = 16.0 * f64::EPSILON * u_products + SUBNORMAL_SLACK;
+        let v_error = 16.0 * f64::EPSILON * v_products + SUBNORMAL_SLACK;
+        // 32 EPSILON covers all three triple-product errors and the two subtractions in wn.
+        let w_error = 32.0 * f64::EPSILON * (products + u_products + v_products) + SUBNORMAL_SLACK;
+        let sign = det.signum();
+        let (un_signed, vn_signed, wn_signed) = (un * sign, vn * sign, wn * sign);
+        if un_signed < -u_error || vn_signed < -v_error || wn_signed < -w_error {
             return None;
+        }
+        if un_signed <= u_error || vn_signed <= v_error || wn_signed <= w_error {
+            return Self::hit_tri_exact([a, b, c], o, d);
         }
         // A distance numerator within its rounding bound of zero may be exactly zero, a ray that
         // starts on the plane, so the exact path decides it.
         let numerator = e2.dot(q);
-        let q_products =
-            DVec3::new((s.y * e1.z).abs() + (s.z * e1.y).abs(), (s.z * e1.x).abs() + (s.x * e1.z).abs(), (s.x * e1.y).abs() + (s.y * e1.x).abs());
         if numerator.abs() <= 16.0 * f64::EPSILON * e2.abs().dot(q_products) + SUBNORMAL_SLACK {
             return Self::hit_tri_exact([a, b, c], o, d);
         }
-        let tt = numerator * inv;
+        let inv = 1.0 / det;
+        let (tt, u, v) = (numerator * inv, un * inv, vn * inv);
         let distance = tt as f32;
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
     }
@@ -2930,6 +3000,111 @@ mod tests {
             let bvh = review_triangle(triangle);
             assert_eq!(bvh.closest(a + Vec3::Z, Vec3::new(offset, offset, -1.0), 10.0), None);
             assert_eq!(bvh.closest(a + Vec3::Z, Vec3::NEG_Z, 10.0).map(|h| h.t), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn ray_with_a_tiny_negative_barycentric_misses() {
+        // These f32 powers of two give the exact weights (-2^-31, 1/4, 3/4 + 2^-31).
+        // The negative weight is between -1e-9 and zero and within hit_tri's NEAR threshold,
+        // so hit_tri defers to hit_tri_wide. Permutations test u, v and w with both det signs.
+        let o = Vec3::new(-2.0_f32.powi(-31), 0.25, 1.0);
+        for triangle in [
+            [Vec3::ZERO, Vec3::X, Vec3::Y],
+            [Vec3::Y, Vec3::ZERO, Vec3::X],
+            [Vec3::X, Vec3::Y, Vec3::ZERO],
+            [Vec3::ZERO, Vec3::Y, Vec3::X],
+            [Vec3::X, Vec3::ZERO, Vec3::Y],
+            [Vec3::Y, Vec3::X, Vec3::ZERO],
+        ] {
+            assert!(Bvh::hit_tri(&triangle, o, Vec3::NEG_Z).is_none(), "{triangle:?}");
+            assert!(Bvh::hit_tri_wide(&triangle, o, Vec3::NEG_Z).is_none(), "{triangle:?}");
+        }
+    }
+
+    #[test]
+    fn ray_with_a_tiny_positive_barycentric_hits() {
+        // Mirroring the negative case gives exact weights (2^-31, 1/4, 3/4 - 2^-31).
+        // Every weight is positive; the smallest is within hit_tri's NEAR threshold.
+        let o = Vec3::new(2.0_f32.powi(-31), 0.25, 1.0);
+        for triangle in [
+            [Vec3::ZERO, Vec3::X, Vec3::Y],
+            [Vec3::Y, Vec3::ZERO, Vec3::X],
+            [Vec3::X, Vec3::Y, Vec3::ZERO],
+            [Vec3::ZERO, Vec3::Y, Vec3::X],
+            [Vec3::X, Vec3::ZERO, Vec3::Y],
+            [Vec3::Y, Vec3::X, Vec3::ZERO],
+        ] {
+            assert_eq!(Bvh::hit_tri(&triangle, o, Vec3::NEG_Z).map(|hit| hit.0), Some(1.0), "{triangle:?}");
+            assert_eq!(Bvh::hit_tri_wide(&triangle, o, Vec3::NEG_Z).map(|hit| hit.0), Some(1.0), "{triangle:?}");
+        }
+    }
+
+    #[test]
+    fn wide_ray_with_a_tiny_negative_barycentric_misses_exactly() {
+        let offset = -2.0_f32.powi(-54);
+        assert_eq!(f64::from(offset), -2.0_f64.powi(-54));
+        let triangle = [Vec3::X, Vec3::ZERO, Vec3::Y];
+        let o = Vec3::new(offset, 0.25, 1.0);
+        // Subtracting vertex X rounds s.x to -1 in f64. The f64 numerators are
+        // (det, un, vn) = (-1, -3/4, -1/4), so wn = 0 forces the exact fallback.
+        // The exact weight at X is -2^-54, which lies outside the triangle.
+        assert_eq!(o.as_dvec3().x - 1.0, -1.0);
+        assert!(Bvh::hit_tri_wide(&triangle, o, Vec3::NEG_Z).is_none());
+    }
+
+    #[test]
+    fn wide_ray_with_a_tiny_positive_barycentric_hits_exactly() {
+        let offset = 2.0_f32.powi(-54);
+        assert_eq!(f64::from(offset), 2.0_f64.powi(-54));
+        let triangle = [Vec3::X, Vec3::ZERO, Vec3::Y];
+        let o = Vec3::new(offset, 0.25, 1.0);
+        // Subtracting vertex X also rounds s.x to -1 for the positive offset.
+        // The same zero f64 weight forces exact evaluation of the weight +2^-54.
+        assert_eq!(o.as_dvec3().x - 1.0, -1.0);
+        assert_eq!(Bvh::hit_tri_wide(&triangle, o, Vec3::NEG_Z).map(|hit| hit.0), Some(1.0));
+    }
+
+    #[test]
+    fn ray_vertex_hit_survives_f32_barycentric_cancellation() {
+        let n = 8_388_609.0_f32;
+        let d = Vec3::new(1.0, 2.0, 1.0);
+        let o = Vec3::new(-n, -2.0 * n, -n);
+        let [a, b, c] = [Vec3::ZERO, Vec3::X, Vec3::new(0.0, -9.0, -3.0)];
+        // The stored origin equals -N * d exactly, so o + N * d is vertex zero.
+        // The direction is not parallel to the triangle's plane, so the exact hit is t = N.
+        for triangle in [[a, b, c], [a, c, b], [b, c, a], [b, a, c], [c, a, b], [c, b, a]] {
+            assert_eq!(Bvh::hit_tri(&triangle, o, d).map(|hit| hit.0), Some(n), "{triangle:?}");
+            let bvh = review_triangle(triangle);
+            assert_eq!(bvh.closest(o, d, f32::MAX).map(|hit| hit.t), Some(n), "{triangle:?}");
+        }
+    }
+
+    #[test]
+    fn ray_outside_vertex_zero_with_positive_f32_weights_misses() {
+        let n = 8_388_609.0_f32;
+        let d = Vec3::new(1.0, 2.0, 1.0);
+        let o = Vec3::new(-n, -2.0 * n, -n);
+        let triangle = [Vec3::new(-0.25, 1.125, 0.375), Vec3::new(-32.25, 1.125, 0.375), Vec3::new(-0.25, -7.875, -2.625)];
+        // The stored origin equals -N * d exactly. The plane y = 3z intersects the ray
+        // only at t = N and point zero, whose exact weights are (u, v, w) = (-1/128, 1/8, 113/128).
+        // The f32 numerators are (det, un, vn) = (-96, -8, -64), so all f32 weights exceed NEAR.
+        assert!(Bvh::hit_tri(&triangle, o, d).is_none());
+    }
+
+    #[test]
+    fn wide_ray_hits_large_coordinates_on_and_inside_an_edge() {
+        let a = Vec3::new(1_000_000.0, 2_000_000.0, 3_000_000.0);
+        let b = Vec3::new(7_000_000.0, 4_000_000.0, 5_000_000.0);
+        let c = Vec3::new(2_000_000.0, 8_000_000.0, 9_000_000.0);
+        let d = Vec3::new(3_000_000.0, -2_000_000.0, -4_000_000.0);
+        // All coordinates are multiples of 16. The midpoint and the offset by (c - a) / 16
+        // are exact in f32, with weights (u, v) of (1/2, 0) and (1/2, 1/16).
+        // Subtracting d is also exact, so each ray intersects at exactly t = 1.
+        for point in [(a + b) / 2.0, (a + b) / 2.0 + (c - a) / 16.0] {
+            for triangle in [[a, b, c], [a, c, b]] {
+                assert_eq!(Bvh::hit_tri_wide(&triangle, point - d, d).map(|hit| hit.0), Some(1.0), "{triangle:?}, {point}");
+            }
         }
     }
 
