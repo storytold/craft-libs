@@ -312,6 +312,8 @@ pub struct ZoomDrag {
     anchor: Pos2,
     doc: Point,
     zoom0: f64,
+    scrub_limit: Option<(f32, f64)>,
+    left_first_scrub_limit: bool,
     corner: Option<Pos2>,
 }
 
@@ -321,7 +323,14 @@ impl ZoomDrag {
 
     /// A drag pressed at `screen` on `view`. `scrubby` is the Zoom tool's Scrubby Zoom option.
     pub fn begin(view: &CanvasView, screen: Pos2, scrubby: bool, pixels_per_point: f32) -> Self {
-        Self { anchor: screen, doc: view.to_doc(screen), zoom0: zoom::device(view, pixels_per_point), corner: (!scrubby).then_some(screen) }
+        Self {
+            anchor: screen,
+            doc: view.to_doc(screen),
+            zoom0: zoom::device(view, pixels_per_point),
+            scrub_limit: None,
+            left_first_scrub_limit: false,
+            corner: (!scrubby).then_some(screen),
+        }
     }
 
     /// The pointer moved to `pointer`: a scrub zooms `view` about the press point; a rectangle moves its corner (the
@@ -330,7 +339,16 @@ impl ZoomDrag {
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
-                let next = Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x, size, scheme);
+                let (origin_x, origin_zoom) = self.scrub_limit.unwrap_or((self.anchor.x, self.zoom0));
+                let next = Self::scrub_zoom(origin_zoom, pointer.x - origin_x, size, scheme);
+                if !self.left_first_scrub_limit && pointer.x.is_finite() {
+                    if next == scheme.min(size) || next == scheme.max_device() {
+                        // Follow the pointer while it stays at the first limit. The original zoom anchor stays fixed.
+                        self.scrub_limit = Some((pointer.x, next));
+                    } else if self.scrub_limit.is_some() {
+                        self.left_first_scrub_limit = true;
+                    }
+                }
                 if (next / zoom::device(view, pixels_per_point) - 1.0).abs() > 1e-12 {
                     zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
                 }
@@ -382,3 +400,7 @@ impl ZoomDrag {
         scheme.clamp(zoom0 * doublings.exp2(), size)
     }
 }
+
+#[cfg(test)]
+#[path = "zoom_motion_scrub_clamp_tests.rs"]
+mod scrub_clamp_tests;
