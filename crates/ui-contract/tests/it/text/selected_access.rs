@@ -1313,10 +1313,19 @@ fn key_input_after_a_selection_that_moves_the_focus_reaches_the_new_editor() {
         events.push(typed);
         fixture.frame(events).settle();
         let keyed = |inputs: &RefCell<Vec<EditorInput>>| -> Vec<EditorInput> {
-            inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Text(_) | EditorInput::Move(..))).cloned().collect()
+            inputs
+                .borrow()
+                .iter()
+                .filter(|input| matches!(input, EditorInput::Text(_) | EditorInput::Move(..) | EditorInput::Select { .. }))
+                .cloned()
+                .collect()
         };
         let (old, new) = (keyed(&inputs[0]), keyed(&inputs[1]));
-        if !old.is_empty() || new != [expected.clone()] {
+        let selected_first = matches!(
+            new.first(),
+            Some(EditorInput::Select { anchor, focus, .. }) if anchor.line == 0 && anchor.byte == 1 && focus.line == 0 && focus.byte == 3
+        );
+        if !old.is_empty() || new.len() != 2 || !selected_first || new[1] != expected {
             wrong.push(format!("{what}: the editor that had the focus took {old:?}, the selected one {new:?}, not {expected:?}"));
         }
     }
@@ -2055,6 +2064,7 @@ fn a_scroll_request_before_a_tab_does_not_hold_the_tab() {
     assert_eq!(&*values[0].borrow(), "Before", "the commit after the Tab does not reach the first field");
     assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the Tab moves the focus on");
     fixture.settle();
+    assert_eq!(&*values[0].borrow(), "Before", "the replayed commit does not reach the first field");
 }
 
 #[trial]
