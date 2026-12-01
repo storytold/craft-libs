@@ -87,7 +87,6 @@ impl<'a> ColorPopover<'a> {
     }
 
     /// The well fills the width of its row, as a property row's colour value does, instead of standing square.
-    #[must_use]
     pub fn wide(mut self) -> Self {
         self.wide = true;
         self
