@@ -104,6 +104,6 @@ fn vbr_keeps_to_its_maximum_after_a_stretch_of_empty_picture() {
     for (n, p) in packets[first_busy..].iter().enumerate() {
         spent += p.data.len() as f64 * 8.0;
         let allowed = buffer + max_bits_per_frame * (n + 1) as f64;
-        assert!(spent <= allowed * 1.05, "{:.0} kbit in the first {} busy packets, {:.0} kbit allowed", spent / 1000.0, n + 1, allowed / 1000.0);
+        assert!(spent <= allowed, "{:.0} kbit in the first {} busy packets, {:.0} kbit allowed", spent / 1000.0, n + 1, allowed / 1000.0);
     }
 }

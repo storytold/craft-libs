@@ -277,7 +277,14 @@ impl RateControl {
             let coef = borrowed.unwrap_or(self.coef[ti]);
             // A borrowed coefficient is a rougher guess (it was measured on another frame type at another QP), so
             // the frame may plan on half of the buffer instead of 80% of it.
-            let room = fill * if borrowed.is_some() { 0.5 } else { 0.8 };
+            let mut room = fill * if borrowed.is_some() { 0.5 } else { 0.8 };
+            // A P or B frame is one of many: let it take what a quarter second of them would share, so a full
+            // buffer is spent over several frames at a QP that rises with each, and not in a handful of frames at
+            // the lowest QP followed by frames at the highest. The coefficient follows the QP (a frame costs more
+            // than `1 / qscale` says as the QP rises), so a slow rise is also what keeps the predictions right.
+            if ti != 0 {
+                room = room.min(fill / (self.fps * 0.25).max(1.25));
+            }
             // Up to QP 51 from wherever the rate model put it: a limit on the number of steps stops short of the QP
             // that fits when the model asks for the lowest one.
             while qp < 51.0 && coef * cplx / qp2qscale(qp) > room {
