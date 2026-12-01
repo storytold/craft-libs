@@ -15,7 +15,7 @@ pub type Migration = fn(Value) -> Result<Value, String>;
 /// edit a shipped one.
 pub const MIGRATIONS: &[Migration] = &[
     v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14,
-    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21,
+    v14_to_v15, v15_to_v16, v16_to_v17, v17_to_v18, v18_to_v19, v19_to_v20, v20_to_v21, v21_to_v22,
 ];
 
 /// The schema version this build writes (and the newest it reads).
@@ -281,6 +281,12 @@ fn v20_to_v21(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
+/// v21 → v22: a sequence may lock its markers (`markers_locked`). Existing sequences are unlocked;
+/// older builds must refuse such projects instead of silently dropping the lock when saving.
+fn v21_to_v22(doc: Value) -> Result<Value, String> {
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +375,23 @@ mod tests {
         let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
         assert_eq!(version, 20);
         assert_eq!(file.project["effects"][0]["masks"][0]["color"], range);
+    }
+    /// Schema 22 (marker locks): a v21 project upgrades with its data untouched, and a v22 project
+    /// with a sequence whose markers are locked is read rather than refused as too new.
+    #[test]
+    fn v21_upgrades_and_v22_marker_locks_are_read() {
+        let sequence = json!({"Sequence": {"markers": []}});
+        let v21 = json!({"format": FORMAT_ID, "schema_version": 21, "project": {"items": {"1": {"kind": sequence}}, "root": {}}});
+        let up = migrate_with(MIGRATIONS, v21.clone(), 21).unwrap();
+        assert!(up["schema_version"].as_u64().unwrap() > 21);
+        assert_eq!(up["project"], v21["project"]);
+        let mut v22 = up;
+        v22["schema_version"] = json!(22);
+        v22["project"]["items"]["1"]["kind"]["Sequence"]["markers_locked"] = json!(true);
+        let bytes = serde_json::to_vec(&v22).unwrap();
+        let (file, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, 22);
+        assert_eq!(file.project["items"]["1"]["kind"]["Sequence"]["markers_locked"], json!(true));
     }
     #[test]
     fn saving_component_media_preserves_script_and_raw_data_from_v19() {
