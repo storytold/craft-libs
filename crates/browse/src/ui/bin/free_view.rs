@@ -2,7 +2,7 @@
 
 use craft_ui::contract::{CollectionEvent, ListDrag, Props as _, SelectMode, ShowCollection as _, request_rename};
 use craft_ui::primitives::textures::TextureKey;
-use craft_ui::tile_grid::TilePartEvent;
+use craft_ui::tile_grid::{CaptionPlace, TilePartEvent};
 use egui::Ui;
 
 use super::icon::{ASPECT, Cards, TileFacts, entries_of, stamp_of, tile_of};
@@ -75,6 +75,7 @@ where
         .placement(placement)
         .aspect(ASPECT)
         .flow_all(searching)
+        .caption(CaptionPlace::BelowInline)
         .drop_into(drop_into)
         .rename(true)
         .deletable(true)

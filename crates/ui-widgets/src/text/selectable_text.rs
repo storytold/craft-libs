@@ -15,7 +15,7 @@ use egui::{Rect, Response, Vec2};
 /// The selection part that shows the text.
 const TEXT: PartKey = PartKey::new("text");
 
-/// The style of selectable text: padding from the control metrics when it is inset like a field's text, no surface,
+/// The style of selectable text: padding and height from the control metrics when it stands in a field's place, no surface,
 /// the body role in the colour of its shade or tone.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -43,7 +43,8 @@ pub struct SelectableText<'a> {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
-    /// The text is inset by the control padding, as the text of a field.
+    /// The text stands in a field's place: inset by the control padding and a control high, its line centred, so a
+    /// readout beside a column of fields keeps their pitch.
     #[style_key]
     #[prop(flag)]
     field_inset: bool,
@@ -113,7 +114,12 @@ impl Component for SelectableText<'_> {
         let text = &cx.tokens.color.text;
         let color = key.shade.color(key.tone, cx);
         let off = States::new(color, color, color, cx.color(text.disabled));
-        let metrics = if key.field_inset { Metrics::new().padding(Insets::horizontal(cx.control().pad_x)) } else { Metrics::new() };
+        let control = cx.control();
+        let metrics = if key.field_inset {
+            Metrics::new().padding(Insets::horizontal(control.pad_x)).min_size(Vec2::new(0.0, control.height))
+        } else {
+            Metrics::new()
+        };
         SelectableStyle { metrics, text: TextLook::new(TypeRole::Body, Stateful::new(color).off(off)) }
     }
 

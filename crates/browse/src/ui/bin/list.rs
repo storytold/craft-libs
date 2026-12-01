@@ -387,56 +387,50 @@ pub(super) fn item_of<K, M: BinModel<K> + ?Sized>(model: &M, key: &K) -> BinItem
 }
 
 /// The rows in display order: the shown bin's children, bins before items, each open bin's children under it;
-/// or, while searching, the matching items of every sub-bin.
+/// while searching, every bin open with only its matching items.
 fn build_rows<K, M>(model: &M, state: &BinState<K>, sort: Option<&ColumnSort>, collator: &Collator) -> Vec<Row<K>>
 where
     K: Clone + Eq + Hash,
     M: BinModel<K> + ?Sized,
 {
     let mut rows = Vec::new();
-    if state.search.trim().is_empty() {
-        push_children(model, state, state.shown.as_ref(), sort, collator, 0, &mut rows);
-    } else {
-        let mut found = Vec::new();
-        super::search::collect_matches(model, state.shown.as_ref(), &state.search, 0, &mut found);
-        let entries = sort_entries(model, sort, collator, found.into_iter().map(BinEntry::Item).collect());
-        for entry in entries {
-            let (BinEntry::Item(key) | BinEntry::Bin(key)) = entry;
-            let name = item_of(model, &key).name;
-            rows.push(Row { key, depth: 0, group: false, open: false, name });
-        }
-    }
+    let search = state.search.trim();
+    let walk = Walk { state, sort, collator, filter: (!search.is_empty()).then_some(search) };
+    walk.push_children(model, state.shown.as_ref(), 0, &mut rows);
     rows
 }
 
-fn push_children<K, M>(
-    model: &M,
-    state: &BinState<K>,
-    parent: Option<&K>,
-    sort: Option<&ColumnSort>,
-    collator: &Collator,
-    depth: usize,
-    rows: &mut Vec<Row<K>>,
-) where
-    K: Clone + Eq + Hash,
-    M: BinModel<K> + ?Sized,
-{
-    let mut children = Vec::new();
-    model.children(parent, &mut children);
-    for entry in sort_entries(model, sort, collator, children) {
-        match entry {
-            BinEntry::Bin(key) => {
-                let open = state.expanded.is_open(&key);
-                let name = item_of(model, &key).name;
-                // Every bin is a group, so an empty one has its triangle and takes drops into it.
-                rows.push(Row { key: key.clone(), depth, group: true, open, name });
-                if open && depth < MAX_DEPTH {
-                    push_children(model, state, Some(&key), sort, collator, depth + 1, rows);
+/// What every level of the List view's rows is built from.
+struct Walk<'a, K: Clone + Eq + Hash> {
+    state: &'a BinState<K>,
+    sort: Option<&'a ColumnSort>,
+    collator: &'a Collator,
+    /// The search typed: the tree stays, every bin shows, open, and only the items whose names match, each under its
+    /// bin, so a match is seen where it lives.
+    filter: Option<&'a str>,
+}
+
+impl<K: Clone + Eq + Hash> Walk<'_, K> {
+    fn push_children<M: BinModel<K> + ?Sized>(&self, model: &M, parent: Option<&K>, depth: usize, rows: &mut Vec<Row<K>>) {
+        let mut children = Vec::new();
+        model.children(parent, &mut children);
+        for entry in sort_entries(model, self.sort, self.collator, children) {
+            match entry {
+                BinEntry::Bin(key) => {
+                    let open = self.filter.is_some() || self.state.expanded.is_open(&key);
+                    let name = item_of(model, &key).name;
+                    // Every bin is a group, so an empty one has its triangle and takes drops into it.
+                    rows.push(Row { key: key.clone(), depth, group: true, open, name });
+                    if open && depth < MAX_DEPTH {
+                        self.push_children(model, Some(&key), depth + 1, rows);
+                    }
                 }
-            }
-            BinEntry::Item(key) => {
-                let name = item_of(model, &key).name;
-                rows.push(Row { key, depth, group: false, open: false, name });
+                BinEntry::Item(key) => {
+                    let name = item_of(model, &key).name;
+                    if self.filter.is_none_or(|filter| super::search::name_matches(&name, filter)) {
+                        rows.push(Row { key, depth, group: false, open: false, name });
+                    }
+                }
             }
         }
     }
