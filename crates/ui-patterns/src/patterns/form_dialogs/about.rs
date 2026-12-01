@@ -29,7 +29,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::TypeRole;
 use crate::table::Table;
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabKind, TabStrip};
 use crate::text::SelectableText;
 use contributors::{Writer, sorted_indices};
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, SelectionChange, keyed};
@@ -433,10 +433,10 @@ impl Shown<'_> {
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
         // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
-        // layouts' are their text.
+        // layouts' are the app's dialog categories (`DialogTabLook`), as its other tabbed dialogs show them.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred | AboutLayout::Column => TabKind::Text,
+            AboutLayout::Centred | AboutLayout::Column => Env::of(ui).get::<DialogTabLook>().kind(),
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
             let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));

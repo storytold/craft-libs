@@ -14,7 +14,7 @@ pub(crate) mod stories;
 
 pub use end::StripEnd;
 
-use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabKind};
+use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabAlign, TabKind};
 use super::words::StripWords;
 use super::{Tab, TabPartEvent, TabRole};
 use crate::buttons::IconButton;
@@ -160,6 +160,8 @@ struct EndSlot {
 struct Report {
     /// The positions of the tabs that do not fit.
     hidden: Vec<usize>,
+    /// Where the first shown tab starts, from the start edge: 0 unless the tabs pack to the end (`TabAlign::End`).
+    tabs_start: f32,
     /// Where the last shown tab ends, from the start edge.
     tabs_end: f32,
     /// The width of the overflow button; 0 when every tab fits.
@@ -211,6 +213,7 @@ impl<K> Default for WheelCarry<K> {
 struct Fitting {
     selected: usize,
     mode: FitMode,
+    align: TabAlign,
     /// The contextual tabs, by position; empty when the strip has no `roles`.
     kept: Vec<bool>,
     /// The end items as the fit sees them, in the order given.
@@ -308,7 +311,7 @@ impl StripLayout {
         let (ends_room, ends) = self.fit_ends();
         let StripLayout { ideal, min, width, height, tab_gap, fitting, shown, left, wide, report, ctx, .. } = self;
         let tab_gap = *tab_gap;
-        let Fitting { selected, mode, kept, ghosts, departed, .. } = &*fitting;
+        let Fitting { selected, mode, align, kept, ghosts, departed, .. } = &*fitting;
         let mut lane = Vec::with_capacity(count + ghosts.len());
         for at in 0..=count {
             lane.extend(ghosts.iter().enumerate().filter(|(_, ghost)| ghost.before == at).map(|(k, _)| Lane::Ghost(k)));
@@ -339,7 +342,13 @@ impl StripLayout {
         *shown = vec![false; count];
         *left = vec![*width; count];
         *wide = vec![0.0; count];
-        let mut at = 0.0;
+        // Packed to the end, the tabs start where the room the fit leaves over ends.
+        let run = fit.shown.iter().map(|&(_, padded)| padded).sum::<f32>() - tab_gap;
+        let tabs_start = match align {
+            TabAlign::Start => 0.0,
+            TabAlign::End => (*width - ends_room - fit.overflow_width - run).max(0.0),
+        };
+        let mut at = tabs_start;
         let mut placed = Vec::with_capacity(fit.shown.len());
         let mut slots: Vec<Option<(f32, f32)>> = vec![None; *departed];
         for &(position, padded_extent) in &fit.shown {
@@ -373,7 +382,7 @@ impl StripLayout {
             .collect();
         if !crate::runtime::measure::active(ctx) {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
-                Report { hidden, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
+                Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
         }
     }
 }
@@ -557,6 +566,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The look of a panel strip's tabs ([`TabKind::Panel`]).
     #[prop]
     panel_look: super::PanelTabLook,
+    /// The edge the shown tabs pack against when they leave room over; the fit and the overflow menu are the same.
+    #[prop]
+    align: TabAlign,
     /// The tab the host shows. A click, Space, Enter or a drop reports the new one in the output.
     #[prop]
     shown: Option<K>,
@@ -632,6 +644,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             kind: TabKind::Document,
             large: false,
             panel_look: super::PanelTabLook::Plain,
+            align: TabAlign::Start,
             shown: None,
             tear_off: false,
             wheel_selects: false,
@@ -739,6 +752,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     /// The part of the row no tab, no overflow button and no end item takes, in screen space.
     fn empty_room(&self, content: Rect, rtl: bool) -> Rect {
         let report = self.report();
+        // Tabs packed to the end leave their room before them.
+        if report.tabs_start > 0.0 {
+            return Flow::new(content, rtl).take_start(report.tabs_start).0;
+        }
         let rest = Flow::new(content, rtl).take_end(report.ends_room).1.take_start(report.tabs_end).1;
         let rest = match (report.overflow > 0.0, self.kind.overflow_place()) {
             (false, _) => rest,
@@ -1122,8 +1139,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         // Each end item is measured in this pass, with its label and icon only.
         let ends = self.trailing.iter().map(|end| end.fit_item(cx)).collect();
         let look = cx.env::<super::DocumentTabLook>();
-        let fitting =
-            Fitting { selected, mode: self.kind.fit_mode_for(look, self.panel_look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
+        let fitting = Fitting {
+            selected,
+            mode: self.kind.fit_mode_for(look, self.panel_look),
+            align: self.align,
+            kept,
+            ends,
+            gap: cx.tokens.space.gap.inline,
+            ghosts,
+            departed,
+        };
         // Shrinking document tabs stand apart by the inline gap; the other kinds and looks touch.
         let tab_gap = if self.kind.shrinks_in(look) { cx.tokens.space.gap.inline } else { 0.0 };
         StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), tab_gap, fitting, self.report.clone(), cx.frame_ctx().clone())

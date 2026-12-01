@@ -58,6 +58,51 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// The tabs' rects and the overflow button's in a 600-point room, aligned to `align`, with `count` tabs named `name`.
+fn aligned_tabs(align: craft_ui::tabs::TabAlign, count: usize, name: &'static str, shown: usize) -> (Vec<(usize, Rect)>, Option<Rect>, Rect) {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = (0..count).map(|i| DocumentTab::new(i, format!("{name} {i}"))).collect();
+        let _ = DocumentTabs::new("Documents", &tabs).selected(shown).align(align).show(ui);
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    let tabs = (0..count).filter_map(|i| fixture.by_label(&format!("{name} {i}")).map(|node| (i, node.rect))).collect();
+    let more = fixture.by_label("More tabs").map(|node| node.rect);
+    let strip = fixture.by_label("Documents").expect("the strip").rect;
+    (tabs, more, strip)
+}
+
+#[trial]
+fn end_aligned_tabs_with_room_sit_against_the_strips_end() {
+    use craft_ui::tabs::TabAlign;
+    let (start, _, _) = aligned_tabs(TabAlign::Start, 2, "Cut", 0);
+    let (end, more, strip) = aligned_tabs(TabAlign::End, 2, "Cut", 0);
+    assert_eq!(end.len(), 2, "both tabs show: {end:?}");
+    assert!(more.is_none(), "tabs with room show no overflow button");
+    let (first, last) = (end[0].1, end[1].1);
+    assert!(
+        first.left() > start[0].1.left() && last.right() > start[1].1.right(),
+        "end-aligned tabs sit after start-aligned ones: {end:?} {start:?}"
+    );
+    assert!(
+        last.right() <= strip.right() + 0.5 && strip.right() - last.right() < first.left() - strip.left(),
+        "the tabs lie at the strip's end: {end:?} in {strip:?}"
+    );
+    assert!(first.right() <= last.left() + 0.5, "the tabs keep their order and do not overlap: {end:?}");
+}
+
+#[trial]
+fn end_aligned_tabs_that_overflow_keep_the_shown_tab_and_the_menu() {
+    use craft_ui::tabs::TabAlign;
+    let (tabs, more, strip) = aligned_tabs(TabAlign::End, 12, "Director's extended cut, reel", 11);
+    let more = more.expect("the overflow button");
+    assert!(tabs.len() < 12, "some tabs go to the menu: {tabs:?}");
+    assert!(tabs.iter().any(|(at, _)| *at == 11), "the shown tab stays in the strip: {tabs:?}");
+    assert!(tabs.iter().all(|(_, tab)| strip.contains_rect(*tab)), "every shown tab lies inside the strip: {tabs:?} in {strip:?}");
+    assert!(tabs.iter().all(|(_, tab)| tab.right() <= more.left() + 0.5), "the overflow button follows the tabs: {tabs:?} {more:?}");
+    assert!(more.right() <= strip.right() + 0.5, "the overflow button stays inside the strip: {more:?} {strip:?}");
+}
+
 #[trial]
 fn document_tabs_leave_space_between_neighbours() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -1550,6 +1595,25 @@ fn underlined_panel_tabs_shrink_to_two_letters_before_they_overflow() {
     let narrowest = (100..=600).step_by(4).map(|width| width as f32).find(|&width| at(width).0).expect("a wide strip shows every tab");
     let (all, two) = at(narrowest);
     assert!(all && two, "at the narrowest room that shows every tab ({narrowest}) a label is down to two letters and the ellipsis");
+}
+
+/// A lone underlined panel tab in a room too narrow for its least letters paints no text at all: no ellipsis clipped to
+/// a stray dot (FilmCraft's Tools panel at its narrowest).
+#[trial]
+fn a_panel_tab_with_no_room_for_its_least_letters_paints_no_text() {
+    use craft_ui::tabs::PanelTabLook;
+    let texts = |width: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Panels").kind(TabKind::Panel).panel_look(PanelTabLook::Underline).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |_, _| Tab::new("Tools"));
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        fixture.frame_shapes().iter().filter(|shape| matches!(shape, egui::Shape::Text(_))).count()
+    };
+    assert!(texts(200.0) > 0, "a tab with room shows its label");
+    assert_eq!(texts(14.0), 0, "a tab with no room for its least letters paints no text");
 }
 
 /// Document tabs in the underline look (FilmCraft's sequence tabs) mark the shown tab as underlined panel tabs do:
