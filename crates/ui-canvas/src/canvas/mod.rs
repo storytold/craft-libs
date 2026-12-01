@@ -907,8 +907,17 @@ impl<'a> Canvas<'a> {
         if let Some(start) = input.press.filter(|start| start.button == PointerButton::Middle) {
             let hits = crate::runtime::pointer::shapes_at(ctx, start.origin);
             let on_bar = hits.iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
+            let top = ctx.layer_id_at(start.origin);
             let owner = with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
-                canvases.last.iter().rev().copied().find(|id| hits.iter().any(|(owner, _)| owner == id))
+                canvases
+                    .last
+                    .iter()
+                    .rev()
+                    .find(|canvas| {
+                        hits.iter().any(|(owner, _)| *owner == canvas.id)
+                            || (canvas.screen.contains(start.origin) && top.is_some_and(|layer| canvas.transformed_children.contains(&layer)))
+                    })
+                    .map(|canvas| canvas.id)
             });
             motion.middle_content = (!on_bar && owner == Some(cx.core.id)).then(|| MiddleContent {
                 origin: start.origin,
@@ -932,7 +941,8 @@ impl<'a> Canvas<'a> {
             Vec2::ZERO
         };
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        (delta != Vec2::ZERO).then_some(delta * sign)
+        let scale = ctx.layer_transform_to_global(cx.response.layer_id).map_or(1.0, |map| map.scaling);
+        (delta != Vec2::ZERO).then_some(delta * (sign / scale))
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
@@ -1230,7 +1240,7 @@ impl Component for Canvas<'_> {
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        remember_middle_canvas(&cx.response.ctx, cx.core.id);
+        remember_middle_canvas(&cx.response.ctx, cx.core.id, cx.response.layer_id, cx.visible);
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
         self.pasted = match cx.clipboard().paste() {
@@ -1305,6 +1315,7 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
+        remember_middle_canvas_children(&cx.response.ctx, cx.core.id, cx.response.layer_id);
         let pass = self.tool_pass(&cx);
         let multi_tap = cx.take_multi_tap();
         let autoscroll = self.settled.and_then(|settled| settled.mark);
@@ -1324,33 +1335,61 @@ impl Component for Canvas<'_> {
     }
 }
 
-/// The wheel share a canvas without a view hands its tool: under [`NavigationOptions::invert_wheel_zoom`] the scroll
-/// and the lines run the other way and both pinch factors are inverted, so a tool that zooms by the wheel follows the
-/// option as a canvas with a view does.
 /// Canvas registration follows container order: outer canvases before nested ones. The pointer's hit record
 /// is from the last pass, so its matching canvas list must be from that same pass.
 #[derive(Clone, Default)]
 struct MiddleCanvases {
     pass: Option<u64>,
-    last: Vec<egui::Id>,
-    current: Vec<egui::Id>,
+    last: Vec<MiddleCanvas>,
+    current: Vec<MiddleCanvas>,
+}
+
+#[derive(Clone)]
+struct MiddleCanvas {
+    id: egui::Id,
+    screen: Rect,
+    transformed_children: Vec<egui::LayerId>,
 }
 
 fn middle_canvases_key(ctx: &Context) -> egui::Id {
     global("craft-ui middle content canvases", ctx.viewport_id())
 }
 
-fn remember_middle_canvas(ctx: &Context, id: egui::Id) {
+fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: egui::LayerId, rect: Rect) {
     if measure::active(ctx) {
         return;
     }
     let Some(pass) = frame::running(ctx) else { return };
+    let screen = ctx.layer_transform_to_global(layer).map_or(rect, |map| map * rect);
     with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
         if canvases.pass != Some(pass.pass_nr) {
             canvases.last = std::mem::take(&mut canvases.current);
             canvases.pass = Some(pass.pass_nr);
         }
-        canvases.current.push(id);
+        canvases.current.push(MiddleCanvas { id, screen, transformed_children: Vec::new() });
+    });
+}
+
+/// A node graph's transformed body sits on its own egui layer and hides the canvas's background hit.
+/// Remember child layers at the end of the canvas, while egui still has this pass's sublayer hierarchy.
+/// An untransformed child (for example a popup) is not canvas content.
+fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, parent: egui::LayerId) {
+    if measure::active(ctx) {
+        return;
+    }
+    let mut children = Vec::new();
+    let mut pending = ctx.memory(|memory| memory.areas().child_layers(parent).collect::<Vec<_>>());
+    while let Some(layer) = pending.pop() {
+        if children.contains(&layer) || ctx.layer_transform_to_global(layer).is_none() {
+            continue;
+        }
+        children.push(layer);
+        pending.extend(ctx.memory(|memory| memory.areas().child_layers(layer).collect::<Vec<_>>()));
+    }
+    with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+        if let Some(canvas) = canvases.current.iter_mut().rev().find(|canvas| canvas.id == id) {
+            canvas.transformed_children = children;
+        }
     });
 }
 
