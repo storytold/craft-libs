@@ -1616,6 +1616,32 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
     assert_eq!(back, Some(true), "the palette returns once the modal closed");
 }
 
+/// A window-rank layer of the root window with a focus scope of its own (a floating pane, a bar over a canvas) is no
+/// modal or popup: a palette that opens while it shows opens visible, and one already open stays.
+#[trial]
+fn a_palette_stays_while_the_root_shows_a_floating_pane() {
+    let windows = Windows::new();
+    let frame = |second: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+            Modal { common: Common::new(), props }.id_salt("pane").show(ui, |_, _| {});
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            if second {
+                Palette::new("second", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            }
+        })
+    };
+    let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
+    for _ in 0..4 {
+        assert!(!hidden(&frame(false)), "the palette does not hide under the pane");
+    }
+    let out = frame(true);
+    assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened beside the pane opens visible");
+    for _ in 0..3 {
+        assert!(!hidden(&frame(true)), "neither palette hides under the pane");
+    }
+}
+
 /// A palette that opens while the palettes still yield to a modal or popup of the root window that has just closed
 /// opens hidden and appears in the frames after.
 #[trial]
