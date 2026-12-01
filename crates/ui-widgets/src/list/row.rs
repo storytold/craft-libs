@@ -34,13 +34,13 @@ use crate::contract::Hosting;
 pub use output::{RowEvent, RowOutput};
 #[cfg(feature = "testing")]
 pub use placement::RowPlacement;
+pub(crate) use placement::chip_column_width;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
-pub(crate) use placement::chip_column_width;
 pub use placement::{TreeLeaves, tree_steps};
 pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
