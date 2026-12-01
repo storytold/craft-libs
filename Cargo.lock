@@ -1820,6 +1820,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-invoice",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -3155,6 +3156,16 @@ name = "craft-indd"
 version = "0.1.0"
 dependencies = [
  "indd",
+]
+
+[[package]]
+name = "craft-invoice"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

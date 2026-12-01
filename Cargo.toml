@@ -152,6 +152,7 @@ craft-gpu-providers = { path = "crates/gpu-providers" }
 craft-gpu-wgpu = { path = "crates/gpu-wgpu" }
 craft-i18n = { path = "crates/i18n" }
 craft-i18n-build = { path = "crates/i18n-build" }
+craft-invoice = { path = "crates/invoice" }
 craft-ipc = { path = "crates/ipc" }
 craft-idml = { path = "crates/idml" }
 craft-indd = { path = "crates/indd" }

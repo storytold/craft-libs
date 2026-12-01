@@ -239,6 +239,7 @@ craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
+craft-invoice = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -616,6 +617,8 @@ image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 imaging = ["dep:craft-imaging", "color-ui", "keymap"]
 
 indd = ["dep:craft-indd"]
+
+invoice = ["dep:craft-invoice"]
 
 ipc = ["dep:craft-ipc"]
 

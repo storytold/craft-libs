@@ -241,6 +241,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   from an app's `build.rs` (`CRAFT_I18N_DIR`, `CRAFT_I18N_REQUIRED`) as the table `craft-i18n`
   reads, with each regional locale's parent and the app's own catalogs merged in. No
   dependencies.
+- [`craft-invoice`](crates/invoice/README.md): a pure shared invoice-draft model with exact bounded decimal parsing and checked line-net/VAT-group arithmetic; no file, format or standards validation.
 - [`craft-raw`](crates/raw/README.md): camera raw files, the file-format layer, from LightCraft with
   what PhotoCraft's and FilmCraft's readers added: container parsing and decompression to a neutral
   raw image (samples, CFA, black and white levels, active area, crop, orientation, colour tags,
