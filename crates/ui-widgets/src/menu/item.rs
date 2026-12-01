@@ -231,6 +231,26 @@ pub enum MenuShortcut {
     Hidden,
 }
 
+/// Whether the rows of a context menu show their shortcuts. An app sets it once at its root (`RootEnv::values`); a
+/// menu is a context menu when a right click or the Menu key opens it (an opener with `Trigger::Context`, as
+/// [`Menu::context`](super::Menu::context) names), and its submenus are too. The rows of every other menu (a menu
+/// bar's, a button's) show theirs whatever it says, and a hidden shortcut still runs its command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ContextMenuShortcuts {
+    /// A context menu's rows show their shortcuts, as every other menu's.
+    #[default]
+    Shown,
+    /// A context menu's rows show no shortcut column; the menu bar keeps it. FilmCraft's, as production drew them.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for ContextMenuShortcuts {
+    fn root() -> Self {
+        ContextMenuShortcuts::Shown
+    }
+}
+
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
 /// A row bound to a command takes its label, shortcut, enabled and checked state from the command and fires it as a
 /// menu row.
@@ -409,8 +429,13 @@ impl<'a> MenuItem<'a> {
     }
 
     /// The shortcut as the `Kbd` that shows it: the caller's text, even on a row whose command has a chord; nothing
-    /// when hidden; else the bound command's chord, and nothing for a row with no command or no chord.
-    fn keys(&self, command: Option<&ResolvedCommand>) -> Option<Kbd> {
+    /// when hidden, or when the row's level is a context menu whose shortcuts the app hides
+    /// ([`ContextMenuShortcuts::Hidden`]); else the bound command's chord, and nothing for a row with no command or
+    /// no chord.
+    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Kbd> {
+        if level.shortcuts_hidden() {
+            return None;
+        }
         match &self.shortcut {
             MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
             MenuShortcut::Hidden => None,
@@ -488,7 +513,7 @@ impl<'a> MenuItem<'a> {
         let trail = if self.submenu {
             side
         } else {
-            self.keys(command).map_or(0.0, |keys| {
+            self.keys(command, level).map_or(0.0, |keys| {
                 let least = cx.proposal == Proposal::Min;
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
@@ -775,7 +800,7 @@ impl Component for MenuItem<'_> {
             let slot = Flow::new(placed.trail, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
-            && let Some(keys) = self.keys(command)
+            && let Some(keys) = self.keys(command, &level)
         {
             ui.face(SHORTCUT, keys);
         }

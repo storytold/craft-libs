@@ -334,6 +334,18 @@ impl<'a> Menu<'a> {
         menu.with_layer(|overlay| overlay.opened_by(opener, Trigger::Context))
     }
 
+    /// Whether the menu is a context menu: one of its openers opens it with `Trigger::Context` (a right click or the
+    /// Menu key).
+    fn is_context(&self) -> bool {
+        match &self.props.mount {
+            Mount::Layer(overlay) => overlay
+                .opener
+                .as_ref()
+                .is_some_and(|first| first.trigger == Trigger::Context || first.others.iter().any(|other| other.trigger == Trigger::Context)),
+            _ => false,
+        }
+    }
+
     /// The submenu of the row `row`, beside it. It closes with the menu the row sits in.
     pub fn submenu(label: impl Into<Label>, row: &Response) -> Self {
         let mut menu = Menu::new(label).with_layer(|_| layer(true).opened_by(row, Trigger::Click));
@@ -524,7 +536,7 @@ impl Component for Menu<'_> {
     }
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
-        level_env(cx, values, self.submenu, self.values, cx.style.pad, self.rows_key.clone());
+        level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
     }
 

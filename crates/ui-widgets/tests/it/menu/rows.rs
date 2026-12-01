@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuItem};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -469,4 +469,68 @@ fn a_menu_row_stands_a_menu_row_high() {
     let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
+}
+
+/// The texts painted beside a row's label: the shortcut a row shows.
+fn beside(fixture: &Fixture, label: &str) -> Vec<String> {
+    let row = fixture.by_label(label).unwrap_or_else(|| panic!("the row {label} shows")).rect;
+    other_runs(fixture, row, label).into_iter().map(|(text, _)| text).collect()
+}
+
+/// The shortcut texts the rows show under the root value `shortcuts`: Copy of a menu a right click on "Target" opens,
+/// Paste of its submenu, and Cut of a menu a click on "Tools" opens.
+fn shown_shortcuts(shortcuts: ContextMenuShortcuts) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    let target = Button::new("Target").show(ui);
+                    Menu::context("Edit", &target).show(ui, |ui, _| {
+                        MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                        Menu::submenu_row(ui, "More", |ui, _| {
+                            MenuItem::new("Paste").shortcut("Ctrl+V").show(ui);
+                        });
+                    });
+                    let tools = Button::new("Tools").show(ui);
+                    Menu::new("Tools menu").opened_by(&tools, Trigger::Click).show(ui, |ui, _| {
+                        MenuItem::new("Cut").shortcut("Ctrl+X").show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let tools = fixture.by_label("Tools").expect("the tools button");
+    fixture.click(&tools).settle();
+    let in_click = beside(&fixture, "Cut");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let at = fixture.by_label("Target").expect("the target").center();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    let in_context = beside(&fixture, "Copy");
+    let more = fixture.by_label("More").expect("the submenu row").center();
+    fixture.frame(vec![pointer::moved(more)]);
+    fixture.advance(1.0);
+    fixture.settle();
+    let in_submenu = beside(&fixture, "Paste");
+    (in_context, in_submenu, in_click)
+}
+
+/// An app that hides a context menu's shortcuts (`ContextMenuShortcuts::Hidden`, FilmCraft's) gets none on the rows of
+/// a menu a right click opens, nor on its submenu's, while a menu a click opens keeps them; by default all show.
+#[trial]
+fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_a_click_menus() {
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Shown);
+    assert!(context.iter().any(|text| text == "Ctrl+C"), "by default a context menu row shows its shortcut: {context:?}");
+    assert!(submenu.iter().any(|text| text == "Ctrl+V"), "and so does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "as a click menu's row does: {click:?}");
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Hidden);
+    assert!(context.is_empty(), "hidden, a context menu row shows no shortcut: {context:?}");
+    assert!(submenu.is_empty(), "nor does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
 }

@@ -61,6 +61,8 @@ struct LevelState {
     keyboard: bool,
     /// A value menu: every row is a radio item.
     values: bool,
+    /// The level is a context menu's, or a submenu of one, and the app hides a context menu's shortcuts.
+    shortcuts_hidden: bool,
     /// The row a typed letter runs in this pass.
     run: Option<Id>,
     close: bool,
@@ -181,6 +183,11 @@ impl MenuLevel {
         });
     }
 
+    /// Sets whether the level's rows show no shortcut for this run.
+    fn set_shortcuts_hidden(&self, hidden: bool) {
+        self.with(|state| state.shortcuts_hidden = hidden);
+    }
+
     /// Sets the key the level's rows are keyed under for this run.
     fn set_owner_key(&self, key: Option<Arc<str>>) {
         self.with(|state| state.owner_key = key);
@@ -292,6 +299,12 @@ impl MenuLevel {
 
     pub(crate) fn values(&self) -> bool {
         self.with(|state| state.values)
+    }
+
+    /// Whether the level's rows show no shortcut: a context menu's level, or a submenu of one, in an app that sets
+    /// `ContextMenuShortcuts::Hidden`.
+    pub(super) fn shortcuts_hidden(&self) -> bool {
+        self.with(|state| state.shortcuts_hidden)
     }
 
     /// Whether the keyboard drives a menu: the mnemonics show.
@@ -457,7 +470,18 @@ impl MenuLevel {
 }
 
 /// The level a menu container puts into its body's env: the rows of the body register with it.
-pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32, rows_key: Option<Arc<str>>) {
+///
+/// `context` is whether the menu is a context menu (a `Trigger::Context` opener opens it); a submenu of one is too, so
+/// its rows show no shortcut either when the app hides a context menu's (`ContextMenuShortcuts::Hidden`).
+pub(crate) fn level_env<C: Component>(
+    cx: &Cx<'_, C>,
+    values: &mut AppValues,
+    submenu: bool,
+    valued: bool,
+    context: bool,
+    pad: f32,
+    rows_key: Option<Arc<str>>,
+) {
     let level = MenuLevel::of(&cx.recall::<LevelMemory>());
     // The aim follows every move of the pointer while the menu shows: a tracked read.
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
@@ -466,5 +490,9 @@ pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, su
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
     let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);
+    // The env here is the one around the container: a submenu inherits the level it opens from.
+    let hidden = cx.env.get::<super::item::ContextMenuShortcuts>() == super::item::ContextMenuShortcuts::Hidden
+        && (context || (submenu && cx.env.get::<MenuLevel>().shortcuts_hidden()));
+    level.set_shortcuts_hidden(hidden);
     values.set(level);
 }
