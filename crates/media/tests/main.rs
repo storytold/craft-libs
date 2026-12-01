@@ -2,6 +2,8 @@
 
 #[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
 mod common;
+#[cfg(feature = "flv")]
+mod flv;
 #[cfg(feature = "isobmff")]
 mod fuzz;
 #[cfg(feature = "matroska")]

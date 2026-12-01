@@ -2,8 +2,8 @@
 
 Media containers and bit-level I/O for the Craft apps: an MSB-first bit reader and writer,
 clean-room ISO BMFF (MP4), QuickTime (MOV), Matroska (MKV, WebM), MXF and AVI demuxers and muxers,
-an MPEG-2 Systems (transport and program stream) demuxer and transport stream muxer, and Ogg and
-Sierra VMD demuxers, written from the public specifications. No `unsafe`, no panics on malformed
+an MPEG-2 Systems (transport and program stream) demuxer and transport stream muxer, and Ogg,
+classic FLV and Sierra VMD demuxers, written from the public specifications. No `unsafe`, no panics on malformed
 input, builds for `wasm32-unknown-unknown`. Dependencies: `thiserror` (for `isobmff`), `chrono`
 (for `mxf`), `serde` (optional).
 
@@ -22,6 +22,7 @@ that codec crates use to describe a file and configure a decoder.
 | `ogg` | `craft_media::ogg` | none |
 | `avi` | `craft_media::avi` | none |
 | `bink` | `craft_media::bink` | none |
+| `flv` | `craft_media::flv` | none |
 | `mxf` | `craft_media::mxf` | `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
@@ -30,7 +31,7 @@ that codec crates use to describe a file and configure a decoder.
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
 much code as `isobmff`, and most users of MP4/MOV (LightCraft, FigCraft, SoundCraft, EffectCraft)
-do not read Matroska. `ogg`, `avi`, `bink`, `mxf`, `mpegts` and `vmd` are opt-in as well. The features are independent.
+do not read Matroska. `ogg`, `avi`, `bink`, `flv`, `mxf`, `mpegts` and `vmd` are opt-in as well. The features are independent.
 
 ```toml
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "<commit>", features = ["matroska"] }
@@ -478,6 +479,46 @@ packets, granule positions, BOS/EOS, CRC-32), puts each header packet on pages o
 audio pages at a byte or packet target, and can replace the final granule position for Ogg Opus
 end trimming. `opus_tags` and `vorbis_comment` build the comment headers; tag names that are not
 valid field names (Vorbis I §5.2.1) are left out.
+
+## `flv`
+
+`craft_media::flv::open` indexes classic FLV version 1 from any `ByteSource`. A file can carry one
+H.264 video stream, one AAC audio stream, or both. Each stream needs its sequence header before the
+first media packet. The reader accepts repeated identical configurations and reports a configuration
+change as unsupported. The format reference is the [Adobe Flash Video File Format Specification
+10.1, Annex E §§E.2–E.4.3](https://rtmp.veriskope.com/pdf/video_file_format_spec_v10_1.pdf).
+
+```rust
+use craft_media::flv::{self, StreamKind};
+use craft_video::TrackDecoder; // feature: h264-decode
+
+let file = flv::open(&source)?;
+if let Some((track, stream)) = file.streams().iter().enumerate().find(|(_, s)| s.kind == StreamKind::Video) {
+    let mut decoder = TrackDecoder::new(stream.codec_params())?;
+    for (i, packet) in file.packets().iter().enumerate().filter(|(_, p)| p.stream_index == track) {
+        for frame in decoder.decode(&file.read_packet(&source, i)?, packet.pts_ms)? {
+            present(frame);
+        }
+    }
+    for frame in decoder.flush()? {
+        present(frame);
+    }
+}
+```
+
+The sequence header supplies the AVC decoder configuration record or the AAC AudioSpecificConfig.
+Pass the stream's `CodecParams` to `craft_video::TrackDecoder` or `craft_audio::TrackDecoder`.
+Dimensions and audio parameters come from the codecs. Video packets contain length-prefixed NAL
+units, and audio packets contain raw AAC. Packet timestamps are signed milliseconds. For AVC,
+`pts_ms` includes the signed composition offset from `dts_ms`, and `keyframe` follows the FLV tag.
+
+Opening scans up to 2²² tags and leaves media payloads in the source. Script data, video commands
+and AVC end markers are skipped. Filtered tags and other codecs, including VP6 and MP3, return
+errors. A VP6/MP3 file reports the VP6 video codec. Enhanced FLV and RTMP are outside this reader's
+scope.
+
+For an unencrypted F4V file carrying AVC/AAC in ISO BMFF sample tables, use
+`craft_media::isobmff::open`. `craft-sniff` identifies the `f4v ` brand as `Kind::Mp4`.
 
 ## `bink`
 
@@ -1058,7 +1099,7 @@ streams and picture rate with ffprobe's.
 Always built, with no dependencies, so codec crates share them:
 
 - `Container`: the file format (`Wav`, `Aiff`, `Flac`, `Mp4`, `QuickTime`, `Matroska`, `WebM`,
-  `Ogg`, `Caf`, `Adts`, `MpegAudio`, `Ac3`, `Avi`, `Mxf`, `MpegTs`, `MpegPs`, `Vmd`), with `name()`.
+  `Ogg`, `Caf`, `Adts`, `MpegAudio`, `Ac3`, `Avi`, `Mxf`, `MpegTs`, `MpegPs`, `Vmd`, `Bink`, `Flv`), with `name()`.
 - `CodecId`: audio and video codecs (`Aac`, `HeAac`, `Opus`, `Eac3`, `Speex`, …, `H264`, `Hevc`,
   `Av1`, `ProRes`, `Dnxhd`, `Apv`, `Theora`, `VmdVideo`, `VmdAudio`, …, `Unknown`), with `name()`, `is_audio()`,
   `is_video()`.
@@ -1133,7 +1174,8 @@ than the stream's previous packet.
   fragmented) and read them back.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
-  overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that
+  overrides it). The F4V oracle remuxes the original synthetic AVC/AAC FLV fixture with ffmpeg
+  and compares the stream parameters and sample tables with ffprobe. `chapters_are_listed_by_ffprobe` checks that
   `ffprobe -show_chapters` lists the chapters the muxer writes (count, starts, ends, UTF-8 titles) in
   MP4 and MOV.
 - `tests/oracle_matroska.rs` compares every packet (stream, size, keyframe flag, pts, duration),
