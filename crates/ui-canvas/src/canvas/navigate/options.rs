@@ -32,6 +32,10 @@ pub struct NavigationOptions {
     pub touch_gestures: bool,
     /// What a plain and a modified wheel do. `Scroll`.
     pub wheel: WheelScheme,
+    /// Pan sideways when a physical Command/Ctrl wheel notch arrives as zoom. Trackpad pinches still zoom.
+    pub command_wheel_pans: bool,
+    /// Keep the pointer fixed over an unbounded pasteboard when zooming, including outside the document.
+    pub zoom_at_pasteboard_pointer: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
     /// How many points a key move of the view steps. [`PageKey::SMALL_STEP`].
@@ -100,6 +104,8 @@ impl Default for NavigationOptions {
             trackpad_rotate: false,
             touch_gestures: true,
             wheel: WheelScheme::default(),
+            command_wheel_pans: false,
+            zoom_at_pasteboard_pointer: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,

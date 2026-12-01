@@ -325,6 +325,46 @@ fn wheel_line(fixture: &mut Fixture, view: &Cell<CanvasView>, dy: f32, modifiers
 }
 
 #[trial]
+fn a_command_wheel_pans_only_when_requested_and_a_pinch_still_zooms() {
+    for pan in [false, true] {
+        let mut options = NavigationOptions::default();
+        options.command_wheel_pans = pan;
+        let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+        fixture.ctx().options_mut(|o| o.input_options.zoom_modifier = Modifiers::COMMAND);
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::COMMAND);
+        let after = view.get();
+        if pan {
+            assert_eq!(after.zoom, before.zoom);
+            assert_eq!(after.center.y, before.center.y);
+            assert_ne!(after.center.x, before.center.x);
+        } else {
+            assert!(after.zoom > before.zoom);
+        }
+        fixture.frame(vec![egui::Event::Zoom(1.25)]);
+        assert!(view.get().zoom > after.zoom, "a pinch zooms regardless of the wheel setting");
+    }
+}
+
+#[trial]
+fn wheel_zoom_on_an_unbounded_pasteboard_keeps_the_pointer_over_the_same_point() {
+    let mut options = NavigationOptions::default();
+    options.zoom_at_pasteboard_pointer = true;
+    options.overscroll = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let mut before = view.get();
+    before.center = Point::new(-2000.0, 8000.0);
+    view.set(before);
+    fixture.frame(vec![]);
+    let at = view.get().rect.center() + Vec2::new(-60.0, 40.0);
+    let under = view.get().to_doc(at);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    assert!(view.get().zoom > before.zoom);
+    assert!(view.get().to_doc(at).distance(under) < 0.01);
+}
+
+#[trial]
 fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does() {
     let line = f64::from(NavigationOptions::default().wheel_line);
     for os in [Platform::Mac, Platform::Windows, Platform::Linux] {

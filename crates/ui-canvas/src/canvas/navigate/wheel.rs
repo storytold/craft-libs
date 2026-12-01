@@ -109,6 +109,19 @@ impl WheelNavigation {
     /// The view change for `wheel`, given to a taker whose wheel line is `line` points, on `os`, under `options`, if
     /// any.
     pub fn read(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions) -> Option<WheelAction> {
+        if options.command_wheel_pans && wheel.mods.cmd && !wheel.mods.alt && wheel.zoom_lines != Vec2::ZERO && wheel.touch_zoom == 1.0 {
+            let physical = match wheel.source {
+                craft_behavior::WheelSource::Wheel => true,
+                craft_behavior::WheelSource::Unknown => {
+                    wheel.unit == WheelUnit::Line && [wheel.zoom_lines.x, wheel.zoom_lines.y].iter().all(|v| (v - v.round()).abs() < 1e-3)
+                }
+                _ => false,
+            };
+            if physical {
+                self.residual = 0.0;
+                return Some(WheelAction::Pan(Vec2::new((wheel.zoom_lines.x + wheel.zoom_lines.y) * line, 0.0)));
+            }
+        }
         self.classify(WheelInput::of(wheel, line, os), options)
     }
 
@@ -210,13 +223,24 @@ impl WheelNavigation {
     /// zoom limit the view stays put. With Overscroll off the canvas clamps the result to the document. Returns
     /// whether the view changed.
     pub fn apply(view: &mut CanvasView, action: WheelAction, pointer: Pos2, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) -> bool {
+        let at = Self::zoom_anchor(view, action, pointer, size).unwrap_or(pointer);
+        Self::apply_at(view, action, at, size, pixels_per_point, scheme)
+    }
+
+    pub(in crate::canvas) fn apply_at(
+        view: &mut CanvasView,
+        action: WheelAction,
+        at: Pos2,
+        size: Size,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
         let before = *view;
         match action {
             WheelAction::Zoom(factor) => {
                 let current = zoom::device(view, pixels_per_point);
                 let next = scheme.clamp(current * factor, size);
                 if factor.is_finite() && factor > 0.0 && (next / current - 1.0).abs() > 1e-12 {
-                    let at = zoom::wheel_anchor(view, pointer, size);
                     zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
@@ -225,7 +249,7 @@ impl WheelNavigation {
                 let current = zoom::device(view, pixels_per_point);
                 let next = (0..steps.unsigned_abs()).fold(current, |z, _| scheme.step(z, dir, size));
                 if dir != 0 && (next / current - 1.0).abs() > 1e-12 {
-                    zoom::about(view, pointer, next, false, pixels_per_point);
+                    zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
             WheelAction::Pan(delta) => super::pan(view, delta),
@@ -236,7 +260,12 @@ impl WheelNavigation {
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
     /// a document of `size`; `None` for a pan.
     pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size) -> Option<Pos2> {
+        Self::anchor_for(view, action, pointer, size, false)
+    }
+
+    pub(in crate::canvas) fn anchor_for(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, pasteboard: bool) -> Option<Pos2> {
         match action {
+            WheelAction::Zoom(_) if pasteboard => Some(pointer),
             WheelAction::Zoom(_) => Some(zoom::wheel_anchor(view, pointer, size)),
             WheelAction::SnapZoom(_) => Some(pointer),
             WheelAction::Pan(_) => None,
