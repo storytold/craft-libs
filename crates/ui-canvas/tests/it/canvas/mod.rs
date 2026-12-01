@@ -12,6 +12,8 @@ pub(crate) mod navigator;
 
 pub(crate) mod opacity_keys;
 
+pub(crate) mod page_step_overlap;
+
 pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
