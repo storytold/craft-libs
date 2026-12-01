@@ -1,0 +1,116 @@
+//! photocraft#17789: overflowing one axis unlocks both axes with Overscroll off.
+
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_behavior::{Axis, CanvasView};
+use craft_keymap::Platform;
+use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ToolHost, tool_pass};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const ORIENTATIONS: [(Size, Vec2, Axis); 2] =
+    [(Size::new(800.0, 600.0), Vec2::new(1475.0, 923.0), Axis::Y), (Size::new(600.0, 800.0), Vec2::new(923.0, 1475.0), Axis::X)];
+
+fn canvas(document: Size, room: Vec2, zoom: f64, overscroll: bool, bars: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
+    let start = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(document.width / 2.0, document.height / 2.0), zoom);
+    let view = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&view);
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = overscroll;
+    navigation.flick_panning = false;
+    let tool = RefCell::new(HandTool::new(navigation));
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut given = shown.get();
+        given.rect = room;
+        let mut tool_view = None;
+        let output = Canvas::new("Document").document(document).navigation(navigation).view(given).show_at(ui, room, |ui, body| {
+            if !bars && let Some(pass) = tool_pass(&body.env) {
+                tool_view = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).view;
+            }
+        });
+        let mut next = tool_view.or(output.output.view).unwrap_or(given);
+        if bars {
+            CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), DocRect::from_origin_size(Point::ZERO, document))
+                .overscroll(overscroll)
+                .document_chrome()
+                .show_at(ui, room);
+        }
+        shown.set(next);
+    });
+    fixture.os(Platform::Windows).pixels_per_point(1.0).room(room).settle();
+    (fixture, view)
+}
+
+fn assert_corner_strip(view: CanvasView, document: Size, end: bool) {
+    let corner = if end { Point::new(document.width, document.height) } else { Point::ZERO };
+    let at = view.to_screen(corner);
+    let kept = if end { at - view.rect.min } else { view.rect.max - at };
+    assert!((kept - Vec2::splat(100.0)).length() < 0.1, "end {end}: the image corner keeps a 100-point strip on both axes, got {kept:?} in {view:?}");
+}
+
+#[trial]
+fn shrinking_the_view_past_one_image_axis_unlocks_both_axes() {
+    for (document, room, axis) in ORIENTATIONS {
+        // At 153%, the shorter viewport dimension is five points larger than the image.
+        let (mut fixture, view) = canvas(document, room, 1.53, false, false);
+        let centered = view.get().center;
+        fixture.drag_at(view.get().rect.center(), Vec2::splat(10000.0));
+        assert!((view.get().center - centered).hypot() < 0.01, "an image fitting on both axes stays centred");
+
+        // Shrinking that dimension by twelve points makes the image seven points larger than the view.
+        let shrink = if axis == Axis::X { vec2(12.0, 0.0) } else { vec2(0.0, 12.0) };
+        fixture.room(room - shrink).settle();
+        fixture.drag_at(view.get().rect.center(), Vec2::splat(10000.0));
+        assert_corner_strip(view.get(), document, false);
+        fixture.drag_at(view.get().rect.center(), Vec2::splat(-10000.0));
+        assert_corner_strip(view.get(), document, true);
+
+        fixture.room(room).settle();
+        assert!((view.get().center - centered).hypot() < 0.01, "enlarging the view until both axes fit centres the image again");
+    }
+}
+
+#[trial]
+fn one_axis_overflow_lets_page_keys_and_wheel_reach_both_image_limits() {
+    for (document, room, _) in ORIENTATIONS {
+        let (mut fixture, view) = canvas(document, room, 1.55, false, false);
+        fixture.click_at(view.get().rect.center());
+        for (key, end) in [(Key::PageDown, true), (Key::PageUp, false)] {
+            for _ in 0..8 {
+                fixture.key(key, Modifiers::NONE).key(key, Modifiers::COMMAND);
+            }
+            assert_corner_strip(view.get(), document, end);
+        }
+        for (delta, end) in [(-10000.0, true), (10000.0, false)] {
+            fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+            fixture.frame(vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::splat(delta),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: MouseWheelSource::Wheel,
+            }]);
+            assert_corner_strip(view.get(), document, end);
+        }
+    }
+}
+
+#[trial]
+fn one_axis_overflow_scrollbars_have_the_same_endpoints_with_overscroll_off_and_on() {
+    let cases = [ORIENTATIONS[0], ORIENTATIONS[1], (Size::new(1000.0, 50.0), Vec2::new(400.0, 300.0), Axis::X)];
+    for (document, room, _) in cases {
+        for delta in [vec2(10000.0, 0.0), vec2(0.0, 10000.0), vec2(-10000.0, 0.0), vec2(0.0, -10000.0)] {
+            let centers = [false, true].map(|overscroll| {
+                let (mut fixture, view) = canvas(document, room, 1.55, overscroll, true);
+                let label = if delta.x != 0.0 { "Horizontal scroll bar" } else { "Vertical scroll bar" };
+                let track = fixture.by_label(label).expect("the scrollbar track").rect;
+                fixture.drag_at(track.center(), delta);
+                view.get().center
+            });
+            assert!((centers[0] - centers[1]).hypot() < 0.01, "{document:?} in {room:?} toward {delta:?}: both settings reach the same endpoint");
+        }
+    }
+}

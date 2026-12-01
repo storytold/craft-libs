@@ -8,6 +8,7 @@
 //! as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
 //! view before it draws ([`CanvasScrollbars::clamp`]).
+//! An upright document overflowing exactly one axis uses the pasteboard range on both axes with overscroll off.
 //!
 //! A thumb drag keeps the extent it began with and follows the pointer from the press: the thumb stays under the
 //! pointer, also after the pointer went past a track's end and came back.
@@ -267,6 +268,13 @@ fn aspect(view: &CanvasView) -> f64 {
     if view.aspect.is_finite() && view.aspect > 0.0 { view.aspect } else { 1.0 }
 }
 
+/// One-axis overflow unlocks the fitting axis too (photocraft#17789). The both-axis case and rotated view limits
+/// have their own changes (photocraft#16776 and photocraft#18745).
+fn upright_overflows_one_axis(view: &CanvasView, doc: DocRect) -> bool {
+    let [Some(x), Some(y)] = Bars::spans(view, doc) else { return false };
+    view.rotation.abs() < 1e-8 && ((x.len > x.v1 - x.v0) != (y.len > y.v1 - y.v0))
+}
+
 impl Bars {
     fn spans(view: &CanvasView, doc: DocRect) -> [Option<Span>; 2] {
         [
@@ -346,13 +354,10 @@ fn moved(view: &CanvasView, doc: DocRect, axis: Axis, range: &Range<f64>) -> Can
     next
 }
 
-/// Clamp one axis of the view centre with overscroll off: a document larger than the view can't leave its edges, and
-/// one smaller than the view (or exactly its size) is centred in it, so zooming out around the pointer keeps it in the
-/// middle. Photoshop 25.4 was measured leaving a smaller document where zooming put it; reports of Photoshop itself
-/// say it stays centred with Overscroll off, which is what turning Overscroll off asks for. Overscroll on keeps the
-/// free view. A larger document may scroll `margin` screen points past each edge
-/// ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin)).
-fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64, margin: f64) -> f64 {
+/// Clamps one axis at the document edges plus `margin` screen points. A fitting axis stays centred unless
+/// `allow_fitting_pan` unlocks it when the document's other axis overflows. Specialized fitting policies choose their
+/// own margin ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin)).
+fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64, margin: f64, allow_fitting_pan: bool) -> f64 {
     if !(zoom.is_finite() && zoom > 0.0 && len.is_finite() && len > 0.0 && size.is_finite() && size > 0.0) {
         return center;
     }
@@ -360,7 +365,7 @@ fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64, margin: f64) -> f64 {
         return len / 2.0;
     }
     let half = size / zoom / 2.0;
-    if 2.0 * half >= len {
+    if 2.0 * half >= len && !allow_fitting_pan {
         return len / 2.0;
     }
     let reach = margin / zoom;
@@ -464,16 +469,27 @@ impl<'a> CanvasScrollbars<'a> {
         .label(label)
     }
 
-    /// Applies overscroll off to `view` over the document `doc`: the view can't leave the document's edges, and a
-    /// document smaller than the view is centred in it. True when the view moved (then repaint).
+    /// Applies overscroll off to `view` over `doc`. An upright image overflowing exactly one axis can pan on both
+    /// axes to the visible-image-strip limit. An image fitting on both axes is centred. True when the view moved.
     pub fn clamp(view: &mut CanvasView, doc: DocRect) -> bool {
-        Self::clamp_with_margin(view, doc, (0.0, 0.0))
+        let one_axis = upright_overflows_one_axis(view, doc);
+        let margin = if one_axis {
+            let size = view.rect.size();
+            // A short image keeps its whole displayed length, as the scrollbar's overscroll range does.
+            let kept_x = KEPT_IN_VIEW.min(doc.width() * view.zoom * aspect(view));
+            let kept_y = KEPT_IN_VIEW.min(doc.height() * view.zoom);
+            ((f64::from(size.x) - kept_x).max(0.0), (f64::from(size.y) - kept_y).max(0.0))
+        } else {
+            (0.0, 0.0)
+        };
+        Self::clamp_with_margin(view, doc, margin, one_axis)
     }
 
     /// [`clamp`](Self::clamp), with a document larger than the view free to scroll `margin` screen points (across, down)
     /// past each edge ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin),
     /// [`ScrollBounds::Fitted`](crate::canvas::ScrollBounds::Fitted)).
-    pub(crate) fn clamp_with_margin(view: &mut CanvasView, doc: DocRect, margin: (f64, f64)) -> bool {
+    /// `allow_fitting_pan` permits the shorter axis to pan when the other axis overflows.
+    pub(crate) fn clamp_with_margin(view: &mut CanvasView, doc: DocRect, margin: (f64, f64), allow_fitting_pan: bool) -> bool {
         if !(doc.width() > 0.0 && doc.height() > 0.0) || !view.zoom.is_finite() || view.zoom <= 0.0 {
             return false;
         }
@@ -482,8 +498,8 @@ impl<'a> CanvasScrollbars<'a> {
         let zoom = view.zoom;
         let local = if view.rotation.abs() < 1e-8 {
             [
-                clamp_axis(view.center.x - doc.x0, w, f64::from(size.x) / aspect(view), zoom, margin.0 / aspect(view)),
-                clamp_axis(view.center.y - doc.y0, h, f64::from(size.y), zoom, margin.1),
+                clamp_axis(view.center.x - doc.x0, w, f64::from(size.x) / aspect(view), zoom, margin.0 / aspect(view), allow_fitting_pan),
+                clamp_axis(view.center.y - doc.y0, h, f64::from(size.y), zoom, margin.1, allow_fitting_pan),
             ]
         } else {
             if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
@@ -500,8 +516,8 @@ impl<'a> CanvasScrollbars<'a> {
             let offset = view.rect.center() - image.min;
             let (ox, oy) = (f64::from(offset.x), f64::from(offset.y));
             let wanted = Vec2::new(
-                (clamp_axis(ox, f64::from(image.width()), f64::from(size.x), 1.0, margin.0) - ox) as f32,
-                (clamp_axis(oy, f64::from(image.height()), f64::from(size.y), 1.0, margin.1) - oy) as f32,
+                (clamp_axis(ox, f64::from(image.width()), f64::from(size.x), 1.0, margin.0, allow_fitting_pan) - ox) as f32,
+                (clamp_axis(oy, f64::from(image.height()), f64::from(size.y), 1.0, margin.1, allow_fitting_pan) - oy) as f32,
             );
             let d = level.unmap_vec(wanted);
             [view.center.x + d.x - doc.x0, view.center.y + d.y - doc.y0]
@@ -533,6 +549,7 @@ impl<'a> CanvasScrollbars<'a> {
 
     fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         let [x, y] = Bars::spans(view, self.document);
+        let overscroll = self.overscroll || upright_overflows_one_axis(view, self.document);
         let shown = |axis, span: Option<Span>| {
             // A held thumb keeps its bar through the release, even if the host fits or resizes the view.
             held.is_some_and(|held| held.on(axis))
@@ -540,12 +557,12 @@ impl<'a> CanvasScrollbars<'a> {
                     ShownBars::Both => true,
                     ShownBars::Vertical => axis == Axis::Y,
                     ShownBars::Overflowing => span.is_some_and(|span| {
-                        let content = span.content(self.overscroll);
+                        let content = span.content(overscroll);
                         span.v1 - span.v0 < content.end - content.start
                     }),
                 }
         };
-        Bars::of([x, y], self.overscroll, shown(Axis::X, x), shown(Axis::Y, y), rect, style, held)
+        Bars::of([x, y], overscroll, shown(Axis::X, x), shown(Axis::Y, y), rect, style, held)
     }
 }
 
