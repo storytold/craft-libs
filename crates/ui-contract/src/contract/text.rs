@@ -196,6 +196,12 @@ enum TextEvent<V> {
 struct Resolved<V> {
     events: Vec<TextEvent<V>>,
     outcome: TextOutcome<V>,
+    end: RunEnd,
+}
+
+/// How the typing run ended this pass, apart from its value-typed events and outcome.
+#[derive(Clone, Copy)]
+struct RunEnd {
     submitted: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
@@ -319,7 +325,8 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.draft = run.draft.clone();
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
-        Resolved { events, outcome, submitted, submit_mods: if submitted { submit_mods } else { Mods::NONE }, escaped, rewritten, refused }
+        let submit_mods = if submitted { submit_mods } else { Mods::NONE };
+        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rewritten, refused } }
     })
 }
 
@@ -540,6 +547,14 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // Focus that arrives while a button is down over the field came with a press on it.
     let frame = crate::runtime::pointer::frame_raw(&ctx);
     let by_pointer = !frame.buttons.is_empty() && frame.pos.is_some_and(|at| core.visible.contains(at));
+    // This pass's primary press on the field, its text or the room around it, while the text takes the pointer; not one
+    // on another part of the component (a clear button, a chevron).
+    let on_part = core.results.iter().any(|(&(key, _), result)| key != decl.key && result.hovered);
+    let press = frame
+        .press
+        .filter(|press| press.button == craft_behavior::PointerButton::Primary && pointer && !on_part)
+        .map(|press| press.origin)
+        .filter(|at| core.visible.contains(*at));
     if arrived_before {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
@@ -562,6 +577,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             focused,
             held,
             keeps_selection: held || returns_here,
+            press,
             ink,
             intents: &mut core.intents,
             list_open,
@@ -653,20 +669,55 @@ pub(crate) fn run<C: Component>(
     };
     let resolve = *resolve;
     let part = &decl.part;
-    let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
-    let state_id = state_id(id);
-    let mut memory = std::mem::take(cx.core.memory.shown::<TextMemory>(state_id));
+    let (memory, mut state, host_changed) = take_state(cx.core, part);
+    if host_changed {
+        cx.cancel(CancelReason::HostChanged);
+    }
+    (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
+    let settings = AdapterSettings { keys, rtl, ink, underline };
+    let mut pass = begin_pass(cx.core, ui, part, memory, state, settings, step.commit_now);
+    if part.options.complete.is_some() {
+        drive_completions(cx, &mut pass.state);
+    }
+    let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
+    let done = after_resolve(cx.core, part, pass, resolved.end);
+    let mut outcome = resolved.outcome;
+    outcome.origin = done.origin;
+    outcome.layout = Some(done.layout);
+    outcome.caret_visible = done.caret_visible;
+    outcome.composing = done.composing;
+    outcome.completions = done.completions;
+    outcome.clicked = done.clicked;
+    let recorded = RecordedText {
+        outcome,
+        submit_mods: resolved.end.submit_mods,
+        left_by_tab: done.left_by_tab,
+        tab: done.tab,
+        caret: done.caret,
+        text_lost_focus: done.text_lost_focus,
+    };
+    cx.core.texts = Some((part.key, Box::new(recorded)));
+    apply_events(cx, resolved.events);
+    cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);
+    end_pass(cx.core, part, keys, done.read_only, resolved.end);
+}
+
+/// Takes the text part's memory out of the component's for this pass, and its adapter state out of that. The flag
+/// says the part's gesture must be cancelled before the pass goes on: the part was shown last pass and its edit target
+/// changed.
+fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState, bool) {
+    let (ctx, id) = (core.ctx.clone(), core.id);
+    let mut memory = std::mem::take(core.memory.shown::<TextMemory>(state_id(id)));
     memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
     let mut state = std::mem::take(&mut memory.text);
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     let shown_last_pass = crate::runtime::memory::shown_last_pass(&ctx, id);
+    let mut host_changed = false;
     if !shown_last_pass || state.edit_target != part.options.edit_target {
         // The old target's draft and gesture must never reach the new target's binding. A hidden part's gesture
         // already ended, but its widget may still retain history and composition.
-        if shown_last_pass {
-            cx.cancel(CancelReason::HostChanged);
-        }
+        host_changed = shown_last_pass;
         let widget = adapter::text_id(id, part.key);
         adapter::clear_history(&ctx, widget);
         crate::runtime::ime::request_interrupt(&ctx, widget);
@@ -677,76 +728,126 @@ pub(crate) fn run<C: Component>(
         state = TextState::default();
     }
     state.edit_target = part.options.edit_target;
-    (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
-    let text = prepare(cx.core, ui, part, &mut state, AdapterSettings { keys, rtl, ink, underline }, step.commit_now);
-    let PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open, left_for_part } = text;
-    if part.options.complete.is_some() {
-        drive_completions(cx, &mut state);
-    }
-    if window_blur && state.end == Some(End::Blur) {
+    (memory, state, host_changed)
+}
+
+/// The text step's pass between the calls that need the component's value type.
+struct TextPass {
+    memory: TextMemory,
+    state: TextState,
+    text: PreparedText,
+    keeps_escape: bool,
+}
+
+/// Runs the text adapter over the part's state and settles how the typing run may end this pass.
+fn begin_pass(
+    core: &mut CxCore<'_>,
+    ui: &mut Ui,
+    part: &TextPart,
+    memory: TextMemory,
+    mut state: TextState,
+    settings: AdapterSettings,
+    commit_now: bool,
+) -> TextPass {
+    let text = prepare(core, ui, part, &mut state, settings, commit_now);
+    if text.window_blur && state.end == Some(End::Blur) {
         state.end = None;
     }
     if part.options.holds_drafts {
         // A press the focus service held for this part keeps focus; the draft shows as its value would.
-        if state.end.is_none() && crate::runtime::focus::held_draft(&ctx) == Some(id) {
+        if state.end.is_none() && crate::runtime::focus::held_draft(&core.ctx) == Some(core.id) {
             state.end = Some(End::Rewrite { refuses: false });
         }
     }
-    let keeps_escape = part.options.keep_on_escape && !part.options.clear_on_escape && !read_only && cx.core.resolved.enabled && part.options.enabled;
-    let resolved = resolve(&mut state, cx.value(), commit_now, keeps_escape);
-    if resolved.escaped && keeps_escape && !state.invalid {
+    let keeps_escape =
+        part.options.keep_on_escape && !part.options.clear_on_escape && !text.read_only && core.resolved.enabled && part.options.enabled;
+    TextPass { memory, state, text, keeps_escape }
+}
+
+/// What the text step's pass leaves for the part's outcome and its recorded result, once the typing run has run.
+struct AfterResolve {
+    state_id: egui::Id,
+    read_only: bool,
+    origin: egui::Pos2,
+    layout: crate::primitives::TextLayout,
+    caret_visible: bool,
+    composing: bool,
+    completions: Vec<crate::primitives::Completion>,
+    clicked: bool,
+    left_by_tab: Option<bool>,
+    tab: Option<bool>,
+    caret: Option<usize>,
+    text_lost_focus: bool,
+}
+
+/// Acts on how the typing run ended, gives AccessKit the text facts, and puts the part's state back in memory.
+fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: RunEnd) -> AfterResolve {
+    let (ctx, id) = (core.ctx.clone(), core.id);
+    let TextPass { mut memory, mut state, text, keeps_escape } = pass;
+    let PreparedText { widget, out, read_only, list_open, caret_visible, was_focused, menu_open, left_for_part, .. } = text;
+    if end.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
         // lets focus go once the scopes have run.
-        cx.core.intents.pass_on(craft_behavior::Intent::Cancel);
+        core.intents.pass_on(craft_behavior::Intent::Cancel);
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
-    if resolved.refused {
+    if end.refused {
         crate::runtime::frame::refuse(&ctx);
     }
-    if resolved.rewritten {
+    if end.rewritten {
         let len = state.draft.as_deref().map_or(0, |draft| draft.chars().count());
         adapter::select(&ctx, widget, 0, len);
         crate::runtime::egui::repaint::request(&ctx);
     }
     if let Some(baseline) = out.baseline {
-        cx.core.paint.borrow_mut().baseline.get_or_insert(baseline);
+        core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
-    let enabled = cx.core.resolved.enabled && part.options.enabled;
-    facts(cx.core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
-    cx.core.text_invalid = state.invalid;
-    cx.core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
-    cx.core.escape_to_list = state.completions.open || list_open;
+    let enabled = core.resolved.enabled && part.options.enabled;
+    facts(core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
+    core.text_invalid = state.invalid;
+    core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
+    core.escape_to_list = state.completions.open || list_open;
     if state.draft.is_some() || (part.options.clear_on_escape && !out.layout.full().is_empty()) || (keeps_escape && out.focused) {
         keys::hold_escape(&ctx, id);
     }
     let completions = state.completions.items.clone();
     // The caret after every move of this pass, which a bound caret is written back from.
     let caret = adapter::caret_byte(&ctx, widget, state.draft.as_deref().unwrap_or(out.layout.full()));
+    let state_id = state_id(id);
     memory.text = state;
-    *cx.core.memory.shown::<TextMemory>(state_id) = memory;
-    let mut outcome = resolved.outcome;
-    outcome.origin = out.origin;
-    outcome.layout = Some(out.layout);
-    outcome.caret_visible = caret_visible;
-    outcome.composing = crate::runtime::ime::composing(&ctx, widget);
-    outcome.completions = completions;
+    *core.memory.shown::<TextMemory>(state_id) = memory;
+    let composing = crate::runtime::ime::composing(&ctx, widget);
     // An AccessKit Click on the field (a screen reader's, an automation client's) is a click on its text.
-    outcome.clicked = out.clicked || cx.core.intents.take_access_click_on(part.key.into());
+    let clicked = out.clicked || core.intents.take_access_click_on(part.key.into());
     // The focus service moved focus off the widget with Tab before this pass's widgets ran.
     let left_by_tab = if was_focused && !out.focused { crate::runtime::focus::tabbed_off(&ctx, widget) } else { None };
     // The edit menu holds the part's editing focus while it is open (`was_focused` stays true through it): key focus
     // that is with the menu is not lost until the menu is gone and focus is not back.
     let text_lost_focus = was_focused && !menu_open && (!out.focused || left_for_part);
-    cx.core.texts =
-        Some((part.key, Box::new(RecordedText { outcome, submit_mods: resolved.submit_mods, left_by_tab, tab: out.tab, caret, text_lost_focus })));
-    apply_events(cx, resolved.events);
-    cx.core.memory.shown::<TextMemory>(state_id).text.seen = shown_copy(cx);
-    cx.core.submitted |= resolved.submitted;
+    AfterResolve {
+        state_id,
+        read_only,
+        origin: out.origin,
+        layout: out.layout,
+        caret_visible,
+        composing,
+        completions,
+        clicked,
+        left_by_tab,
+        tab: out.tab,
+        caret,
+        text_lost_focus,
+    }
+}
+
+/// The end of step 8b, after the run's events reached the binding: the pass's submit and Escape.
+fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: bool, end: RunEnd) {
+    core.submitted |= end.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
     if keys.submits && !(read_only && part.options.multiline()) {
-        cx.core.intents.take(craft_behavior::Intent::Submit);
+        core.intents.take(craft_behavior::Intent::Submit);
     }
-    cx.core.escaped |= resolved.escaped;
+    core.escaped |= end.escaped;
 }
 
 impl<C: Component> Cx<'_, C> {

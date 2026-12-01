@@ -421,7 +421,7 @@ impl Header {
         let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
         // The part of `rect` in view: a cell scrolled out keeps its place in the header's roving group with no area.
         let shown = |rect: Rect| clamp_x(rect, view);
-        let help = pcx.words::<HeaderWords>().tip.clone();
+        let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -435,7 +435,11 @@ impl Header {
             }
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
             let part = if hosted { part } else { part.focusable() };
-            part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
+            let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
+            // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
+            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+                part.tooltip(tip);
+            }
             // The span from `start` to `end` kept inside the cell, so the grip and the remove control of a column
             // narrower than them stay out of the cell before it.
             let within = |start: f32, end: f32| clamp_x(Rect::from_x_y_ranges(start..=end, rect.y_range()), rect);
