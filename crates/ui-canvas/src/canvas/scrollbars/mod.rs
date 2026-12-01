@@ -470,6 +470,41 @@ impl<'a> CanvasScrollbars<'a> {
         Self::clamp_with_margin(view, doc, (0.0, 0.0))
     }
 
+    /// Keep a rotated document's screen-aligned bounds within reach during an Overscroll-on pan.
+    /// The overlap is measured on screen so zoom, pixel aspect and mirroring use the same margin.
+    pub(crate) fn clamp_rotated_overscroll(view: &mut CanvasView, doc: DocRect) -> bool {
+        let size = view.rect.size();
+        if !doc.is_finite()
+            || doc.width() <= 0.0
+            || doc.height() <= 0.0
+            || !view.rect.is_finite()
+            || !size.is_finite()
+            || size.x <= 0.0
+            || size.y <= 0.0
+            || !view.rotation.is_finite()
+            || view.rotation.abs() < 1e-8
+            || !view.zoom.is_finite()
+            || view.zoom <= 0.0
+        {
+            return false;
+        }
+        let image = Rect::from_points(&view.quad(doc));
+        if !image.is_finite() || !image.size().is_finite() || !image.is_positive() {
+            return false;
+        }
+        // A smaller document stays wholly visible. A viewport smaller than the usual margin
+        // can keep at most its own size, which also keeps the clamp's interval ordered.
+        let kept = vec2((KEPT_IN_VIEW as f32).min(image.width()).min(size.x), (KEPT_IN_VIEW as f32).min(image.height()).min(size.y));
+        let offset = view.rect.center() - image.min;
+        let wanted = offset.clamp(kept - size * 0.5, image.size() + size * 0.5 - kept) - offset;
+        let delta = view.unmap_vec(wanted);
+        if !delta.is_finite() || wanted == Vec2::ZERO {
+            return false;
+        }
+        view.center += delta;
+        true
+    }
+
     /// [`clamp`](Self::clamp), with a document larger than the view free to scroll `margin` screen points (across, down)
     /// past each edge ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin),
     /// [`ScrollBounds::Fitted`](crate::canvas::ScrollBounds::Fitted)).

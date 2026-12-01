@@ -1,0 +1,155 @@
+//! Rotated Hand pans keep the document's screen-aligned bounds within reach.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use craft_behavior::CanvasView;
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_ui::canvas::{Canvas, CanvasTool, HandTool, Momentary, NavigationOptions, ToolHost, ZoomTool, tool_pass};
+use craft_ui::contract::ShowContainer as _;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+
+const DOCUMENT: Size = Size::new(3000.0, 2000.0);
+
+#[derive(Clone, Copy, Debug)]
+enum Method {
+    Hand,
+    Space,
+    Middle,
+}
+
+struct Rig {
+    fixture: Fixture,
+    view: Rc<Cell<CanvasView>>,
+    method: Method,
+}
+
+impl Rig {
+    fn new(method: Method, rotation: f64, zoom: f64, flick: bool, flip: bool, aspect: f64) -> Self {
+        let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), zoom).rotation(rotation).flip_x(flip).aspect(aspect)));
+        let shown = Rc::clone(&view);
+        let mut options = NavigationOptions::default();
+        options.overscroll = true;
+        options.flick_panning = flick;
+        let mut hand = HandTool::new(options);
+        let mut zoom_tool = ZoomTool::new(options);
+        let mut momentary = Momentary::new(options);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            current.rect = ui.available_rect_before_wrap();
+            let mut reply = None;
+            let canvas = Canvas::new("Document").document(DOCUMENT).navigation(options).view(current).show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let selected: &mut dyn CanvasTool = if matches!(method, Method::Hand) { &mut hand } else { &mut zoom_tool };
+                    reply = Some(ToolHost::new().momentary(&mut momentary).run(ui, &pass, selected));
+                }
+            });
+            shown.set(reply.and_then(|reply| reply.view).or(canvas.output.view).unwrap_or(current));
+        });
+        fixture.room(Vec2::new(1475.0, 924.0)).settle();
+        Self { fixture, view, method }
+    }
+
+    fn bounds(&self) -> Rect {
+        Rect::from_points(&self.view.get().quad(DocRect::from_origin_size(Point::ZERO, DOCUMENT)))
+    }
+
+    fn button(&self, at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: if matches!(self.method, Method::Middle) { PointerButton::Middle } else { PointerButton::Primary },
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn drag(&mut self, delta: Vec2, release: bool) {
+        let at = self.view.get().rect.center();
+        self.fixture.frame(vec![pointer::moved(at)]);
+        if matches!(self.method, Method::Space) {
+            self.fixture.frame(vec![Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        }
+        self.fixture.frame_held(vec![self.button(at, true)]);
+        for step in 1..=8 {
+            self.fixture.frame(vec![pointer::moved(at + delta * (step as f32 / 8.0))]);
+        }
+        if release {
+            self.fixture.frame(vec![self.button(at + delta, false)]);
+        }
+    }
+}
+
+#[trial]
+fn rotated_hand_space_and_middle_drags_stop_at_each_screen_edge_at_each_zoom() {
+    for method in [Method::Hand, Method::Space, Method::Middle] {
+        for rotation in [-67.0, 23.0, 90.0] {
+            for zoom in [1.0 / 3.0, 2.0] {
+                for delta in [Vec2::new(10000.0, 0.0), Vec2::new(-10000.0, 0.0), Vec2::new(0.0, 10000.0), Vec2::new(0.0, -10000.0)] {
+                    let mut rig = Rig::new(method, rotation, zoom, false, false, 1.0);
+                    rig.drag(delta, false);
+                    let visible = rig.bounds().intersect(rig.view.get().rect);
+                    let overlap = if delta.x != 0.0 { visible.width() } else { visible.height() };
+                    assert!((overlap - 100.0).abs() < 1.0, "{method:?}, {rotation}, {zoom}, {delta:?}: visible {visible:?}");
+                    rig.fixture.frame(vec![rig.button(rig.view.get().rect.center() + delta, false)]);
+                    let released = rig.bounds().intersect(rig.view.get().rect);
+                    assert!((released.size() - visible.size()).length() < 1.0, "releasing keeps the limit");
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn rotated_panning_inside_the_limits_follows_screen_directions() {
+    for method in [Method::Hand, Method::Space, Method::Middle] {
+        for flip in [false, true] {
+            let mut rig = Rig::new(method, -67.0, 1.0 / 3.0, false, flip, 2.0);
+            let mark = rig.view.get().to_screen(Point::new(1500.0, 1000.0));
+            let delta = Vec2::new(60.0, -40.0);
+            rig.drag(delta, true);
+            let moved = rig.view.get().to_screen(Point::new(1500.0, 1000.0)) - mark;
+            assert!((moved - delta).length() < 1.0, "{method:?}, flip {flip}: {moved:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_mirrored_aspect_corrected_rotated_drag_keeps_the_screen_margin() {
+    let mut rig = Rig::new(Method::Hand, -67.0, 1.0 / 3.0, false, true, 2.0);
+    rig.drag(Vec2::new(10000.0, -10000.0), true);
+    let visible = rig.bounds().intersect(rig.view.get().rect);
+    assert!((visible.width() - 100.0).abs() < 1.0 && (visible.height() - 100.0).abs() < 1.0, "{visible:?}");
+}
+
+#[trial]
+fn a_rotated_image_smaller_than_the_margin_stays_wholly_in_view() {
+    let mut rig = Rig::new(Method::Hand, -67.0, 0.02, false, false, 1.0);
+    rig.fixture.pixels_per_point(2.0).settle();
+    rig.drag(Vec2::new(-10000.0, 10000.0), true);
+    let bounds = rig.bounds();
+    let visible = bounds.intersect(rig.view.get().rect);
+    assert!((visible.size() - bounds.size()).length() < 1.0, "the whole small bounding box stays visible: {bounds:?}, {visible:?}");
+}
+
+#[trial]
+fn a_rotated_flick_stops_at_the_limit_and_does_not_resume_after_the_view_moves_back() {
+    for method in [Method::Hand, Method::Space] {
+        let mut rig = Rig::new(method, -67.0, 1.0 / 3.0, true, false, 1.0);
+        let mut near = rig.view.get();
+        let shift = near.rect.right() - 300.0 - rig.bounds().left();
+        near.center -= near.unmap_vec(Vec2::new(shift, 0.0));
+        rig.view.set(near);
+        rig.drag(Vec2::new(120.0, 0.0), true);
+        let released = rig.bounds().left();
+        rig.fixture.idle(30);
+        let limit = rig.bounds();
+        assert!(limit.left() > released, "the release starts a glide");
+        assert!((rig.view.get().rect.right() - limit.left() - 100.0).abs() < 1.0, "{method:?}: {limit:?}");
+        let mut back = rig.view.get();
+        back.center += back.unmap_vec(Vec2::new(80.0, 0.0));
+        rig.view.set(back);
+        rig.fixture.idle(5);
+        assert!((rig.view.get().center - back.center).hypot() < 1.0 / back.zoom, "the limit ended the glide");
+    }
+}
