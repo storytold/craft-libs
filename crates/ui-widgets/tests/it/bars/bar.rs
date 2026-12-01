@@ -24,6 +24,120 @@ use std::rc::Rc;
 
 const SLACK: f32 = 0.5;
 
+/// Painted hints and over-picture bars must resolve one surface in the current theme, rather than maintaining two
+/// scrim recipes which can drift when the theme changes. Chrome bars keep their existing props surface.
+#[trial]
+fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::{Ink, StateSet};
+    use std::cell::RefCell;
+
+    let hint_look = Rc::new(RefCell::new(None));
+    let shown_hint = Rc::clone(&hint_look);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Chrome tools", BarKind::Tool).show(ui, |ui, _| {
+            Button::new("Chrome action").show(ui);
+        });
+        let bar = Bar::new("Picture tools", BarKind::Tool).over_picture().show(ui, |ui, _| {
+            Button::new("Picture action").show(ui);
+        });
+        let env = Env::of(ui);
+        let content = ContentPainterCx::new(ui.painter().clone(), &env, Ink::OnDark);
+        let look = content.style_cx().over_picture_surface();
+        let hint = bar.response.rect.translate(egui::vec2(0.0, bar.response.rect.height()));
+        content.with_draw(|draw| draw.surface_look(hint, &look, &StateSet::default()));
+        *shown_hint.borrow_mut() = Some(look);
+    });
+    for mode in [Mode::Light, Mode::Dark] {
+        fixture.theme(mode, Contrast::Standard).settle();
+        let styles = fixture.styles_of(std::any::type_name::<Bar<'static>>());
+        let hint = hint_look.borrow();
+        let hint = hint.as_ref().expect("the hint resolved its surface");
+        // The record holds the bar's style under every theme shown so far; one of them is this theme's.
+        assert!(styles.iter().any(|style| style.looks.surface.as_ref() == Some(hint)), "bars and painted hints use the same current surface");
+        assert!(styles.iter().any(|style| style.looks.surface.is_none()), "Chrome keeps its existing props surface");
+        assert!(hint.radius.nw > egui::CornerRadius::ZERO.nw, "a painted hint keeps the rounded pill surface");
+    }
+}
+
+/// A seek track over a picture fills in the accent, as a player's progress does; the same track on a chrome bar keeps
+/// the muted fill.
+#[trial]
+fn an_over_picture_bars_track_fills_in_the_accent() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    use craft_ui::value_drag::Slider;
+
+    fn fills(shapes: impl IntoIterator<Item = egui::Shape>, out: &mut Vec<egui::Color32>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(nested) => fills(nested, out),
+                egui::Shape::Rect(rect) => out.push(rect.fill),
+                egui::Shape::Path(path) => out.push(path.fill),
+                egui::Shape::Circle(circle) => out.push(circle.fill),
+                egui::Shape::Mesh(mesh) => out.extend(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => {}
+            }
+        }
+    }
+    let [r, g, b, a] = tokens(Mode::Light, Contrast::Standard).color.accent.solid.0;
+    let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    for over_picture in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = Bar::new("Media", BarKind::Tool);
+            let bar = if over_picture { bar.over_picture() } else { bar };
+            bar.show(ui, |ui, _| {
+                Slider::new(Bind::given(5.0), 0.0..=10.0).sizing(Sizing::FillWidth).label("Seek").show(ui);
+            });
+        });
+        fixture.theme(Mode::Light, Contrast::Standard).settle();
+        fixture.record_paint().settle();
+        let output = fixture.take_paint().expect("the pass was recorded");
+        let mut painted = Vec::new();
+        fills(output.shapes.into_iter().map(|clipped| clipped.shape), &mut painted);
+        assert_eq!(painted.contains(&accent), over_picture, "the track's fill is the accent only over a picture");
+    }
+}
+
+/// The members of an over-picture bar read on its scrim: their labels and glyphs take the scrim's ink, not the
+/// panel's, which is dark on a light theme and vanished into the dark pill.
+#[trial]
+fn an_over_picture_bars_members_read_on_its_scrim() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, text_contrast_min};
+    use craft_ui::buttons::ToggleButton;
+    use craft_ui::testing::style::tokens;
+
+    let mut fixture = Fixture::new(|ui| {
+        Bar::new("Picture tools", BarKind::Tool).over_picture().show(ui, |ui, _| {
+            IconButton::new(IconId::new("chevron_left")).label("Previous").show(ui);
+            ToggleButton::new("Pen", Bind::given(false)).icon(IconId::new("pencil")).icon_only().show(ui);
+            ToggleButton::new("Black", Bind::given(false)).show(ui);
+            Button::new("End").show(ui);
+        });
+    });
+    let rest = |color: &craft_theme::Stateful<craft_ui::style::StyleColor>| Rgba(color.off.rest.egui().to_array());
+    for mode in [Mode::Light, Mode::Dark] {
+        fixture.theme(mode, Contrast::Standard).settle();
+        let scrim = tokens(mode, Contrast::Standard).color.surface.scrim;
+        for member in
+            [std::any::type_name::<IconButton<'static>>(), std::any::type_name::<ToggleButton<'static>>(), std::any::type_name::<Button<'static>>()]
+        {
+            for seen in fixture.styles_of(member) {
+                for text in seen.looks.texts.iter().take(1) {
+                    let ratio = contrast_ratio(rest(&text.color), scrim);
+                    assert!(ratio >= text_contrast_min(Contrast::Standard), "{member} label at {ratio:.2} on the scrim in {mode:?}");
+                }
+                for icon in seen.looks.icons.iter().take(1) {
+                    let ratio = contrast_ratio(rest(&icon.color), scrim);
+                    assert!(ratio >= non_text_contrast_min(Contrast::Standard), "{member} glyph at {ratio:.2} on the scrim in {mode:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The rects of a select and of the last of `buttons` buttons after it, in an options bar `width` wide.
 fn bar(width: f32, buttons: usize) -> (Rect, Rect) {
     let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
@@ -341,6 +455,69 @@ fn a_wrapping_bar_continues_on_a_new_line() {
     }
     let select = wide_member(120.0);
     assert!(select.max.x <= 120.0 + SLACK, "a member wider than the bar kept its width: {select:?}");
+}
+
+/// The rects of two buttons, a select showing its short entry beside a long one and a last button in a tool bar
+/// `width` wide that wraps.
+fn select_among_tools(width: f32) -> [Rect; 4] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 4]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Current and Below, No Adjustments"), Entry::new(1, "All Layers")];
+        Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| {
+            let first = Button::new("Create Outlines").show(ui).rect;
+            let second = Button::new("Duplicate").show(ui).rect;
+            let select = Select::new("Sample", Bind::given(1u8), &entries).show(ui).response.rect;
+            let last = IconButton::new(IconId::new("more")).label("More").show(ui).rect;
+            out.set([first, second, select, last]);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_wrapping_bar_narrows_its_select_to_one_line_before_it_wraps() {
+    let natural = select_among_tools(2000.0);
+    let line = natural[0].center().y;
+    assert!(natural.iter().all(|rect| (rect.center().y - line).abs() < SLACK), "a wide bar holds its members on one line: {natural:?}");
+    let width = natural[3].max.x - natural[2].width() / 4.0;
+    let narrowed = select_among_tools(width);
+    for rect in narrowed {
+        assert!((rect.center().y - narrowed[0].center().y).abs() < SLACK, "{rect:?} went on a new line in a bar {width} wide: {narrowed:?}");
+        assert!(rect.max.x <= width + SLACK, "{rect:?} lies past the bar's edge at {width}");
+    }
+    assert!(narrowed[2].width() + SLACK < natural[2].width(), "the select narrows: {:?} against {:?}", narrowed[2], natural[2]);
+    let wrapped = select_among_tools(natural[1].max.x);
+    assert!(wrapped[3].center().y > wrapped[0].center().y + SLACK, "a bar too narrow for its members at their least wraps: {wrapped:?}");
+}
+
+/// Whether a ranked row's button shows in a tool bar `width` wide that wraps, beside a select it can narrow, with the
+/// select's rect.
+fn ranked_beside_select(width: f32) -> (bool, Rect) {
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Current and Below, No Adjustments"), Entry::new(1, "All Layers")];
+        Bar::new("Tools", BarKind::Tool).wrap().show(ui, |ui, _| {
+            Row::new().fit_rank(1).show(ui, |ui, _| {
+                Button::new("Low").show(ui);
+            });
+            out.set(Select::new("Sample", Bind::given(1u8), &entries).show(ui).response.rect);
+        });
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    (fixture.by_label("Low").is_some(), seen.get())
+}
+
+#[trial]
+fn a_wrapping_bar_keeps_a_ranked_member_while_its_select_narrows() {
+    let (shown, select) = ranked_beside_select(2000.0);
+    assert!(shown, "a wide bar shows the ranked button");
+    let width = select.max.x - select.width() / 4.0;
+    let (shown, narrowed) = ranked_beside_select(width);
+    assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
+    assert!(shown, "the ranked button left a wrapping bar {width} wide");
 }
 
 /// What a bar of three rows, ranked 1 and 2 and unranked, `width` wide shows: whether each of their buttons is there.

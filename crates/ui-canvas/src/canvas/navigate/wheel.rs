@@ -141,7 +141,10 @@ impl WheelNavigation {
         // The fingers' pinch counts only with Enable Gestures; the trackpad's whatever it says.
         let factor = input.zoom * if options.touch_gestures { input.touch_zoom } else { 1.0 };
         let pinch = factor.is_finite() && factor > 0.0 && factor != 1.0;
-        if options.pinch_zooms && pinch {
+        // The wheel under the zoom modifier (Cmd or Ctrl) arrives as a factor too, never as scroll; Zoom with Trackpad
+        // Pinch does not turn it off.
+        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
+        if pinch && (options.pinch_zooms || modifier_wheel) {
             self.residual = 0.0;
             return Some(WheelAction::Zoom(f64::from(factor)));
         }
@@ -205,18 +208,26 @@ impl WheelNavigation {
         (steps != 0.0).then_some(steps as i32)
     }
 
-    /// Applies `action` to `view` with the pointer at `pointer`, for a document of `size`: a factor zoom anchors at
-    /// [`zoom::wheel_anchor`], a ladder step at the pointer, both clamped to the ladder; a pan moves the view. At a
-    /// zoom limit the view stays put. With Overscroll off the canvas clamps the result to the document. Returns
-    /// whether the view changed.
-    pub fn apply(view: &mut CanvasView, action: WheelAction, pointer: Pos2, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) -> bool {
+    /// Applies `action` to `view` with the pointer at `pointer`, for a document of `size` under `options`: a factor
+    /// zoom anchors at [`zoom_anchor`](Self::zoom_anchor), a ladder step at the pointer, both clamped to the ladder; a
+    /// pan moves the view. At a zoom limit the view stays put. With Overscroll off the canvas clamps the result to the
+    /// document. Returns whether the view changed.
+    pub fn apply(
+        view: &mut CanvasView,
+        action: WheelAction,
+        pointer: Pos2,
+        size: Size,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+        options: &NavigationOptions,
+    ) -> bool {
         let before = *view;
         match action {
             WheelAction::Zoom(factor) => {
                 let current = zoom::device(view, pixels_per_point);
                 let next = scheme.clamp(current * factor, size);
                 if factor.is_finite() && factor > 0.0 && (next / current - 1.0).abs() > 1e-12 {
-                    let at = zoom::wheel_anchor(view, pointer, size);
+                    let at = Self::factor_anchor(view, pointer, size, options);
                     zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
@@ -234,12 +245,18 @@ impl WheelNavigation {
     }
 
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
-    /// a document of `size`; `None` for a pan.
-    pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size) -> Option<Pos2> {
+    /// a document of `size` under `options`; `None` for a pan.
+    pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, options: &NavigationOptions) -> Option<Pos2> {
         match action {
-            WheelAction::Zoom(_) => Some(zoom::wheel_anchor(view, pointer, size)),
+            WheelAction::Zoom(_) => Some(Self::factor_anchor(view, pointer, size, options)),
             WheelAction::SnapZoom(_) => Some(pointer),
             WheelAction::Pan(_) => None,
         }
+    }
+
+    /// Where a factor zoom (a wheel notch or a pinch) anchors: the pointer with
+    /// [`NavigationOptions::zoom_at_pointer_off_document`], else [`zoom::wheel_anchor`].
+    fn factor_anchor(view: &CanvasView, pointer: Pos2, size: Size, options: &NavigationOptions) -> Pos2 {
+        if options.zoom_at_pointer_off_document { pointer } else { zoom::wheel_anchor(view, pointer, size) }
     }
 }

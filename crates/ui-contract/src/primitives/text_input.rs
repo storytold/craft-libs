@@ -1,6 +1,6 @@
 //! The types of text parts and editors (18.2, 18.4): keys, options, completion and the own-caret editor state.
 
-use crate::primitives::TextLayout;
+use crate::primitives::{ColorRanges, TextLayout};
 use crate::runtime::env::{Label, Message};
 use crate::style::Ink;
 use craft_behavior::{PartKey, TextPos};
@@ -52,59 +52,18 @@ pub enum TabKey {
 /// Whether a pasted text is whole ([`TextOptions::whole_paste`]).
 type WholePaste = dyn Fn(&str) -> bool;
 
-/// The colour ranges of a text ([`TextOptions::color_ranges`]): called with the text each time the part lays it out,
-/// which is every frame the part shows. An app whose ranges are costly to find keeps its own cache.
-pub type ColorRanges = dyn Fn(&str) -> Vec<ColorRange>;
-
-/// The longest text, in bytes, a part colours: a longer one is laid out in its plain ink, and its
-/// [`ColorRanges`] is not called. It bounds the cost of an app's colouring (a highlighter whose time grows with the
-/// square of the length on crafted input) at the size of a long script.
-pub const COLORED_TEXT_LIMIT: usize = 16 * 1024;
-
-/// A theme colour for a stretch of a field's text. Each is the token's colour moved, where it has to be, to the text
-/// contrast minimum on the field's fill, so every ink reads in every theme and contrast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RangeInk {
-    /// `text.muted`.
-    Muted,
-    /// `accent.text`.
-    Accent,
-    /// `status.good.fg`.
-    Good,
-    /// `status.warn.fg`.
-    Warn,
-    /// `status.bad.fg`.
-    Bad,
-    /// `status.info.fg`.
-    Info,
-}
-
-/// One stretch of a text in an ink of its own: `range` is in bytes of the text the [`ColorRanges`] was given.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ColorRange {
-    /// The bytes the ink covers.
-    pub range: Range<usize>,
-    /// Their ink.
-    pub ink: RangeInk,
-}
-
-impl ColorRange {
-    /// The bytes `range` in `ink`.
-    pub fn new(range: Range<usize>, ink: RangeInk) -> Self {
-        ColorRange { range, ink }
-    }
-}
-
 /// How a text part behaves beyond its codec.
 #[derive(Clone)]
 pub struct TextOptions {
     /// Shown while the text is empty.
     pub placeholder: Option<Label>,
-    /// The field's look: a quiet one's placeholder takes the muted text colour instead of the faint one.
+    /// The field's look: a quiet or inline one's placeholder takes the muted text colour instead of the faint one.
     pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
+    /// line up (a paragraph edited in place).
+    pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
@@ -112,6 +71,7 @@ pub struct TextOptions {
     /// A parsable draft applies as typed whatever the codec says.
     pub live: bool,
     /// The owner of the current draft, when the same field can edit different values.
+    /// A change retires the old draft, editor history and composition while preserving the field's focus.
     pub edit_target: Option<egui::IdSalt>,
     /// Escape clears the text and commits the empty text while text shows, and goes on to the host once it is empty.
     pub clear_on_escape: bool,
@@ -123,6 +83,13 @@ pub struct TextOptions {
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
     pub role: TypeRole,
+    /// The text size in points in place of the role's, for text whose size is the user's to choose (a document
+    /// editor's text size); the face stays the role's. `None` takes the role's size. The component sizes the part for
+    /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
+    /// rather than on the role's baseline, which a row taller than the role's would leave.
+    pub size: Option<f32>,
+    /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
+    pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
     pub ink: Option<Ink>,
     /// What Tab does in this field.
@@ -148,6 +115,9 @@ pub struct TextOptions {
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
+    /// A layer that opens on this multi-line field puts the caret at its start with nothing selected, so the text
+    /// reads from its first line (a form dialog's multi-line row).
+    pub open_at_start: bool,
     /// Selects the current text before this pass's typing, unless an IME composition is active.
     pub select_all: bool,
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
@@ -188,7 +158,7 @@ pub struct TextOptions {
     /// Colours stretches of the text: the ranges it gives, in order, take their inks and the rest the part's ink. A range
     /// that is empty, overlaps the one before, ends past the text or splits a character is skipped. Colour is display
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
-    /// disabled part, and a text past [`COLORED_TEXT_LIMIT`], show no colours.
+    /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
 }
 
@@ -209,6 +179,7 @@ impl Default for TextOptions {
             placeholder: None,
             look: crate::style::FieldLook::Normal,
             lines: None,
+            wraps: false,
             limit: None,
             mask: false,
             live: false,
@@ -217,6 +188,8 @@ impl Default for TextOptions {
             keep_on_escape: false,
             mono: false,
             role: TypeRole::Body,
+            size: None,
+            top: false,
             ink: None,
             tab: TabKey::default(),
             caret: None,
@@ -228,6 +201,7 @@ impl Default for TextOptions {
             steps_value: false,
             select_on_focus: false,
             keep_caret_on_open: false,
+            open_at_start: false,
             select_all: false,
             submits: false,
             mixed: false,
@@ -253,7 +227,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -261,6 +235,7 @@ impl std::fmt::Debug for TextOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextOptions")
             .field("lines", &self.lines)
+            .field("wraps", &self.wraps)
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)

@@ -7,13 +7,15 @@ use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Policy, Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
+    Scope, Trigger,
 };
+use craft_ui::primitives::ChordText;
 
 use super::keyboard::KeyboardState;
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
-use super::words::Say;
+use super::words::{Say, around_chord};
 use super::{ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
@@ -28,6 +30,10 @@ pub(crate) struct Env<'e> {
 }
 
 impl Env<'_> {
+    pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
+    }
+
     fn chord_text(&self, t: &Trigger) -> String {
         self.text.trigger(t, self.keymap.platform())
     }
@@ -129,12 +135,41 @@ pub(crate) struct FieldChord {
 /// The conflict bar, for one pending chord.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ConflictBar {
+    pub revision: u64,
     pub command: CommandRef,
     pub old: Option<Binding>,
     pub binding: Binding,
     pub holders: Vec<Holder>,
+    pub can_steal: bool,
+    pub can_keep: bool,
+    before: Option<ConflictBasis>,
     /// "{chord} is used by {label}".
     pub text: String,
+}
+
+impl ConflictBar {
+    pub(crate) fn notice_text(&self, env: &Env) -> String {
+        if self.before.is_some() { self.text.clone() } else { around_chord(env.text.rtl(), &self.text, &env.chord_text(&self.binding.trigger)) }
+    }
+}
+
+/// The existing bindings and home scopes that an automation conflict was opened against.
+#[derive(Clone, Debug, PartialEq)]
+struct ConflictBasis {
+    bindings: Vec<Vec<Binding>>,
+    scopes: Vec<Option<Scope>>,
+    platform: Platform,
+}
+
+impl ConflictBasis {
+    fn of(keymap: &Keymap, command: &CommandRef, holders: &[Holder]) -> Self {
+        let scopes = std::iter::once(command)
+            .chain(holders.iter().map(|holder| &holder.command))
+            .map(|command| keymap.bindable(command).map(|entry| entry.scope.clone()))
+            .collect();
+        let bindings = std::iter::once(command).chain(holders.iter().map(|holder| &holder.command)).map(|command| keymap.bindings(command)).collect();
+        Self { bindings, scopes, platform: keymap.platform() }
+    }
 }
 
 /// A line under the table after an action.
@@ -242,6 +277,13 @@ struct Opened {
     holds: Option<HoldSetting>,
 }
 
+/// Which way [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button steps the last change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    Undo,
+    Redo,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     New,
@@ -269,12 +311,16 @@ pub struct DialogState {
     pub(crate) recording: Option<Recording>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
+    conflict_revision: u64,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) message: Option<Message>,
     pub(crate) review: Option<Review>,
     rows: RowCache,
     changed: bool,
     outcome: Option<Outcome>,
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle): which way its button steps the last change, `None` while
+    /// there is no change it may step.
+    last_change: Option<Toggle>,
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
@@ -320,12 +366,14 @@ impl DialogState {
             recording: None,
             field: None,
             conflict: None,
+            conflict_revision: 0,
             prompt: None,
             message: None,
             review: None,
             rows: RowCache::default(),
             changed: false,
             outcome: None,
+            last_change: None,
             chip: 0,
             keys_pick: None,
             typing: None,
@@ -530,6 +578,8 @@ impl DialogState {
         self.message = None;
         self.recorder.reset();
         if let Some(command) = target.command() {
+            // A new edit begins: the toggling undo button no longer reaches the change before it.
+            self.last_change = None;
             self.select_row(command);
         }
         self.recording = Some(Recording { target, waiting: None, started: false });
@@ -679,6 +729,49 @@ impl DialogState {
         self.commit_with(env, command, old, binding, mode);
     }
 
+    /// Checks that a replacement can be saved before offering conflict confirmation to an automation caller.
+    pub(crate) fn replace_for_automation(&mut self, env: &mut Env, command: &CommandRef, old: &Binding, binding: Binding) -> Result<(), String> {
+        let mut actions = None;
+        if env.options.conflicts == ConflictMode::Ask && !editor::holders(env.keymap, command, &binding).is_empty() {
+            let preview = |policy| editor::check_replace(env.keymap, command, old, &binding, policy);
+            let steal = preview(Policy::Steal);
+            let keep = preview(Policy::Keep).is_ok();
+            if let Err(error) = &steal
+                && (!keep || !env.options.allow_keep)
+            {
+                let text = assign_error(env, error);
+                self.conflict = None;
+                self.refuse(text.clone());
+                return Err(text);
+            }
+            actions = Some((steal.is_ok(), keep));
+        }
+        self.commit(env, command, Some(old.clone()), binding);
+        if let (Some(conflict), Some((steal, keep))) = (&mut self.conflict, actions) {
+            conflict.can_steal = steal;
+            conflict.can_keep = keep;
+            conflict.before = Some(ConflictBasis::of(env.keymap, command, &conflict.holders));
+            let chord = |trigger| {
+                let text = env.chord_text(trigger);
+                if env.text.rtl() { ChordText::new(text).isolated() } else { text }
+            };
+            let label = env.label(command);
+            let target = match env.keymap.bindable(command) {
+                Some(entry) => fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(old.scope_or(&entry.scope)))),
+                None => label,
+            };
+            conflict.text = fill!(
+                env,
+                replace_old_for_command_with_chord_used_by_label,
+                ("old", &chord(&old.trigger)),
+                ("command", &target),
+                ("chord", &chord(&conflict.binding.trigger)),
+                ("label", &env.holder_labels(&conflict.holders))
+            );
+        }
+        self.edit_result()
+    }
+
     fn commit_with(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, mode: ConflictMode) {
         self.conflict = None;
         self.message = None;
@@ -701,7 +794,18 @@ impl DialogState {
         match mode {
             ConflictMode::Ask => {
                 let text = fill!(env, chord_is_used_by_label, ("chord", &chord), ("label", &env.holder_labels(&holders)));
-                self.conflict = Some(ConflictBar { command: command.clone(), old, binding, holders, text });
+                self.conflict_revision = self.conflict_revision.wrapping_add(1);
+                self.conflict = Some(ConflictBar {
+                    revision: self.conflict_revision,
+                    command: command.clone(),
+                    old,
+                    binding,
+                    holders,
+                    can_steal: true,
+                    can_keep: true,
+                    before: None,
+                    text,
+                });
             }
             ConflictMode::Steal => {
                 self.apply_and_say(env, command, old, binding, Policy::Steal);
@@ -771,14 +875,14 @@ impl DialogState {
 
     /// Take It.
     pub(crate) fn take_it(&mut self, env: &mut Env) {
-        if let Some(c) = self.conflict.take() {
+        if let Some(c) = self.accept_conflict(env) {
             self.apply_and_say(env, &c.command, c.old, c.binding, Policy::Steal);
         }
     }
 
     /// Accept and Go to Conflict.
     pub(crate) fn take_it_and_go(&mut self, env: &mut Env) {
-        if let Some(c) = self.conflict.take() {
+        if let Some(c) = self.accept_conflict(env) {
             let first = c.holders.first().map(|h| h.command.clone());
             if self.apply_and_say(env, &c.command, c.old, c.binding, Policy::Steal)
                 && let Some(holder) = first
@@ -793,9 +897,35 @@ impl DialogState {
         if !env.options.allow_keep {
             return;
         }
-        if let Some(c) = self.conflict.take() {
+        if let Some(c) = self.accept_conflict(env) {
             self.apply_and_say(env, &c.command, c.old, c.binding, Policy::Keep);
         }
+    }
+
+    /// The pending conflict the user can currently answer.
+    pub(crate) fn visible_conflict(&self, env: &Env) -> Option<&ConflictBar> {
+        self.conflict.as_ref().filter(|conflict| {
+            conflict.before.is_none() || (env.options.editable && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab))
+        })
+    }
+
+    fn accept_conflict(&mut self, env: &Env) -> Option<ConflictBar> {
+        self.visible_conflict(env)?;
+        let conflict = self.conflict.take()?;
+        if let Some(before) = &conflict.before {
+            let holders = editor::holders(env.keymap, &conflict.command, &conflict.binding);
+            if holders != conflict.holders || ConflictBasis::of(env.keymap, &conflict.command, &holders) != *before {
+                self.refuse(word!(env, the_shortcuts_changed_try_replacing_again));
+                return None;
+            }
+            if let (Some(accept), Some(command)) = (&env.options.accept, env.keymap.bindable(&conflict.command))
+                && let Err(text) = accept(command, &conflict.binding)
+            {
+                self.refuse(text);
+                return None;
+            }
+        }
+        Some(conflict)
     }
 
     /// ✕ on the conflict bar: nothing was applied, so nothing changes.
@@ -808,6 +938,7 @@ impl DialogState {
     /// After any edit: drop the conflict bar, refresh the field's holders, report Changed.
     fn edited(&mut self, env: &Env) {
         self.changed = true;
+        self.last_change = Some(Toggle::Undo);
         // The picked row is a position among the command's keys, which the edit may have moved.
         self.keys_pick = None;
         self.conflict = None;
@@ -876,11 +1007,38 @@ impl DialogState {
     }
 
     pub(crate) fn undo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.undo(km));
+        if self.edit(env, |s, km| s.undo(km)) {
+            self.last_change = Some(Toggle::Redo);
+        }
     }
 
     pub(crate) fn redo(&mut self, env: &mut Env) {
-        self.edit(env, |s, km| s.redo(km));
+        if self.edit(env, |s, km| s.redo(km)) {
+            self.last_change = Some(Toggle::Undo);
+        }
+    }
+
+    /// [`UndoButtons::Toggle`](super::UndoButtons::Toggle)'s button: undoes the last change, or redoes it after that.
+    pub(crate) fn toggle(&mut self, env: &mut Env) {
+        match self.last_change {
+            Some(Toggle::Undo) => self.undo(env),
+            Some(Toggle::Redo) => self.redo(env),
+            None => {}
+        }
+    }
+
+    /// Whether the toggling button has a change to step.
+    pub(crate) fn can_toggle(&self) -> bool {
+        match self.last_change {
+            Some(Toggle::Undo) => self.can_undo(),
+            Some(Toggle::Redo) => self.can_redo(),
+            None => false,
+        }
+    }
+
+    /// Whether the toggling button reads Redo: its last step undid the change.
+    pub(crate) fn toggle_redoes(&self) -> bool {
+        self.last_change == Some(Toggle::Redo)
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -982,7 +1140,7 @@ impl DialogState {
     pub(crate) fn escape(&mut self, env: &mut Env) {
         if self.recording.is_some() {
             self.stop_recording();
-        } else if self.conflict.is_some() {
+        } else if self.visible_conflict(env).is_some() {
             self.conflict = None;
         } else if self.prompt.is_some() {
             self.prompt = None;
@@ -1036,6 +1194,7 @@ impl DialogState {
             env.keymap.set_overrides(p.active_overrides(b).clone());
         }
         self.session = Some(EditSession::begin(env.keymap));
+        self.last_change = None;
         self.recording = None;
         self.conflict = None;
         self.field = None;
@@ -1046,6 +1205,12 @@ impl DialogState {
     /// A prompt or the import review is open: the set row, the table and the edit actions wait.
     pub(crate) fn modal(&self) -> bool {
         self.prompt.is_some() || self.review.is_some()
+    }
+
+    /// Whether the user could edit a shortcut now: the dialog is editable and shown, no prompt, review or
+    /// recording is open, and the shortcuts page is on screen rather than an app tab.
+    pub(crate) fn can_edit(&self, env: &Env) -> bool {
+        env.options.editable && self.is_showing() && !self.modal() && !self.is_recording() && !env.has_app_tab(self.tab)
     }
 
     fn report(&mut self, env: &Env, result: Result<(), ProfileError>) {
