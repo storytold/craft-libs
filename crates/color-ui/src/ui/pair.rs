@@ -610,8 +610,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         let active = cx.value().copied().unwrap_or_default();
         // The back well first, then the front one with a gap round it: being in front, or the frame, shows the active well.
         // The gap is a patch of the surface the pair sits on (a panel, a tool rail's chrome), fill only. The back well's
-        // frame is painted before the front well, which covers it where they overlap.
-        {
+        // frame is painted before the front well, which covers it where they overlap. A room too narrow for the wells'
+        // edges leaves no wells, so their outlines, frame and gap are not drawn either.
+        if self.scale(style, cx.rect.width()) > 0.0 {
             let halo = UiTokens::corner(f32::from(style.radius.nw) + style.gap);
             let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
                 radius: halo,
