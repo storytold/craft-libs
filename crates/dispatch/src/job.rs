@@ -1579,6 +1579,9 @@ impl CraftJobSpec {
             if let Some(rate) = target.custom_frame_rate {
                 rate.validate_positive("customFrameRate")?;
             }
+            if let Some(metadata) = &target.metadata {
+                metadata.validate()?;
+            }
         }
 
         Ok(())
@@ -1791,6 +1794,14 @@ mod tests {
         let pipe = r#"{"type":"pipe","endpoint":"e","width":1,"height":1,"frameRate":{"num":25,"den":0},"sampleRate":48000,"channels":2}"#;
         assert!(CraftJobSpec::from_json(&minimal_spec(pipe, "", "1.0.0")).is_err());
         assert!(CraftJobSpec::from_json(&minimal_spec(file, r#","customFrameRate":{"num":25,"den":0}"#, "1.0.0")).is_err());
+        assert!(
+            CraftJobSpec::from_json(&minimal_spec(
+                file,
+                r#","metadata":{"startTimecode":"00:00:00:00","startTimecodeRate":{"num":48,"den":1}}"#,
+                "1.0.0"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

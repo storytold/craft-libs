@@ -112,8 +112,7 @@ impl MediaTimecode {
 
     /// Calculates the total continuous frame index from this timecode.
     pub fn to_frame_index(&self) -> i64 {
-        let nominal_fps = ((self.rate.num as f64) / (self.rate.den as f64)).round() as i64;
-        let nominal_fps = nominal_fps.max(1);
+        let nominal_fps = nominal_frame_rate(self.rate).unwrap_or(1);
 
         let total_seconds =
             (self.hours as i64).saturating_mul(3600).saturating_add((self.minutes as i64).saturating_mul(60)).saturating_add(self.seconds as i64);
@@ -173,8 +172,7 @@ impl MediaTimecode {
     /// is not a multiple of ten.
     pub fn validate(&self) -> Result<(), DispatchError> {
         self.rate.validate_positive("timecode rate")?;
-        let reduced = Rational64::new(self.rate.num, self.rate.den)?;
-        let nominal = (reduced.num / reduced.den + i64::from(reduced.num % reduced.den >= reduced.den / 2 + reduced.den % 2)).max(1);
+        let nominal = nominal_frame_rate(self.rate)?;
         let invalid = |what: &str| DispatchError::InvalidJobSpec(format!("invalid timecode {}: {what}", self.to_smpte_string()));
         if self.hours > 23 || self.minutes > 59 || self.seconds > 59 {
             return Err(invalid("component out of range"));
@@ -183,6 +181,7 @@ impl MediaTimecode {
             return Err(invalid("frame count beyond the frame rate"));
         }
         if self.drop_frame {
+            let reduced = Rational64::new(self.rate.num, self.rate.den)?;
             let drop = match (reduced.num, reduced.den) {
                 (30_000, 1_001) => 2,
                 (60_000, 1_001) => 4,
@@ -194,6 +193,13 @@ impl MediaTimecode {
         }
         Ok(())
     }
+}
+
+fn nominal_frame_rate(rate: Rational64) -> Result<i64, DispatchError> {
+    rate.validate_positive("timecode rate")?;
+    let reduced = Rational64::new(rate.num, rate.den)?;
+    let half = reduced.den / 2 + reduced.den % 2;
+    Ok((reduced.num / reduced.den + i64::from(reduced.num % reduced.den >= half)).max(1))
 }
 
 #[cfg(test)]
@@ -261,6 +267,7 @@ mod tests {
         assert!(MediaTimecode::parse_smpte("00:00:00:01", Rational64 { num: i64::MAX - 1, den: i64::MAX }).is_err());
         assert!(MediaTimecode::parse_smpte("00:00:00:00", Rational64 { num: 1, den: i64::MAX }).is_ok());
         assert!(MediaTimecode::parse_smpte("00:00:00:01", Rational64 { num: 1, den: i64::MAX }).is_err());
+        assert_eq!(MediaTimecode::new(0, 0, 1, 0, false, Rational64 { num: 1, den: i64::MAX }).to_frame_index(), 1);
         assert!(MediaTimecode::parse_smpte("00:10:00;00", rate).is_ok());
         assert!(MediaTimecode::parse_smpte("00:01:00;02", Rational64::FPS_25).is_err(), "drop-frame needs 29.97/59.94");
         assert!(MediaTimecode::parse_smpte("00:00:00:25", Rational64::FPS_25).is_err(), "frame beyond the rate");

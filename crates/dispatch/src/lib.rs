@@ -9,6 +9,7 @@
 //! (`storytold/craft-libs#505`).
 
 #![forbid(unsafe_code)]
+#![deny(rustdoc::broken_intra_doc_links)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod audio;
@@ -17,7 +18,7 @@ pub mod metadata;
 pub mod queue;
 pub mod timecode;
 
-pub use audio::{AudioChannelMapping, AudioTrackLayout, ChannelLayout};
+pub use audio::{AudioChannelMapping, AudioTrackLayout, ChannelLayout, MAX_INPUT_CHANNELS};
 pub use job::{
     AudioEncodeSettings, AudioStemMode, CaptionExportFormat, ClientInfo, ColorTag, ContainerType, CraftJobSpec, CropConfig, DeinterlaceMode,
     FlipMode, FrameRateMode, JobPriority, JobStatus, MediaStreamKind, NameOverlayConfig, OutputTarget, OverlayAnchor, PixelAspectRatioConform,

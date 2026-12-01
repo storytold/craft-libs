@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::timecode::Rational64;
+use crate::DispatchError;
+use crate::timecode::{MediaTimecode, Rational64};
 
 /// Standardized media metadata conforming to Adobe XMP and Dublin Core specifications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -56,6 +57,21 @@ pub struct XmpMetadata {
 }
 
 impl XmpMetadata {
+    /// Validates that an XMP start timecode carries a supported, usable rate.
+    pub fn validate(&self) -> Result<(), DispatchError> {
+        let Some(value) = self.start_timecode.as_deref() else {
+            return Ok(());
+        };
+        let raw = self.start_timecode_rate.ok_or_else(|| DispatchError::InvalidJobSpec("startTimecode requires startTimecodeRate".into()))?;
+        let rate = Rational64::new(raw.num, raw.den)?;
+        rate.validate_positive("startTimecodeRate")?;
+        MediaTimecode::parse_smpte(value, rate)?;
+        if self.start_timecode_format().is_none() {
+            return Err(DispatchError::InvalidJobSpec(format!("startTimecodeRate {}/{} is not supported by XMP timeFormat", raw.num, raw.den)));
+        }
+        Ok(())
+    }
+
     /// The `xmpDM:timeFormat` value for `start_timecode`, when its rate is a standard one.
     /// A `;` before the frames marks drop-frame counting.
     fn start_timecode_format(&self) -> Option<&'static str> {
@@ -80,7 +96,8 @@ impl XmpMetadata {
     /// Generates a standardized, Adobe-compliant XMP packet in XML/RDF format.
     ///
     /// The packet includes standard `xpacket` PI headers and Dublin Core / XMP Dynamic Media tags.
-    pub fn to_xmp_packet(&self) -> String {
+    pub fn to_xmp_packet(&self) -> Result<String, DispatchError> {
+        self.validate()?;
         let mut dc_elements = String::new();
 
         if let Some(ref title) = self.title {
@@ -153,7 +170,7 @@ impl XmpMetadata {
             dm_elements.push_str(&format!("      <xmpDM:ISRC>{escaped}</xmpDM:ISRC>\n"));
         }
 
-        format!(
+        Ok(format!(
             "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
              <x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"encoderCraft XMP Core 0.1.0\">\n\
              \x20<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
@@ -168,7 +185,7 @@ impl XmpMetadata {
              \x20</rdf:RDF>\n\
              </x:xmpmeta>\n\
              <?xpacket end=\"w\"?>"
-        )
+        ))
     }
 }
 
@@ -215,7 +232,7 @@ mod tests {
             export_sidecar_xmp: true,
         };
 
-        let packet = meta.to_xmp_packet();
+        let packet = meta.to_xmp_packet().unwrap();
         assert!(packet.contains("<?xpacket begin="));
         assert!(packet.contains("Cinematic Master 4K"));
         assert!(packet.contains("ArtCraft Team"));
@@ -236,20 +253,36 @@ mod tests {
         assert_eq!(escape_xml("a\u{0}b\u{1b}c\u{FFFE}"), "a\u{FFFD}b\u{FFFD}c\u{FFFD}");
         assert_eq!(escape_xml("tab\tnew\nline <&>"), "tab\tnew\nline &lt;&amp;&gt;");
         let meta = XmpMetadata { title: Some("bad\u{0}title".into()), ..XmpMetadata::default() };
-        assert!(!meta.to_xmp_packet().contains('\u{0}'));
+        assert!(!meta.to_xmp_packet().unwrap().contains('\u{0}'));
     }
 
     #[test]
     fn drop_frame_start_timecode_names_its_format() {
         let meta =
             XmpMetadata { start_timecode: Some("01:00:00;00".into()), start_timecode_rate: Some(Rational64::FPS_29_97), ..XmpMetadata::default() };
-        assert!(meta.to_xmp_packet().contains("2997DropTimecode"));
+        assert!(meta.to_xmp_packet().unwrap().contains("2997DropTimecode"));
 
         let unreduced = XmpMetadata {
             start_timecode: Some("01:00:00:00".into()),
             start_timecode_rate: Some(Rational64 { num: 50, den: 2 }),
             ..XmpMetadata::default()
         };
-        assert!(unreduced.to_xmp_packet().contains("25Timecode"));
+        assert!(unreduced.to_xmp_packet().unwrap().contains("25Timecode"));
+    }
+
+    #[test]
+    fn start_timecode_requires_a_supported_rate() {
+        for meta in [
+            XmpMetadata { start_timecode: Some("01:00:00:00".into()), ..XmpMetadata::default() },
+            XmpMetadata {
+                start_timecode: Some("01:00:00:00".into()),
+                start_timecode_rate: Some(Rational64 { num: 48, den: 1 }),
+                ..XmpMetadata::default()
+            },
+            XmpMetadata { start_timecode: Some("01:00:00:25".into()), start_timecode_rate: Some(Rational64::FPS_25), ..XmpMetadata::default() },
+        ] {
+            assert!(meta.validate().is_err());
+            assert!(meta.to_xmp_packet().is_err());
+        }
     }
 }
