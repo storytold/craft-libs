@@ -204,6 +204,20 @@ impl RotateZone {
     }
 }
 
+/// How large a [`TransformBox`]'s handles and reference point are, app-wide. An app sets it once at its root
+/// (`RootEnv::values`); every box reads it. The handles' reach is the same in both, so a press finds them as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum BoxHandles {
+    /// Corner and side handles at `size.handle.md`, and the reference point a small ring whose arms reach past it.
+    #[default]
+    Standard,
+    /// Fine handles, as a video editor's monitor draws them (FilmCraft's): corners at `size.handle.sm`, sides two thirds
+    /// of that, and the reference point a ring of `size.handle.sm` radius crossed by arms that end at the ring.
+    Fine,
+}
+
 /// Where the box's handles stand relative to the view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -211,7 +225,7 @@ pub enum HandlePlacement {
     /// Every handle stands where the document puts it, off screen when the box passes the view.
     #[default]
     Document,
-    /// A handle past the view is pulled to the view's edge for its hit, its focus ring and its paint.
+    /// A handle past the view is pulled inside the view's edge, whole, for its hit, its focus ring and its paint.
     InView,
 }
 
@@ -396,6 +410,8 @@ pub struct TransformBoxStyle {
     band_outer: f32,
     pivot_radius: f32,
     pivot_arm: f32,
+    /// The side of a side handle; a corner's is the handle look's.
+    edge_side: f32,
     /// The rotate handle's stem, from the side to the knob's centre.
     rotate_stem: f32,
     /// The radius of the rotate handle's knob.
@@ -623,6 +639,10 @@ pub struct TransformBox<'a> {
     /// Where the handles stand relative to the view; the document's by default.
     #[prop]
     handle_placement: HandlePlacement,
+    /// Under [`HandlePlacement::InView`], the part of the document that is shown, in document units (the frame a video
+    /// editor renders, past which nothing is drawn): a handle past it is pulled to its edge as to the view's.
+    #[prop(into)]
+    handle_bounds: Option<DocRect>,
     /// Whether this pass holds a drag of the reference point, so the hidden point is drawn while it moves.
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
@@ -658,6 +678,7 @@ impl<'a> TransformBox<'a> {
             session_commit: true,
             own_context_menu: false,
             handle_placement: HandlePlacement::Document,
+            handle_bounds: None,
             pivot_held: false,
             dragging: false,
             snapped_by_tool: false,
@@ -681,11 +702,15 @@ impl<'a> TransformBox<'a> {
         self
     }
 
-    /// Where the handle at document point `at` stands on screen: pulled to the view's edge under
+    /// Where the handle at document point `at` stands on screen: pulled inside the view's edge, whole, under
     /// [`HandlePlacement::InView`].
-    fn handle_on_screen(&self, view: &CanvasView, at: Point) -> Pos2 {
+    fn handle_on_screen(&self, view: &CanvasView, style: &TransformBoxStyle, at: Point) -> Pos2 {
         let point = view.to_screen(at);
-        let rect = view.rect;
+        let corner = |x: f64, y: f64| view.to_screen(Point::new(x, y));
+        let shown = self.handle_bounds.map(|bounds| Rect::from_two_pos(corner(bounds.x0, bounds.y0), corner(bounds.x1, bounds.y1)));
+        let rect = shown.map_or(view.rect, |shown| view.rect.intersect(shown));
+        // A pulled handle stands half its side inside the edge, so it shows whole.
+        let rect = rect.shrink(self.side_of_handles(style) / 2.0);
         if self.handle_placement == HandlePlacement::InView && rect.is_finite() && rect.is_positive() {
             Pos2::new(point.x.clamp(rect.min.x, rect.max.x), point.y.clamp(rect.min.y, rect.max.y))
         } else {
@@ -1266,7 +1291,7 @@ impl TransformBox<'_> {
                 BoxPart::Inside => (HitShape::Polygon(quad.to_vec()), HitPriority::new(HitLevel::Body, 0)),
                 BoxPart::Pivot => (HitShape::circle(pos(screen.pivot), style.hit), handle),
                 other => {
-                    let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| self.handle_on_screen(view, at));
+                    let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| self.handle_on_screen(view, style, at));
                     (HitShape::circle(at, self.reach_of_handles(style)), handle)
                 }
             };
@@ -1274,7 +1299,7 @@ impl TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(self.handle_on_screen(view, at), self.reach_of_handles(style)), handle);
+                declare(LINE_END.at(end.index()), None, HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)), handle);
             }
             return;
         }
@@ -1333,7 +1358,10 @@ impl TransformBox<'_> {
     /// press; `enlarged` with the overflow plus.
     fn paint_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, part: BoxPart, at: Pos2, enlarged: bool) {
         let look = &cx.style.handle;
-        let side = self.side_of_handles(cx.style);
+        let side = match part {
+            BoxPart::Edge(_) => self.host_handle_side().unwrap_or(cx.style.edge_side),
+            _ => self.side_of_handles(cx.style),
+        };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
         self.paint_handle_shape(draw, cx, self.handle_shape(at, side), self.rules.allows(part).then(|| BOX.at(part.index())));
         if enlarged {
@@ -1355,13 +1383,13 @@ impl TransformBox<'_> {
             }
         }
         for (part, end) in line.end_parts() {
-            self.paint_handle(draw, cx, part, self.handle_on_screen(view, end), false);
+            self.paint_handle(draw, cx, part, self.handle_on_screen(view, style, end), false);
         }
         for (end, at) in line.free_ends() {
             self.paint_handle_shape(
                 draw,
                 cx,
-                self.handle_shape(self.handle_on_screen(view, at), self.side_of_handles(style)),
+                self.handle_shape(self.handle_on_screen(view, style, at), self.side_of_handles(style)),
                 Some(LINE_END.at(end.index())),
             );
         }
@@ -1538,9 +1566,17 @@ struct CursorLook<'a> {
 fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
     let overlay = &cx.tokens.color.overlay;
     let (hit, handle) = (&cx.tokens.size.hit, &cx.tokens.size.handle);
+    let mut look = cx.handle();
+    let (pivot_radius, pivot_arm, edge_side) = match cx.env::<BoxHandles>() {
+        BoxHandles::Fine => {
+            look.side = handle.sm;
+            (handle.sm, handle.sm, handle.sm * 2.0 / 3.0)
+        }
+        _ => (handle.sm / 2.0, hit.target, look.side),
+    };
     TransformBoxStyle {
         metrics: Metrics::new(),
-        handle: cx.handle(),
+        handle: look,
         document_handle: BoxLook::Document.handle_look(cx),
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
@@ -1551,8 +1587,9 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
         band_inner: handle.md * BAND_INNER_IN_HANDLES,
         band_outer: handle.md * BAND_OUTER_IN_HANDLES,
-        pivot_radius: cx.tokens.size.handle.sm / 2.0,
-        pivot_arm: hit.target,
+        pivot_radius,
+        pivot_arm,
+        edge_side,
         rotate_stem: handle.md * STEM_IN_HANDLES,
         rotate_knob: handle.sm / 2.0,
         widget: CornerStyle::from_cx(cx),
@@ -1680,7 +1717,7 @@ impl Component for TransformBox<'_> {
                 for part in (0..4u8).flat_map(|i| [BoxPart::Corner(i), BoxPart::Edge(i)]).filter(|part| self.rules.shows(*part)) {
                     let Some(at) = handle_point(state, part) else { continue };
                     let enlarged = self.overflow && part == BoxPart::Corner(2);
-                    self.paint_handle(&draw, cx, part, self.handle_on_screen(&space.view, at), enlarged);
+                    self.paint_handle(&draw, cx, part, self.handle_on_screen(&space.view, style, at), enlarged);
                 }
                 if self.has_knob() {
                     let (knob, foot) = knob_at(&screen.quad.map(pos), cx.rect, style);
