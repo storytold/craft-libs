@@ -234,7 +234,10 @@ async fn serve(
     // The UI never waits for shutdown. Let the transport close the session/reap the child
     // even when the operator disconnects in the middle of discovery or a tool invocation.
     cancel.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(2), ended).await;
+    // rmcp gives stdio children three seconds after EOF and another three after
+    // SIGTERM. Leave time for the subsequent kill/reap before stopping the runtime.
+    let grace = if cfg.command.is_some() { 10 } else { 2 };
+    let _ = tokio::time::timeout(Duration::from_secs(grace), ended).await;
 }
 
 pub(super) fn start(name: String, cfg: ServerConfig, ctx: egui::Context) -> Result<Connection, String> {
@@ -254,4 +257,36 @@ pub(super) fn start(name: String, cfg: ServerConfig, ctx: egui::Context) -> Resu
         })
         .map_err(|_| "Cannot start MCP worker.")?;
     Ok(Connection { stop: Some(stop), calls, catalog: Some(catalog) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wingman::mcp::{Catalog as State, Hub, Live};
+
+    #[test]
+    fn refresh_blocks_new_offers_and_failed_discovery_can_retry_on_the_same_connection() {
+        let mut hub = Hub::default();
+        let (calls, mut worker) = mpsc::channel(1);
+        let original =
+            Arc::new(Entry { server: "local".into(), tool: "search".into(), description: String::new(), schema: json!({"type":"object"}) });
+        hub.settings.insert("local".into(), serde_json::from_value(json!({"command":"fixture"})).unwrap());
+        hub.live
+            .insert("local".into(), Live { conn: Connection { stop: None, calls, catalog: None }, catalog: State::Ready(vec![original.clone()]) });
+        for success in [false, true] {
+            hub.live.get_mut("local").unwrap().conn.refresh().unwrap();
+            assert!(hub.offer(&mut Vec::new()).is_err());
+            let Request::Refresh(result) = worker.try_recv().unwrap() else { panic!("expected discovery") };
+            let refreshed = if success { Ok(vec![Arc::new((*original).clone())]) } else { Err("temporary error".into()) };
+            assert!(result.send(refreshed).is_ok());
+            hub.tick();
+            assert!(hub.live.contains_key("local"));
+            let offered = hub.offer(&mut Vec::new()).unwrap();
+            assert_eq!(offered.contains_key(&original.wire_name()), success);
+            assert!(hub.call(&original, "stale".into(), "{}").is_err());
+        }
+        drop(worker);
+        hub.tick();
+        assert!(!hub.live.contains_key("local"));
+    }
 }
