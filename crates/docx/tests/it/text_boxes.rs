@@ -267,7 +267,13 @@ fn a_deleted_shapes_text_box_text_is_written_as_del_text() {
     // the same revision, in `w:del` / `w:delText`, where readers look for deleted text (#5924;
     // the Compare-level tests live in WordCraft, this pins the writer behaviour here).
     let mut d = Document::from_text("a\nb");
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None, date_utc: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     d.settings.track_changes = true;
     let del = CharProps { del: Some(0), ..Default::default() };
     let gone = text_box(&mut d, "Box text", TextBody::default());
@@ -286,7 +292,13 @@ fn a_deleted_shapes_empty_text_box_paragraph_mark_is_written_as_deleted() {
     // An empty paragraph in a deleted text box has no runs to delete: its paragraph mark is
     // the deletion, written as `w:del` in the mark's `w:rPr` inside the box's content.
     let mut d = Document::from_text("a\nb");
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None, date_utc: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     d.settings.track_changes = true;
     let del = CharProps { del: Some(0), ..Default::default() };
     let gone = text_box(&mut d, "", TextBody::default());
@@ -301,7 +313,13 @@ fn a_deleted_shapes_opaque_fallback_text_is_written_as_del_text() {
     // A non-DOCX opaque object in a deleted text box falls back to its text: that text is
     // deleted text, so it is written as `w:delText` inside the `w:del` run, not `w:t`.
     let mut d = Document::from_text("a\nb");
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: "2026-05-02T10:00:00Z".into(), move_name: None, date_utc: None });
+    d.revisions.push(Revision {
+        kind: RevisionKind::Delete,
+        author: "Bob".into(),
+        date: "2026-05-02T10:00:00Z".into(),
+        move_name: None,
+        date_utc: None,
+    });
     d.settings.track_changes = true;
     let del = CharProps { del: Some(0), ..Default::default() };
     let mut p = craft_wordmodel::Paragraph::with_text("", Default::default());
