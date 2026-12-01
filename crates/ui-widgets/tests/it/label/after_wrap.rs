@@ -88,3 +88,35 @@ fn a_wrapped_label_after_its_control_takes_its_rows_height() {
         }
     }
 }
+
+/// photocraft#18833: in a form whose label column is wide, a row too narrow for the column, its check box and its
+/// label on one line starts at its own edge rather than in the control column, so its label is not squeezed into a
+/// sliver and broken inside words. Holds for a field laid out `After` and for a labelled check box that starts a row
+/// with a field after it.
+#[trial]
+fn a_label_after_its_control_is_not_squeezed_by_a_wide_label_column() {
+    const LONG: &str = "Largest memory for documents";
+    const PREVIEWS: &str = "Low resolution previews";
+    const PERCENT: &str = "Memory usage percent";
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Performance").show(ui, |ui, _| {
+            number(ui, LONG, 1.0);
+            Field::new(PREVIEWS).layout(FieldLayout::After).id_salt("previews").show(ui, |ui, _| {
+                Checkbox::new(Bind::given(true)).show(ui);
+            });
+            craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+                Checkbox::new(Bind::given(true)).label(PERCENT).show(ui);
+                NumberField::new("Percent", Bind::given(Some(70.0))).show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 600.0));
+    fixture.settle();
+    let texts = fixture.texts();
+    let line = texts.iter().find(|run| run.text == LONG).map_or(0.0, |run| run.rect.height());
+    for name in [PREVIEWS, PERCENT] {
+        let run = texts.iter().find(|run| run.text == name).unwrap_or_else(|| panic!("{name:?} is painted: {texts:?}"));
+        assert!(run.rect.height() <= line + SLACK, "{name:?} stays on one line: {:?}, a line is {line}", run.rect);
+        assert!(run.clip.contains_rect(run.rect.shrink(SLACK)), "{name:?} shows whole: {:?} under the clip {:?}", run.rect, run.clip);
+    }
+}
