@@ -598,7 +598,9 @@ impl Mesh {
     /// index or wire source past the last vertex, or a non-finite position, UV or color is `Invalid`.
     /// UVs, colors, tangents or wire sources that are neither empty nor one per vertex are also
     /// `Invalid`. Failure to reserve memory for the expanded corner buffers is also `Invalid`.
-    /// The mesh stays unchanged on error.
+    /// The mesh stays unchanged on error. Computing the tangents again allocates its working
+    /// buffers, and MikkTSpace's, the way [`Mesh::compute_tangents`] does, so a failed allocation
+    /// there aborts as it does in [`Mesh::compute_tangents`].
     pub fn try_flat_normals(&mut self) -> Result<()> {
         let n = self.positions.len();
         for (what, len) in [("UVs", self.uvs.len()), ("vertex colors", self.colors.len()), ("tangents", self.tangents.len())] {
