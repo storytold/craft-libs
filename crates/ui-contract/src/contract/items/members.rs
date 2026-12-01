@@ -10,7 +10,7 @@ use crate::runtime::access::{self, SetPosition};
 use crate::runtime::env::{ArenaId, Env};
 use crate::style::Flags;
 use craft_behavior::Sense;
-use egui::{Context, Id, Rect, Ui, ViewportId};
+use egui::{Context, Id, Rect, Ui};
 use std::any::Any;
 use std::collections::HashMap;
 
@@ -98,34 +98,24 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
 }
 
 /// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id. A key takes
-/// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in the same pass of the
-/// viewport, or in the next pass. From then on the keys of that hash are listed for the collection, the earlier key
+/// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in any pass while the
+/// collection's shown state lives. From then on the keys of that hash are listed for the collection, the earlier key
 /// first and the others in the order they came, and the key at place `n` of the list takes `("key", hash)` for `n` 0
 /// and `("key", hash, n)` after, in every later pass, whichever of them the pass shows.
 pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
     let hash = key_hash(key);
-    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
     // Measuring items must not mark the collection itself as shown.
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
-    let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
-        if slots.pass != Some((viewport, pass_nr)) {
-            slots.last = std::mem::take(&mut slots.seen);
-            slots.pass = Some((viewport, pass_nr));
-        }
-        slots.slot(hash, key)
-    });
+    let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| slots.slot(hash, key));
     if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
 }
 
-/// The item keys of one collection, by key hash: the key that held each hash in this pass and in the pass before, and
-/// the keys of each hash that two unequal keys shared, in the order they met, kept across passes until the collection's
-/// shown state is evicted. Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+/// The item keys of one collection, by key hash: the first key asked for with each hash, and the keys of each hash that
+/// two unequal keys shared, in the order they met, kept across passes until the collection's shown state is evicted.
+/// Cloning the shown slot copies the keys so forked contexts assign collisions independently.
 #[derive(Clone, Default)]
 struct KeySlots {
-    pass: Option<(ViewportId, u64)>,
-    seen: HashMap<u64, Box<dyn HeldKey>>,
-    last: HashMap<u64, Box<dyn HeldKey>>,
+    first: HashMap<u64, Box<dyn HeldKey>>,
     shared: HashMap<u64, Vec<Box<dyn HeldKey>>>,
 }
 
@@ -161,14 +151,13 @@ impl KeySlots {
                 keys.len() - 1
             });
         }
-        let holder = self.seen.remove(&hash).or_else(|| self.last.remove(&hash));
-        match holder {
+        match self.first.remove(&hash) {
             None => {
-                self.seen.insert(hash, Box::new(key.clone()));
+                self.first.insert(hash, Box::new(key.clone()));
                 0
             }
             Some(first) if same(first.as_ref()) => {
-                self.seen.insert(hash, first);
+                self.first.insert(hash, first);
                 0
             }
             Some(first) => {
