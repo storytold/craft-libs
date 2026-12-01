@@ -1451,9 +1451,12 @@ fn a_click_under_alt_space_zooms_out() {
     assert!(log.borrow().is_empty(), "the selected tool sees nothing: {:?}", log.borrow());
 }
 
+/// The fixture, the app's view, the taps each pass reported and the canvas's centre.
+type TapRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Vec<HandTap>>>, Pos2);
+
 /// A canvas whose host's momentary set reports taps of the Hand's key, Shift doing `shift`: returns the fixture, the
 /// app's view, the taps each pass reported and the canvas's centre, with the pointer over it.
-fn tapping_canvas(shift: MomentaryShift) -> (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Vec<HandTap>>>, Pos2) {
+fn tapping_canvas(shift: MomentaryShift) -> TapRig {
     let log = Log::default();
     let main = RefCell::new(Probe::new("main", &log));
     let view = Rc::new(Cell::new(None::<CanvasView>));
