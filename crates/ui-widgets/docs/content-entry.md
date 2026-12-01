@@ -5,14 +5,22 @@
 tab, stable identity, order and entry clock without retaining or rendering application content.
 
 ```rust
-let frame = entry.update(selected_id, tab_index, now, 0.16, animations_enabled);
-let offset = egui::vec2(f32::from(frame.direction) * (1.0 - frame.progress) * 14.0, 0.0);
-let opacity = 0.2 + 0.8 * frame.progress;
+use craft_behavior::{MotionKind, Playback};
+
+// The motion table decides what each kind does at this level (13.2): Reduced
+// snaps travel and keeps fades; Off snaps both.
+let motion = cx.env.motion().mode;
+let fades = motion.playback(MotionKind::Fade) == Playback::Run;
+let slides = motion.playback(MotionKind::Travel) == Playback::Run;
+let frame = entry.update(selected_id, tab_index, now, 0.16, fades);
+let travel = if slides { 14.0 } else { 0.0 };
+let offset = egui::vec2(f32::from(frame.direction) * (1.0 - frame.progress) * travel, 0.0);
+let opacity = if fades { 0.2 + 0.8 * frame.progress } else { 1.0 };
 // Apply offset and opacity to the caller's clipped child UI containing the new page.
 if frame.moving { ui.ctx().request_repaint(); }
 ```
 
-Initial appearance, same-index page replacement, motion-off, invalid parameters and backwards
+Initial appearance, same-index page replacement, motion-off (`fades` false), invalid parameters and backwards
 clocks settle immediately. Rapid selection changes restart the new page's entry. Reordering the
 same page does not start another animation. Host-owned layout decides direction for RTL strips.
 The host keeps focus and command policy, disabled state, clipping and page contents, and decides
