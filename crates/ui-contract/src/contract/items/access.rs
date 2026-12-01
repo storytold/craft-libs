@@ -1,6 +1,6 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
-use super::{ITEM_NODE, ItemsHooks, Placement, SECTION, TOGGLE_CELL, key_hash, section_part};
+use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
@@ -28,7 +28,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 (false, true) => Role::CHECK_BOX,
                 (false, false) => Role::SWITCH,
             };
-            let mut node = access::SubNode::new(TOGGLE_CELL.at(key_hash(&(key, &column))), role);
+            let mut node = access::SubNode::new(TOGGLE_CELL.at(key_hash(&(super::members::item_hash(ctx, id, key), &column))), role);
             node.name = access::Name::Text(cell.name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, cell.mixed);
@@ -95,23 +95,23 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         let (_, built) = self.built(layout, place.rect, place.offset);
-        let rows: Vec<(u64, usize)> = built
+        // Each row's parts: an item row's node is its `ITEM_NODE` part, a section row's its `section_part`.
+        let rows: Vec<(craft_behavior::PartRef, usize)> = built
             .into_iter()
             .filter(|&at| {
                 !self.source.section_stop(at)
                     || self.source.selectable_section(at)
                     || cx.part_if_declared(section_part(&self.source.key(at))).is_none()
             })
-            .map(|at| (key_hash(&self.source.key(at)), at))
-            .collect();
-        let wanted = |request: &craft_behavior::AccessRequest| {
-            request.target.is_some_and(|part| {
-                (part.key == ITEM_NODE || part.key == SECTION) && part.index.is_some_and(|hash| rows.iter().any(|(held, _)| *held == hash))
+            .flat_map(|at| {
+                let key = self.source.key(at);
+                let item = ITEM_NODE.at(super::members::item_hash(&cx.core.ctx, cx.core.id, &key));
+                [(item, at), (section_part(&key), at)]
             })
-        };
+            .collect();
+        let wanted = |request: &craft_behavior::AccessRequest| request.target.is_some_and(|part| rows.iter().any(|(held, _)| *held == part));
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
-            let Some(at) = request.target.and_then(|part| part.index).and_then(|hash| rows.iter().find(|(held, _)| *held == hash)).map(|(_, at)| *at)
-            else {
+            let Some(at) = request.target.and_then(|part| rows.iter().find(|(held, _)| *held == part)).map(|(_, at)| *at) else {
                 continue;
             };
             if !self.source.enabled(at) {
@@ -165,10 +165,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let Some(part) = request.target else { continue };
             let (_, built) = self.built(layout, place.rect, place.offset);
             let found = built.into_iter().filter(|&at| self.source.enabled(at)).find_map(|at| {
-                let key = self.source.key(at);
+                let item = super::members::item_hash(&cx.core.ctx, cx.core.id, &self.source.key(at));
                 self.header
                     .toggle_columns()
-                    .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(&key, column))) == part)
+                    .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(item, column))) == part)
                     .map(|(column, toggle)| (at, column, toggle))
             });
             if let Some((at, column, toggle)) = found {

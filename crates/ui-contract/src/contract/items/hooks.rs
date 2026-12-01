@@ -4,7 +4,7 @@ use super::drag::Drags;
 use super::geometry::bar_track;
 use super::header::HeaderMemory;
 use super::members::Member;
-use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, Rows, SCROLL, Scrolled, Source, key_hash, section_part};
+use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, Rows, SCROLL, Scrolled, Source, section_part};
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
@@ -224,7 +224,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         for (&at, (key, rect)) in order.iter().zip(&rects) {
             let shown = rect.intersect(view);
             if !self.source.section_stop(at) && shown.is_positive() {
-                self.row_parts.push((key_hash(key), at, shown));
+                self.row_parts.push((super::members::item_hash(mcx.ui.ctx(), mcx.id, key), at, shown));
             }
         }
         self.layout = Some(layout);
@@ -449,14 +449,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
         let mut lead_bounds = None;
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
+        let hashes: Vec<u64> = order.iter().map(|&at| super::members::item_hash(&ctx, id, &self.source.key(at))).collect();
         let fresh: Vec<(Option<Vec2>, Option<Vec2>)> = rows::measured_this_pass(&ctx, id, |fresh| {
-            order
-                .iter()
-                .map(|&at| {
-                    let key = self.source.key(at);
-                    (fresh(rows::measured_id(id, &key)), fresh(rows::measured_width_id(id, &key)))
-                })
-                .collect()
+            hashes.iter().map(|&hash| (fresh(rows::measured_id(id, hash)), fresh(rows::measured_width_id(id, hash)))).collect()
         });
         let mut row_groups = Vec::with_capacity(order.len());
         let mut shown_rows: Vec<ShownRow<C::Key>> = Vec::with_capacity(order.len());
@@ -507,6 +502,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let key = self.source.key(at);
                 let item_id = super::members::item_id(&ctx, id, &key);
+                let item_hash = hashes[place];
                 let row_group = rows::row_group(item_id);
                 row_groups.push(row_group);
                 let mut row = self.screen(&layout, rect, at, offset, rtl);
@@ -625,7 +621,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     let (measured_size, measured_widths) = fresh[place];
                     if layout.auto_widths() && (measured_widths.is_none() || restated) {
                         let widths = Vec2::new(item.measure_in(measure_ui, Proposal::Ideal).x, item.measure_in(measure_ui, Proposal::Min).x);
-                        rows::record_measure(&ctx, id, rows::measured_width_id(id, &key), widths);
+                        rows::record_measure(&ctx, id, rows::measured_width_id(id, item_hash), widths);
                         if measured_widths.is_some_and(|before| (before - widths).abs().max_elem() > tolerance) {
                             layout_memory::ask_discard(&ctx);
                         }
@@ -637,16 +633,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         let size = item.measure_in(measure_ui, Proposal::Width(row.width()));
                         let measured = size.y;
                         #[cfg(feature = "testing")]
-                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, &key));
+                        crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, item_hash));
                         if detail.is_some() {
                             leaf_height = Some(measured);
                         } else {
-                            rows::record_measure(&ctx, id, rows::measured_id(id, &key), Vec2::new(row.width(), measured));
+                            rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), measured));
                             if measured_size.is_some_and(|before| (before.y - measured).abs() > tolerance) {
                                 layout_memory::ask_discard(&ctx);
                             }
                             let fit = rows::fits(&item).then_some(size.x);
-                            let refit = rows::keep_fit(&ctx, id, key_hash(&key), fit);
+                            let refit = rows::keep_fit(&ctx, id, item_hash, fit);
                             if measured != row.height() || refit {
                                 let held = Arc::make_mut(&mut layout);
                                 held.set_height(at, measured);
@@ -661,7 +657,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
-                let row_node = if C::MEMBERS { super::members::item_node(id, &key) } else { item_id };
+                let row_node = if C::MEMBERS { super::members::item_node(&ctx, id, &key) } else { item_id };
                 shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, shown_cells.clone()).with_hover(state.hovered));
                 let Some((mut row_ui, installed)) = row_ui else {
                     debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
@@ -686,7 +682,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     body_ui.set_clip_rect(clip);
                     body(&mut body_ui);
                     let total = leaf.height() + body_ui.min_rect().height();
-                    rows::record_measure(&ctx, id, rows::measured_id(id, &key), Vec2::new(row.width(), total));
+                    rows::record_measure(&ctx, id, rows::measured_id(id, item_hash), Vec2::new(row.width(), total));
                     if (total - row.height()).abs() > tolerance {
                         Arc::make_mut(&mut layout).set_height(at, total);
                         // The rows after this one were placed by the old height: the frame's discard pass places them by the new one.
@@ -697,7 +693,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), cx.core.resolved.enabled), &cx.core.env);
                 let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
-                crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(key_hash(&key)));
+                crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(item_hash));
                 if let Some(row) = shown_rows.last_mut() {
                     row.openers = self.item_openers(&row_ui, &ctx, id, cx.core.resolved.enabled, openers);
                 }
@@ -763,7 +759,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 access::set_focus(&ctx, crate::runtime::access::sub_node_id(id, section_part(&key)));
             } else {
                 if C::MEMBERS {
-                    access::set_focus(&ctx, super::members::item_node(id, &key));
+                    access::set_focus(&ctx, super::members::item_node(&ctx, id, &key));
                 } else {
                     let item_id = super::members::item_id(&ctx, id, &key);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
@@ -1344,17 +1340,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             layout.set_columns(&self.header.columns(width));
         }
         let ctx = ui.ctx();
-        rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, &self.source.key(at)))));
-        rows::restore_fits(ctx, id, &mut layout, self.source.len(), |at| key_hash(&self.source.key(at)));
-        if layout.auto_widths() {
-            rows::measured_widths(ctx, id, |width| {
-                for at in 0..self.source.len() {
-                    if let Some((ideal, min)) = width(rows::measured_width_id(id, &self.source.key(at))) {
-                        layout.set_width(at, ideal, min);
+        // The rows out of view are read without recording their keys: only the rows a pass builds take places.
+        let source = &*self.source;
+        super::members::with_item_hashes(ctx, id, |hash| {
+            let hash = |at: usize| hash(&source.key(at));
+            rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, hash(at)))));
+            rows::restore_fits(ctx, id, &mut layout, source.len(), hash);
+            if layout.auto_widths() {
+                rows::measured_widths(ctx, id, |width| {
+                    for at in 0..source.len() {
+                        if let Some((ideal, min)) = width(rows::measured_width_id(id, hash(at))) {
+                            layout.set_width(at, ideal, min);
+                        }
                     }
-                }
-            });
-        }
+                });
+            }
+        });
         self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
         let content = layout.content_size();
         self.content = Vec2::new(content.x as f32, content.y as f32);

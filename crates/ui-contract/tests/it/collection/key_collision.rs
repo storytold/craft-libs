@@ -1,9 +1,10 @@
 //! Item keys that are not equal but hash the same.
 
 use super::kit::{Dismissed, ROW_H, RowOut};
-use craft_behavior::{DisplayOrder, ItemSource, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, ScrollPos, SpanLayout};
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, SelectMode, ShowCollection as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _,
+    Role, SelectMode, ShowCollection as _,
 };
 use craft_ui::runtime::memory::fork_into;
 use craft_ui::style::StyleCx;
@@ -11,8 +12,10 @@ use craft_ui::testing::layout::in_region;
 use craft_ui::testing::memory::dispose_evicted;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
+use egui::Event;
+use egui::accesskit::{Action, ActionRequest, TreeId};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -31,6 +34,9 @@ thread_local! {
     static BUILT: RefCell<Vec<(u32, Id)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The key that measures three rows high in an auto-height list.
+const TALL_KEY: u32 = 2;
+
 /// A row that notes its key and its id when it updates.
 #[derive(craft_ui::contract::Component)]
 struct ProbeRow {
@@ -46,6 +52,10 @@ impl Component for ProbeRow {
 
     fn style(_: &StyleCx<'_>, _: ProbeRowStyleKey) -> PlainStyle {
         PlainStyle::min(Vec2::new(10.0, 10.0))
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(10.0, if self.key == TALL_KEY { ROW_H * 3.0 } else { ROW_H })
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -77,15 +87,18 @@ impl ItemSource<Colliding> for Keys {}
 
 #[derive(craft_ui::contract::Component)]
 #[component(collection)]
-struct CollidingList {
+struct CollidingList<'a> {
     #[common]
     common: Common,
     #[container]
     props: ContainerProps,
     items: CollectionProps,
+    /// Whether rows take the heights they measure.
+    auto: bool,
+    scroll: Option<Bind<'a, ScrollPos>>,
 }
 
-impl Component for CollidingList {
+impl Component for CollidingList<'_> {
     const ROLE: Role = Role::LIST;
     type Style = PlainStyle;
     type Output = CollectionResponse<Colliding, Dismissed>;
@@ -94,12 +107,16 @@ impl Component for CollidingList {
         PlainStyle::default()
     }
 
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
+    }
+
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
         cx.collection_response()
     }
 }
 
-impl Collection for CollidingList {
+impl Collection for CollidingList<'_> {
     type Key = Colliding;
     type ItemLayout = SpanLayout;
     type Selection = craft_behavior::Selection<Colliding>;
@@ -111,7 +128,7 @@ impl Collection for CollidingList {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<Colliding>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
-        SpanLayout::new(source, width, ROW_H)
+        if self.auto { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) }
     }
 
     fn empty_height(&self, _: f32, _: &Ui, _: &StyleCx<'_>) -> f32 {
@@ -127,19 +144,96 @@ fn frame(frames: &mut Frames, shown: &[u32]) -> Vec<(u32, Id)> {
 
 fn frame_keys(frames: &mut Frames, keys: &Keys) -> Vec<(u32, Id)> {
     frames.idle(1, |ui: &mut Ui| {
-        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
-            let list = CollidingList {
-                common: Common::new(),
-                props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
-                items: CollectionProps::new().select(SelectMode::Single),
-            };
-            list.id_salt("colliding").show_items(ui, keys, &mut |key, _| ProbeRow { common: Common::new(), key: key.0 });
-        });
+        show_list(ui, keys, false, None);
     });
     let mut built: Vec<(u32, Id)> = BUILT.with(|built| built.borrow_mut().drain(..).collect());
     built.sort_by_key(|(key, _)| *key);
     built.dedup();
     built
+}
+
+/// Shows the list over `keys`, its rows taking the heights they measure when `auto`, scrolled by `scroll` when given.
+fn show_list(ui: &mut Ui, keys: &Keys, auto: bool, scroll: Option<&mut ScrollPos>) -> CollectionResponse<Colliding, Dismissed> {
+    in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+        let list = CollidingList {
+            common: Common::new(),
+            props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
+            items: CollectionProps::new().select(SelectMode::Single),
+            auto,
+            scroll: scroll.map(Bind::bound),
+        };
+        list.id_salt("colliding").show_items(ui, keys, &mut |key, _| ProbeRow { common: Common::new(), key: key.0 })
+    })
+}
+
+fn colliding(keys: &[u32]) -> Keys {
+    Keys(keys.iter().map(|&key| Colliding(key, Arc::default())).collect())
+}
+
+/// Auto rows whose keys hash the same keep their own measured heights. The tall row is taller than the short ones, and
+/// once it is scrolled out of view the rows below it stay where they were: the list places the tall row by the height
+/// it measured, not by a short row's.
+#[trial]
+fn auto_rows_whose_keys_hash_the_same_keep_their_own_heights() {
+    let keys = colliding(&(1..=30).collect::<Vec<_>>());
+    let mut frames = Frames::new();
+    let scroll = Cell::new(ScrollPos::default());
+    let last = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        *last.borrow_mut() = show_list(ui, &keys, true, Some(&mut held)).shown.iter().map(|row| (row.key.0, row.rect)).collect();
+        scroll.set(held);
+    };
+    frames.idle(4, &mut show);
+    let rows: Vec<(u32, Rect)> = last.borrow().clone();
+    let rect = |rows: &[(u32, Rect)], key: u32| rows.iter().find(|(held, _)| *held == key).map(|(_, rect)| *rect);
+    let tall = rect(&rows, TALL_KEY).expect("the tall row is shown");
+    let short = rect(&rows, 1).expect("the first row is shown");
+    assert!(tall.height() > short.height(), "the tall row keeps its own height: {rows:?}");
+    // The first row shown in both views: below the tall row, in the view before the scroll.
+    let probe = TALL_KEY + 3;
+    let before = rect(&rows, probe).expect("the probe row is shown before the scroll");
+    let by = f64::from(before.min.y - short.min.y) - f64::from(short.height());
+    scroll.set(ScrollPos { x: 0.0, y: by });
+    frames.idle(4, &mut show);
+    let rows: Vec<(u32, Rect)> = last.borrow().clone();
+    BUILT.with(|built| built.borrow_mut().clear());
+    assert!(rect(&rows, TALL_KEY).is_none(), "the tall row is scrolled out of view: {rows:?}");
+    let moved = scroll.get().y - ScrollPos::default().y;
+    let after = rect(&rows, probe).expect("the probe row is shown after the scroll");
+    let shift = f64::from(before.min.y - after.min.y);
+    assert!((shift - moved).abs() < 0.5, "the probe row moves by the scroll alone, {moved}, not {shift}: {rows:?}");
+}
+
+/// An AccessKit click on the node of a row whose key hashes the same as an earlier row's moves the lead to that row,
+/// not to the earlier one.
+#[trial]
+fn an_access_click_reaches_the_row_whose_key_hashes_the_same_as_another() {
+    let keys = colliding(&[1, 2]);
+    let mut frames = Frames::new();
+    let shown = RefCell::new(Vec::new());
+    let events = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let response = show_list(ui, &keys, false, None);
+        *shown.borrow_mut() = response.shown.iter().map(|row| (row.key.0, row.id)).collect::<Vec<_>>();
+        events.borrow_mut().extend(response.events);
+    };
+    frames.idle(3, &mut show);
+    let second = shown.borrow().iter().find(|(key, _)| *key == 2).map(|(_, id)| *id).expect("row 2 is shown");
+    events.borrow_mut().clear();
+    let request = ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: second.accesskit_id(), data: None };
+    frames.frame(vec![Event::AccessKitActionRequest(request)], &mut show);
+    frames.idle(2, &mut show);
+    BUILT.with(|built| built.borrow_mut().clear());
+    let leads: Vec<u32> = events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::LeadMoved { key, .. } => Some(key.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(leads, vec![2], "the click moves the lead to row 2 alone");
 }
 
 /// Rows whose keys hash the same are built as separate items with their own ids, and each key keeps its id while
