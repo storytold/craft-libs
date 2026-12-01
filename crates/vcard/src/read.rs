@@ -273,8 +273,14 @@ fn birthday(value: &str) -> Option<NaiveDate> {
 /// A date from `YYYY-MM-DD` or `YYYYMMDD`, years 1 to 9999.
 fn parse_iso(s: &str) -> Option<NaiveDate> {
     let s = s.trim();
-    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 || s.chars().any(|c| !c.is_ascii_digit() && c != '-') {
+    // Eight digits, or ten characters with the dashes of ISO 8601 after the year and the month:
+    // dashes anywhere else are not a date.
+    let digits: String = match s.len() {
+        8 => s.to_string(),
+        10 if s.get(4..5) == Some("-") && s.get(7..8) == Some("-") => s.chars().filter(|c| *c != '-').collect(),
+        _ => return None,
+    };
+    if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let year: i32 = digits.get(0..4)?.parse().ok()?;
@@ -572,6 +578,21 @@ ADR;TYPE=dom,postal,parcel:;;1 Main St;Riverton\nitem2.ADR:;;2 Side St\nitem2.X-
         assert_eq!(card("FN:x\nBDAY;VALUE=date:2000-02-29").birthday, Some(d(2000, 2, 29)));
         // A later valid one counts when the first is junk.
         assert_eq!(card("FN:x\nBDAY:--0412\nBDAY:1985-04-12").birthday, Some(d(1985, 4, 12)));
+    }
+
+    #[test]
+    fn dashes_belong_after_the_year_and_the_month_or_nowhere() {
+        let day = Some(d(1985, 4, 12));
+        assert_eq!(birthday("19850412"), day);
+        assert_eq!(birthday("1985-04-12"), day);
+        // The same eight digits with the dashes anywhere else are not that date, with or without a time.
+        for bad in ["1985-0412", "198504-12", "19850412-", "-19850412", "1-9-8-5-04-12", "1985-04-12-", "1985--0412"] {
+            assert_eq!(birthday(bad), None, "{bad}");
+            assert_eq!(birthday(&format!("{bad}T103000")), None, "{bad}T103000");
+        }
+        // A card whose only birthday is misplaced has none; a later good one still counts.
+        assert_eq!(card("FN:x\nBDAY:1985-0412").birthday, None);
+        assert_eq!(card("FN:x\nBDAY:-19850412\nBDAY:1985-04-12").birthday, day);
     }
 
     #[test]
