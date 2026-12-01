@@ -101,6 +101,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         );
         self.scrolls = scrolls_rows(comp.items(), env);
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
+        // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
+        // what the collection shows.
+        self.in_view = env.scroll_owner.is_some_and(|owner| owner.view) && comp.items().max_rows.is_none();
         self.overflow = overflow;
         self.selection = match comp.selection() {
             Some(bind) => match bind.get() {
@@ -276,7 +279,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             {
                 wheel::register(&cx.core.ctx, taker.notch(self.notch).gated(taker.gated || cx.core.env.wheel() == WheelScope::Gated));
             }
-        } else if self.scrolls {
+        } else if self.scrolls && !self.in_view {
             // The taker covers the whole collection, header row and frame included: the wheel over the header scrolls
             // the rows (Shift sideways).
             let view = self.below_header(cx.core.content_rect);
@@ -1447,10 +1450,5 @@ fn shares_scroll(props: &CollectionProps, env: &Env) -> bool {
 /// scrolling body too; one with the natural height, or inside a body that scrolls along its rows, leaves the scroll to
 /// that body. Its rows' scope names it as their scroll owner then (`rows_env`).
 pub(super) fn scrolls_rows(props: &CollectionProps, env: &Env) -> bool {
-    // A collection in the body of a view (a canvas's node graph) is moved by the view: the wheel over it pans or zooms
-    // the view, and the collection scrolls nothing of its own.
-    if env.scroll_owner.is_some_and(|owner| owner.view) && props.max_rows.is_none() {
-        return false;
-    }
     props.max_rows.is_some() || (!props.natural_height && !shares_scroll(props, env))
 }
