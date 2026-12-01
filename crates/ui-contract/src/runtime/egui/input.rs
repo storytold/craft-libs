@@ -76,14 +76,18 @@ impl HeldInput {
         self.events.iter().map(|arrived| arrived.event.clone()).collect()
     }
 
-    /// Removes one contiguous run of waiting events equal to `run`; a no-op when the run does not wait.
-    pub(crate) fn remove_run(&mut self, run: &[Event]) {
+    /// Removes the last contiguous run of waiting events that `same` matches with `run`, and says whether there was
+    /// one. An injected step joins the end of its frame's input, so the last run is its own, not a user's equal events.
+    pub(crate) fn remove_last_run(&mut self, run: &[Event], same: impl Fn(&Event, &Event) -> bool) -> bool {
         if run.is_empty() || run.len() > self.events.len() {
-            return;
+            return false;
         }
-        if let Some(at) = self.events.windows(run.len()).position(|window| window.iter().map(|arrived| &arrived.event).eq(run)) {
-            self.events.drain(at..at + run.len());
-        }
+        let Some(at) = self.events.windows(run.len()).rposition(|window| window.iter().zip(run).all(|(arrived, event)| same(&arrived.event, event)))
+        else {
+            return false;
+        };
+        self.events.drain(at..at + run.len());
+        true
     }
 }
 

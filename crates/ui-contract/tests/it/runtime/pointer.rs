@@ -622,6 +622,55 @@ fn a_cancel_drops_the_injected_step_held_back_behind_a_press() {
     assert!(craft_ui::runtime::windows::WindowHost::of(&frames.ctx).injected_idle(), "nothing stays queued or in flight");
 }
 
+/// A cancel takes out the injected step's own events, not a user's equal ones held with it: the user presses the
+/// pointer, then A, in the frame whose input also takes an injected press of A. The one-press rule holds both A presses
+/// behind the pointer press; after the cancel the next frame gets the user's A press and release, and no other.
+#[trial]
+fn a_cancel_leaves_the_users_equal_events_held_with_the_injected_step() {
+    use craft_ui::testing::input::key_press;
+    let a_events: Rc<RefCell<Vec<Vec<bool>>>> = Rc::default();
+    let sink = a_events.clone();
+    let mut show = move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let (pressed, keys) = ctx.input(|input| {
+            let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+            let keys: Vec<bool> = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key { key: egui::Key::A, pressed, .. } => Some(*pressed),
+                    _ => None,
+                })
+                .collect();
+            (pressed, keys)
+        });
+        if pressed {
+            craft_ui::runtime::windows::WindowHost::of(&ctx).cancel_injected();
+        }
+        sink.borrow_mut().push(keys);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let host = craft_ui::runtime::windows::WindowHost::of(&frames.ctx);
+    host.inject_key(egui::ViewportId::ROOT, craft_keymap::Key::A, craft_keymap::Mods::NONE, true);
+    a_events.borrow_mut().clear();
+    let at = Pos2::new(300.0, 150.0);
+    let none = egui::Modifiers::NONE;
+    frames.frame(
+        vec![
+            pointer::moved(at),
+            pointer::press(at),
+            key_press(egui::Key::A, none),
+            egui::Event::Key { key: egui::Key::A, physical_key: Some(egui::Key::A), pressed: false, repeat: false, modifiers: none },
+        ],
+        &mut show,
+    );
+    frames.frame(vec![pointer::release(at)], &mut show);
+    frames.idle(2, &mut show);
+    let seen: Vec<bool> = a_events.borrow().iter().flatten().copied().collect();
+    assert_eq!(seen, [true, false], "the user's A press and release arrive, the injected press does not");
+}
+
 fn downs(phases: &[PressPhase]) -> usize {
     phases.iter().filter(|phase| matches!(phase, PressPhase::Down { .. })).count()
 }

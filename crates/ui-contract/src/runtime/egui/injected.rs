@@ -411,9 +411,27 @@ pub(crate) fn note_held_back(ctx: &Context, viewport: ViewportId, waiting: &[Eve
     });
 }
 
-/// Whether `events` hold one contiguous run equal to `run`, which has an event.
+/// Whether `events` hold one contiguous run that [`same_input`] matches with `run`, which has an event.
 fn contains_run(events: &[Event], run: &[Event]) -> bool {
-    !run.is_empty() && run.len() <= events.len() && events.windows(run.len()).any(|window| window == run)
+    !run.is_empty()
+        && run.len() <= events.len()
+        && events.windows(run.len()).any(|window| window.iter().zip(run).all(|(waiting, event)| same_input(waiting, event)))
+}
+
+/// Whether `waiting`, an event as the input hook's raw-input step left it, is the injected `event`: that step may map a
+/// primary press to a secondary one (macOS Control-click) and scale a wheel turn, so a button and a wheel delta may
+/// differ.
+fn same_input(waiting: &Event, event: &Event) -> bool {
+    match (waiting, event) {
+        (Event::PointerButton { pos: a, pressed: p, modifiers: m, .. }, Event::PointerButton { pos: b, pressed: q, modifiers: n, .. }) => {
+            a == b && p == q && m == n
+        }
+        (
+            Event::MouseWheel { unit: u, phase: p, modifiers: m, source: s, .. },
+            Event::MouseWheel { unit: v, phase: q, modifiers: n, source: t, .. },
+        ) => u == v && p == q && m == n && s == t,
+        _ => waiting == event,
+    }
 }
 
 /// Removes one contiguous run equal to `step` from `events` (the integration preserves events of a pass it
@@ -463,18 +481,19 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
         let Some(lane) = injected.lanes.get_mut(&viewport) else { return false };
         if let Some(flight) = &mut lane.flight {
             if flight.pass < pass_nr {
+                // Events of the step that the frame it entered held back (behind a real press there, H0) arrive in this
+                // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it. A
+                // step that rests rests from here on.
+                if flight.step.events.iter().any(|event| held.iter().any(|waiting| same_input(waiting, event))) {
+                    flight.pass = pass_nr;
+                    flight.held_back = false;
+                    return !lane.queue.is_empty();
+                }
                 if let (Some(until), Some(now)) = (flight.until, input.time)
                     && now < until
                 {
                     wake = Some(until - now);
                     return false;
-                }
-                // Events of the step that the frame it entered held back (behind a real press there, H0) arrive in this
-                // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it.
-                if flight.step.events.iter().any(|event| held.contains(event)) {
-                    flight.pass = pass_nr;
-                    flight.held_back = false;
-                    return !lane.queue.is_empty();
                 }
                 lane.flight = None;
             } else {
@@ -885,21 +904,23 @@ pub(crate) fn withdraw(ctx: &Context, viewport: ViewportId) {
 pub(crate) fn cancel(ctx: &Context) -> bool {
     let (pending, held_back) = Service::<Injected>::run(ctx, |injected| {
         let pending = injected.lanes.values().any(|lane| lane.flight.is_some() || !lane.queue.is_empty());
-        let mut held_back = Vec::new();
-        for (viewport, lane) in injected.lanes.drain() {
-            if let Some(flight) = lane.flight.filter(|flight| flight.held_back) {
-                injected.held.insert(viewport, flight.before);
-                held_back.push((viewport, flight.step.events));
-            }
-        }
+        let held_back: Vec<(ViewportId, Flight)> =
+            injected.lanes.drain().filter_map(|(viewport, lane)| Some((viewport, lane.flight.filter(|flight| flight.held_back)?))).collect();
         injected.gone = None;
         for held in injected.held.values_mut() {
             held.silent.clear();
         }
         (pending, held_back)
     });
-    for (viewport, events) in held_back {
-        crate::runtime::frame::drop_held(ctx, viewport, &events);
+    for (viewport, flight) in held_back {
+        // Only a step whose events still wait never reached egui: what was held before it is held again.
+        if crate::runtime::frame::drop_held(ctx, viewport, &flight.step.events, same_input) {
+            Service::<Injected>::run(ctx, |injected| {
+                let mut before = flight.before;
+                before.silent.clear();
+                injected.held.insert(viewport, before);
+            });
+        }
     }
     pending
 }

@@ -778,10 +778,10 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
-/// Removes the run `events` from what `viewport` holds for its next frame: an injected step held back and then
-/// cancelled never arrives.
-pub(crate) fn drop_held(ctx: &Context, viewport: ViewportId, events: &[egui::Event]) {
-    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.remove_run(events));
+/// Removes the last run that `same` matches with `events` from what `viewport` holds for its next frame, and says
+/// whether there was one: an injected step held back and then cancelled never arrives.
+pub(crate) fn drop_held(ctx: &Context, viewport: ViewportId, events: &[egui::Event], same: fn(&egui::Event, &egui::Event) -> bool) -> bool {
+    PerViewport::<ViewportRecord>::with_existing(ctx, viewport, |record| record.held.remove_last_run(events, same)).unwrap_or(false)
 }
 
 /// The mode the current frame's root theme resolves to on `ctx`.
