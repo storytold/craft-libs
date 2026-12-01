@@ -115,6 +115,13 @@ pub struct RateControl {
     inter_n: u64,
     /// Lowest QPY constant quality may reach: 0, or -QpBdOffset above 8 bits.
     pub qp_min: f64,
+    /// Average rate-model term of the frames coded in about the last second (all types).
+    recent_s: f64,
+    recent_n: f64,
+    /// Type and measured `bits · qscale / cplx` of the frame coded last.
+    last_c: Option<(usize, f64)>,
+    /// Predicted sizes of the frames that have a QP and are not coded yet (the rest of a batch of B-frames).
+    vbv_pending: std::collections::VecDeque<f64>,
 }
 
 impl RateControl {
@@ -140,6 +147,10 @@ impl RateControl {
             inter_s: 0.0,
             inter_n: 0,
             qp_min: 0.0,
+            recent_s: 0.0,
+            recent_n: 0.0,
+            last_c: None,
+            vbv_pending: std::collections::VecDeque::new(),
         }
     }
 
@@ -221,6 +232,17 @@ impl RateControl {
                 let abr_buffer = (bpf * self.fps.max(1.0) * 0.25).max(bpf);
                 let overflow = (1.0 + (self.total_bits - bpf * self.frames as f64) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
+                // With a maximum rate the average may not be chased past it: far under the average (after a long
+                // stretch of empty picture) the terms above ask for many times the maximum, the VBV buffer runs
+                // empty and stays empty, and every frame gets whatever one frame interval refills, an I frame no
+                // more than a B frame. So a frame like the recent ones costs at most the maximum rate's share while
+                // the buffer is half full or fuller, and down to half of that as it empties, which settles the
+                // buffer at half full with the stream at the maximum rate. Not before a full second is coded: until
+                // then the first I frame dominates the recent average, which would hold every clip's opening back.
+                if self.vbv_max_bits_per_frame > 0.0 && self.vbv_size > 0.0 && self.recent_n >= self.fps.max(1.0) {
+                    let share = (0.5 + self.vbv_fill / self.vbv_size).min(1.0);
+                    rf = rf.max(self.recent_s / (self.vbv_max_bits_per_frame * share));
+                }
                 let q = rf * cplx.powf(1.0 - QCOMP) * type_factor(t);
                 qscale2qp(q)
             }
@@ -245,14 +267,23 @@ impl RateControl {
         let mut qp = qp.clamp(1.0, 51.0);
         // VBV: make sure the predicted frame size fits in the buffer.
         if self.vbv_size > 0.0 {
-            let fill = self.vbv_fill;
-            for _ in 0..60 {
-                let pred = self.coef[ti] * cplx / qp2qscale(qp);
-                if pred <= fill * 0.8 || qp >= 51.0 {
-                    break;
-                }
-                qp += 0.5;
+            // What the frames of this batch that already have a QP will take is not in `vbv_fill` yet.
+            let fill = (self.vbv_fill - self.vbv_pending.iter().sum::<f64>()).max(0.0);
+            // The coefficient of this frame type, or the one the last frame measured if that is higher: when the
+            // picture changes (empty to busy), a type not coded since still carries the old picture's coefficient
+            // and predicts a fraction of the real size.
+            const TYPE_RATIO: [f64; 3] = [1.2, 1.0, 0.85];
+            let borrowed = self.last_c.map(|(last, c)| c * TYPE_RATIO[ti] / TYPE_RATIO[last]).filter(|c| *c > self.coef[ti]);
+            let coef = borrowed.unwrap_or(self.coef[ti]);
+            // A borrowed coefficient is a rougher guess (it was measured on another frame type at another QP), so
+            // the frame may plan on half of the buffer instead of 80% of it.
+            let room = fill * if borrowed.is_some() { 0.5 } else { 0.8 };
+            // Up to QP 51 from wherever the rate model put it: a limit on the number of steps stops short of the QP
+            // that fits when the model asks for the lowest one.
+            while qp < 51.0 && coef * cplx / qp2qscale(qp) > room {
+                qp = (qp + 0.5).min(51.0);
             }
+            self.vbv_pending.push_back(coef * cplx / qp2qscale(qp));
         }
         self.last_q = qp;
         qp
@@ -280,6 +311,11 @@ impl RateControl {
             self.inter_s += s_frame;
             self.inter_n += 1;
         }
+        let window = self.fps.max(1.0);
+        self.recent_n = (self.recent_n + 1.0).min(window);
+        self.recent_s += (s_frame - self.recent_s) / self.recent_n;
+        self.last_c = Some((ti, c));
+        self.vbv_pending.pop_front();
         self.total_bits += bits as f64;
         if let Some(p) = self.inflight.pop_front() {
             self.model_done += p;

@@ -74,3 +74,36 @@ fn one_fps_vbr_does_not_swing_the_qp_from_frame_to_frame() {
     let swing = qps.windows(2).skip(1).map(|p| (p[1] - p[0]).abs()).max().unwrap_or(0);
     assert!(swing <= 4, "QP swings by {swing} between frames: {qps:?}");
 }
+
+#[test]
+fn vbr_keeps_to_its_maximum_after_a_stretch_of_empty_picture() {
+    // Twenty seconds of black leave the average far under the target. The busy picture after it wants more bits than
+    // the maximum allows at any QP the average would pick, so only the VBV limit holds the rate.
+    let (w, h, fps) = (320usize, 240usize, 24usize);
+    let (target_kbps, max_kbps) = (2400u32, 3000u32);
+    let (black, busy) = (20 * fps, 10 * fps);
+    let mut c = EncoderConfig::new(w as u32, h as u32, fps as u32, 1);
+    c.rate = RateControl::Vbr { target_kbps, max_kbps };
+    let mut enc = Encoder::new(c).unwrap();
+    let mut packets = Vec::new();
+    for i in 0..black + busy {
+        let f = if i < black { Yuv { w, h, y: vec![16; w * h], u: vec![128; w * h / 4], v: vec![128; w * h / 4] } } else { busy_frame(w, h, i) };
+        packets.extend(enc.encode(&f.frame(), i as i64).unwrap());
+    }
+    packets.extend(enc.flush());
+    assert_eq!(packets.len(), black + busy);
+    let mut bits = vec![0f64; busy];
+    for p in packets.iter().filter(|p| p.pts >= black as i64) {
+        bits[p.pts as usize - black] += p.data.len() as f64 * 8.0;
+    }
+    // A decoder buffer of two seconds at the maximum rate (what the encoder sizes its VBV to) starts full, so up to
+    // any frame the busy part may have spent the buffer plus the maximum rate for the time passed, and no more.
+    let max_bits_per_frame = f64::from(max_kbps) * 1000.0 / fps as f64;
+    let buffer = 2.0 * f64::from(max_kbps) * 1000.0;
+    let mut spent = 0.0;
+    for (n, b) in bits.iter().enumerate() {
+        spent += b;
+        let allowed = buffer + max_bits_per_frame * (n + 1) as f64;
+        assert!(spent <= allowed * 1.05, "{:.0} kbit in the first {} busy frames, {:.0} kbit allowed", spent / 1000.0, n + 1, allowed / 1000.0);
+    }
+}
