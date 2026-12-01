@@ -430,7 +430,14 @@ fn narrow_screen(c: &[f32; 4], w: f64, h: f64) -> ([f64; 2], f32) {
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
 /// viewport, appended to `out`. Returns [`RenderError::OutOfMemory`] when `out` cannot grow.
-fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) -> Result<(), RenderError> {
+fn fan(
+    s: &Scene,
+    scr: &[ScreenCorner],
+    wide: bool,
+    tri: u32,
+    out: &mut Vec<STri>,
+    reserve: &mut impl FnMut(&mut Vec<STri>, usize) -> Result<(), RenderError>,
+) -> Result<(), RenderError> {
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
@@ -464,7 +471,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
             continue;
         }
-        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        reserve(out, 1)?;
         out.push(STri {
             p: [c[0].0, c[1].0, c[2].0],
             z: [c[0].1, c[1].1, c[2].1],
@@ -506,9 +513,7 @@ fn setup_with_reserve(
         }
         if let Some((scr, wide)) = project(s, clip, t) {
             let first = out.len();
-            // A fan of n corners holds at most n - 2 triangles.
-            reserve(&mut out, scr.len().saturating_sub(2))?;
-            fan(s, &scr, wide, (t / 3) as u32, &mut out)?;
+            fan(s, &scr, wide, (t / 3) as u32, &mut out, &mut reserve)?;
             for st in &out[first..] {
                 let area = (st.bbox[2] - st.bbox[0]) as u64 * (st.bbox[3] - st.bbox[1]) as u64;
                 *work = work.saturating_add(area + 1);
@@ -1233,6 +1238,11 @@ mod tests {
         let normal = setup(&scene, &clip, 0..3, &mut work, u64::MAX);
         assert!(normal.is_ok_and(|triangles| !triangles.is_empty()));
         assert!(work > 0);
+        // A triangle wholly right of the viewport is rejected before any reservation.
+        let right = [[2.0, -1.0, 0.5, 1.0], [3.0, -1.0, 0.5, 1.0], [2.5, 1.0, 0.5, 1.0]];
+        let mut work = 0;
+        let skipped = setup_with_reserve(&scene, &right, 0..3, &mut work, u64::MAX, |out, _| reserve_screen_triangles(out, usize::MAX));
+        assert!(skipped.is_ok_and(|triangles| triangles.is_empty()));
     }
 
     #[test]
@@ -1276,7 +1286,7 @@ mod tests {
             ];
             let (scr, wide) = project(&s, &clip, 0).unwrap();
             let mut tris = Vec::new();
-            fan(&s, &scr, wide, 0, &mut tris).unwrap();
+            fan(&s, &scr, wide, 0, &mut tris, &mut reserve_screen_triangles).unwrap();
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);

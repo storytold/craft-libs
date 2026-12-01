@@ -350,7 +350,7 @@ fn bad_aspects_directions_and_up_vectors_are_rejected() {
         assert_eq!(bad(Camera::fit(&b, [0.0, 0.0, 1.0], up, false, 1.0)), CameraError::Up, "{up:?}");
     }
     // An up direction whose cross product with the view overflows is still usable.
-    assert!(Camera::fit(&b, [0.0, 0.0, 1.0], [0.0, 1e308, 0.0], false, 1.0).is_ok());
+    assert!(Camera::fit(&b, [1.0, 1.0, 0.0], [f64::MAX, -f64::MAX, 0.0], false, 1.0).is_ok());
     // A scene with no drawn vertex cannot be fitted.
     let empty = box_scene(&b, 8, 8);
     let empty = Scene { indices: vec![], opaque_count: 0, ..empty };
