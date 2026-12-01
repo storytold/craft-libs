@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use craft_behavior::{CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{ColumnWidth, CursorIcon, EditEvent, EditEvents, Metrics, Mixed, PartKey, PointerButton, PressPhase, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -12,8 +12,8 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout::RowAlign;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{CellAlign, GridFit, RowAlign};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, set_color_field,
@@ -930,9 +930,10 @@ impl<'a> PrintDialog<'a> {
                     });
                 }
                 PrintLayout::Document => {
-                    // Keep the preview beside the options, even when a long localized label
-                    // or a tall settings panel would otherwise push the paper out of sight.
-                    Row::new().fill_width().show(ui, |ui, _| {
+                    // Keep a share of the dialog for the paper even when translated printer controls are wide.
+                    // A scrollable settings column can show its entire controls without taking the preview's width.
+                    const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(2.0)];
+                    Grid::new(&COLUMNS).fill_width().fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
                         Stack::new().fill_width().scroll(Scroll::both()).show(ui, |ui, _| setup(ui, values, form.requests()));
                         Stack::new().fill_width().show(ui, |ui, _| preview_step = sheet_column(ui));
                     });
