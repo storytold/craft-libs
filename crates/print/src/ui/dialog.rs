@@ -930,10 +930,11 @@ impl<'a> PrintDialog<'a> {
                     });
                 }
                 PrintLayout::Document => {
-                    // Give each pane a bounded column. Long translated settings scroll inside the left pane.
-                    ui.columns(2, |columns| {
-                        Stack::new().fill_width().scroll(Scroll::both()).show(&mut columns[0], |ui, _| setup(ui, values, form.requests()));
-                        Stack::new().fill_width().show(&mut columns[1], |ui, _| preview_step = sheet_column(ui));
+                    // Give each pane a bounded column. Long translated options scroll within the settings pane.
+                    ui.columns_const(|[left, right]| {
+                        let (settings_pane, preview_pane) = if env.direction.is_rtl() { (right, left) } else { (left, right) };
+                        Stack::new().fill_width().scroll(Scroll::both()).show(settings_pane, |ui, _| setup(ui, values, form.requests()));
+                        Stack::new().fill_width().show(preview_pane, |ui, _| preview_step = sheet_column(ui));
                     });
                 }
             }
