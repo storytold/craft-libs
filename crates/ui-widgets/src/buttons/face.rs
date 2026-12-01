@@ -426,7 +426,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         ink.off.rest = cx.color(rest);
     }
     IconFace {
-        surface: on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
+        surface: on_surface(cx, &off, on).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
         metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
