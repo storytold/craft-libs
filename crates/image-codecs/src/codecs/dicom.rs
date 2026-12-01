@@ -14,7 +14,7 @@ use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::format::{Format, is_dicom};
 use crate::image::{ChannelLayout, Image, SampleType};
-use crate::options::Limits;
+use crate::options::{EncodeOptions, Limits};
 
 const F: Format = Format::Dicom;
 const PREAMBLE: usize = 132; // 128 zero bytes + "DICM"
@@ -315,7 +315,11 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
 const SOP_CLASS_SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
 const TRANSFER_SYNTAX_EXPLICIT_VR_LE: &str = "1.2.840.10008.1.2.1";
 /// Identifies this writer (Implementation Class UID, PS3.7 D.3.3.2).
-const IMPLEMENTATION_CLASS_UID: &str = "1.2.826.0.1.3680043.10.1000.1";
+///
+/// `2.25.216276730845953688970816314865820719307` is the decimal form of UUID
+/// `a2b5621a-c62a-448b-988e-5e72d20558cb`, assigned by this crate to avoid using
+/// an organisation root the project does not control.
+const IMPLEMENTATION_CLASS_UID: &str = "2.25.216276730845953688970816314865820719307";
 
 fn write_ui(b: &mut Vec<u8>, group: u16, elem: u16, val: &str) {
     let mut s = val.as_bytes().to_vec();
@@ -357,36 +361,36 @@ fn write_empty(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2]) {
     b.extend_from_slice(&0u16.to_le_bytes());
 }
 
-/// A fresh, globally unique UID under the `2.25.` root (a UUID-sized random integer, PS3.5 B.2).
-fn new_uid(salt: &[u8]) -> String {
-    let mut os_entropy = [0u8; 16];
-    if getrandom::fill(&mut os_entropy).is_ok() && os_entropy.iter().any(|&b| b != 0) {
-        let value = u128::from_le_bytes(os_entropy);
-        return format!("2.25.{value}");
+fn mix64(mut value: u64) -> u64 {
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+/// Derive distinct 128-bit UID values under the `2.25.` root (PS3.5 B.2).
+///
+/// The image bytes are consumed once. A caller-managed seed can identify a new SOP instance
+/// without making every `craft-image-codecs` user depend on an OS entropy provider.
+fn uids(pixel_bytes: &[u8], seed: Option<u128>, dimensions: (u32, u32), bits: u16) -> [String; 3] {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for byte in dimensions.0.to_le_bytes().into_iter().chain(dimensions.1.to_le_bytes()).chain(bits.to_le_bytes()).chain(pixel_bytes.iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
     }
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    #[cfg(not(target_arch = "wasm32"))]
-    let now_nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    #[cfg(target_arch = "wasm32")]
-    let now_nanos = 0u128;
-    let half = |tag: u8| {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u8(tag);
-        h.write_u64(count);
-        h.write(salt);
-        h.write_u128(now_nanos);
-        h.finish()
-    };
-    let value = (u128::from(half(0)) << 64) | u128::from(half(1));
-    format!("2.25.{value}")
+    let image_seed = (u128::from(mix64(hash)) << 64) | u128::from(hash);
+    let base = seed.unwrap_or(0) ^ image_seed;
+    std::array::from_fn(|role| {
+        let role = role as u128 + 1;
+        format!("2.25.{}", base.wrapping_add(role.wrapping_mul(0x9E37_79B9_7F4A_7C15_4C8E_6AF0_85B2_4A8D)))
+    })
 }
 
 /// Writes an uncompressed DICOM Part 10 Secondary Capture file in Explicit VR Little Endian:
 /// 8- or 16-bit `MONOCHROME2` (gray) or `RGB`.
-pub(crate) fn encode(src: &Image, plan: Plan) -> Result<Vec<u8>, CodecError> {
+pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     let enc = |msg: String| CodecError::encode(F, msg);
     let img = src.converted(plan.layout, plan.sample);
     let bits: u16 = match img.sample_type() {
@@ -425,10 +429,9 @@ pub(crate) fn encode(src: &Image, plan: Plan) -> Result<Vec<u8>, CodecError> {
     out.resize(128, 0u8);
     out.extend_from_slice(b"DICM");
 
-    // Each file is its own SOP instance, in its own study and series.
-    let instance_uid = new_uid(&pixel_bytes);
-    let study_uid = new_uid(&pixel_bytes);
-    let series_uid = new_uid(&pixel_bytes);
+    // Each file is its own SOP instance, in its own study and series. A caller-managed seed
+    // changes all three values together; without one, repeated encoding is deterministic.
+    let [instance_uid, study_uid, series_uid] = uids(&pixel_bytes, opts.dicom_uid_seed, (w, h), bits);
 
     // Group 0002 File Meta Information (PS3.10 7.1), after its group length element.
     let mut meta = Vec::new();
@@ -714,7 +717,7 @@ mod tests {
             let ch = layout.channels();
             let u8_samples: Vec<u8> = (0..5 * 3 * ch).map(|i| ((i * 17) % 251) as u8).collect();
             let img8 = Image::from_u8(5, 3, layout, u8_samples).unwrap();
-            let bytes8 = encode(&img8, Plan { layout, sample: SampleType::U8 }).unwrap();
+            let bytes8 = encode(&img8, Plan { layout, sample: SampleType::U8 }, &EncodeOptions::default()).unwrap();
             assert!(is_dicom(&bytes8));
             let back8 = decode(&bytes8, &Limits::default()).unwrap();
             assert_eq!((back8.dimensions(), back8.layout(), back8.sample_type()), ((5, 3), layout, SampleType::U8));
@@ -722,7 +725,7 @@ mod tests {
 
             let u16_samples: Vec<u16> = (0..4 * 2 * ch).map(|i| (i * 4099) as u16).collect();
             let img16 = Image::from_u16(4, 2, layout, &u16_samples).unwrap();
-            let bytes16 = encode(&img16, Plan { layout, sample: SampleType::U16 }).unwrap();
+            let bytes16 = encode(&img16, Plan { layout, sample: SampleType::U16 }, &EncodeOptions::default()).unwrap();
             assert!(is_dicom(&bytes16));
             let back16 = decode(&bytes16, &Limits::default()).unwrap();
             assert_eq!((back16.dimensions(), back16.layout(), back16.sample_type()), ((4, 2), layout, SampleType::U16));
@@ -753,7 +756,7 @@ mod tests {
     fn written_file_is_a_complete_part_10_secondary_capture() {
         let img = Image::from_u8(2, 2, ChannelLayout::Rgb, vec![7; 12]).unwrap();
         let plan = Plan { layout: ChannelLayout::Rgb, sample: SampleType::U8 };
-        let file = encode(&img, plan).unwrap();
+        let file = encode(&img, plan, &EncodeOptions::default()).unwrap();
         let els = written_elements(&file);
         let find = |g: u16, e: u16| els.iter().find(|x| (x.0, x.1) == (g, e)).map(|x| x.3.clone());
 
@@ -762,7 +765,7 @@ mod tests {
         let group: usize = els.iter().skip(1).take_while(|x| x.0 == 0x0002).map(|x| 8 + x.3.len() + if long_vr(&x.2) { 4 } else { 0 }).sum();
         assert_eq!(declared, group);
         assert_eq!(find(0x0002, 0x0001).unwrap(), [0, 1]);
-        assert!(find(0x0002, 0x0012).is_some(), "implementation class UID");
+        assert_eq!(String::from_utf8(find(0x0002, 0x0012).unwrap().into_iter().take_while(|b| *b != 0).collect()).unwrap(), IMPLEMENTATION_CLASS_UID);
 
         let tags: Vec<(u16, u16)> = els.iter().map(|x| (x.0, x.1)).collect();
         assert!(tags.windows(2).all(|w| w[0] < w[1]), "tags ascend: {tags:?}");
@@ -773,8 +776,12 @@ mod tests {
         assert_eq!(find(0x0002, 0x0003), find(0x0008, 0x0018), "meta and dataset name the same instance");
         assert_eq!(find(0x0028, 0x0004).unwrap(), b"RGB ", "CS pads with SPACE");
 
-        let again = encode(&img, plan).unwrap();
+        let again = encode(&img, plan, &EncodeOptions::default()).unwrap();
         let other = written_elements(&again).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
-        assert_ne!(find(0x0008, 0x0018).unwrap(), other, "every file is a new SOP instance");
+        assert_eq!(find(0x0008, 0x0018).unwrap(), other, "default UIDs are reproducible");
+
+        let seeded = encode(&img, plan, &EncodeOptions { dicom_uid_seed: Some(7), ..EncodeOptions::default() }).unwrap();
+        let seeded = written_elements(&seeded).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
+        assert_ne!(find(0x0008, 0x0018).unwrap(), seeded, "caller seed controls the SOP identity");
     }
 }

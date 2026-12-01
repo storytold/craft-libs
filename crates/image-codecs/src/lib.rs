@@ -642,7 +642,7 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
         Format::Fits => gated!("fits", format, fits::encode(image, plan, opts)),
         Format::Dpx => gated!("dpx", format, dpx::encode(image, plan, opts)),
         Format::Cineon => gated!("dpx", format, dpx::encode_cineon(image, plan)),
-        Format::Dicom => gated!("dicom", format, dicom::encode(image, plan)),
+        Format::Dicom => gated!("dicom", format, dicom::encode(image, plan, opts)),
         Format::Iff => gated!("iff", format, iff::encode(image, plan)),
         Format::SunRaster => gated!("sunraster", format, sunraster::encode(image, plan)),
         Format::Sgi => gated!("sgi", format, sgi::encode(image, plan)),

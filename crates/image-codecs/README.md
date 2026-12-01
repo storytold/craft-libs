@@ -56,7 +56,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | JPEG XL (.jxl) | **no** (see #2868) | yes | U8, U16 | Gray, RGB, RGBA (GrayA expands to RGBA) | yes | no (bare codestream) | no | no | no | no | no | `zune-jpegxl` |
 | DPX | yes | yes | U8, U16 (10/12-bit code values read and written exactly through U16) | Gray, RGB, RGBA | yes | no | no | no | no | DPX header fields only (creator, project, copyright, creation time, transfer, colorimetric, frame position, frame rate, time code) | no | built in |
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
-| DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
+| DICOM | yes | yes | U8, U16 | Gray, RGB | no | no | no | no | no | no | no | built in |
 | Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
 | JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
@@ -213,7 +213,10 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   Compressed transfer syntaxes, sequences over the pixel data and other photometric
   interpretations return `Unsupported`/`Malformed`. Writing produces an uncompressed DICOM Part 10
   Secondary Capture file (`1.2.840.10008.5.1.4.1.1.7`) in Explicit VR Little Endian
-  (`1.2.840.10008.1.2.1`), `MONOCHROME2` or `RGB`, 8- or 16-bit unsigned samples.
+  (`1.2.840.10008.1.2.1`), `MONOCHROME2` or `RGB`, 8- or 16-bit unsigned samples. SOP Study,
+  Series and Instance UIDs use the UUID-derived `2.25` root. They are reproducible by default;
+  `EncodeOptions::dicom_uid_seed` lets callers identify new SOP instances without an OS-randomness
+  dependency.
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support
