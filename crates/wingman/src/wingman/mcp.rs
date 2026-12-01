@@ -164,12 +164,12 @@ struct Live {
 enum Catalog {
     Connecting,
     Ready(Vec<Arc<Entry>>),
-    Unavailable(String),
+    Unavailable { last: Vec<Arc<Entry>>, error: String },
 }
 impl Catalog {
     fn entries(&self) -> &[Arc<Entry>] {
         match self {
-            Self::Ready(entries) => entries,
+            Self::Ready(entries) | Self::Unavailable { last: entries, .. } => entries,
             _ => &[],
         }
     }
@@ -210,7 +210,7 @@ impl Hub {
                         self.error = format!("{name}: {e}");
                         return false;
                     }
-                    Err(e) => l.catalog = Catalog::Unavailable(e),
+                    Err(error) => l.catalog = Catalog::Unavailable { last: l.catalog.entries().to_vec(), error },
                 }
             }
             if l.conn.calls.is_closed() {
@@ -230,7 +230,7 @@ impl Hub {
                 Catalog::Connecting => l.tr("Connecting…").to_string(),
                 _ if a.conn.catalog.is_some() => l.tr("Refreshing tools…").to_string(),
                 Catalog::Ready(v) => format!("{} {}", v.len(), l.tr("tools")),
-                Catalog::Unavailable(error) => error.clone(),
+                Catalog::Unavailable { error, .. } => error.clone(),
             });
             let is_live = active.is_some();
             ui.push_id(name, |ui| {
@@ -297,6 +297,9 @@ impl Hub {
     pub fn offer(&self, schemas: &mut Vec<Value>) -> Result<Offered, String> {
         if self.live.values().any(|v| v.conn.catalog.is_some()) {
             return Err("MCP discovery is still in progress. Send after the tool list is ready.".into());
+        }
+        if self.live.values().any(|v| matches!(v.catalog, Catalog::Unavailable { .. })) {
+            return Err("MCP discovery failed. Refresh tools or disconnect the affected server before sending.".into());
         }
         let mut offered = Offered::new();
         let mut size = 0;

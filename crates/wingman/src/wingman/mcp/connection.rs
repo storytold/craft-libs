@@ -161,8 +161,9 @@ async fn invoke(session: &Peer<RoleClient>, tool: String, arguments: serde_json:
         s[..end].to_owned()
     };
     let structured = r.structured_content.as_ref().map(|v| take(&v.to_string()));
-    let text: Vec<_> = r.content.iter().filter_map(|c| c.as_text()).take(32).map(|c| take(&c.text)).collect();
-    Ok(json!({"isError":r.is_error.unwrap_or(false),"structuredJsonText":structured,"text":text,"truncated":truncated || r.content.len()>32,
+    let mut blocks = r.content.iter().filter_map(|c| c.as_text());
+    let text: Vec<_> = blocks.by_ref().take(32).map(|c| take(&c.text)).collect();
+    Ok(json!({"isError":r.is_error.unwrap_or(false),"structuredJsonText":structured,"text":text,"truncated":truncated || blocks.next().is_some(),
         "omittedNonText":r.content.iter().any(|c|c.as_text().is_none())}))
 }
 
@@ -205,7 +206,9 @@ async fn serve(
                 match request {
                     Request::Refresh(tx) => {
                         let listed = catalog(&peer, &cfg, &name).await;
-                        confirmed = listed.as_ref().ok().cloned();
+                        if let Ok(items) = &listed {
+                            confirmed = Some(items.clone());
+                        }
                         let _ = tx.send(listed);
                     }
                     Request::Call(mut c) => {
@@ -234,10 +237,9 @@ async fn serve(
     // The UI never waits for shutdown. Let the transport close the session/reap the child
     // even when the operator disconnects in the middle of discovery or a tool invocation.
     cancel.cancel();
-    // rmcp gives stdio children three seconds after EOF and another three after
-    // SIGTERM. Leave time for the subsequent kill/reap before stopping the runtime.
-    let grace = if cfg.command.is_some() { 10 } else { 2 };
-    let _ = tokio::time::timeout(Duration::from_secs(grace), ended).await;
+    // rmcp allows five seconds for HTTP session cleanup, or three seconds each
+    // after EOF and SIGTERM for stdio. Leave time for the final child reap.
+    let _ = tokio::time::timeout(Duration::from_secs(10), ended).await;
 }
 
 pub(super) fn start(name: String, cfg: ServerConfig, ctx: egui::Context) -> Result<Connection, String> {
@@ -281,9 +283,15 @@ mod tests {
             assert!(result.send(refreshed).is_ok());
             hub.tick();
             assert!(hub.live.contains_key("local"));
-            let offered = hub.offer(&mut Vec::new()).unwrap();
-            assert_eq!(offered.contains_key(&original.wire_name()), success);
-            assert!(hub.call(&original, "stale".into(), "{}").is_err());
+            let offered = hub.offer(&mut Vec::new());
+            if success {
+                assert!(offered.unwrap().contains_key(&original.wire_name()));
+                assert!(hub.call(&original, "stale".into(), "{}").is_err());
+            } else {
+                assert!(offered.is_err());
+                let _approved = hub.call(&original, "already-offered".into(), "{}").unwrap();
+                assert!(matches!(worker.try_recv(), Ok(Request::Call(_))));
+            }
         }
         drop(worker);
         hub.tick();
