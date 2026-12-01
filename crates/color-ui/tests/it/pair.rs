@@ -247,6 +247,25 @@ fn a_pair_in_a_narrow_column_fits_its_wells_and_buttons_inside_it() {
     }
 }
 
+/// A pair in a column narrower than its wells' edges draws nothing outside the column.
+#[trial]
+fn a_pair_narrower_than_its_wells_edges_draws_nothing_outside_it() {
+    for pixels_per_point in [1.0, 2.0] {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+            ui.allocate_ui(vec2(0.5, 200.0), |ui| {
+                SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+            });
+        });
+        fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+        let pair = fixture.by_label("Fill and Stroke").unwrap_or_else(|| panic!("the pair is drawn")).rect;
+        for (shape, overshoot) in fixture.shape_bounds().iter().zip(fixture.shape_overshoot()) {
+            let drawn = shape.expand(*overshoot);
+            assert!(pair.expand(0.01).contains_rect(drawn), "at {pixels_per_point}x the shape {drawn:?} is inside the pair {pair:?}");
+        }
+    }
+}
+
 /// Each well is named by its own label, not the pair's: a screen reader, and a test, tells the two apart.
 #[trial]
 fn each_well_is_named_by_its_own_label() {
