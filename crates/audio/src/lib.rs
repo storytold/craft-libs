@@ -8,9 +8,10 @@
 //! `wasm32-unknown-unknown`.
 //!
 //! - [`decode`], [`probe`], [`Decoder`] (streaming, seekable), [`tracks`], [`detect_container`]
-//!   (feature `decode`): WAV and AIFF are read natively; AAC, ALAC, Opus, AC-3/E-AC-3,
-//!   MP1/MP2/MP3 and PCM in MP4/MOV, Matroska/WebM, Ogg or raw streams go through craft-media's
-//!   demuxers and [`TrackDecoder`]; everything else (FLAC, Vorbis, CAF, ADPCM, A-law, µ-law) through
+//!   (feature `decode`): WAV, AIFF and `.flac` files are read natively; AAC, ALAC, FLAC, Opus,
+//!   AC-3/E-AC-3, MP1/MP2/MP3 and PCM in MP4/MOV, Matroska/WebM, Ogg or raw streams go through
+//!   craft-media's demuxers and [`TrackDecoder`]; everything else (FLAC in Ogg,
+//!   Vorbis, CAF, ADPCM, A-law, µ-law) through
 //!   `symphonia`, which is to be replaced by native decoders. Feature `decode-native` is the
 //!   same without symphonia.
 //! - [`vorbis::decoder`] (feature `vorbis-decode`): the pure-Rust Vorbis I decoder, packets and Ogg files.
@@ -142,6 +143,8 @@ pub use write::{OGG_BITRATES, OggVorbisOptions, encode_ogg, encode_ogg_vorbis, q
 /// at the end. [`FileEncoder`] and [`encode`] write whole `.flac` files from `f32` instead.
 ///
 /// ```
+/// # #[cfg(feature = "flac-encode")]
+/// # fn main() -> Result<(), craft_audio::flac::Error> {
 /// use craft_audio::flac::{Encoder, EncoderConfig, STREAMINFO_OFFSET};
 ///
 /// let left: Vec<i32> = (0..48_000).map(|i| ((i as f64 * 0.05).sin() * 20_000.0) as i32).collect();
@@ -154,7 +157,10 @@ pub use write::{OGG_BITRATES, OggVorbisOptions, encode_ogg, encode_ogg_vorbis, q
 /// file[at..at + 34].copy_from_slice(&enc.streaminfo());
 /// assert_eq!(&file[..4], b"fLaC");
 /// assert!(file.len() < 48_000 * 2 * 2 / 2); // well under half of 16-bit PCM
-/// # Ok::<(), craft_audio::flac::Error>(())
+/// # Ok(())
+/// # }
+/// # #[cfg(not(feature = "flac-encode"))]
+/// # fn main() {}
 /// ```
 #[cfg(any(feature = "flac-encode", feature = "flac-decode"))]
 pub mod flac {

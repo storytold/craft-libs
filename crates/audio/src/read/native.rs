@@ -1,6 +1,6 @@
 //! The native decode path: craft-media's demuxers (ISO BMFF / QuickTime, Matroska / WebM), raw
-//! ADTS, AC-3 and MPEG audio streams, and WAV / AIFF PCM, feeding [`TrackDecoder`].
-//! [`Native::open`] answers `None` for a stream with no native codec (FLAC, Vorbis, ...) or a
+//! ADTS, AC-3 and MPEG audio streams, `.flac` files, and WAV / AIFF PCM, feeding [`TrackDecoder`].
+//! [`Native::open`] answers `None` for a stream with no native codec (Vorbis, ...) or a
 //! container these demuxers do not read; the caller then uses symphonia.
 //!
 //! Every container is a [`Packets`] source over a [`Src`], read packet by packet, so a decode
@@ -10,6 +10,7 @@
 //! decodes to exactly its presentation length.
 
 use super::aiff::{self, AiffParse};
+use super::flac_file::{self, FlacFrame};
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
@@ -28,12 +29,16 @@ const MAX_SYNC_SCAN: u64 = 64 * 1024;
 const MAX_PACKET_FRAMES: u64 = 1 << 20;
 /// Frames per packet read from a WAV or AIFF file.
 const PCM_PACKET_FRAMES: u64 = 4096;
+/// The most frames of silence one block holds where a FLAC lost frames; a longer loss is several
+/// blocks.
+const GAP_BLOCK_FRAMES: u64 = 1 << 16;
 
-/// A packet's bytes and the frames to drop from the end of its decoded audio (Matroska
-/// `DiscardPadding`).
+/// A packet's bytes, the frames to drop from the end of its decoded audio (Matroska
+/// `DiscardPadding`), and the frames of lost audio before it (a damaged FLAC frame).
 struct Packet {
     data: Vec<u8>,
     trim_end: u64,
+    lost: u64,
 }
 
 /// Where a track's packets come from.
@@ -72,6 +77,8 @@ enum Packets<'a> {
         /// Output frame of each packet's first decoded sample (the pre-skip negative).
         starts: Vec<i64>,
     },
+    /// The frames of a `.flac` file, with the lost audio before each.
+    Flac { frames: Vec<FlacFrame>, src: Src<'a>, next: usize },
     /// Frames of a raw stream: `(offset, length, decoded frames)`.
     Raw { frames: Vec<(u64, u32, u32)>, src: Src<'a>, next: usize },
     /// Interleaved PCM in `start..start + frames * frame_bytes` (WAV, AIFF).
@@ -81,7 +88,7 @@ enum Packets<'a> {
 impl Packets<'_> {
     /// The next packet of the track, or `None` at its end.
     fn next(&mut self) -> Option<Result<Packet>> {
-        let whole = |data: Vec<u8>| Packet { data, trim_end: 0 };
+        let whole = |data: Vec<u8>| Packet { data, trim_end: 0, lost: 0 };
         match self {
             Packets::Mp4 { file, src, track, next, .. } => {
                 let i = *next;
@@ -101,6 +108,11 @@ impl Packets<'_> {
                 let &(at, len, _) = frames.get(*next)?;
                 *next += 1;
                 Some(src.read(at, len as usize).map(whole))
+            }
+            Packets::Flac { frames, src, next } => {
+                let f = *frames.get(*next)?;
+                *next += 1;
+                Some(src.read(f.offset, f.len as usize).map(|data| Packet { data, trim_end: 0, lost: f.lost }))
             }
             Packets::Pcm { src, start, frames, frame_bytes, next_frame } => {
                 let n = (*frames - *next_frame).min(PCM_PACKET_FRAMES);
@@ -166,6 +178,12 @@ impl Packets<'_> {
                 *next = i;
                 Ok(s)
             }
+            Packets::Flac { frames, next, .. } => {
+                // A frame's place starts with the silence for the audio lost before it.
+                let (i, s) = at_or_before(frames.iter().map(|f| f.start), frame);
+                *next = i;
+                Ok(s)
+            }
             Packets::Pcm { frames, next_frame, .. } => {
                 *next_frame = frame.min(*frames);
                 Ok(*next_frame)
@@ -204,6 +222,9 @@ enum MkvFrames {
     /// primary syncframes. The packets' places and stored sizes, the bytes header stripping took
     /// off each one, and the starts of the packets read so far.
     Eac3 { samples: Vec<(u64, u32)>, prefix: Vec<u8>, starts: Vec<u64> },
+    /// FLAC: each packet's header numbers its first sample, counted from that of the first packet.
+    /// A number further from the timestamp than its rounding (`slack` frames) is not believed.
+    Flac { dec: crate::flac::Decoder, origin: Option<u64>, slack: u64 },
     /// Opus: each packet's length is in its first bytes (RFC 6716 §3.1); the packets' places and
     /// sizes, and their starts once read.
     Opus { samples: Vec<(u64, u32)>, starts: Option<Vec<u64>> },
@@ -265,6 +286,13 @@ impl MkvFrames {
                 }
                 starts.as_ref()?.get(k).copied()
             }
+            MkvFrames::Flac { dec, origin, slack } => {
+                if origin.is_none() {
+                    *origin = read(0).and_then(|p| dec.coded_start(&p));
+                }
+                let start = read(k).and_then(|p| dec.coded_start(&p))?.checked_sub((*origin)?)?;
+                (start.abs_diff(timed) <= *slack).then_some(start)
+            }
             MkvFrames::Timestamps => None,
         }
     }
@@ -301,7 +329,7 @@ fn mkv_next(demux: &mut matroska::Demuxer<Src<'_>>, track: usize, rate: u32) -> 
         match demux.next_packet() {
             Ok(Some(p)) if p.track == track => {
                 let pad = p.discard_padding_ns.and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
-                let packet = Packet { data: p.data, trim_end: rescale_round(pad, 1_000_000_000, u64::from(rate)) };
+                let packet = Packet { data: p.data, trim_end: rescale_round(pad, 1_000_000_000, u64::from(rate)), lost: 0 };
                 return Some(Ok((packet, p.pts_ns)));
             }
             Ok(Some(_)) => continue,
@@ -356,6 +384,9 @@ pub(crate) struct Native<'a> {
     decoded: bool,
     /// The first error that said the stream is unsupported, returned if nothing decodes.
     unsupported: Option<AudioError>,
+    /// Frames of silence still to return for lost audio, then the packet that came after it.
+    gap: u64,
+    held: Option<Packet>,
 }
 
 impl<'a> Native<'a> {
@@ -381,6 +412,7 @@ impl<'a> Native<'a> {
         match sniffed.or(detected) {
             Some(Container::Wav) if wav::is_wav(&head) => single(open_wav(src)),
             Some(Container::Aiff) if aiff::is_aiff(&head) => single(open_aiff(src)),
+            Some(Container::Flac) if src.bytes_upto(at, 4) == b"fLaC" => single(Some(open_flac(src, at))),
             Some(Container::Ogg) if ogg::sniff(body) => open_ogg(src, track),
             Some(c @ (Container::Mp4 | Container::QuickTime)) if head.get(4..8) == Some(b"ftyp") => open_mp4(src, c, track),
             Some(c @ (Container::Matroska | Container::WebM)) if body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) => open_mkv(src, c, track),
@@ -410,7 +442,31 @@ impl<'a> Native<'a> {
             if self.limit.is_some_and(|l| self.pos >= l.saturating_add(self.skip)) {
                 return Ok(None);
             }
-            let Some(next) = self.packets.next() else {
+            if self.gap > 0 {
+                let n = self.gap.min(GAP_BLOCK_FRAMES);
+                self.gap -= n;
+                let silence =
+                    AudioBuffer { sample_rate: self.info.sample_rate, channels: crate::pcm::silence(usize::from(self.dec.channels()), n as usize)? };
+                if let Some(out) = self.present(silence, 0) {
+                    return Ok(Some(out));
+                }
+                continue;
+            }
+            let next = match self.held.take() {
+                Some(p) => Some(Ok(p)),
+                None => self.packets.next(),
+            };
+            let next = match next {
+                // Audio was lost before this packet: its silence comes first.
+                Some(Ok(p)) if p.lost > 0 => {
+                    self.info.damaged += 1;
+                    self.gap = p.lost;
+                    self.held = Some(Packet { lost: 0, ..p });
+                    continue;
+                }
+                next => next,
+            };
+            let Some(next) = next else {
                 // A track that declares no frames (an empty WAV or AIFF) is empty, not broken.
                 let empty = self.frames_known && self.info.frames == 0 && self.errors == 0;
                 if !(self.decoded || empty || self.seeked && self.errors == 0) {
@@ -502,6 +558,8 @@ impl<'a> Native<'a> {
         let target = frame.saturating_add(self.skip);
         let start = self.packets.seek(target.saturating_sub(self.dec.preroll() as u64))?;
         self.dec.reset();
+        self.gap = 0;
+        self.held = None;
         self.pos = start;
         self.from = target;
         Ok(frame)
@@ -550,6 +608,8 @@ fn native<'a>(
         decoded: false,
         seeked: false,
         unsupported: None,
+        gap: 0,
+        held: None,
     })
 }
 
@@ -600,6 +660,23 @@ fn pcm_track<'a>(
     // The file's own description wins: its layout (an extensible mask) and stored sample format.
     n.info = AudioInfo { frames, ..info };
     Some(Ok(n))
+}
+
+/// A `.flac` file from `at`. Frames that fail their CRC-16 are left out, and the audio they held
+/// is silence, where the frame numbers after them say it was (as long as the declared length
+/// allows).
+fn open_flac<'a>(src: &Src<'a>, at: u64) -> Result<Native<'a>> {
+    let file = flac_file::open(src, at)?;
+    let params = CodecParams::new(CodecId::Flac)
+        .with_sample_rate(file.info.sample_rate)
+        .with_channels(u16::from(file.info.channels))
+        .with_extradata(file.extradata);
+    // A declared length ends the stream; without one, the index says how long it is.
+    let declared = (file.info.total_samples > 0).then_some(file.info.total_samples);
+    let frames = declared.unwrap_or(file.end);
+    let packets = Packets::Flac { frames: file.frames, src: src.clone(), next: 0 };
+    native(Container::Flac, packets, &params, &[], 0, declared, Some(frames))
+        .ok_or_else(|| AudioError::Malformed("FLAC: the STREAMINFO does not configure a decoder".into()))
 }
 
 /// Reads a raw stream in windows, for [`raw_frames`].
@@ -820,11 +897,6 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         return Some(Err(AudioError::Malformed("MP4 sample is larger than the file".into())));
     }
     let params = t.codec_params();
-    // Keep file-level FLAC on its existing path until this reader can index variable packet
-    // lengths and final duration from the frame headers. The packet API has no such timing role.
-    if params.codec == CodecId::Flac {
-        return None;
-    }
     let lookahead: Vec<Vec<u8>> =
         (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| file.read_sample(src, track, i).ok()).collect();
     let timescale = t.timescale;
@@ -902,11 +974,6 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         return None;
     }
     let params = t.codec_params();
-    // The Matroska file API needs FLAC frame counts to undo timestamp rounding on seeks.
-    // Keep its existing fallback until it can index those counts.
-    if params.codec == CodecId::Flac {
-        return None;
-    }
     let lookahead: Vec<Vec<u8>> =
         (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| demux.read_sample(track, i).ok()).collect();
     let probe = TrackDecoder::new(&params, &lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).ok()?;
@@ -918,6 +985,10 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let (num, den) = t.timebase;
     let tick = rescale_round(num, den.max(1), u64::from(rate)).saturating_add(1);
     let frames_of = match (probe.full_packet_frames(), params.pcm) {
+        _ if probe.codec() == CodecId::Flac => match probe.flac_stream_info() {
+            Some(info) => MkvFrames::Flac { dec: crate::flac::Decoder::new(info), origin: None, slack: tick },
+            None => MkvFrames::Timestamps,
+        },
         _ if probe.codec() == CodecId::Eac3 => {
             MkvFrames::Eac3 { samples: t.samples.iter().map(|s| (s.offset, s.size)).collect(), prefix: t.frame_prefix(0), starts: Vec::new() }
         }

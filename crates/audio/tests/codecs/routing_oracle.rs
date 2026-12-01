@@ -1,5 +1,5 @@
 //! `craft_audio::decode` routes each container and codec below to the home-grown demuxers and
-//! decoders, or to symphonia (FLAC): each pair decodes, sample-aligned, to its presentation length
+//! decoders: each pair decodes, sample-aligned, to its presentation length
 //! (edit lists, Matroska `CodecDelay` and `DiscardPadding`, Ogg Opus pre-skip and end trimming
 //! applied), within an SNR of ffmpeg's decode; truncated and corrupted copies never panic. Fixtures
 //! are written by ffmpeg (skipped without it).
@@ -43,6 +43,58 @@ const CASES: &[Case] = &[
         layout: ChannelLayout::STEREO,
         channels: 2,
         frames: Some(240_000),
+        min_snr: 140.0,
+    },
+    Case {
+        name: "flac.mp4",
+        surround: false,
+        mono: false,
+        rate: 48_000,
+        args: &["-c:a", "flac", "-sample_fmt", "s16"],
+        container: Container::Mp4,
+        codec: CodecId::Flac,
+        layout: ChannelLayout::STEREO,
+        channels: 2,
+        frames: Some(240_000),
+        min_snr: 140.0,
+    },
+    Case {
+        name: "flac-5.1.mp4",
+        surround: true,
+        mono: false,
+        rate: 44_100,
+        args: &["-c:a", "flac", "-sample_fmt", "s32", "-af", "aformat=channel_layouts=5.1(side)"],
+        container: Container::Mp4,
+        codec: CodecId::Flac,
+        layout: ChannelLayout::SURROUND_5_1_SIDE,
+        channels: 6,
+        frames: Some(220_500),
+        min_snr: 140.0,
+    },
+    Case {
+        name: "flac.mkv",
+        surround: false,
+        mono: false,
+        rate: 48_000,
+        args: &["-c:a", "flac", "-sample_fmt", "s16"],
+        container: Container::Matroska,
+        codec: CodecId::Flac,
+        layout: ChannelLayout::STEREO,
+        channels: 2,
+        frames: Some(240_000),
+        min_snr: 140.0,
+    },
+    Case {
+        name: "flac-5.1.mkv",
+        surround: true,
+        mono: false,
+        rate: 44_100,
+        args: &["-c:a", "flac", "-sample_fmt", "s32", "-af", "aformat=channel_layouts=5.1(side)"],
+        container: Container::Matroska,
+        codec: CodecId::Flac,
+        layout: ChannelLayout::SURROUND_5_1_SIDE,
+        channels: 6,
+        frames: Some(220_500),
         min_snr: 140.0,
     },
     Case {

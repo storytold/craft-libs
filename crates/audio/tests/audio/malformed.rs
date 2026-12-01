@@ -209,8 +209,8 @@ proptest! {
 
 }
 
-/// FLAC in MP4 is decoded by symphonia (PCM, AAC, ALAC, Opus, AC-3, MPEG audio are native), so
-/// it reaches the checks in `read/mp4.rs`.
+/// A FLAC sample entry without its `dfLa` box has no native decoder, so the file goes to symphonia
+/// and reaches the checks in `read/mp4.rs`.
 fn symphonia_mp4(frames: u32, swap: impl Fn(&[u8; 4], Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     mp4(frames, &sample_entry(b"fLaC", 0, &[], &[]), swap)
 }
