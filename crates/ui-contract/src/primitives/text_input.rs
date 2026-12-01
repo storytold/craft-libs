@@ -355,7 +355,10 @@ pub struct EditorState<'a> {
     /// The selection.
     pub selection: Option<(TextPos, TextPos)>,
     /// The edits since the previous text report, in application order. Each tuple gives the character offset,
-    /// removed character count and inserted character count in the text produced by the preceding edit.
+    /// removed character count and inserted character count. The text is the report's visible `lines` joined with
+    /// `\n`: a line break counts as one character, and hidden lines are not counted. The first edit applies to the
+    /// previous report's text, each later edit to the text the edit before it produced, and the result must equal
+    /// this report's text.
     /// An omitted or empty list uses a text diff for accessibility selections.
     pub text_edits: Option<&'a [(usize, usize, usize)]>,
     /// The editor shows marked text of an input method. An editor that ends the composition itself (a press in its
