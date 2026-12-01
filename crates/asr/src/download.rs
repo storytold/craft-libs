@@ -5,6 +5,11 @@
 //! is written to a hidden temporary file this call owns, bounded by the size the manifest
 //! records, checked against that size and SHA-256, and only then renamed.
 //!
+//! One install owns a directory at a time: a hidden lock file, held from the first cache check to
+//! the published sidecar, refuses a concurrent call with [`DownloadError::Busy`] instead of letting
+//! two manifests interleave their files. A lock a crashed call left behind is stolen once its
+//! lease passes without a heartbeat.
+//!
 //! A failed or interrupted download is not rolled back: files that finished stay installed, so a
 //! retry re-verifies them instead of fetching them again. It publishes no new provenance — the
 //! sidecar is written only after every file is installed and verified — so a sidecar left by an
@@ -74,6 +79,8 @@ pub enum DownloadError {
     Short { file: String, expected: u64, got: u64 },
     /// The written bytes do not match the manifest's size or digest.
     Verify { file: String, problem: VerifyError },
+    /// Another install holds this directory; nothing was requested or written.
+    Busy(PathBuf),
 }
 
 impl std::fmt::Display for DownloadError {
@@ -87,6 +94,7 @@ impl std::fmt::Display for DownloadError {
             DownloadError::Oversized { file, expected } => write!(f, "{file}: the body is larger than the manifest's {expected} bytes"),
             DownloadError::Short { file, expected, got } => write!(f, "{file}: got {got} bytes, the manifest says {expected}"),
             DownloadError::Verify { file, problem } => write!(f, "{file}: {problem}"),
+            DownloadError::Busy(dir) => write!(f, "another model install is using {}", dir.display()),
         }
     }
 }
@@ -103,6 +111,68 @@ impl From<std::io::Error> for DownloadError {
     fn from(error: std::io::Error) -> Self {
         DownloadError::Io(error)
     }
+}
+
+/// The hidden lock file that keeps two installs out of one model directory. A manifest name can
+/// never be this (it starts with a dot), and only a `create_new` can create it.
+const LOCK: &str = ".craft-asr-install.lock";
+/// A lock whose heartbeat has not moved for this long cannot belong to a live download:
+/// [`HttpTransport`] bounds one body at an hour and every installed file moves the heartbeat.
+const LOCK_LEASE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// The right to install into one directory, held from the first cache check to the sidecar.
+///
+/// Without it two accepted manifests with the same file names and different digests can
+/// interleave — A installs `a.bin`, B installs both and publishes its sidecar, then A renames
+/// its `b.bin` over B's — and both return success over a directory that matches neither. A
+/// second call is refused with [`DownloadError::Busy`] rather than waited on, so an unattended
+/// install never blocks. A lock left by a crashed call is stolen once its lease has passed
+/// without a heartbeat.
+struct DirectoryLock {
+    path: PathBuf,
+}
+
+impl DirectoryLock {
+    fn acquire(dir: &Path) -> Result<Self, DownloadError> {
+        let path = dir.join(LOCK);
+        match create_lock(&path) {
+            Ok(()) => return Ok(DirectoryLock { path }),
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error.into()),
+            Err(_) => {}
+        }
+        if !lock_is_stale(&path) {
+            return Err(DownloadError::Busy(dir.to_path_buf()));
+        }
+        // The holder is gone: a dead process cannot release the lock, so take it over once.
+        std::fs::remove_file(&path)?;
+        match create_lock(&path) {
+            Ok(()) => Ok(DirectoryLock { path }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(DownloadError::Busy(dir.to_path_buf())),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Move the heartbeat, so a long install is not mistaken for an abandoned one.
+    fn heartbeat(&self) {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&self.path) {
+            let _ = file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()));
+        }
+    }
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_lock(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(|_file| ())
+}
+
+/// Whether a lock file has gone a whole lease without a heartbeat.
+fn lock_is_stale(path: &Path) -> bool {
+    std::fs::metadata(path).and_then(|meta| meta.modified()).is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > LOCK_LEASE))
 }
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
@@ -125,9 +195,13 @@ pub fn download_with<T: Transport>(
         return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", dir.display())));
     }
     std::fs::create_dir_all(dir)?;
+    // Held from the first cache check to the sidecar: two installs cannot interleave here, so a
+    // successful return leaves the directory consistent with the sidecar it published.
+    let lock = DirectoryLock::acquire(dir)?;
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
+        lock.heartbeat();
         let name = file.safe_name().ok_or_else(|| ManifestError::UnsafeName(file.name.clone()))?;
         let destination = dir.join(name);
         // The guard comes before the cache check: a symlink whose target happens to match the
@@ -433,6 +507,45 @@ mod tests {
         assert!(matches!(run_body(b"weights", b"weights plus more"), Err(DownloadError::Oversized { .. })));
         assert!(matches!(run_body(b"weights", b"WEIGHTS"), Err(DownloadError::Verify { .. })));
         assert!(run_body(b"weights", b"weights").is_ok());
+    }
+
+    #[test]
+    fn one_install_per_directory_at_a_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = manifest(b"weights");
+        let consent = accepted(&manifest);
+        let transport = FakeTransport::new(&[("https://huggingface.co/owner/test/model.bin", b"weights")]);
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        let held = DirectoryLock::acquire(&target).expect("the first install takes the lock");
+        assert!(matches!(download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}), Err(DownloadError::Busy(_))));
+        assert_eq!(transport.calls.get(), 0, "a refused install requests nothing");
+        assert!(!target.join("model.bin").exists(), "and installs nothing");
+        drop(held);
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("the directory is free again");
+        assert!(!target.join(LOCK).exists(), "the lock is released once the install ends");
+    }
+
+    #[test]
+    fn an_abandoned_lock_ages_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = manifest(b"weights");
+        let consent = accepted(&manifest);
+        let transport = FakeTransport::new(&[("https://huggingface.co/owner/test/model.bin", b"weights")]);
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        let stale = target.join(LOCK);
+        std::fs::write(&stale, b"").expect("write");
+        let long_ago = std::time::SystemTime::now().checked_sub(LOCK_LEASE + std::time::Duration::from_secs(60)).expect("a time in the past");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .expect("open")
+            .set_times(std::fs::FileTimes::new().set_modified(long_ago))
+            .expect("age the lock");
+        assert!(lock_is_stale(&stale));
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("a stale lock does not block an install");
+        assert_eq!(std::fs::read(target.join("model.bin")).expect("installed"), b"weights");
     }
 
     #[test]

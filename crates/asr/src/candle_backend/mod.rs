@@ -131,14 +131,12 @@ impl WhisperEngine {
             let input = Tensor::new(tokens.as_slice(), &self.device).map_err(tensor_error)?.unsqueeze(0).map_err(tensor_error)?;
             let hidden = self.model.decoder.forward(&input, &features, step == 0).map_err(tensor_error)?;
             let (_, sequence, _) = hidden.dims3().map_err(tensor_error)?;
+            if step == 0 && self.window_is_silent(&hidden)? {
+                return Ok(String::new());
+            }
             let last = hidden.narrow(1, sequence.saturating_sub(1), 1).map_err(tensor_error)?;
             let logits = self.model.decoder.final_linear(&last).map_err(tensor_error)?;
             let mut row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
-            if step == 0 && no_speech_probability(&row, &self.no_speech) > NO_SPEECH_THRESHOLD {
-                // The no-speech tokens are never transcript tokens, so they are masked below;
-                // whisper's silence decision reads them from the unmasked distribution here.
-                return Ok(String::new());
-            }
             for id in &self.suppress {
                 if let Some(slot) = row.get_mut(*id as usize) {
                     *slot = f32::NEG_INFINITY;
@@ -158,6 +156,19 @@ impl WhisperEngine {
         }
         let text = self.tokenizer.decode(&ids, true).map_err(|error| AsrError::provider(format!("cannot decode the transcript: {error}")))?;
         Ok(text.trim().to_string())
+    }
+
+    /// Whisper's silence test: the no-speech probability from the distribution the start token
+    /// predicts, at the first sequence position. The last position predicts the next text token
+    /// and is what generation uses; a silent window is classified from the start token alone.
+    fn window_is_silent(&self, hidden: &Tensor) -> Result<bool, AsrError> {
+        if self.no_speech.is_empty() {
+            return Ok(false);
+        }
+        let first = hidden.narrow(1, 0, 1).map_err(tensor_error)?;
+        let logits = self.model.decoder.final_linear(&first).map_err(tensor_error)?;
+        let row = logits.i((0, 0)).map_err(tensor_error)?.to_vec1::<f32>().map_err(tensor_error)?;
+        Ok(no_speech_probability(&row, &self.no_speech) > NO_SPEECH_THRESHOLD)
     }
 
     fn language_token(&self, tag: &str) -> Result<u32, AsrError> {
