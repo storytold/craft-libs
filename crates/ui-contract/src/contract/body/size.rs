@@ -158,8 +158,9 @@ impl<'b> BodyHooks<'b> {
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
         let (x, y) = (!sizing.content_width() && !fits_bar, sizing.fills_height() || fills_line);
-        // A role's width is its own, whatever the parent gives.
-        let role = sizing.role_width().is_some();
+        // A role's width is its own, whatever the parent gives. In the least measure of the row around it, one the row
+        // may narrow measures its content, unbounded, as a content-sized body does.
+        let role = sizing.role_width().is_some() && !(sizing.role_width_narrows() && env.least);
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
             (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
@@ -424,8 +425,22 @@ impl<'b> BodyHooks<'b> {
                     let y = shares_view.then(|| crate::layout::view_room(ui, env, craft_behavior::Axis::Y)).flatten().unwrap_or(room.y);
                     // A body that fills the height of the row line it stands on runs in that line.
                     let y = self.line_height(props, env, at).unwrap_or(y);
-                    // A body a role's width wide runs in that width.
-                    let x = match self.sizing(props).role_width() {
+                    // A body a role's width wide runs in that width. One the row narrows runs in the width the row's
+                    // shrink step gave it, never wider than the role's;
+                    // in the row's least measure it runs in the unbounded room, so its content takes its least.
+                    let sizing = self.sizing(props);
+                    let x = match sizing.role_width() {
+                        Some(_) if sizing.role_width_narrows() && env.least => room.x,
+                        Some(role) if sizing.role_width_narrows() => {
+                            // Not narrowed by a row's shrink step, it runs at most in its room: a unit around it (a
+                            // `Lazy` the row narrowed) holds its room. A row given its width counts it at the role's
+                            // width, as what is left of the line in the counting sweep is no room it was given; a row
+                            // sized from its content counts it in the room that row runs in.
+                            let most = super::regions::least_of(tokens, Some(role));
+                            let counting = matches!(env.shrink, Some(crate::layout::Shrink::Count(_)));
+                            let within = (!counting || env.content.0).then_some(room.x);
+                            cap.map_or(within.map_or(most, |within| most.min(within)), |cap| cap.min(most))
+                        }
                         Some(role) => super::regions::least_of(tokens, Some(role)),
                         None => cap.map_or(room.x, |cap| room.x.min(cap)),
                     };

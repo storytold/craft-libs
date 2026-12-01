@@ -222,7 +222,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
         let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
-        let width = match (self.sizing(props).role_width(), self.measured_body) {
+        // A role-wide body is as wide as its room; one the row narrows, in the row's least measure, is what its content
+        // took there (its room is unbounded).
+        let narrows_least = self.sizing(props).role_width_narrows() && env.least;
+        let width = match (self.sizing(props).role_width().filter(|_| !narrows_least), self.measured_body) {
             (Some(_), _) => room.max(0.0),
             (None, Some(_)) => self.shared_width(room, props),
             (None, None) => 0.0,
@@ -415,6 +418,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 let room = crate::layout::flow_room(ui, place);
                 let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1);
                 Vec2::new(least_of(&place.tokens, Some(role)), height)
+            }
+            // The width its room gave it (the role's, capped by the row's shrink step), or in the row's least measure
+            // what its content took, never more than the role's; and the height as `Fill` takes it.
+            Sizing::RoleWidthAtMost(role) => {
+                let room = crate::layout::flow_room(ui, place);
+                let height = crate::layout::fill_size(ui, place, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1);
+                let width = if place.least { size.x } else { self.room.x };
+                Vec2::new(width.min(least_of(&place.tokens, Some(role))), height)
             }
         }
     }
@@ -2140,7 +2151,9 @@ impl BodyHooks<'_> {
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
         // A body a role's width wide measures in that width at any width it is asked at.
-        self.room = match at.width.filter(|_| props.sizing.role_width().is_none()) {
+        // One the row narrows measures as a content-sized body in the row's least measure.
+        let role_room = props.sizing.role_width().is_some() && !(props.sizing.role_width_narrows() && at.env.least);
+        self.room = match at.width.filter(|_| !role_room) {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
         };

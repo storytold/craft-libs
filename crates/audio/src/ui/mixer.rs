@@ -110,8 +110,9 @@ impl<'a> ChannelStrip<'a> {
                         Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
                     });
                 };
-                // A track's strip is a strip wide; a clip's narrows to share the row.
-                let sizing = if self.kind == StripKind::Track { Sizing::RoleWidth(LeastWidth::Strip) } else { Sizing::FillHeight };
+                // A track's strip is a strip wide; a clip's is at most a strip wide and narrows to share a short row.
+                let sizing =
+                    if self.kind == StripKind::Track { Sizing::RoleWidth(LeastWidth::Strip) } else { Sizing::RoleWidthAtMost(LeastWidth::Strip) };
                 let column = Stack::new().label(self.label.clone()).sizing(sizing);
                 column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, cx| {
                     if self.kind == StripKind::Track {
