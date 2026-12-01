@@ -3,7 +3,7 @@
 use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use crate::display::{Icon, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
@@ -186,8 +186,13 @@ impl Extras<'_> {
         if let Some(note) = note {
             Text::new(note.clone()).shade(Shade::Muted).show(ui);
         }
-        for line in lines.iter() {
-            Text::new(line.clone()).show(ui);
+        // A list's lines stand a row apart, closer than the paragraphs around them.
+        if !lines.is_empty() {
+            Stack::new().id_salt("lines").show(ui, |ui, _| {
+                for line in lines.iter() {
+                    Text::new(line.clone()).show(ui);
+                }
+            });
         }
         if let Some((label, text)) = details {
             Section::new(label.clone()).initially_open(false).show(ui, |ui, _| {
@@ -363,7 +368,8 @@ impl<'a> Prompt<'a> {
         }
         let mut extras = extras;
         let shown = dialog.show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            // The message and each paragraph stand a paragraph apart.
+            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
                 match &icon {
                     Some(icon) => {
                         Row::new().show(ui, |ui, _| {
