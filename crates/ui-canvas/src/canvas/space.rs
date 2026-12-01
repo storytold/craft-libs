@@ -199,6 +199,16 @@ impl CanvasSpace {
         }
     }
 
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
     /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
     pub fn zoom_scheme(&self) -> ZoomScheme {
         self.zoom_scheme

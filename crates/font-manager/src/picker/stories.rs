@@ -16,6 +16,7 @@ use egui::{Key, Modifiers, Ui};
 
 use super::{
     FamilySet, FilterLayout, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontScript, HostFontGroup, HostFontRow, MissingAdvice,
+    NameClick,
 };
 use crate::Catalog;
 use crate::craft_font_catalog::{Limits, Source};
@@ -84,6 +85,7 @@ struct Extras<'a> {
     scripts: &'a [FontScript],
     layout: FilterLayout,
     kind: FontPickerKind,
+    name_click: NameClick,
     actions: &'a [Label],
     shown_as: Option<&'a str>,
     advice: MissingAdvice,
@@ -100,6 +102,7 @@ fn show_with(ui: &mut Ui, data: &mut StoryData, init: Demo, catalog: &Arc<Catalo
         .scripts(extras.scripts)
         .filter_layout(extras.layout)
         .kind(extras.kind)
+        .name_click(extras.name_click)
         .actions(extras.actions)
         .advice(extras.advice)
         .host(extras.host);
@@ -271,6 +274,14 @@ fn recents(recent: &[&str]) -> FontPickerSettings {
 #[story(FontPicker<'static>, covers = [], drive = Drive::Never)]
 fn font_picker_plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let extras = Extras { kind: FontPickerKind::Plain, ..Extras::default() };
+    show_with(ui, data, demo("Ubuntu", recents(&["Hack"]), FontFilters::default()), &catalog(), &extras)
+}
+
+/// A plain box that opens its list on a click on the name (a slide editor's font box); the name is selected, so typing
+/// replaces it.
+#[story(FontPicker<'static>, covers = [])]
+fn font_picker_plain_opens_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let extras = Extras { kind: FontPickerKind::Plain, name_click: NameClick::OpensList, ..Extras::default() };
     show_with(ui, data, demo("Ubuntu", recents(&["Hack"]), FontFilters::default()), &catalog(), &extras)
 }
 

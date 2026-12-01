@@ -111,6 +111,55 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// A dialog holding requests for its app, which never finishes by itself.
+struct Emitter {
+    actions: Vec<serde_json::Value>,
+}
+
+impl StackDialog for Emitter {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("emitter")
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
+    }
+
+    fn confirm(&mut self, _: &egui::Context) -> Option<()> {
+        Some(())
+    }
+
+    fn take_actions(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+/// A request a dialog raised and the app has not taken reaches the app once, whether the dialog confirmed, was
+/// cancelled or was replaced by another of its type.
+#[trial]
+fn a_dialogs_undrained_actions_survive_every_way_it_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = dialog_id("emitter");
+    for way in 0..3 {
+        let raised = vec![json!({ "add": way })];
+        host.open(Emitter { actions: raised.clone() });
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.confirm::<Emitter>(&frames.ctx)),
+            1 => assert!(host.cancel::<Emitter>(&frames.ctx)),
+            _ => {
+                host.open(Emitter { actions: Vec::new() });
+                assert!(host.cancel::<Emitter>(&frames.ctx));
+            }
+        }
+        assert_eq!(host.take_actions(id), raised, "way {way}");
+        assert!(host.take_actions(id).is_empty(), "each action is delivered once");
+    }
+}
+
 /// A dialog that asks for a `Probe<3>` child in the show after `ask` is set, and finishes with `finish` once set.
 struct Asker {
     ask: bool,
