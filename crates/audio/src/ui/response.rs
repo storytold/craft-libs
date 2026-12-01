@@ -689,9 +689,7 @@ impl Component for PlotHandle<'_> {
     /// value to the node's step has not moved the document under it.
     fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
         (0..2).all(|axis| match (proposed[axis], host[axis]) {
-            (Mixed::Same(a), Mixed::Same(b)) => {
-                craft_behavior::same_in_f32(a, b) || self.step.is_some_and(|step| (a - b).abs() <= step[axis] / 2.0)
-            }
+            (Mixed::Same(a), Mixed::Same(b)) => craft_behavior::same_in_f32(a, b) || self.step.is_some_and(|step| (a - b).abs() <= step[axis] / 2.0),
             (Mixed::Mixed, Mixed::Mixed) => true,
             _ => false,
         })

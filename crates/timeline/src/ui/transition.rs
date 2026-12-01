@@ -506,7 +506,8 @@ impl<'a> TransitionSpans<'a> {
             if info.kind == TransitionKind::Audio {
                 draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
             }
-            let edge = if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
+            let edge =
+                if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
             draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
             let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
             let size = draw.layout(&run, f32::INFINITY).size();

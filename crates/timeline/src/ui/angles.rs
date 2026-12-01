@@ -169,12 +169,11 @@ impl<'a> AngleGrid<'a> {
             let out = leaf.show(ui);
             if let Some(bind) = record.as_mut() {
                 let text = if recording { words.recording.clone() } else { words.record.clone() };
-                let mut button =
-                    ToggleButton::new(text, bind.reborrowed())
-                        .icon(IconSpec::svg(IconId::new("circle_filled")))
-                        .meaning(SwitchMeaning::Record)
-                        .active_look(ActiveLook::Ink)
-                        .tooltip(words.record_toggle.clone());
+                let mut button = ToggleButton::new(text, bind.reborrowed())
+                    .icon(IconSpec::svg(IconId::new("circle_filled")))
+                    .meaning(SwitchMeaning::Record)
+                    .active_look(ActiveLook::Ink)
+                    .tooltip(words.record_toggle.clone());
                 if let Some(key) = &automation_key {
                     button = button.automation_key(part_key(key, "record"));
                 }
