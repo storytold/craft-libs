@@ -32,7 +32,8 @@
 //! they all convert into (`VideoFrame::try_from`).
 //!
 //! `TrackDecoder` picks the decoder for a track from its `craft_media::CodecParams` and returns
-//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1 and VP8
+//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, MPEG-4 Part 2, H.263, ProRes, DNx, APV,
+//! FFV1 and VP8
 //! (built with any of their decoder features).
 //!
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
@@ -51,6 +52,7 @@ pub use error::VideoError;
     feature = "av1-decode",
     feature = "mpeg2-decode",
     feature = "mpeg4-decode",
+    feature = "h263-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",
@@ -66,6 +68,7 @@ mod track;
     feature = "av1-decode",
     feature = "mpeg2-decode",
     feature = "mpeg4-decode",
+    feature = "h263-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",

@@ -544,6 +544,8 @@ fn codec_params_map_fourccs_and_format_tags() {
         (b"X264", CodecId::H264),
         (b"hvc1", CodecId::Hevc),
         (b"XVID", CodecId::Mpeg4Video),
+        (b"H263", CodecId::H263),
+        (b"s263", CodecId::H263),
         (b"apch", CodecId::ProRes),
         (b"AVdn", CodecId::Dnxhd),
         (b"FFV1", CodecId::Ffv1),

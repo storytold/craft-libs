@@ -8,9 +8,10 @@ use craft_media::bitstream::BitReader;
 
 use super::DecodeError;
 use super::headers::{PictureHeader, PictureType, VectorLimit, read_gob_header};
-use crate::mpeg4::decode::mc::{Plane, chroma_mv_1mv, chroma_mv_4mv, predict_halfpel};
-use crate::mpeg4::decode::picture::idct;
-use crate::mpeg4::decode::vlc::{MVD_TABLE, ZIGZAG, decode_small_vlc, inter_tcoef, read_block_coeffs, read_cbpy, read_mcbpc_intra};
+use crate::mpeg4::common::dct::idct;
+use crate::mpeg4::common::mc::{Plane, chroma_mv_1mv, chroma_mv_4mv, predict_halfpel};
+use crate::mpeg4::common::tables::{MVD, ZIGZAG};
+use crate::mpeg4::common::vlc::{decode_small_vlc, inter_tcoef, read_block_coeffs, read_cbpy, read_mcbpc_intra};
 
 /// `DQUANT` (§5.3.6): the change of QUANT for each 2-bit code.
 const DQUANT: [i32; 4] = [-1, -2, 1, 2];
@@ -183,7 +184,7 @@ struct Picture<'a> {
 /// Table 14 (or its MPEG-4 spelling: the magnitude code and a sign bit): a vector difference in
 /// half samples.
 fn read_table14(r: &mut BitReader<'_>) -> Result<i32, DecodeError> {
-    let magnitude = decode_small_vlc(r, &MVD_TABLE, "invalid motion vector difference code")? as i32;
+    let magnitude = decode_small_vlc(r, &MVD, "invalid motion vector difference code")? as i32;
     if magnitude != 0 && r.read_bit()? { Ok(-magnitude) } else { Ok(magnitude) }
 }
 

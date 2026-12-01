@@ -82,6 +82,16 @@ impl From<crate::mpeg4::DecodeError> for VideoError {
     }
 }
 
+#[cfg(feature = "h263-decode")]
+impl From<crate::h263::DecodeError> for VideoError {
+    fn from(e: crate::h263::DecodeError) -> Self {
+        match e {
+            crate::h263::DecodeError::Unsupported(_) => VideoError::Unsupported(format!("H.263: {e}")),
+            crate::h263::DecodeError::Invalid(_) => VideoError::Malformed(format!("H.263: {e}")),
+        }
+    }
+}
+
 #[cfg(feature = "prores")]
 impl From<crate::prores::Error> for VideoError {
     fn from(e: crate::prores::Error) -> Self {

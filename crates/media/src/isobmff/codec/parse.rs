@@ -32,6 +32,8 @@ fn is_video_fourcc(f: &[u8; 4]) -> bool {
             | b"AVdn"
             | b"AVdh"
             | b"mp4v"
+            | b"s263"
+            | b"H263"
             | b"encv"
             | b"raw "
             | b"2vuy"

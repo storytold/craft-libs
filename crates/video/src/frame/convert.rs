@@ -17,6 +17,7 @@ fn depth(bits: u32) -> Result<u8, FrameError> {
     feature = "hevc-decode",
     feature = "mpeg2-decode",
     feature = "mpeg4-decode",
+    feature = "h263-decode",
     feature = "dnx",
     feature = "theora-decode"
 ))]
@@ -316,6 +317,24 @@ impl TryFrom<crate::mpeg4::Picture> for VideoFrame {
         f.sar = sar(u32::from(p.info.sar.0), u32::from(p.info.sar.1));
         f.field_order = field_order;
         Ok(f)
+    }
+}
+
+#[cfg(feature = "h263-decode")]
+impl TryFrom<crate::h263::Picture> for VideoFrame {
+    type Error = FrameError;
+
+    fn try_from(p: crate::h263::Picture) -> Result<Self, FrameError> {
+        let (cw, ch) = (p.chroma_width(), p.chroma_height());
+        let planes = vec![
+            Plane::packed(p.width, p.height, 8, Samples::U8(p.y))?,
+            Plane::packed(cw, ch, 8, Samples::U8(p.u))?,
+            Plane::packed(cw, ch, 8, Samples::U8(p.v))?,
+        ];
+        let mut frame = VideoFrame::new(p.width, p.height, ColorFamily::YCbCr, Subsampling::S420, planes, None)?;
+        frame.pts = Some(p.pts);
+        frame.sar = sar(u32::from(p.info.pixel_aspect.0), u32::from(p.info.pixel_aspect.1));
+        Ok(frame)
     }
 }
 

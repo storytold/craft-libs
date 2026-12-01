@@ -22,6 +22,8 @@ for its short video header, so the decoder takes them from there instead of copy
 - Annex J, Deblocking Filter, including four vectors per macroblock.
 
 A packet may hold one picture or several back to back. Pictures come out in decoding order.
+`Picture` converts to `VideoFrame`, and `TrackDecoder` accepts `CodecId::H263` from AVI, Matroska
+and ISO base media file tracks.
 
 ## What is refused
 
@@ -47,5 +49,4 @@ the tests cut and flip every bit of small streams and expect an error, never a p
 
 ## Not done yet
 
-The encoder, `TrackDecoder` integration (`craft_media::CodecId` has no H.263 entry), and the
-annexes above. Each is its own change.
+The encoder and annexes above. Each is its own change.

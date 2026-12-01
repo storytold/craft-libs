@@ -292,3 +292,12 @@ mod synthetic {
         }
     }
 }
+
+#[test]
+fn track_decoder_dispatches_h263() {
+    use craft_media::{CodecId, CodecParams};
+    use craft_video::TrackDecoder;
+
+    let decoder = TrackDecoder::new(&CodecParams::new(CodecId::H263)).expect("H.263 decoder");
+    assert_eq!(decoder.codec(), CodecId::H263);
+}
