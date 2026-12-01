@@ -62,6 +62,7 @@ pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
     Variant::look(Emphasis::Ghost, Tone::Warn),
     Variant::look(Emphasis::Ghost, Tone::Bad),
     OVER_PICTURE,
+    Variant::SECONDARY,
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
