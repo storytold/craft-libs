@@ -681,6 +681,7 @@ media-serde = ["media", "craft-media/serde"]
 media-vmd = ["media", "craft-media/vmd"]
 
 media-source = ["dep:craft-media-source"]
+media-source-audio-file = ["media-source", "craft-media-source/audio-file"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
 menu = ["dep:craft-menu"]

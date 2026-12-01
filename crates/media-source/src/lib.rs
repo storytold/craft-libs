@@ -10,6 +10,11 @@
 //! (up to `max_whole`) and falls back to [`open_bytes`]. Container sources register themselves
 //! from later PRs.
 //!
+//! With the `audio-file` feature, `audio_file::reader_opener` streams standalone audio files (WAV,
+//! AIFF, MP3, AAC, AC-3, FLAC, Ogg and others) through craft-audio's decoder, without decoding them
+//! whole (the formats craft-audio reads through symphonia are read into memory once); an app that
+//! keeps its own WAV opener lists that one first. See the `audio_file` module.
+//!
 //! [`compositor_frame`] turns a picture a `craft-video` decoder returned
 //! (`craft_video::frame::VideoFrame`) into the [`VideoFrame`] a source returns.
 //!
@@ -29,6 +34,8 @@ use craft_media::ByteSource;
 use craft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
+#[cfg(all(feature = "audio-file", not(all(target_arch = "wasm32", not(target_feature = "atomics")))))]
+pub mod audio_file;
 pub mod cancel;
 mod decoded;
 #[cfg(feature = "y4m")]
