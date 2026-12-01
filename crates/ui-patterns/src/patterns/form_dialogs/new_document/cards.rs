@@ -210,7 +210,8 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
                 PresetCardLook::PageTile => CardText::PageTile,
             })
             .column_rule(ColumnRule::FillRow)
-            .aspect(2.0);
+            // Square pictures fill their cards: a grid whose every card paints its own picture takes their aspect.
+            .aspect(if read.pictures.is_some() && !cards.is_empty() && cards.iter().all(|card| card.picture.is_some()) { 1.0 } else { 2.0 });
         if look == PresetCardLook::Glyph {
             // The glyphs need less room than pages: four cards to a row.
             grid = grid.card_columns(RECENT_COLUMNS);
@@ -264,7 +265,7 @@ fn selected_of<S: DocumentSettings>(tab: TabId, session: &Session<S>, values: &S
     match session.card {
         Some(at) => (at < cards.len()).then_some(at),
         None if tab == TabId::Recent => cards.iter().position(|card| card.source == CardSource::Recent && card.settings.same_document(values)),
-        None => None,
+        None => cards.iter().position(|card| values.shows_card(&card.settings)),
     }
 }
 

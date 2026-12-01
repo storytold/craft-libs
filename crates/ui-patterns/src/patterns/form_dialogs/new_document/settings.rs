@@ -51,6 +51,11 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
     fn open(&mut self, setup: &Self::Setup, untitled: &str);
     /// The card of a built-in `preset`.
     fn preset_card(preset: &Self::Preset, cx: &CardCx<'_, Self>) -> DocumentCard<Self>;
+    /// Whether these settings are the ones the preset card holding `card` applies. While no card is picked, the grid
+    /// shows that card selected, so the dialog opens on the current preset. Default: none is.
+    fn shows_card(&self, _card: &Self) -> bool {
+        false
+    }
     /// The cards of the Recent tab.
     fn recent_cards(cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>>;
     /// The card of the saved preset `name` with the settings `saved`.

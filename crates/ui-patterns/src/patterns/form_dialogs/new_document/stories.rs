@@ -322,6 +322,10 @@ impl DocumentSettings for TemplateSettings {
         DocumentCard::new(name.to_owned(), String::new(), saved.clone(), CardSource::Recent)
     }
 
+    fn shows_card(&self, card: &Self) -> bool {
+        self.template == card.template
+    }
+
     fn apply_card(&mut self, card: &DocumentCard<Self>, _setup: &(), _memory: &mut ()) {
         self.template.clone_from(&card.settings.template);
     }
