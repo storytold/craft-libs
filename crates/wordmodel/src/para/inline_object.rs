@@ -495,6 +495,8 @@ mod tests {
         assert_eq!(stroke_width, 0.0);
         assert_eq!(dash, LineDash::Solid);
         assert_eq!(compound, CompoundLine::Single);
+    }
+
     use super::GroupChild;
 
     #[test]
