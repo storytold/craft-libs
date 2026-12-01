@@ -29,7 +29,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, State, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -1361,8 +1361,16 @@ impl Component for Tile<'_> {
         let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
         if !self.flat_thumbnail {
             // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
-            let (ring, halo, gap) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width), cx.resolve(&style.ring_gap));
-            let round = UiTokens::corner(cx.resolve(&style.ring_radius));
+            // A picture that shows the scrub line has its hover mark in that line, so its ring reads as at rest.
+            let mut state = *cx.state();
+            if self.scrub.is_some() {
+                if state.state == State::Hover {
+                    state.state = State::Rest;
+                }
+                state.t.hover = 0.0;
+            }
+            let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));
+            let round = UiTokens::corner(state.resolve(&style.ring_radius));
             let draw = ui.draw();
             let outside = |inset: f32, width: f32, color: StyleColor| {
                 let edge = PaintShape::Rect(picture.expand(inset), round);
@@ -1372,7 +1380,7 @@ impl Component for Tile<'_> {
                 outside(gap + ring, halo, style.halo);
             }
             if ring > 0.0 {
-                outside(gap, ring, cx.resolve(&style.ring));
+                outside(gap, ring, state.resolve(&style.ring));
             }
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
