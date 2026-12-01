@@ -88,3 +88,19 @@ fn a_canvas_takes_the_keyboard_for_what_it_newly_shows_once_no_modal_covers_it()
     fixture.idle(3);
     assert!(!focus::has(fixture.ctx(), canvas), "a text field keeps the keyboard");
 }
+
+/// A canvas given a ground lies on that colour instead of the theme's canvas surface.
+#[trial]
+fn a_canvas_with_a_ground_paints_it_under_its_content() {
+    let ground = egui::Color32::from_rgb(43, 45, 49);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Document").ground(craft_ui::style::DataColor::new(ground)).show(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let canvas = fixture.by_label("Document").expect("the canvas").rect;
+    let painted = fixture.frame_shapes().iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.fill == ground && rect.rect.contains_rect(canvas.shrink(1.0)),
+        _ => false,
+    });
+    assert!(painted, "the ground covers the canvas {canvas:?}");
+}

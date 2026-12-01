@@ -249,6 +249,10 @@ pub struct Canvas<'a> {
     /// the app's Tab binding in a scope around the canvas (a node search) runs instead of the focus moving on.
     #[prop]
     keeps_tab: bool,
+    /// The colour the canvas lies on, in place of the theme's `surface.canvas`: a graph editor's own ground, which
+    /// stays one grey whatever the theme. `None`: the theme's canvas surface.
+    #[prop]
+    ground: Option<crate::style::DataColor>,
     /// The editor part's inputs of this pass, taken once in `update`: `tool_pass` is built from a shared `Cx`.
     editor_input: Arc<[EditorInput]>,
     /// The wheel share of a canvas without a view, taken once in `update` for its tool ([`CanvasTool::wheel`]), as
@@ -372,6 +376,7 @@ impl<'a> Canvas<'a> {
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
             keeps_tab: false,
+            ground: None,
             editor_input: Arc::from([]),
             tool_wheel: None,
             pasteboard: PasteboardColor::Default,
@@ -1184,6 +1189,9 @@ impl Component for Canvas<'_> {
     /// Reserves the slot the picture paints into, under every canvas control of the body (`CanvasSpace::paint_picture`),
     /// and shows the rulers over the canvas's rect.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(ground) = self.ground {
+            ui.draw().data_fill(&crate::primitives::PaintShape::Rect(cx.content_rect, egui::CornerRadius::ZERO), ground);
+        }
         self.picture = Some(ui.reserve_slot(cx.content_rect));
         if let Some(rulers) = self.strips.take() {
             let pass = self.tool_pass(cx);
