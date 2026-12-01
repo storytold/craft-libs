@@ -92,18 +92,18 @@ fn vbr_keeps_to_its_maximum_after_a_stretch_of_empty_picture() {
     }
     packets.extend(enc.flush());
     assert_eq!(packets.len(), black + busy);
-    let mut bits = vec![0f64; busy];
-    for p in packets.iter().filter(|p| p.pts >= black as i64) {
-        bits[p.pts as usize - black] += p.data.len() as f64 * 8.0;
-    }
+    // The buffer fills and empties in decoding order, the order the packets come in, so the busy part is counted from
+    // the first packet that shows a busy picture, whatever is displayed before the packets after it.
+    let first_busy = packets.iter().position(|p| p.pts >= black as i64).expect("a busy picture was coded");
+    assert!(packets.len() - first_busy >= busy, "{} packets from the first busy one", packets.len() - first_busy);
     // A decoder buffer of two seconds at the maximum rate (what the encoder sizes its VBV to) starts full, so up to
     // any frame the busy part may have spent the buffer plus the maximum rate for the time passed, and no more.
     let max_bits_per_frame = f64::from(max_kbps) * 1000.0 / fps as f64;
     let buffer = 2.0 * f64::from(max_kbps) * 1000.0;
     let mut spent = 0.0;
-    for (n, b) in bits.iter().enumerate() {
-        spent += b;
+    for (n, p) in packets[first_busy..].iter().enumerate() {
+        spent += p.data.len() as f64 * 8.0;
         let allowed = buffer + max_bits_per_frame * (n + 1) as f64;
-        assert!(spent <= allowed * 1.05, "{:.0} kbit in the first {} busy frames, {:.0} kbit allowed", spent / 1000.0, n + 1, allowed / 1000.0);
+        assert!(spent <= allowed * 1.05, "{:.0} kbit in the first {} busy packets, {:.0} kbit allowed", spent / 1000.0, n + 1, allowed / 1000.0);
     }
 }
