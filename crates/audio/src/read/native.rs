@@ -778,13 +778,7 @@ fn open_ac3<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
         Ok(frames) => frames?,
         Err(e) => return Some(Err(e)),
     };
-    let mut frames: Vec<(u64, u32, u32)> = Vec::with_capacity(syncframes.len());
-    for (at, len, (samples, dependent)) in syncframes {
-        match frames.last_mut() {
-            Some(last) if dependent && last.0 + u64::from(last.1) == at => last.1 += len,
-            _ => frames.push((at, len, samples)),
-        }
-    }
+    let frames = group_dependents(syncframes);
     let total = frames.iter().map(|&(_, _, f)| u64::from(f)).sum();
     let lookahead = match raw_lookahead(src, &frames, 1) {
         Ok(lookahead) => lookahead,
@@ -792,6 +786,27 @@ fn open_ac3<'a>(src: &Src<'a>, at: u64) -> Option<Result<Native<'a>>> {
     };
     native(Container::Ac3, Packets::Raw { frames, src: src.clone(), next: 0 }, &CodecParams::new(CodecId::Ac3), &lookahead, 0, None, Some(total))
         .map(Ok)
+}
+
+/// Largest packet a dependent syncframe may join: one complete access unit, the 5.1 core and its
+/// dependent substream (two syncframes of at most 4096 bytes).
+const MAX_AC3_ACCESS_UNIT: u32 = 8192;
+
+/// Raw AC-3 syncframes `(offset, length, (frames, dependent))` as packets: a dependent syncframe joins
+/// the packet before it when it follows it directly and the packet stays one access unit long.
+fn group_dependents(syncframes: Vec<(u64, u32, (u32, bool))>) -> Vec<(u64, u32, u32)> {
+    let mut frames: Vec<(u64, u32, u32)> = Vec::with_capacity(syncframes.len());
+    for (at, len, (samples, dependent)) in syncframes {
+        let joined = frames.last_mut().filter(|last| dependent && last.0.checked_add(u64::from(last.1)) == Some(at)).and_then(|last| {
+            let total = last.1.checked_add(len).filter(|&n| n <= MAX_AC3_ACCESS_UNIT)?;
+            last.1 = total;
+            Some(())
+        });
+        if joined.is_none() {
+            frames.push((at, len, samples));
+        }
+    }
+    frames
 }
 
 /// The `n`-th audio track (the first when `None`) among `kinds`, as an index into them.
@@ -1550,6 +1565,79 @@ mod eac3_7_1_tests {
         assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
         assert_eq!(dec.info().frames, 1536 * packets.len() as u64);
         assert_eq!(read_all(&mut dec), reference(&packets));
+    }
+
+    /// An MP4 with one E-AC-3 track holding `samples` (bytes and duration) and the encoder's `dec3`.
+    fn mp4(dec3: Vec<u8>, samples: &[(Vec<u8>, u32)]) -> Vec<u8> {
+        use craft_media::isobmff::{Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+        let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let entry = SampleEntry::audio(FourCc(*b"ec-3"), CodecConfig::Eac3 { dec3 }, 2, 48_000.0, 16);
+        let track = w.add_track(TrackConfig::new(entry, 48_000)).unwrap();
+        for (data, duration) in samples {
+            w.write_sample(track, WriteSample { data, duration: *duration, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// A 7.1 track keeps playing a later packet that lost its rear pair: the packet's 5.1 core
+    /// decodes as before, in the same eight-channel layout with silent rears.
+    #[test]
+    fn a_7_1_packet_without_its_rear_pair_plays_its_core_in_the_same_layout() {
+        let (dec3, packets) = seven_one();
+        let damaged = 5;
+        let samples: Vec<(Vec<u8>, u32)> = packets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let core = crate::ac3::parse_header(&p.data).unwrap().frame_bytes;
+                (if i == damaged { p.data[..core].to_vec() } else { p.data.clone() }, 1536)
+            })
+            .collect();
+        let file = mp4(dec3, &samples);
+        let mut dec = Decoder::from_bytes(&file, Some("mp4"), &DecodeOptions::default()).unwrap();
+        assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
+        let out = read_all(&mut dec);
+        let reference = reference(&packets);
+        assert!(out.iter().all(|c| c.len() == reference[0].len()), "every packet keeps its length");
+        let before = damaged * 1536;
+        for ch in 0..8 {
+            assert_eq!(&out[ch][..before], &reference[ch][..before], "channel {ch} before the damaged packet");
+        }
+        let core = before..before + 1536;
+        let energy = |ch: usize| out[ch][core.clone()].iter().map(|v| v * v).sum::<f32>();
+        assert!([4, 5].iter().all(|&ch| energy(ch) == 0.0), "the rear pair the packet lacks is silent");
+        assert!([0, 1, 2, 6, 7].iter().all(|&ch| energy(ch) > 1.0), "the core's speakers keep their places");
+    }
+
+    /// An MP4 sample may hold several access units (as Matroska groups them); each decodes as 7.1,
+    /// including when the first sample is grouped.
+    #[test]
+    fn mp4_samples_of_two_access_units_decode_as_7_1() {
+        let (dec3, packets) = seven_one();
+        let samples: Vec<(Vec<u8>, u32)> =
+            packets.chunks(2).map(|pair| (pair.iter().flat_map(|p| p.data.iter().copied()).collect(), 1536 * pair.len() as u32)).collect();
+        let file = mp4(dec3, &samples);
+        let mut dec = Decoder::from_bytes(&file, Some("mp4"), &DecodeOptions::default()).unwrap();
+        assert_eq!((dec.info().channels, dec.info().layout), (8, ChannelLayout::SURROUND_7_1));
+        assert_eq!(read_all(&mut dec), reference(&packets));
+    }
+
+    /// A raw dependent syncframe joins the packet before it only while the packet stays one access
+    /// unit, so a long run of dependent syncframes is never read as one packet.
+    #[test]
+    fn raw_dependent_syncframes_join_at_most_one_access_unit() {
+        let frames = super::group_dependents(vec![
+            (0, 4000, (1536, false)),
+            (4000, 4000, (0, true)),
+            (8000, 4000, (0, true)),
+            (12_000, 100, (1536, false)),
+            (12_200, 100, (0, true)),
+            (u64::MAX - 10, u32::MAX, (0, true)),
+        ]);
+        assert_eq!(
+            frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
+            [(0, 8000), (8000, 4000), (12_000, 100), (12_200, 100), (u64::MAX - 10, u32::MAX)]
+        );
     }
 
     #[test]

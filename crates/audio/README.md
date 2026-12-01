@@ -556,7 +556,10 @@ match craft_audio::decode(&bytes, None) {
 - E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
   core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
   readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
-  A raw stream's dependent syncframes join the packet of the syncframe before them. Other
+  A packet of several access units decodes unit by unit. A later packet the programme decoder
+  cannot assemble (for example one without its dependent substream) decodes its core as before,
+  placed in the same eight channels with the missing speakers silent. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
   dependent channel maps keep independent-substream decoding, so they are presented as the
   core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
   dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
