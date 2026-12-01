@@ -110,7 +110,9 @@ pub enum ActiveLook {
     /// dock in VectorCraft 0.24's block look (`PanelTabLook::Block`).
     Control,
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
-    /// button's look: FilmCraft's current tool, a filled accent square with a white glyph.
+    /// button's look: FilmCraft's current tool, a filled accent square with a white glyph. A labelled
+    /// [`ToggleButton`] that asks for it is a tile, as tight as a small control with its label centred: a track's
+    /// name on its targeting switch.
     Solid,
     /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
     /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
