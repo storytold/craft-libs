@@ -88,11 +88,16 @@ pub struct SlipMonitorStyle {
     warn: StyleColor,
     bad: StyleColor,
     edge: StyleColor,
+    /// The ink of the new In and Out timecodes and the clip's name.
+    strong: StyleColor,
+    accent: StyleColor,
     line: f32,
+    /// The room between the monitor's edge and its pictures and offset bar.
+    inset: f32,
 }
 
-/// Display only: the new In and Out large, the neighbours half size over the outer corners, and an offset bar in warn
-/// and bad tones.
+/// Display only: the new In and Out large, the neighbours half size over the outer corners, and an offset bar: the
+/// offset in the accent at the start, the frame count in the warn tone (bad at the limit) at the end.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct SlipMonitor<'a> {
@@ -135,7 +140,10 @@ impl Component for SlipMonitor<'_> {
             warn: cx.tone(Tone::Warn),
             bad: cx.tone(Tone::Bad),
             edge: cx.color(cx.tokens.color.text.muted),
-            line: cx.tokens.typography.get(TypeRole::Caption).line_height,
+            strong: cx.color(cx.tokens.color.text.normal),
+            accent: cx.tone(Tone::Accent),
+            line: cx.tokens.typography.get(TypeRole::BodyStrong).line_height,
+            inset: cx.tokens.space.pad.control,
         }
     }
 
@@ -149,7 +157,7 @@ impl Component for SlipMonitor<'_> {
         Vec2::new(cx.room.unwrap_or(0.0), 0.0)
     }
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (slots, bar) = self.rects(cx.rect, cx.style.line);
+        let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
         let words = cx.words::<SlipWords>();
         let key = cx.resolved.automation_key.map(str::to_owned);
         for (i, frame) in self.frames.iter().enumerate() {
@@ -176,8 +184,14 @@ impl Component for SlipMonitor<'_> {
                 3 => HAlign::End,
                 _ => HAlign::Center,
             };
-            let run =
-                TextRun::new(frame.timecode.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)).align(align).elide();
+            // The new In and Out read as the slip's result: strong, in the primary ink; the neighbours' as captions.
+            let run = if matches!(i, 1 | 2) {
+                TextRun::new(frame.timecode.as_str()).role(TypeRole::BodyStrong).color(cx.style.strong)
+            } else {
+                TextRun::new(frame.timecode.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color))
+            }
+            .align(align)
+            .elide();
             ui.draw().text(r, &run);
         }
         let gap = Rect::from_min_max(pos2(slots[0].right(), slots[0].top()), pos2(slots[3].left(), slots[1].top()));
@@ -192,7 +206,14 @@ impl Component for SlipMonitor<'_> {
             let top = gap.center().y - cx.style.line * 1.5;
             for (i, name) in names.iter().enumerate() {
                 let rect = Rect::from_min_size(pos2(gap.left(), top + i as f32 * cx.style.line), vec2(gap.width(), cx.style.line));
-                let run = TextRun::new(*name).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)).align(HAlign::Center).elide();
+                // The clip's name leads; the neighbours under it are captions.
+                let run = if i == 0 {
+                    TextRun::new(*name).role(TypeRole::BodyStrong).color(cx.style.strong)
+                } else {
+                    TextRun::new(*name).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color))
+                }
+                .align(HAlign::Center)
+                .elide();
                 ui.draw().text(rect, &run);
             }
         }
@@ -200,11 +221,12 @@ impl Component for SlipMonitor<'_> {
         let left = Rect::from_min_max(bar.min, pos2(bar.center().x, bar.bottom()));
         let right = Rect::from_min_max(pos2(bar.center().x, bar.top()), bar.max);
         let color = if self.at_limit { cx.style.bad } else { cx.style.warn };
-        ui.draw().text(left, &TextRun::new(self.offset.0.as_str()).role(TypeRole::Caption).color(color).elide());
-        ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::Caption).color(color).elide());
+        // The offset as a time in the accent, as a monitor's current time; the frame count in the slip's tone, at the end.
+        ui.draw().text(left, &TextRun::new(self.offset.0.as_str()).role(TypeRole::BodyStrong).color(cx.style.accent).elide());
+        ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::BodyStrong).color(color).align(HAlign::End).elide());
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let (slots, bar) = self.rects(cx.rect, cx.style.line);
+        let (slots, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
         let words = cx.words::<SlipWords>();
         let captions = self
             .frames

@@ -5,7 +5,7 @@
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
+use craft_ui::bars::{Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -1047,4 +1047,51 @@ fn a_status_message_selects_and_copies_its_whole_text() {
     link.key(Key::A, Modifiers::COMMAND);
     link.frame(vec![Event::Copy]);
     assert!(link.copied().is_empty(), "the link form copied {:?}", link.copied());
+}
+
+/// The rects of a start readout, two middle buttons and an end readout in a bar `width` wide whose middle drops.
+fn middle_drops(width: f32) -> [Rect; 4] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 4]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rects = [Rect::NOTHING; 4];
+        Bar::new("Monitor controls", BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+            BarGroup::Start => rects[0] = Text::new("00:00:01:12").show(ui).rect,
+            BarGroup::Middle => {
+                rects[1] = Button::new("Fit").show(ui).rect;
+                rects[2] = Button::new("Settings").show(ui).rect;
+            }
+            _ => rects[3] = Text::new("00:00:30:00").show(ui).rect,
+        });
+        out.set(rects);
+    });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_below_when_not() {
+    let wide = middle_drops(900.0);
+    let line = wide[0].center().y;
+    assert!(wide.iter().all(|rect| (rect.center().y - line).abs() < SLACK), "a wide bar holds its groups on one line: {wide:?}");
+    assert!(wide[0].max.x <= wide[1].min.x && wide[2].max.x <= wide[3].min.x, "the groups are out of reading order: {wide:?}");
+    // Narrower than the three groups side by side, wider than the readouts.
+    let width = (wide[3].width() + wide[0].width()) + (wide[2].max.x - wide[1].min.x) / 2.0 + 40.0;
+    let narrow = middle_drops(width);
+    let (start, end) = (narrow[0], narrow[3]);
+    assert!((start.center().y - end.center().y).abs() < SLACK, "the start and end groups left the first line: {narrow:?}");
+    assert!(start.max.x <= end.min.x, "the start and end groups overlap: {narrow:?}");
+    let middle = narrow[1].union(narrow[2]);
+    assert!(middle.min.y >= start.max.y.max(end.max.y), "the middle group did not move under the first line: {narrow:?}");
+    assert!((middle.center().x - width / 2.0).abs() < 2.0, "the middle line is not centred in {width}: {middle:?}");
+    for rect in narrow {
+        assert!(rect.min.x >= -SLACK && rect.max.x <= width + SLACK, "{rect:?} lies past the bar's edge at {width}");
+    }
+    // At the narrowest width the groups still never overlap.
+    let tightest = middle_drops(start.width() + end.width() + 8.0);
+    for (at, a) in tightest.iter().enumerate() {
+        for b in &tightest[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} overlaps {b:?} at the narrowest width");
+        }
+    }
 }

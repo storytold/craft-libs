@@ -7,8 +7,8 @@ use craft_behavior::{IconId, Metrics, PartKey, PointerButton, PressPhase, Sense}
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Remember as _, Role, Show as _, ShowContainer as _,
-    WordSetCx as _, clicked,
+    Access, Common, Component, Cx, Gap, Name, Outcome, Pad, PaintUi, PartsCx, Pattern, Pointer as _, Props, Remember as _, Role, Show as _,
+    ShowContainer as _, WordSetCx as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -186,9 +186,11 @@ impl<'a> TrimMonitor<'a> {
         let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
         let mut shift = None;
         let mut button = None;
-        let shown = Stack::new().fill().label(label.clone()).show(ui, |ui, _| {
+        // The pictures and the readouts under them share one gap, so each shift counter stands at its picture's inner
+        // edge and the two counters stand apart.
+        let shown = Stack::new().fill().pad(Pad::Control).label(label.clone()).show(ui, |ui, _| {
             let mut pictures = [Rect::NOTHING; 2];
-            Row::new().fill().show(ui, |ui, _| {
+            Row::new().fill().gap(Gap::Section).show(ui, |ui, _| {
                 for (index, picture) in [outgoing.clone(), incoming.clone()].into_iter().enumerate() {
                     let moving = side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
                     Stack::new().fill().show(ui, |ui, _| {
@@ -222,7 +224,7 @@ impl<'a> TrimMonitor<'a> {
                     Text::new(text).tone(tone).show_at(ui, gap);
                 }
             }
-            Row::new().fill_width().show(ui, |ui, _| {
+            Row::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 for (index, values) in [
                     [("outTimecode", counters.0.clone()), ("outShift", counters.1.clone())],
                     [("inShift", counters.2.clone()), ("inTimecode", counters.3.clone())],
@@ -235,10 +237,14 @@ impl<'a> TrimMonitor<'a> {
                             let is_shift = *part == "outShift" || *part == "inShift";
                             let moving =
                                 side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
-                            let mut value = Text::new(text.clone());
-                            if is_shift {
-                                value = if moving { value.tone(tone) } else { value.shade(Shade::Muted) };
-                            }
+                            // The timecodes in the accent, as a monitor's current time; the counters in the trim's tone
+                            // while their side moves.
+                            let mut value = Text::new(text.clone()).role(craft_ui::style::TypeRole::BodyStrong);
+                            value = match (is_shift, moving) {
+                                (false, _) => value.tone(Tone::Accent),
+                                (true, true) => value.tone(tone),
+                                (true, false) => value.shade(Shade::Muted),
+                            };
                             if let Some(key) = key(part) {
                                 value = value.automation_key(key);
                             }
@@ -248,7 +254,7 @@ impl<'a> TrimMonitor<'a> {
                 }
             });
             Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "refresh" })).label(if playing_around {
+                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "loop" })).label(if playing_around {
                     words.pause.clone()
                 } else {
                     words.play.clone()

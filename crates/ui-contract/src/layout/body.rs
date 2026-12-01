@@ -768,6 +768,37 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
     }
 }
 
+/// Whether `show`'s content fits the width of the room `ui` offers when it takes the width it asks for in no room: a
+/// line of groups that keeps them side by side while they fit, and arranges them another way when they do not. `key`
+/// names the line and stays the same in every pass.
+///
+/// The answer is found in the measuring run of the body around the line, where `show` runs once as a probe, unbounded
+/// along x, and is kept with that run: a pass without one (nothing the body measures changed) reads the kept answer
+/// and runs nothing. A line no measuring run has met yet fits. `show` must be free of side effects in a measuring run,
+/// as every body is.
+pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool {
+    let ctx = ui.ctx().clone();
+    let key = sub(key, "one_line");
+    if !measure::active(&ctx) {
+        return layout_memory::measured(&ctx, key).is_none_or(|found| found.took.x > 0.0);
+    }
+    let room = ui.available_width();
+    let env = Env::of(ui);
+    let rtl = env.direction.is_rtl();
+    let no_room = env.derive_local(|scoped| {
+        scoped.start_room();
+        scoped.unbounded.0 = true;
+        scoped.row_line = None;
+    });
+    let width = ui.max_rect().width();
+    let (_, took) = layout_memory::probing(&ctx, || {
+        crate::runtime::egui::sizing::run_sized(ui, width, child::column_layout(rtl), |ui| Env::run_in(ui, no_room.clone(), |ui| show(ui)))
+    });
+    let fits = !room.is_finite() || took.x <= room + ONE_LINE_SLACK;
+    found(&ctx, true, key, Vec2::new(room, 0.0), Vec2::new(if fits { 1.0 } else { 0.0 }, 0.0));
+    fits
+}
+
 /// The level the shrink step of the row `row` gave its levelled unit `unit`, with the unit's width at that level: 0 and
 /// no width without a record. The record keeps the level as the measure's height, which a row's shrink record has no
 /// other use for.

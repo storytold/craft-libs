@@ -28,6 +28,18 @@ pub enum BarLook {
     OverPicture,
 }
 
+/// A group of a bar shown with [`Bar::show_middle_drops`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BarGroup {
+    /// The group at the start edge, on the first line.
+    Start,
+    /// The group between the others, on a centred line of its own when the three do not fit one line.
+    Middle,
+    /// The group at the end edge, on the first line.
+    End,
+}
+
 /// Ownership of a press on empty bar space, below member interactions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -230,6 +242,40 @@ impl<'a> Bar<'a> {
         self.props.layout = self.props.layout.clone().wrap(true);
         self.props.scroll = None;
         self
+    }
+
+    /// Shows the bar as three groups in reading order, each filled by `group`: [`BarGroup::Start`] at the start edge,
+    /// [`BarGroup::End`] at the end edge and [`BarGroup::Middle`] in the room between them, on one line while the three
+    /// fit it at the widths they ask for. When they do not, the start and end groups keep the first line and the middle
+    /// group takes a line of its own under it, centred: a monitor keeps its time readouts on one line and moves its
+    /// view choices under them in a narrow panel. The fit is the groups' own widths against the bar's room
+    /// ([`fits_one_line`](crate::layout::fits_one_line)), found when the bar measures.
+    pub fn show_middle_drops(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+        self.props = self.props.layout(BodyLayout::stack());
+        self.props.scroll = None;
+        let gap = self.props.body_gap;
+        let part = move |ui: &mut Ui, group: &mut dyn FnMut(&mut Ui, BarGroup), which: BarGroup| {
+            Row::new().gap(gap).show(ui, |ui, _| group(ui, which));
+        };
+        self.show(ui, |ui, cx| {
+            let fits = crate::layout::fits_one_line(ui, cx.id.with("middle_drops"), |ui| {
+                Row::new().gap(gap).show(ui, |ui, _| {
+                    for which in [BarGroup::Start, BarGroup::Middle, BarGroup::End] {
+                        part(ui, &mut group, which);
+                    }
+                });
+            });
+            let first: &[BarGroup] = if fits { &[BarGroup::Start, BarGroup::Middle, BarGroup::End] } else { &[BarGroup::Start, BarGroup::End] };
+            Row::new().fill_width().gap(gap).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                for which in first {
+                    part(ui, &mut group, *which);
+                }
+            });
+            if !fits {
+                Row::new().fill_width().gap(gap).align(RowAlign::Center).show(ui, |ui, _| part(ui, &mut group, BarGroup::Middle));
+            }
+        })
+        .output
     }
 
     /// Makes each member its own Tab stop, in reading order, as media controls are; the arrows no longer move between
