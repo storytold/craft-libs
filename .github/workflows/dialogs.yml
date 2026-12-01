@@ -1,41 +1,29 @@
-name: Dialogs
+name: PdfCraft hotfix paged wheel checks
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, next]
-    paths: ['crates/dialogs/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/dialogs.yml']
-  pull_request:
-    paths: ['crates/dialogs/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/dialogs.yml']
 
 permissions:
   contents: read
 
-concurrency:
-  # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
-  # too, since the newest run checks everything before it.
-  group: dialogs-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  dialogs:
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    steps:
-      - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@v7.0.1
-        with:
-          # The token isn't needed after checkout; cargo runs build scripts and proc macros from
-          # dependencies, so don't leave it in .git/config for that third-party code to read.
-          persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
-        with:
-          toolchain: stable
-          components: clippy
-          # The macOS code is linted on Linux: it compiles for the target without the SDK.
-          targets: aarch64-apple-darwin
-      # Native clippy and the tests run in the Workspace gate.
-      - run: cargo clippy -p craft-dialogs --target aarch64-apple-darwin --locked -- -D warnings
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      tools: cargo-nextest@0.9.150
+      packages: mesa-vulkan-drivers libvulkan1
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 90
+      command: |
+        set -euo pipefail
+        cases=(
+          whole_line_messages_in_one_frame_turn_each_fitted_spread
+        )
+        filters="$(IFS='|'; echo "${cases[*]}")"
+        log="$RUNNER_TEMP/pdfcraft-paged-wheel.txt"
+        cargo nextest run --locked --jobs 2 -p craft-pages --features screen-testing --lib \
+          --color never --no-fail-fast --no-tests=fail -E "test(/$filters/)" 2>&1 | tee "$log"
+        for case in "${cases[@]}"; do
+          grep -Eq "PASS[[:space:]].*::$case([[:space:]]|$)" "$log"
+        done
