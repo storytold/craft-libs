@@ -151,8 +151,8 @@
         "surface.panel": "#26262a",
         "surface.raised": "#2e2e33",
         "surface.sunken": "#1e1e22",
-        "text.faint": "#97979e",
-        "text.muted": "#aeaeb6",
+        "text.faint": "#a9a9b0",
+        "text.muted": "#bdbdc5",
         "text.normal": "#ececef",
         "text.on_accent": "#19191c"
       },
