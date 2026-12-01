@@ -45,6 +45,7 @@ pub enum BadgeShape {
     Variant::look(Emphasis::Solid, Tone::Warn),
     Variant::look(Emphasis::Solid, Tone::Bad),
     Variant::look(Emphasis::Outline, Tone::Neutral),
+    Variant::look(Emphasis::Filled, Tone::Neutral),
 ])]
 #[non_exhaustive]
 pub struct BadgeStyle {
@@ -62,7 +63,7 @@ pub struct BadgeStyle {
 }
 
 /// A small label in a tone: a soft tint by default, a solid fill with a solid variant, an edge without fill with the
-/// secondary variant (a chip). The tone is the variant
+/// secondary variant (a chip), a control tile's fill under the normal ink with the filled neutral variant. The tone is the variant
 /// (`Variant::look(Emphasis::Soft, Tone::Good)`); the text always says what the tone means. A count reads `99+`
 /// above `MAX_COUNT`. A label longer than the badge's room is cut at its end.
 #[derive(crate::contract::Component, crate::contract::Props)]

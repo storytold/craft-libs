@@ -11,6 +11,7 @@ use craft_ui::contract::{
     CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
     SelectMode, ShowCollection as _, request_rename,
 };
+use craft_ui::display::Badge;
 use craft_ui::list::{ListRow, ThumbAspect, ThumbSize};
 use craft_ui::primitives::IconSpec;
 use craft_ui::primitives::textures::TextureKey;
@@ -206,7 +207,15 @@ where
         }
         for badge in item.badges.iter().rev() {
             line = match &badge.kind {
-                BadgeKind::Text(text) => line.trailing(text.clone()),
+                // A text badge is the chip the tile shows, in the same variant and outline.
+                BadgeKind::Text(text) => {
+                    let chip = Badge::new(text.clone()).shape(badge.shape).variant(badge.variant());
+                    let chip = match &badge.tip {
+                        Some(tip) => chip.tooltip(tip.clone()),
+                        None => chip,
+                    };
+                    line.optional_field(chip, |_| {})
+                }
                 BadgeKind::Glyph(icon) => {
                     let line = line.trailing_icon(IconSpec::from(icon.clone()), badge.tip.clone().unwrap_or(Label::Empty));
                     match badge.part.as_deref().and_then(part_key) {

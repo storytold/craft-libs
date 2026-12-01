@@ -126,7 +126,8 @@ impl Outcome for MetadataTableOutput {
 /// A key and value table in groups: a search field over the rows keeps the fields whose name or value matches the
 /// typed text, and a check column marks the keys the app shows as columns. The search field drives the rows: ArrowDown moves
 /// the lead to the first row and Enter activates it, while focus stays in the field. The name column is as wide as its
-/// widest name, at most a third of the table; the values take the rest and wrap.
+/// widest name, at most a third of the table; the values take the rest and wrap. A table whose fields all have empty
+/// values (a field picker) shows the names alone, across the whole width.
 ///
 /// ```ignore
 /// let out = MetadataTable::new("All metadata", &groups).filter(Bind::bound(&mut dialog.search)).show(ui);
@@ -272,10 +273,16 @@ impl<'a> MetadataTable<'a> {
             }
             let empty = if groups.iter().all(|group| group.rows.is_empty()) { words.none.clone() } else { words.no_match.clone() };
 
-            let mut columns = vec![
-                ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
-                ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
-            ];
+            // A table of names alone (a field picker, whose fields carry no values) gives the names the whole width.
+            let valued = groups.iter().any(|group| group.rows.iter().any(|row| !row.value.is_empty()));
+            let mut columns = if valued {
+                vec![
+                    ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
+                    ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
+                ]
+            } else {
+                vec![ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::fill(1.0))]
+            };
             if checks {
                 columns.insert(0, ColumnSpec::toggle(SHOW, words.show.clone(), ToggleColumn::sweepable()));
             }
