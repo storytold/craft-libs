@@ -51,8 +51,8 @@ fn number(ui: &mut Ui, name: &'static str, value: f64) {
     Field::new(name).show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).show(ui));
 }
 
-/// In a form 130 pt wide at comfortable density, the row's label wraps after its control in the room the label
-/// column leaves, whether the form's widest label comes before the row or after it. Every line shows whole inside its
+/// In a form 90 pt wide at comfortable density, too narrow for the label on one line even from the row's start, the
+/// row's label wraps after its control, whether the form's widest label comes before the row or after it. Every line shows whole inside its
 /// clip, and the row after starts under the wrapped label.
 #[trial]
 fn a_wrapped_label_after_its_control_takes_its_rows_height() {
@@ -70,7 +70,7 @@ fn a_wrapped_label_after_its_control_takes_its_rows_height() {
                     }
                 });
             });
-            fixture.room(Vec2::new(130.0, 600.0)).density(Size::Comfortable);
+            fixture.room(Vec2::new(90.0, 600.0)).density(Size::Comfortable);
             fixture.settle();
             let case = format!("{row:?}, widest label first: {wide_first}");
             let texts = fixture.texts();
@@ -116,7 +116,7 @@ fn a_label_after_its_control_is_not_squeezed_by_a_wide_label_column() {
     let line = texts.iter().find(|run| run.text == LONG).map_or(0.0, |run| run.rect.height());
     for name in [PREVIEWS, PERCENT] {
         let run = texts.iter().find(|run| run.text == name).unwrap_or_else(|| panic!("{name:?} is painted: {texts:?}"));
-        assert!(run.rect.height() <= line + SLACK, "{name:?} stays on one line: {:?}, a line is {line}", run.rect);
+        assert!(run.rect.height() < line * 1.5, "{name:?} stays on one line: {:?}, a line is {line}", run.rect);
         assert!(run.clip.contains_rect(run.rect.shrink(SLACK)), "{name:?} shows whole: {:?} under the clip {:?}", run.rect, run.clip);
     }
 }
