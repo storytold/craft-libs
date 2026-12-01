@@ -375,6 +375,11 @@ pub struct ParamDialog<'a> {
     /// Why OK is disabled: the tooltip of the disabled button.
     #[prop]
     ok_reason: Option<Label>,
+    /// The values the host refuses field by field, by row key: each row shows its reason under its control in the
+    /// error tone and its control reads invalid, and OK is off while any is refused. A refusal of the whole form is
+    /// [`HostedParamDialog::refuse`].
+    #[prop]
+    field_refusals: Vec<(String, Label)>,
     /// The accepting button's key part under the dialog's key, as [`FormDialog::ok_key`]: `ok` unless named.
     #[prop]
     ok_key: &'static str,
@@ -550,6 +555,7 @@ impl<'a> ParamDialog<'a> {
             presets: None,
             ok_enabled: true,
             ok_reason: None,
+            field_refusals: Vec::new(),
             ok_key: "ok",
             ok_label: None,
             cancel_label: None,
@@ -681,6 +687,7 @@ impl<'a> ParamDialog<'a> {
             presets,
             ok_enabled,
             ok_reason,
+            field_refusals,
             ok_key,
             ok_label,
             cancel_label,
@@ -734,8 +741,10 @@ impl<'a> ParamDialog<'a> {
             None => FormDialog::own(title.clone()),
         };
         form = form.automation_key(key.clone());
+        // A field the host refuses holds OK off, with the first refusal as the reason.
+        let ok_reason = field_refusals.first().map(|(_, reason)| reason.clone()).or(ok_reason);
         form = form
-            .ok_enabled(ok_enabled)
+            .ok_enabled(ok_enabled && field_refusals.is_empty())
             .ok_key(ok_key)
             .alt_resets(alt_resets)
             .outer_gesture(outer_gesture)
@@ -825,6 +834,7 @@ impl<'a> ParamDialog<'a> {
             place: shared_rows,
             patterns: patterns.as_ref(),
             preview_colors: &preview_colors,
+            field_refusals: &field_refusals,
             sliders: layout.sliders(),
             // A tabbed document dialog (Document Properties) is an aligned form: no colons, one caption column, the
             // controls filling the rest of the row.
@@ -1305,6 +1315,7 @@ struct DialogRows<'p> {
     place: SharedRows,
     patterns: Option<&'p PresetSource<'p, String>>,
     preview_colors: &'p [(String, Srgba)],
+    field_refusals: &'p [(String, Label)],
     sliders: SliderFieldLayout,
     /// The label scheme the layout sets for the rows.
     labels: Option<LabelScheme>,
@@ -1323,6 +1334,7 @@ impl DialogRows<'_> {
         let mut rows = ParamRows::new(label.clone(), params, Bind::bound(values))
             .automation_prefix(self.key)
             .preview_colors(self.preview_colors)
+            .field_refusals(self.field_refusals)
             .sliders(self.sliders)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
@@ -1559,6 +1571,8 @@ pub struct HostedParamDialog {
     tint: Option<DataColor>,
     /// The lines under the rows the host last gave (`set_notes`).
     notes: Vec<Label>,
+    /// The fields the host refuses, by row key, with their reasons (`refuse_field`).
+    field_refusals: Vec<(String, Label)>,
     /// Whole automation keys of the notes, by index (`set_note_key`).
     note_keys: Vec<(usize, Arc<str>)>,
     /// The row labels and shown states the host last gave (`set_param_label`, `set_param_shown`).
@@ -1691,6 +1705,7 @@ impl HostedParamDialog {
             overlay: None,
             tint: None,
             notes: Vec::new(),
+            field_refusals: Vec::new(),
             note_keys: Vec::new(),
             rows: HostRows::default(),
             ready: Ok(()),
@@ -1919,6 +1934,16 @@ impl HostedParamDialog {
         match reason {
             Some(reason) => self.held.refuse(reason, self.fields.clone()),
             None => self.held.clear_refusal(),
+        }
+    }
+
+    /// `Some`: the host refuses the value of the field `key`, and its row shows `reason` under its control in the error
+    /// tone, its control reads invalid and OK stays off until the host ends the refusal; `None` ends it. The value
+    /// stands, so the user corrects it in place. A refusal of the whole form is [`refuse`](Self::refuse).
+    pub fn refuse_field(&mut self, key: &str, reason: Option<Label>) {
+        self.field_refusals.retain(|(refused, _)| refused != key);
+        if let Some(reason) = reason {
+            self.field_refusals.push((key.to_owned(), reason));
         }
     }
 
@@ -2214,7 +2239,8 @@ impl StackDialog for HostedParamDialog {
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
             .answers(answers)
-            .preview_colors(self.requests.previewed_colors().to_vec());
+            .preview_colors(self.requests.previewed_colors().to_vec())
+            .field_refusals(self.field_refusals.clone());
         // A refusal the host keeps holds OK off with its reason whatever the values are.
         if let Some((reason, _)) = self.held.refusal().filter(|_| self.held.refusal_blocks()) {
             dialog = dialog.ok_enabled(false).ok_reason(reason.clone());

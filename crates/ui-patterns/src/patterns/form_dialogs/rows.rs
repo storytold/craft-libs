@@ -15,16 +15,16 @@ use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
-    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, clicked,
 };
 use crate::display::{Divider, Shade, Text};
-use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::SurfaceKind;
@@ -37,6 +37,7 @@ use craft_host::PickRequest;
 use craft_keymap::{Chord, Key};
 
 use craft_theme::Srgba;
+use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -179,6 +180,7 @@ pub struct ParamRows<'a> {
     canvas: Option<Id>,
     patterns: Option<&'a PresetSource<'a, String>>,
     preview_colors: &'a [(String, Srgba)],
+    field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
     heading: Option<Label>,
@@ -211,6 +213,7 @@ impl<'a> ParamRows<'a> {
             canvas: None,
             patterns: None,
             preview_colors: &[],
+            field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             labels: None,
             heading: None,
@@ -251,6 +254,13 @@ impl<'a> ParamRows<'a> {
     /// its value and writes nothing, so the values stay as they were when the picker closes.
     pub fn preview_colors(mut self, colors: &'a [(String, Srgba)]) -> Self {
         self.preview_colors = colors;
+        self
+    }
+
+    /// The values the host refuses, by row key: each such row shows its reason under its control in the error tone,
+    /// and its control reads invalid. The value stands.
+    pub fn field_refusals(mut self, refusals: &'a [(String, Label)]) -> Self {
+        self.field_refusals = refusals;
         self
     }
 
@@ -298,6 +308,7 @@ impl<'a> ParamRows<'a> {
             canvas,
             patterns,
             preview_colors,
+            field_refusals,
             sliders,
             labels,
             heading,
@@ -311,6 +322,7 @@ impl<'a> ParamRows<'a> {
         let mut pass = Pass::new(&words, &units, patterns, canvas);
         pass.prefix = automation_prefix;
         pass.previews = preview_colors;
+        pass.refusals = field_refusals;
         pass.sliders = sliders;
         pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
@@ -443,6 +455,8 @@ struct Pass<'p> {
     canvas: Option<Id>,
     /// The colours shown in colour rows in place of their values (`ParamRows::preview_colors`).
     previews: &'p [(String, Srgba)],
+    /// The values the host refuses, by row key (`ParamRows::field_refusals`).
+    refusals: &'p [(String, Label)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
     /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
@@ -489,6 +503,8 @@ struct Line<'r> {
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
     bare: bool,
+    /// The host refuses the row's value (`ParamRows::field_refusals`), for this reason.
+    refused: Option<Label>,
 }
 
 impl Line<'_> {
@@ -514,6 +530,11 @@ impl Line<'_> {
         }
         if let Some(tip) = self.param.tooltip_text() {
             field = field.tooltip(tip.clone());
+        }
+        // A refused value's reason stands under the control in the error tone; a control that reports the refusal as
+        // its own validity (`bind`) shows the same message there instead.
+        if let Some(reason) = &self.refused {
+            field = field.help(Help::Status(Tone::Bad, reason.clone()));
         }
         let options = self.param.option();
         if options.resettable() {
@@ -548,6 +569,9 @@ impl Line<'_> {
         if own_caption {
             field = field.layout(FieldLayout::Above);
         }
+        if let Some(reason) = &self.refused {
+            field = field.help(Help::Status(Tone::Bad, reason.clone()));
+        }
         field.show(ui, |ui, _| body(ui));
     }
 
@@ -563,6 +587,11 @@ impl Line<'_> {
     /// row's default, which its reset dot restores.
     fn bind<T: Clone + PartialEq + Send + Sync + 'static>(&self, value: T, default: Option<T>) -> Bind<'static, T> {
         let bind = if self.mixed { Bind::given(Mixed::<T>::Mixed) } else { Bind::given(value) };
+        // A value the host refuses stands, and the control reads invalid with the reason as its message.
+        let bind = match &self.refused {
+            Some(reason) => bind.check_with(reason.as_str().to_owned(), |reason, _| Validity::Error(Message::new(reason.clone()))),
+            None => bind,
+        };
         match default {
             Some(default) if self.param.option().resettable() => bind.reset(default),
             _ => bind,
@@ -625,6 +654,7 @@ impl<'p> Pass<'p> {
             patterns,
             canvas,
             previews: &[],
+            refusals: &[],
             sliders: SliderFieldLayout::Inline,
             radios: RadioLayout::Line,
             events: EditEvents::new(),
@@ -854,6 +884,7 @@ impl<'p> Pass<'p> {
             compact,
             nested,
             bare,
+            refused: self.refusals.iter().find(|(refused, _)| refused == key).map(|(_, reason)| reason.clone()),
         }
     }
 
@@ -1011,8 +1042,14 @@ impl<'p> Pass<'p> {
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
-                let compact =
-                    Line { compact: true, name: line.name.clone(), automation_key: line.automation_key.clone(), helped: Cell::new(false), ..*line };
+                let compact = Line {
+                    compact: true,
+                    name: line.name.clone(),
+                    automation_key: line.automation_key.clone(),
+                    helped: Cell::new(false),
+                    refused: line.refused.clone(),
+                    ..*line
+                };
                 compact.show(ui, show);
                 if compact.helped.get() {
                     line.helped.set(true);
@@ -1306,7 +1343,14 @@ impl<'p> Pass<'p> {
         let current = patterns.find(|key| Some(key.as_str()) == stored).or(first).cloned();
         // With no pattern to offer the row is disabled and writes nothing.
         let enabled = line.enabled && current.is_some();
-        let line = Line { enabled, name: line.name.clone(), automation_key: line.automation_key.clone(), helped: Cell::new(false), ..*line };
+        let line = Line {
+            enabled,
+            name: line.name.clone(),
+            automation_key: line.automation_key.clone(),
+            helped: Cell::new(false),
+            refused: line.refused.clone(),
+            ..*line
+        };
         line.show(ui, |ui| {
             let picked = PresetPicker::pattern(line.name.clone(), Bind::given(current.clone()), source, Bind::kept()).show(ui).picked;
             if let Some(id) = picked.filter(|id| rows.iter().any(|row| matches!(row.kind, PresetKind::Item) && row.key == *id)) {
@@ -1778,6 +1822,7 @@ impl<'p> Pass<'p> {
             name: line.name.clone(),
             automation_key: line.automation_key.clone(),
             helped: Cell::new(false),
+            refused: line.refused.clone(),
             ..*line
         };
         line.show_body(ui, |ui| {
