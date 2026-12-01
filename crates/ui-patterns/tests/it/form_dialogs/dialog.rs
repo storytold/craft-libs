@@ -58,7 +58,8 @@ fn keyed_form(fields: &mut DialogFields) -> ParamDialog<'_> {
     ];
     ParamDialog::new("keyed", "Keyed", rows)
         .tabs(vec![ParamTab::new("General", Vec::new()).key("general"), ParamTab::new("Other", Vec::new())])
-        .extra_buttons(vec![("extra".into(), FooterButton::new("Extra", DialogRole::Other))])
+        // An extra that stays open reports its action; a closing one accepts (`ParamDialogOutput::accepting_button`).
+        .extra_buttons(vec![("extra".into(), FooterButton::new("Extra", DialogRole::Other).stays_open(true))])
         .values(Bind::bound(fields))
 }
 

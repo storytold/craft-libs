@@ -79,6 +79,9 @@ pub(crate) struct PartExtras {
     pub pointer_only: Option<&'static str>,
     /// The part senses a click but declares no AccessKit `Click`: a click would do nothing.
     pub no_access_click: bool,
+    /// The part's secondary click opens only a menu the host hangs on the component (`Trigger::Context`): its node
+    /// offers a context menu only while one is hung.
+    pub context_by_opener: bool,
     pub keyboard_via: Option<PartKey>,
     pub value: bool,
     pub own_reset: bool,
@@ -253,6 +256,15 @@ impl PartBuilder<'_> {
     #[doc(hidden)]
     pub fn access_click(self, on: bool) -> Self {
         self.declared.no_access_click = !on;
+        self
+    }
+
+    /// The part's secondary click opens only the context menu the host hangs on the component (a `Trigger::Context`
+    /// opener on its response), not one the component answers itself (`Cx::part_context_menu`): the part's node offers
+    /// AccessKit's context-menu action only while such a menu is hung. Without it a part that senses a secondary click
+    /// always offers the action.
+    pub fn context_by_opener(self) -> Self {
+        self.declared.context_by_opener = true;
         self
     }
 

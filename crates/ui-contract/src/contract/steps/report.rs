@@ -358,10 +358,11 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         clickable: core.resolved.enabled
             && node.enabled
             && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
-        // A part that takes a secondary click offers its context menu to AccessKit too.
+        // A part that takes a secondary click offers its context menu to AccessKit too, unless only a menu the host hangs
+        // on the component answers it (`context_by_opener`, offered below while one is hung).
         context_menu: core.resolved.enabled
             && node.enabled
-            && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)),
+            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CONTEXT_CLICK) && !extras.context_by_opener),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
