@@ -43,6 +43,53 @@ fn document_properties_and_existing_photoshop_namespace_round_trip() {
     assert!(!write_xmp_with(&meta, &with).contains("xmp:CreateDate"), "existing callers do not acquire new fields");
 }
 
+#[test]
+fn supplied_document_properties_win_over_caller_properties_by_namespace_uri() {
+    let meta = Metadata::default();
+    let document = XmpDocumentProperties {
+        created_at: Some("2026-11-30T05:00:00-08:00"),
+        modified_at: Some("2026-12-01T05:00:00-08:00"),
+        metadata_modified_at: Some("2026-12-02T05:00:00-08:00"),
+        format: Some("image/png"),
+    };
+    let xmp_uri = "http://ns.adobe.com/xap/1.0/";
+    for prefix in ["xmp", "app_xmp"] {
+        let with = XmpWrite {
+            namespace: Some(XmpNamespace { prefix, uri: xmp_uri }),
+            properties: &[
+                ("CreateDate", "2000-01-01T00:00:00Z"),
+                ("ModifyDate", "2000-01-02T00:00:00Z"),
+                ("MetadataDate", "2000-01-03T00:00:00Z"),
+                ("Label", "Keep & preserve"),
+            ],
+            ..Default::default()
+        };
+        let xml = write_xmp_with_document_properties(&meta, &with, document);
+        let parsed = parse_xmp(&xml).expect("XMP with overlapping caller properties parses");
+        assert_eq!(parsed.properties["xmp:CreateDate"], [document.created_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:ModifyDate"], [document.modified_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:MetadataDate"], [document.metadata_modified_at.unwrap()]);
+        assert_eq!(parsed.properties["xmp:Label"], ["Keep & preserve"]);
+
+        let xml = write_xmp_with_document_properties(&meta, &with, XmpDocumentProperties { metadata_modified_at: None, ..document });
+        assert_eq!(parse_xmp(&xml).unwrap().properties["xmp:MetadataDate"], ["2000-01-03T00:00:00Z"]);
+    }
+
+    let with = XmpWrite {
+        namespace: Some(XmpNamespace { prefix: "dc", uri: "http://purl.org/dc/elements/1.1/" }),
+        properties: &[("format", "image/jpeg")],
+        ..Default::default()
+    };
+    let xml = write_xmp_with_document_properties(&meta, &with, document);
+    assert_eq!(parse_xmp(&xml).unwrap().properties["dc:format"], ["image/png"]);
+
+    let with = XmpWrite { namespace: Some(LC), properties: &[("CreateDate", "custom")], ..Default::default() };
+    let xml = write_xmp_with_document_properties(&meta, &with, document);
+    let parsed = parse_xmp(&xml).unwrap();
+    assert_eq!(parsed.properties["lc:CreateDate"], ["custom"]);
+    assert_eq!(parsed.properties["xmp:CreateDate"], [document.created_at.unwrap()]);
+}
+
 fn full() -> Metadata {
     Metadata {
         // write_xmp doesn't emit regions yet, so the
