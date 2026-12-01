@@ -700,7 +700,7 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
             let mut no = Out::new(&nname);
             no.rels.add("notesMaster", &craft_opc::relative(&nname, notes_master), false);
             no.rels.add("slide", &craft_opc::relative(&nname, &sname), false);
-            let xml = notes_xml(&mut x, &mut no, &s.notes);
+            let xml = notes_xml(&mut x, &mut no, &s.notes, s.notes_slide_number.then_some(i + 1));
             x.pkg.xml_part(&nname, CT_NOTES, xml);
             x.pkg.rels(&nname, &no.rels);
         }
@@ -855,7 +855,9 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     w.into_bytes()
 }
 
-fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
+/// A notes page: the slide image, the notes text and, when `slide_number` is given, the slide
+/// number placeholder (its field shows that number until a reader updates it).
+fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody, slide_number: Option<usize>) -> Vec<u8> {
     let mut w = Writer::document();
     root_open(&mut w, "p:notes", A::new());
     let img = Shape {
@@ -873,7 +875,19 @@ fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
         text: Some(tb),
         ..Default::default()
     };
-    csld(&mut w, x, o, "", None, &[img, body], &[]);
+    let mut shapes = vec![img, body];
+    if let Some(n) = slide_number {
+        let mut para = Paragraph::new("");
+        para.runs = vec![craft_drawingml::text::Run { text: n.to_string(), kind: craft_drawingml::text::RunKind::Field { field: "slidenum".into() }, ..craft_drawingml::text::Run::new("") }];
+        shapes.push(Shape {
+            id: ShapeId(4),
+            name: "Slide Number Placeholder 3".into(),
+            ph: Some(Placeholder { kind: PhType::SlideNum, idx: 5, size: Some("quarter".into()), ..Default::default() }),
+            text: Some(TextBody { paragraphs: vec![para], ..Default::default() }),
+            ..Default::default()
+        });
+    }
+    csld(&mut w, x, o, "", None, &shapes, &[]);
     w.open("p:clrMapOvr", &[]);
     w.empty("a:masterClrMapping", &[]);
     w.close();

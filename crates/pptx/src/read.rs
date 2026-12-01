@@ -629,9 +629,10 @@ fn read_slides(
         let layout =
             part.rels.first("slideLayout").and_then(|r| layout_by_part.get(&craft_opc::normalize(&r.target)).copied()).unwrap_or(fallback_layout);
         let mut slide = read_slide(imp, &part, doc, *id, layout);
-        if let Some(notes) = slide_notes(imp, &part, &mut owned_parts) {
+        if let Some((notes, slide_number)) = slide_notes(imp, &part, &mut owned_parts) {
             slide.notes = notes;
             slide.has_notes_slide = true;
+            slide.notes_slide_number = slide_number;
         }
         read_slide_comments(pkg, pres_part, &part, &mut slide, &mut owned_parts);
         file_slide_ids.insert(*file_id, *id);
@@ -640,8 +641,9 @@ fn read_slides(
     file_slide_ids
 }
 
-/// The slide's notes text. A notes part is the notes of the first slide that names it.
-fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Option<TextBody> {
+/// The slide's notes text, and whether its notes page has a slide-number placeholder. A notes
+/// part is the notes of the first slide that names it.
+fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Option<(TextBody, bool)> {
     let n = part.rels.first("notesSlide")?;
     if !owned.insert(craft_opc::normalize(&n.target)) {
         log::warn!("pptx: notes part {} is named by more than one slide; kept on the first", n.target);
@@ -650,7 +652,11 @@ fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Optio
     let pkg = imp.pkg;
     let nd = load(pkg, &n.target)?;
     let np = Part::new(pkg, &n.target, &nd);
-    Some(read_notes(imp, &np, &nd.root))
+    let slide_number = nd.root.path(&[Local("cSld"), Local("spTree")]).is_some_and(|tree| {
+        tree.children(Local("sp"))
+            .any(|sp| sp.path(&[Local("nvSpPr"), Local("nvPr"), Local("ph")]).is_some_and(|ph| ph.attr_local("type") == Some("sldNum")))
+    });
+    Some((read_notes(imp, &np, &nd.root), slide_number))
 }
 
 /// Comments. A modern part and the legacy part can describe the same threads (PowerPoint
