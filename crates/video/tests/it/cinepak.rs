@@ -45,7 +45,7 @@ fn build_synthetic_v1_keyframe(y: [u8; 4], u: i8, v: i8) -> Vec<u8> {
     data
 }
 
-/// A decoded frame converts to the shared `VideoFrame`: the same RGB, as three planes.
+/// A decoded colour frame converts to the shared `VideoFrame` without duplicating it as RGB.
 #[test]
 fn test_decoded_frame_converts_to_a_video_frame() {
     use craft_video::frame::{ColorFamily, Samples, VideoFrame};
@@ -53,12 +53,11 @@ fn test_decoded_frame_converts_to_a_video_frame() {
     let frame = decode_frame(&build_synthetic_v1_keyframe([100, 100, 100, 100], 10, -20)).expect("decode");
     let want = frame.pixel_rgb(3, 2).expect("pixel");
     let video = VideoFrame::try_from(frame).expect("converts");
-    assert_eq!((video.width(), video.height(), video.family()), (4, 4, ColorFamily::Rgb));
+    assert_eq!((video.width(), video.height(), video.family()), (4, 4, ColorFamily::YCbCr));
     assert_ne!(want[0], want[2]);
-    for (c, plane) in video.planes().iter().enumerate() {
-        let Samples::U8(v) = plane.samples() else { panic!("8-bit planes") };
-        assert_eq!(v[2 * 4 + 3], want[c], "plane {c}");
-    }
+    assert_eq!(video.planes()[0].width(), 4);
+    let Samples::U8(y) = video.planes()[0].samples() else { panic!("8-bit plane") };
+    assert_eq!(y[2 * 4 + 3], 100);
 }
 
 #[test]
@@ -378,7 +377,8 @@ fn test_hostile_inputs_never_panic() {
     assert!(matches!(decoder.decode(&huge_dims), Err(Error::MemoryBudget { .. })));
 
     // 24,000 x 24,000 passes 5 * area (2.88 GB) but exceeds 4 GiB budget once all live staging pictures are accounted for
-    let dims_24k = [0x00, 0, 0, 10, 0x5D, 0xC0, 0x5D, 0xC0, 0, 1];
+    let mut dims_24k = vec![0x00, 0, 0, 22, 0x5D, 0xC0, 0x5D, 0xC0, 0, 1];
+    dims_24k.extend_from_slice(&[0x10, 0, 0, 12, 0, 0, 0, 0, 0x5D, 0xC0, 0x5D, 0xC0]);
     assert!(matches!(decoder.decode(&dims_24k), Err(Error::MemoryBudget { width: 24000, height: 24000 })));
 
     // Interframe before keyframe (inter strip 0x1100)
@@ -442,7 +442,7 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
         assert_eq!(frame.height, 16);
 
         let oracle_slice = &oracle_raw[frame_idx * 16 * 16 * 3..(frame_idx + 1) * 16 * 16 * 3];
-        assert_eq!(frame.rgb, oracle_slice, "frame {frame_idx} pixel mismatch with ffmpeg oracle");
+        assert_eq!(frame.rgb_bytes(), oracle_slice, "frame {frame_idx} pixel mismatch with ffmpeg oracle");
     }
     assert_eq!(stream.chunks.len(), 2, "expected 2 decoded frames");
 
@@ -487,7 +487,7 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
         assert_eq!(frame.height, 16);
 
         let oracle_slice = &oracle_gray_raw[gray_frame_idx * 16 * 16 * 3..(gray_frame_idx + 1) * 16 * 16 * 3];
-        assert_eq!(frame.rgb, oracle_slice, "gray frame {gray_frame_idx} mismatch with ffmpeg oracle");
+        assert_eq!(frame.rgb_bytes(), oracle_slice, "gray frame {gray_frame_idx} mismatch with ffmpeg oracle");
     }
     assert_eq!(gray_stream.chunks.len(), 2, "expected 2 decoded gray frames");
 
@@ -520,7 +520,7 @@ fn test_ffmpeg_oracle_rgb24_and_gray() {
         assert_eq!(frame.height, 16);
 
         let oracle_slice = &oracle_mov_raw[sample_idx * 16 * 16 * 3..(sample_idx + 1) * 16 * 16 * 3];
-        assert_eq!(frame.rgb, oracle_slice, "mov frame {sample_idx} mismatch with ffmpeg oracle");
+        assert_eq!(frame.rgb_bytes(), oracle_slice, "mov frame {sample_idx} mismatch with ffmpeg oracle");
     }
 }
 
@@ -1176,6 +1176,7 @@ fn test_palette_change_recolors_the_blocks_an_inter_frame_skips() {
         for (i, c) in entries {
             p[usize::from(*i) * 3..usize::from(*i) * 3 + 3].copy_from_slice(c);
         }
+
         p
     };
     let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
@@ -1195,4 +1196,33 @@ fn test_palette_change_recolors_the_blocks_an_inter_frame_skips() {
     decoder.set_palette(None);
     let third = decoder.decode(&indexed_frame(false, 200, &[0])).expect("inter frame");
     assert_eq!((third.pixel_rgb(0, 0), third.pixel_rgb(4, 0)), (Some([7, 7, 7]), Some([200, 200, 200])));
+}
+
+#[test]
+fn track_decoder_uses_container_palette_and_rejects_missing_indexed_palette() {
+    use craft_media::{CodecId, CodecParams};
+    use craft_video::frame::{ColorFamily, Samples};
+    use craft_video::{TrackDecoder, VideoError};
+
+    let params = CodecParams::new(CodecId::Cinepak);
+    let mut without_palette = TrackDecoder::new(&params).expect("construct");
+    let packet = indexed_frame(true, 7, &[0, 0]);
+    assert!(matches!(
+        without_palette.decode(&packet, 10),
+        Err(VideoError::Unsupported(message)) if message.contains("Cinepak")
+    ));
+
+    let mut palette = [0u8; 768];
+    palette[21..24].copy_from_slice(&[1, 2, 3]);
+    let params = params.with_palette(palette);
+    let mut decoder = TrackDecoder::new(&params).expect("construct");
+    assert_eq!(decoder.codec(), CodecId::Cinepak);
+    let frames = decoder.decode(&packet, 10).expect("decode indexed");
+    assert_eq!(frames[0].pts, Some(10));
+    assert_eq!(frames[0].family(), ColorFamily::Rgb);
+    assert_eq!(frames[0].plane(0).expect("R").samples(), &Samples::U8(vec![1; 32]));
+
+    let mut color = TrackDecoder::new(&CodecParams::new(CodecId::Cinepak)).expect("construct");
+    let frames = color.decode(&build_synthetic_v1_keyframe([100; 4], 10, -20), 20).expect("decode color");
+    assert_eq!(frames[0].family(), ColorFamily::YCbCr);
 }

@@ -125,3 +125,13 @@ impl From<crate::mjpeg::Error> for VideoError {
         }
     }
 }
+
+#[cfg(feature = "cinepak-decode")]
+impl From<crate::cinepak::Error> for VideoError {
+    fn from(e: crate::cinepak::Error) -> Self {
+        match e {
+            crate::cinepak::Error::MissingPalette => VideoError::Unsupported(format!("Cinepak: {e}")),
+            _ => VideoError::Malformed(format!("Cinepak: {e}")),
+        }
+    }
+}

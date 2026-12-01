@@ -65,6 +65,10 @@ pub enum CodecConfig {
     Cinepak {
         #[allow(missing_docs)]
         fourcc: FourCc,
+        #[allow(missing_docs)]
+        color_table_id: i16,
+        #[allow(missing_docs)]
+        color_table: Option<Vec<u8>>,
     },
     #[allow(missing_docs)]
     Aac(AacConfig),
@@ -175,6 +179,41 @@ impl CodecConfig {
             CodecConfig::Unknown { .. } => "unknown",
         }
     }
+
+    /// A decoded 256-color RGB palette from this configuration, if it provides one.
+    pub fn palette(&self) -> Option<[u8; 768]> {
+        match self {
+            CodecConfig::Cinepak { color_table: Some(table), .. } => parse_qt_palette(table),
+            _ => None,
+        }
+    }
+}
+
+/// Parses a QuickTime color table payload into 256 RGB triplets.
+pub(crate) fn parse_qt_palette(table: &[u8]) -> Option<[u8; 768]> {
+    if table.len() < 8 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([table[4], table[5]]);
+    let size = u16::from_be_bytes([table[6], table[7]]);
+    let entries = usize::from(size).checked_add(1)?;
+    let payload = &table[8..];
+    if payload.len() < entries.checked_mul(8)? {
+        return None;
+    }
+    let mut palette = [0; 768];
+    for position in 0..entries.min(256) {
+        let entry = &payload[position * 8..(position + 1) * 8];
+        let index =
+            if flags & 0x8000 != 0 { position } else { usize::from(u16::from_be_bytes([entry[0], entry[1]])) };
+        if index >= 256 {
+            continue;
+        }
+        palette[index * 3] = entry[2];
+        palette[index * 3 + 1] = entry[4];
+        palette[index * 3 + 2] = entry[6];
+    }
+    Some(palette)
 }
 
 mod audio;

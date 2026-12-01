@@ -555,6 +555,7 @@ fn codec_params_map_fourccs_and_format_tags() {
         let p = video(&mut s, fourcc, -48);
         assert_eq!((p.codec, p.tag, p.height, p.extradata.as_slice()), (codec, Some(*fourcc), Some(48), &[1u8, 2][..]), "{fourcc:?}");
     }
+
     assert_eq!(video(&mut s, b"MJPG", i32::MIN).height, Some(1 << 31));
     let mut s = f.streams[1].clone();
     for (tag, bits, codec, pcm) in [
@@ -574,6 +575,21 @@ fn codec_params_map_fourccs_and_format_tags() {
     // a stream that is neither
     s.audio = None;
     assert_eq!(s.codec_params().codec, CodecId::Unknown);
+}
+
+#[test]
+fn cinepak_bitmap_palette_reaches_codec_params() {
+    let info =
+        BitmapInfo { width: 4, height: 4, bit_count: 8, compression: *b"cvid", size_image: 0, colors_used: 2, extra: vec![3, 2, 1, 0, 6, 5, 4, 0] };
+    assert_eq!(info.palette().as_ref().map(|palette| &palette[..6]), Some(&[1, 2, 3, 4, 5, 6][..]));
+
+    let mut file = open(&avi(true, false, false)).unwrap();
+    file.streams[0].video = Some(info.clone());
+    let params = file.streams[0].codec_params();
+    assert_eq!(params.palette.as_deref().map(|palette| &palette[..6]), Some(&[1, 2, 3, 4, 5, 6][..]));
+
+    let truncated = BitmapInfo { extra: vec![3, 2, 1, 0], ..info };
+    assert!(truncated.palette().is_none());
 }
 
 /// `WAVE_FORMAT_EXTENSIBLE` resolves to the tag its sub-format GUID starts with.

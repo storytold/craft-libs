@@ -3,6 +3,7 @@
 use super::codebook::Vector;
 use super::error::{Error, Result};
 use super::strip::StripState;
+use craft_media::bitstream::BitReader;
 
 /// In-progress decoded frame buffers.
 pub struct FrameBuffer<'a> {
@@ -10,15 +11,15 @@ pub struct FrameBuffer<'a> {
     pub width: u32,
     /// Frame height in pixels.
     pub height: u32,
-    /// Packed RGB24 pixel buffer (`width * height * 3`).
-    pub rgb: &'a mut [u8],
+    /// Packed RGB24 pixel buffer, only used when one picture mixes paletted and YUV strips.
+    pub rgb: Option<&'a mut Vec<u8>>,
     /// Planar Y luminance buffer (`width * height`).
     pub y: &'a mut [u8],
     /// Optional planar U chrominance buffer (`(width/2) * (height/2)`).
     pub u: Option<&'a mut [u8]>,
     /// Optional planar V chrominance buffer (`(width/2) * (height/2)`).
     pub v: Option<&'a mut [u8]>,
-    /// Optional 256-color palette (768 bytes, 3 bytes per RGB entry).
+    /// Optional palette for indexed strips in a mixed RGB picture.
     pub palette: Option<&'a [u8; 768]>,
 }
 
@@ -34,34 +35,26 @@ impl<'a> FrameBuffer<'a> {
             None => return,
         };
 
-        if let Some(y_out) = self.y.get_mut(pixel_idx) {
-            *y_out = y_val;
+        if let Some(rgb) = self.rgb.as_deref_mut() {
+            let (r, g, b) = if is_color {
+                let u_s = u_val as i32;
+                let v_s = v_val as i32;
+                let y_s = y_val as i32;
+                ((y_s + 2 * v_s).clamp(0, 255) as u8, (y_s - (u_s / 2) - v_s).clamp(0, 255) as u8, (y_s + 2 * u_s).clamp(0, 255) as u8)
+            } else if let Some(palette) = self.palette {
+                let i = usize::from(y_val) * 3;
+                (palette[i], palette[i + 1], palette[i + 2])
+            } else {
+                (y_val, y_val, y_val)
+            };
+            let rgb_offset = pixel_idx.checked_mul(3);
+            if let Some(dst) = rgb_offset.and_then(|offset| rgb.get_mut(offset..offset + 3)) {
+                dst.copy_from_slice(&[r, g, b]);
+            }
         }
 
-        let (r, g, b) = if is_color {
-            let u_s = u_val as i32;
-            let v_s = v_val as i32;
-            let y_s = y_val as i32;
-            let r = (y_s + 2 * v_s).clamp(0, 255) as u8;
-            let g = (y_s - (u_s / 2) - v_s).clamp(0, 255) as u8;
-            let b = (y_s + 2 * u_s).clamp(0, 255) as u8;
-            (r, g, b)
-        } else if let Some(pal) = self.palette {
-            let pal_idx = (y_val as usize) * 3;
-            if let Some(rgb_chunk) = pal.get(pal_idx..pal_idx + 3) { (rgb_chunk[0], rgb_chunk[1], rgb_chunk[2]) } else { (y_val, y_val, y_val) }
-        } else {
-            (y_val, y_val, y_val)
-        };
-
-        let rgb_offset = match pixel_idx.checked_mul(3) {
-            Some(o) => o,
-            None => return,
-        };
-
-        if let Some(dst) = self.rgb.get_mut(rgb_offset..rgb_offset + 3) {
-            dst[0] = r;
-            dst[1] = g;
-            dst[2] = b;
+        if let Some(y_out) = self.y.get_mut(pixel_idx) {
+            *y_out = y_val;
         }
     }
 
@@ -121,24 +114,27 @@ impl<'a> FrameBuffer<'a> {
     }
 }
 
-/// Bitstream reader for VLC flags in 0x30 and 0x31 vector chunks.
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
+/// Cinepak vector flags are 32-bit MSB-first words interleaved with byte-addressed indices.
+///
+/// The shared bit reader supplies the MSB-first flag reads; `raw_pos` separately tracks the
+/// byte stream, as a flag word is prefetched before its bits are consumed.
+struct VectorReader<'a> {
+    reader: BitReader<'a>,
+    raw_pos: usize,
     mask: u32,
     flags: u32,
 }
 
-impl<'a> BitReader<'a> {
+impl<'a> VectorReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0, mask: 0, flags: 0 }
+        Self { reader: BitReader::new(data), raw_pos: 0, mask: 0, flags: 0 }
     }
 
     fn read_bit(&mut self) -> Result<bool> {
         if self.mask == 0 {
-            let b = self.data.get(self.pos..self.pos + 4).ok_or(Error::Truncated)?;
-            self.flags = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-            self.pos = self.pos.checked_add(4).ok_or(Error::Truncated)?;
+            self.reader.seek_bits(self.raw_pos.saturating_mul(8));
+            self.flags = self.reader.read_bits(32).map_err(|_| Error::Truncated)?;
+            self.raw_pos = self.raw_pos.checked_add(4).ok_or(Error::Truncated)?;
             self.mask = 0x8000_0000;
         }
         let bit = (self.flags & self.mask) != 0;
@@ -147,22 +143,21 @@ impl<'a> BitReader<'a> {
     }
 
     fn read_byte(&mut self) -> Result<u8> {
-        let b = self.data.get(self.pos).copied().ok_or(Error::Truncated)?;
-        self.pos = self.pos.checked_add(1).ok_or(Error::Truncated)?;
-        Ok(b)
+        self.reader.seek_bits(self.raw_pos.saturating_mul(8));
+        let byte = self.reader.read_bits(8).map_err(|_| Error::Truncated)? as u8;
+        self.raw_pos = self.raw_pos.checked_add(1).ok_or(Error::Truncated)?;
+        Ok(byte)
     }
 
     fn read_bytes_4(&mut self) -> Result<[u8; 4]> {
-        let b = self.data.get(self.pos..self.pos + 4).ok_or(Error::Truncated)?;
-        self.pos = self.pos.checked_add(4).ok_or(Error::Truncated)?;
-        Ok([b[0], b[1], b[2], b[3]])
+        Ok([self.read_byte()?, self.read_byte()?, self.read_byte()?, self.read_byte()?])
     }
 }
 
 /// Decode a vector chunk (`0x30`, `0x31`, or `0x32`) for a strip.
 pub fn decode_vector_chunk(fb: &mut FrameBuffer<'_>, strip: &StripState, chunk_type: u8, payload: &[u8], bounds: (u32, u32, u32, u32)) -> Result<()> {
     let (x0, y0, x1, y1) = bounds;
-    let mut reader = BitReader::new(payload);
+    let mut reader = VectorReader::new(payload);
 
     match chunk_type {
         0x30 => {
