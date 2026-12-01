@@ -232,6 +232,7 @@ craft-gpu-yuv = { workspace = true, optional = true }
 craft-ipp = { workspace = true, optional = true }
 craft-ppt-binary = { workspace = true, optional = true }
 craft-sqlite = { workspace = true, optional = true }
+craft-protobuf = { workspace = true, optional = true }
 craft-audio-dsp = { workspace = true, optional = true }
 craft-sbs = { workspace = true, optional = true }
 craft-shared-vec = { workspace = true, optional = true }
@@ -800,6 +801,8 @@ print = ["dep:craft-print"]
 proof = ["dep:craft-proof"]
 
 proto = ["dep:craft-proto"]
+
+protobuf = ["dep:craft-protobuf"]
 
 ps = ["dep:craft-ps"]
 ps-read = ["ps", "craft-ps/read"]
