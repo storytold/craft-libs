@@ -8,7 +8,7 @@
 //! as in the reference application: at either end of a track [`KEPT_IN_VIEW`] points of the document stay in view at
 //! the opposite edge, whether the document is larger or smaller than the window. With overscroll off the app clamps the
 //! view before it draws ([`CanvasScrollbars::clamp`]).
-//! An upright document overflowing exactly one axis uses the pasteboard range on both axes with overscroll off.
+//! With [`ScrollBounds::Image`], an upright image overflowing exactly one axis uses that range on both axes with overscroll off.
 //!
 //! A thumb drag keeps the extent it began with and follows the pointer from the press: the thumb stays under the
 //! pointer, also after the pointer went past a track's end and came back.
@@ -19,6 +19,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::ScrollBounds;
 use super::words::CanvasWords;
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
@@ -433,6 +434,9 @@ pub struct CanvasScrollbars<'a> {
     /// Tools, Overscroll).
     #[prop]
     overscroll: bool,
+    /// The bounds policy used by the canvas. Image pasteboard bounds are opt-in.
+    #[prop]
+    scroll_bounds: ScrollBounds,
     /// The axes whose scroll bars show.
     #[prop]
     bars: ShownBars,
@@ -460,6 +464,7 @@ impl<'a> CanvasScrollbars<'a> {
             view,
             document,
             overscroll: false,
+            scroll_bounds: ScrollBounds::Document,
             bars: ShownBars::Both,
             document_chrome: false,
             floating: false,
@@ -469,9 +474,15 @@ impl<'a> CanvasScrollbars<'a> {
         .label(label)
     }
 
-    /// Applies overscroll off to `view` over `doc`. An upright image overflowing exactly one axis can pan on both
-    /// axes to the visible-image-strip limit. An image fitting on both axes is centred. True when the view moved.
+    /// Clamps `view` to the document's edges, centring a document that fits. True when the view moved.
     pub fn clamp(view: &mut CanvasView, doc: DocRect) -> bool {
+        Self::clamp_with_margin(view, doc, (0.0, 0.0), false)
+    }
+
+    /// Applies image pasteboard bounds with Overscroll off. An upright image overflowing exactly one axis can pan
+    /// on both axes to the visible-image-strip limit. An image fitting on both axes is centred.
+    /// True when the view moved. Pair with [`ScrollBounds::Image`] on the canvas and scroll bars.
+    pub fn clamp_image(view: &mut CanvasView, doc: DocRect) -> bool {
         let one_axis = upright_overflows_one_axis(view, doc);
         let margin = if one_axis {
             let size = view.rect.size();
@@ -549,7 +560,7 @@ impl<'a> CanvasScrollbars<'a> {
 
     fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         let [x, y] = Bars::spans(view, self.document);
-        let overscroll = self.overscroll || upright_overflows_one_axis(view, self.document);
+        let overscroll = self.overscroll || (self.scroll_bounds == ScrollBounds::Image && upright_overflows_one_axis(view, self.document));
         let shown = |axis, span: Option<Span>| {
             // A held thumb keeps its bar through the release, even if the host fits or resizes the view.
             held.is_some_and(|held| held.on(axis))

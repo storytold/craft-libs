@@ -39,7 +39,7 @@ fn a_rotated_view_is_clamped_by_the_document_as_it_is_shown() {
 }
 
 #[trial]
-fn overscroll_off_centres_fitting_images_and_limits_a_single_overflow() {
+fn overscroll_off_below_fit_keeps_the_image_centred() {
     let shown = |view: &CanvasView, doc: DocRect| {
         let quad = view.quad(doc);
         quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |rect, &corner| rect.union(Rect::from_min_max(corner, corner)))
@@ -52,13 +52,13 @@ fn overscroll_off_centres_fitting_images_and_limits_a_single_overflow() {
         let image = shown(&view, small);
         assert!((image.center() - VIEW.center()).length() < TOLERANCE, "rotation {rotation}: {image:?} is centred in {VIEW:?}");
     }
-    // Wider than the view but shorter: both axes can reach the visible-image-strip limit.
+    // Wider than the view but shorter: the wide axis keeps its edge, the short one is centred.
     let wide = DocRect::new(0.0, 0.0, 1000.0, 100.0);
-    let mut view = view_at(Point::new(-600.0, -600.0), 1.0);
+    let mut view = view_at(Point::new(-60.0, 140.0), 1.0);
     assert!(CanvasScrollbars::clamp(&mut view, wide));
     let image = shown(&view, wide);
-    assert!((VIEW.right() - image.left() - 100.0).abs() < TOLERANCE, "the wide axis keeps a 100-point image strip: {image:?}");
-    assert!((VIEW.bottom() - image.top() - 100.0).abs() < TOLERANCE, "the fitting axis reaches the same image-strip limit: {image:?}");
+    assert!((image.left() - VIEW.left()).abs() < TOLERANCE, "the wide axis stops at its edge: {image:?}");
+    assert!((image.center().y - VIEW.center().y).abs() < TOLERANCE, "the short axis is centred: {image:?}");
 }
 
 /// A slide editor's canvas ([`ScrollBounds::FitMargin`]) scrolls a document larger than its view up to the fit inset
@@ -578,7 +578,7 @@ fn after_a_thumb_drag_the_bars_follow_a_new_zoom() {
 }
 
 #[trial]
-fn a_fitted_document_shows_no_bar_and_a_single_overflow_shows_both_axes() {
+fn a_fitted_document_shows_no_bar_and_a_zoomed_one_shows_its_overflowing_axes() {
     let doc = DocRect::new(0.0, 0.0, 800.0, 300.0);
     let view = Rc::new(Cell::new(view_at(doc.center(), 0.4)));
     let id = Rc::new(Cell::new(egui::Id::NULL));
@@ -603,17 +603,17 @@ fn a_fitted_document_shows_no_bar_and_a_single_overflow_shows_both_axes() {
     // Pointer-only parts are read from the previous pass's shape record.
     fixture.idle(2);
     assert!(fixture.part_rect(id.get(), horizontal).is_some(), "zooming past the width shows the horizontal bar");
-    assert!(fixture.part_rect(id.get(), vertical).is_some(), "the width overflow also unlocks vertical scrolling");
-    assert!(fixture.part_rect(id.get(), corner).is_some(), "the two scrollable axes share a corner");
+    assert!(fixture.part_rect(id.get(), vertical).is_none(), "the fitting height has no bar");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "one bar has no corner");
 
     let mut next = view.get();
     next.zoom = 1.5;
     next.aspect = 0.25;
     view.set(next);
     fixture.idle(2);
-    assert!(fixture.part_rect(id.get(), horizontal).is_some(), "the height overflow unlocks horizontal scrolling at the narrow pixel aspect");
+    assert!(fixture.part_rect(id.get(), horizontal).is_none(), "the narrow pixel aspect fits horizontally");
     assert!(fixture.part_rect(id.get(), vertical).is_some(), "the height alone overflows");
-    assert!(fixture.part_rect(id.get(), corner).is_some(), "both scrollable axes share a corner at the narrow pixel aspect");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "the vertical bar alone has no corner");
 
     let mut next = view.get();
     next.aspect = 1.0;

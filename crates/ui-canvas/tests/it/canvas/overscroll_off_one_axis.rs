@@ -3,7 +3,7 @@
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CanvasView};
 use craft_keymap::Platform;
-use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ToolHost, tool_pass};
+use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewTarget, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
@@ -26,15 +26,20 @@ fn canvas(document: Size, room: Vec2, zoom: f64, overscroll: bool, bars: bool) -
         let mut given = shown.get();
         given.rect = room;
         let mut tool_view = None;
-        let output = Canvas::new("Document").document(document).navigation(navigation).view(given).show_at(ui, room, |ui, body| {
-            if !bars && let Some(pass) = tool_pass(&body.env) {
-                tool_view = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).view;
-            }
-        });
+        let output = Canvas::new("Document")
+            .document(ViewTarget::new(document).scroll(ScrollBounds::Image))
+            .navigation(navigation)
+            .view(given)
+            .show_at(ui, room, |ui, body| {
+                if !bars && let Some(pass) = tool_pass(&body.env) {
+                    tool_view = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).view;
+                }
+            });
         let mut next = tool_view.or(output.output.view).unwrap_or(given);
         if bars {
             CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), DocRect::from_origin_size(Point::ZERO, document))
                 .overscroll(overscroll)
+                .scroll_bounds(ScrollBounds::Image)
                 .document_chrome()
                 .show_at(ui, room);
         }
