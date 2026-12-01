@@ -264,9 +264,9 @@ impl StreamResampler {
         }
         let base = self.taken as f64;
         let step = f64::from(self.from) / f64::from(TARGET_RATE);
-        if self.from == TARGET_RATE && self.next <= base {
-            // Same rate and no carried offset: the samples already are the output. The phase still
-            // advances, so a later flush owes nothing for this block.
+        if self.from == TARGET_RATE && self.next == base {
+            // Same rate and no pending interpolation: the samples already are the output. The
+            // phase still advances, so a later flush owes nothing for this block.
             let needed = out.len().saturating_add(samples.len());
             if needed > MAX_SAMPLES {
                 return Err(AudioError::TooManySamples { samples: needed, max: MAX_SAMPLES });
@@ -535,6 +535,16 @@ mod tests {
         assert_eq!(shifted.pending(), 1, "the last sample is still owed");
         assert!(shifted.flush(&mut out).is_ok());
         assert_eq!(out, vec![0.5, 1.0]);
+
+        // Split across blocks, the offset still interpolates: a partly consumed block must not
+        // take the pass-through path.
+        let mut split = StreamResampler::at(TARGET_RATE, 0.5);
+        let mut split_out = Vec::new();
+        assert!(split.push(&[0.0], &mut split_out).is_ok());
+        assert!(split_out.is_empty(), "the first output still needs the next sample");
+        assert!(split.push(&[1.0], &mut split_out).is_ok());
+        assert!(split.flush(&mut split_out).is_ok());
+        assert_eq!(split_out, vec![0.5, 1.0], "a split push matches the single-block push");
 
         // Without an offset the same input passes through and owes nothing.
         let mut plain = StreamResampler::new(TARGET_RATE);
