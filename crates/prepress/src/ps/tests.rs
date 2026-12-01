@@ -190,6 +190,60 @@ fn each_plate_file_prints_the_plate_the_separations_preview_shows() {
     }
 }
 
+/// A spot whose name, as the page's inks store it, still holds a `#xx` finds its own plate: the
+/// plate's name isn't decoded a second time when it is looked up.
+#[test]
+fn a_spot_named_with_a_hash_prints_on_its_own_plate() {
+    let mut inks = InkSet::new();
+    let spot = inks.add_decoded(Spot { name: "A#2341".into(), ..gold() }).unwrap();
+    let pdf = source(inks, vec![fill(Rect::new(0.0, 0.0, 100.0, 100.0), tints(&[(spot, 1.0)]), Overprint::default())]);
+    let (outputs, _) = ps_document(&pdf, &opts(PsLevel::Level3, PsDataFormat::Ascii, PsColor::Separations)).unwrap();
+    assert_eq!(outputs.len(), 5, "the process plates and the spot's");
+    let plate = &outputs[4];
+    assert!(plate.plate.as_deref().is_some_and(|p| p.contains('#')), "{:?}", plate.plate);
+    let got = separate(&run(&plate.bytes));
+    assert!(tint(&got, "Black", (50, 50)) > 240, "the spot's artwork is on its plate");
+}
+
+/// A Level 2 radial gradient paints only the cone its circles sweep; the magenta under it shows
+/// everywhere else.
+#[test]
+fn a_level_2_radial_gradient_leaves_what_its_circles_miss_alone() {
+    let gradient = Paint::Gradient {
+        stops: vec![(0.0, tints(&[(C, 1.0)])), (1.0, tints(&[(C, 0.3)]))],
+        // Radii 5 + 5t: the apex is at (0, 50), and the cone opens to the right at about 14.5°.
+        geometry: GradientGeometry::Radial {
+            start: Point::new(20.0, 50.0),
+            start_radius: 5.0,
+            end: Point::new(40.0, 50.0),
+            end_radius: 10.0,
+            extend: [true, true],
+            transform: Affine::IDENTITY,
+        },
+    };
+    let page = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let pdf = source(
+        InkSet::new(),
+        vec![
+            fill(page, tints(&[(M, 1.0)]), Overprint::default()),
+            Item::Fill(FillItem { path: page.to_path(0.1), rule: FillRule::NonZero, paint: gradient, overprint: Overprint::default() }),
+        ],
+    );
+    let want = separate(&pdf);
+    let (inside, outside) = ([(30, 50), (60, 50), (90, 56)], [(50, 10), (80, 90), (10, 60)]);
+    assert!(outside.iter().all(|p| tint(&want, "Cyan", *p) == 0 && tint(&want, "Magenta", *p) > 240));
+    for format in [PsDataFormat::Ascii, PsDataFormat::Binary] {
+        let (eps, report) = eps_document(&pdf, &opts(PsLevel::Level2, format, PsColor::Composite)).unwrap();
+        assert_eq!(report.rasterized_gradients, 1);
+        let got = separate(&run(&eps.bytes));
+        assert_like(&got, &want, &["Cyan", "Magenta"], &outside, &format!("{format:?} outside"));
+        for p in inside {
+            let (g, w) = (tint(&got, "Cyan", p), tint(&want, "Cyan", p));
+            assert!(g.abs_diff(w) <= 12, "{format:?} inside at {p:?}: cyan {g}, the source has {w}");
+        }
+    }
+}
+
 /// Cyan rising from left to right, and a CMYK image on the right half.
 fn gradient_and_image() -> Vec<u8> {
     let gradient = Paint::Gradient {

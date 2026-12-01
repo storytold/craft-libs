@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use craft_pdf::interpret::color::CmykConversion;
 use craft_ps::write::{self as psw, PaintOps, PathOps, ShadingKind};
-use kurbo::{Affine, BezPath, Point, Rect, Shape};
+use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 
 use super::data::{self, Payload};
 use super::font::FontSet;
@@ -437,7 +437,7 @@ impl Painter<'_> {
         geometry: &GradientGeometry,
         overprint: Overprint,
     ) -> Result<(), PsError> {
-        let bounds = path.bounding_box().intersect(self.area);
+        let mut bounds = path.bounding_box().intersect(self.area);
         if !(bounds.is_finite() && bounds.width() > 0.0 && bounds.height() > 0.0) {
             return Ok(());
         }
@@ -452,14 +452,16 @@ impl Painter<'_> {
         if ids.is_empty() {
             return Ok(());
         }
-        let mut scale = f64::from(if self.dpi.is_finite() && self.dpi > 0.0 { self.dpi } else { 300.0 }) / 72.0;
-        let size = |scale: f64| ((bounds.width() * scale).ceil().max(1.0) as u64, (bounds.height() * scale).ceil().max(1.0) as u64);
-        let (mut w, mut h) = size(scale);
-        if w * h > MAX_GRADIENT_PIXELS {
-            scale *= (MAX_GRADIENT_PIXELS as f64 / (w * h) as f64).sqrt();
-            (w, h) = size(scale);
+        let covered = coverage(geometry, bounds);
+        if let Some(covered) = &covered {
+            bounds = bounds.intersect(covered.bounding_box());
+            if !(bounds.width() > 0.0 && bounds.height() > 0.0) {
+                return Ok(());
+            }
         }
-        let (Ok(w32), Ok(h32)) = (u32::try_from(w), u32::try_from(h)) else { return Ok(()) };
+        let dpi = f64::from(if self.dpi.is_finite() && self.dpi > 0.0 { self.dpi } else { 300.0 });
+        let Some((w32, h32, scale)) = raster_size(bounds, dpi) else { return Ok(()) };
+        let (w, h) = (u64::from(w32), u64::from(h32));
         let mut samples = Vec::with_capacity((w * h) as usize * ids.len());
         let mut values = vec![0.0_f32; ids.len()];
         for row in 0..h {
@@ -482,6 +484,9 @@ impl Painter<'_> {
         self.counts.rasterized_gradients += 1;
         self.s.push_str("q\n");
         self.clip(path, rule);
+        if let Some(covered) = &covered {
+            self.clip(covered, FillRule::NonZero);
+        }
         self.image(&image)?;
         self.s.push_str("Q\n");
         Ok(())
@@ -554,6 +559,7 @@ impl Painter<'_> {
         let op = im.overprint.fill;
         if let Some(jpeg) = &im.jpeg
             && matches!(im.space, ImageSpace::Gray | ImageSpace::Cmyk)
+            && data::baseline(jpeg)
         {
             let (space, decode): (&str, &[f32]) = match im.space {
                 ImageSpace::Gray => ("/DeviceGray", &[0.0, 1.0]),
@@ -733,23 +739,91 @@ fn parameter(geometry: &GradientGeometry, g: Point) -> f64 {
             if a.abs() < 1e-12 {
                 return if b.abs() > 1e-12 { c / (2.0 * b) } else { 0.0 };
             }
-            let disc = b * b - a * c;
-            if disc < 0.0 {
-                // Outside the cone the circles sweep: no color, written as the start's.
-                return 0.0;
-            }
-            let root = disc.sqrt();
+            // Outside the cone the circles sweep nothing paints ([`coverage`] clips it away);
+            // a sample there takes the value at the cone's edge, so pixels on the edge blend in.
+            let root = (b * b - a * c).max(0.0).sqrt();
             let (t0, t1) = ((b + root) / a, (b - root) / a);
             let (hi, lo) = if t0 > t1 { (t0, t1) } else { (t1, t0) };
             if valid(hi) {
                 hi
             } else if valid(lo) {
                 lo
+            } else if dr != 0.0 {
+                -start_radius / dr
             } else {
                 0.0
             }
         }
     }
+}
+
+/// Where a gradient extended at both ends paints, as a clip that holds its part of `bounds`
+/// (page space); `None` where it paints everywhere. A radial gradient whose circles don't nest
+/// paints only the cone they sweep (ISO 32000-2 §8.7.4.5.4): the wedge between the circles'
+/// common tangents, from the apex where the radius reaches 0, or the strip between them when
+/// the radius doesn't change. Nested circles grow over the whole plane.
+fn coverage(geometry: &GradientGeometry, bounds: Rect) -> Option<BezPath> {
+    let GradientGeometry::Radial { start, start_radius, end, end_radius, transform, .. } = geometry else { return None };
+    let (dc, dr) = (*end - *start, end_radius - start_radius);
+    let len = dc.hypot();
+    if !(len.is_finite() && dr.is_finite()) || len <= dr.abs() {
+        return None;
+    }
+    let inverse = transform.inverse();
+    let corners =
+        [(bounds.x0, bounds.y0), (bounds.x1, bounds.y0), (bounds.x1, bounds.y1), (bounds.x0, bounds.y1)].map(|(x, y)| inverse * Point::new(x, y));
+    // Past this distance from `from`, no point of `bounds` lies.
+    let reach = |from: Point| corners.iter().map(|c| (*c - from).hypot()).fold(0.0_f64, f64::max) + 1.0;
+    let (u, n) = (dc / len, Vec2::new(-dc.y, dc.x) / len);
+    let mut cone = BezPath::new();
+    if dr.abs() <= 1e-9 * len {
+        if *start_radius <= 0.0 {
+            return Some(cone);
+        }
+        let d = reach(*start);
+        let (r0, a, b) = (*start_radius, *start - u * d, *start + u * d);
+        cone.move_to(a - n * r0);
+        cone.line_to(b - n * r0);
+        cone.line_to(b + n * r0);
+        cone.line_to(a + n * r0);
+    } else {
+        let apex = *start + dc * (-start_radius / dr);
+        let u = if dr > 0.0 { u } else { -u };
+        let sin = dr.abs() / len;
+        let cos = (1.0 - sin * sin).sqrt();
+        let (e1, e2) = (u * cos + n * sin, u * cos - n * sin);
+        // The wedge cut to the points within `d` of its apex, which holds its part of `bounds`.
+        let d = reach(apex);
+        cone.move_to(apex);
+        cone.line_to(apex + e1 * d);
+        cone.line_to(apex + e1 * d + u * (2.0 * d));
+        cone.line_to(apex + e2 * d + u * (2.0 * d));
+        cone.line_to(apex + e2 * d);
+    }
+    cone.close_path();
+    Some(*transform * cone)
+}
+
+/// The pixel size of a gradient rasterized over `bounds` at `dpi`, and its pixels per point:
+/// at `dpi`, or coarser so that it holds at most [`MAX_GRADIENT_PIXELS`]. `None` when no size
+/// fits.
+fn raster_size(bounds: Rect, dpi: f64) -> Option<(u32, u32, f64)> {
+    let size = |scale: f64| ((bounds.width() * scale).ceil().max(1.0), (bounds.height() * scale).ceil().max(1.0));
+    let max = MAX_GRADIENT_PIXELS as f64;
+    let mut scale = dpi / 72.0;
+    // Pixel counts are rounded up, so one step down may leave a few too many.
+    for _ in 0..64 {
+        let (w, h) = size(scale);
+        if w * h <= max {
+            break;
+        }
+        scale *= (max / (w * h)).sqrt() * 0.999;
+    }
+    let (w, h) = size(scale);
+    if !(w * h <= max && scale > 0.0) {
+        return None;
+    }
+    Some((w as u32, h as u32, scale))
 }
 
 /// The tint of each of `ids` at gradient offset `t`, clamped to the stops' ends.
@@ -843,5 +917,40 @@ mod tests {
         let near = parameter(&geometry, Point::new(2.0, 0.0));
         let far = parameter(&geometry, Point::new(0.0, 8.0));
         assert!(near < far && near > 0.0 && far < 1.0, "{near} {far}");
+    }
+
+    #[test]
+    fn a_radial_gradient_covers_only_the_cone_its_circles_sweep() {
+        let radial = |start_radius: f64, end_radius: f64| GradientGeometry::Radial {
+            start: Point::new(0.0, 0.0),
+            start_radius,
+            end: Point::new(10.0, 0.0),
+            end_radius,
+            extend: [true, true],
+            transform: Affine::IDENTITY,
+        };
+        let bounds = Rect::new(-50.0, -50.0, 50.0, 50.0);
+        // Radii 1 + t: the apex is at (-10, 0), and the cone opens to the right.
+        let cone = coverage(&radial(1.0, 2.0), bounds).unwrap();
+        assert!(!cone.contains(Point::new(0.5, 10.5)), "outside every circle");
+        assert!(!cone.contains(Point::new(-11.0, 0.0)), "past the apex");
+        for p in [(-9.0, 0.0), (0.5, 0.5), (10.0, 1.9), (40.0, 3.0), (49.0, -4.0)] {
+            assert!(cone.contains(Point::from(p)), "{p:?}");
+        }
+        let strip = coverage(&radial(2.0, 2.0), bounds).unwrap();
+        assert!(strip.contains(Point::new(-45.0, 1.5)) && strip.contains(Point::new(45.0, -1.5)));
+        assert!(!strip.contains(Point::new(5.0, 2.5)));
+        // The radius grows faster than the center moves: each circle holds the one before.
+        assert!(coverage(&radial(0.0, 20.0), bounds).is_none(), "nested circles cover everything");
+    }
+
+    #[test]
+    fn a_rasterized_gradient_stays_under_the_pixel_cap() {
+        for (bounds, dpi) in [(Rect::new(0.0, 0.0, 10_000.0, 2_000.0), 72.0), (Rect::new(0.0, 0.0, 72.0, 72.0), 2f64.powi(32))] {
+            let (w, h, _) = raster_size(bounds, dpi).unwrap();
+            assert!(u64::from(w) * u64::from(h) <= MAX_GRADIENT_PIXELS, "{bounds:?} at {dpi}: {w} × {h}");
+        }
+        let fits = raster_size(Rect::new(0.0, 0.0, 72.0, 36.0), 144.0).map(|(w, h, _)| (w, h));
+        assert_eq!(fits, Some((144, 72)), "a raster that fits keeps its resolution");
     }
 }

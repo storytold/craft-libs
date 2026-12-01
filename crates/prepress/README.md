@@ -282,13 +282,14 @@ for file in &files {
 - **Text** in TrueType fonts stays text: a subset of the glyphs a page shows, written as Type 42
   or CIDFontType 2 fonts. Other fonts, and text painted with a gradient, are drawn from their
   outlines (`outlined_runs`).
-- **Images**: JPEGs in DeviceGray or DeviceCMYK keep their DCT data in a composite (Adobe CMYK
-  JPEGs are read inverted); other images are 8-bit samples, Flate at LanguageLevel 3 and
-  RunLength at LanguageLevel 2.
+- **Images**: baseline JPEGs in DeviceGray or DeviceCMYK keep their DCT data in a composite
+  (Adobe CMYK JPEGs are read inverted); other images, progressive JPEGs included, are 8-bit
+  samples, Flate at LanguageLevel 3 and RunLength at LanguageLevel 2.
 - **LanguageLevel 2** has no `DeviceN` spaces and no smooth shadings: a mix of inks including a
   spot is written as its CMYK appearance (`converted_to_process`), an overprinting color of two
   or three process inks as DeviceCMYK with `setoverprint` (`approximated_overprints`), and
-  gradients are rasterized at `FlattenOptions::raster_dpi` (`rasterized_gradients`).
+  gradients are rasterized at `FlattenOptions::raster_dpi` (`rasterized_gradients`). TrueType
+  text is written as Type 42 fonts, which need an interpreter of version 2013 or later.
 
 Not written yet: CFF and Type 1 fonts as fonts (they are drawn from outlines), 1-bit CCITT image
 data (the reader hands over 8-bit samples), PICT previews, and fonts shared across pages (each

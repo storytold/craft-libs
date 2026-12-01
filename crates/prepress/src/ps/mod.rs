@@ -22,9 +22,9 @@
 //! defined. Text in TrueType fonts stays text, as
 //! Type 42 fonts ([`PsFonts::TrueType42`]) or CIDFontType 2 fonts under `Identity-H`
 //! ([`PsFonts::Cid`]); text in other fonts, and text painted with a gradient, is drawn from its
-//! outlines and counted in [`PsReport::outlined_runs`]. JPEG images in DeviceGray or DeviceCMYK
-//! keep their DCT data in a composite; other images are written as 8-bit samples, Flate at
-//! LanguageLevel 3 and RunLength at LanguageLevel 2.
+//! outlines and counted in [`PsReport::outlined_runs`]. Baseline JPEG images in DeviceGray or
+//! DeviceCMYK keep their DCT data in a composite; other images, progressive JPEGs included, are
+//! written as 8-bit samples, Flate at LanguageLevel 3 and RunLength at LanguageLevel 2.
 //!
 //! LanguageLevel 2 has no `DeviceN` spaces and no smooth shadings: a mix of inks that includes a
 //! spot is written as its CMYK appearance ([`PsReport::converted_to_process`]), an overprinting
@@ -67,6 +67,9 @@ use font::FontSet;
 /// The PostScript LanguageLevel written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PsLevel {
+    /// LanguageLevel 2. TrueType text is written as Type 42 fonts ([`PsFonts::TrueType42`]),
+    /// which a LanguageLevel 2 interpreter reads from version 2013 on: an older one stops at
+    /// the font's `definefont`.
     Level2,
     #[default]
     Level3,
@@ -245,7 +248,9 @@ pub fn ps_document(pdf: &[u8], opts: &PsOptions) -> Result<(Vec<PsOutput>, PsRep
                 let mut scratch = Counts::default();
                 let counts = if n == 0 { &mut counts } else { &mut scratch };
                 for page in &prepared {
-                    let id = page.list.inks.lookup(plate).filter(|id| page.list.inks.plate_of(*id) == Some(*id));
+                    // `plate` is a name as the set stores it: looked up again, a `#` in it would
+                    // be decoded a second time.
+                    let id = page.list.inks.lookup_decoded(plate).filter(|id| page.list.inks.plate_of(*id) == Some(*id));
                     pages.push((page.geometry, emit::page(page, opts, Target::Plate(id), counts)?));
                 }
                 outputs.push(PsOutput { plate: Some(plate.clone()), bytes: header.document(&pages, Some(plate), &[]) });

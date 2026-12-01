@@ -64,7 +64,8 @@ impl FontSet {
             let base = format!("CraftF{page}_{n}");
             let Some(sub) = subset((*data).as_ref(), index, &glyphs) else { continue };
             let Some(placed) = write(&mut set.program, &base, &sub, mode) else { continue };
-            set.count += 1;
+            // A Type 42 subset of more than 256 glyphs is several fonts.
+            set.count += placed.names.len();
             set.fonts.insert((key, index), placed);
         }
         set
@@ -240,18 +241,39 @@ fn write(program: &mut String, base: &str, sub: &Subset, mode: PsFonts) -> Optio
                 program,
                 "%%BeginResource: CIDFont {base}\n20 dict begin /CIDFontName /{base} def /CIDFontType 2 def /FontType 42 def /PaintType 0 def
 /CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (Identity) def /Supplement 0 def end def
-/FontMatrix [1 0 0 1 0 0] def /FontBBox {bbox} def /CIDCount {} def /GDBytes 2 def /CIDMap 0 def
+/FontMatrix [1 0 0 1 0 0] def /FontBBox {bbox} def /CIDCount {} def /GDBytes 2 def /CIDMap {}
 /CharStrings 1 dict dup begin /.notdef 0 def end def /Encoding {notdefs} def
 /sfnts {sfnts} def
 CIDFontName currentdict end /CIDFont defineresource pop
 %%EndResource
 /{base}_0 /Identity-H [/{base} /CIDFont findresource] composefont pop",
-                sub.glyphs
+                sub.glyphs,
+                identity_cid_map(sub.glyphs)
             );
             let glyphs = sub.map.iter().map(|&(old, new)| (u32::from(old), (0, new.to_be_bytes().to_vec()))).collect();
             Some(Placed { names: vec![format!("{base}_0")], glyphs })
         }
     }
+}
+
+/// `CIDMap` for CIDs `0..glyphs` that are the glyph ids: each glyph id as two big-endian bytes,
+/// in strings of at most [`MAX_STRING`] bytes. The integer form (`/CIDMap 0`) needs interpreter
+/// version 3011; strings are base LanguageLevel 3.
+fn identity_cid_map(glyphs: u16) -> String {
+    let mut out = String::from("[");
+    let ids: Vec<u16> = (0..glyphs).collect();
+    for chunk in ids.chunks(MAX_STRING / 2) {
+        out.push_str("\n<");
+        for (i, gid) in chunk.iter().enumerate() {
+            if i % 20 == 0 {
+                out.push('\n');
+            }
+            let _ = write!(out, "{gid:04x}");
+        }
+        out.push_str("\n>");
+    }
+    out.push_str("\n] def");
+    out
 }
 
 fn num(v: f64) -> String {
@@ -292,5 +314,26 @@ mod tests {
         assert!(strings.windows(2).all(|w| w[0].end == w[1].start));
         // A table past the limit with no glyph boundaries inside can't be split.
         assert!(sfnts(&sfnt(&[(b"cvt ", 70_000)])).is_none());
+    }
+
+    /// The bytes of each hex string in `map`.
+    fn strings(map: &str) -> Vec<Vec<u8>> {
+        map.split('<')
+            .skip(1)
+            .map(|s| {
+                let hex: String = s.split('>').next().unwrap().split_whitespace().collect();
+                (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_cid_map_lists_each_glyph_id_in_strings_a_postscript_string_holds() {
+        let small = strings(&identity_cid_map(3));
+        assert_eq!(small, vec![vec![0, 0, 0, 1, 0, 2]]);
+        let big = strings(&identity_cid_map(u16::MAX));
+        assert!(big.len() > 1 && big.iter().all(|s| s.len() <= MAX_STRING && s.len() % 2 == 0));
+        let gids: Vec<u16> = big.concat().chunks(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
+        assert_eq!(gids, (0..u16::MAX).collect::<Vec<_>>());
     }
 }

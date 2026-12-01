@@ -32,8 +32,10 @@ pub(super) fn samples(level: PsLevel, samples: &[u8]) -> Payload<'static> {
 ///   resumes after the data's `~>`.
 /// - Binary, LanguageLevel 3: a `SubFileDecode` of the payload's byte count, so the program
 ///   resumes exactly after it.
-/// - Binary, LanguageLevel 2: the decode filter straight on `currentfile`; RunLength and DCT data
-///   end themselves. The bytes sit inside `%%BeginData` / `%%EndData`.
+/// - Binary, LanguageLevel 2: the decode filter straight on `currentfile` (a byte count needs
+///   LanguageLevel 3's `SubFileDecode`), flushed after the image: `image` may stop reading at
+///   its last sample, before the data's end-of-data mark, and the flush reads through it so the
+///   program resumes after the data. The bytes sit inside `%%BeginData` / `%%EndData`.
 pub(super) fn write_image(out: &mut Vec<u8>, level: PsLevel, binary: bool, dict: &str, payload: &Payload<'_>) {
     let (bytes, filter) = (&payload.bytes[..], payload.filter);
     if !binary {
@@ -48,7 +50,9 @@ pub(super) fn write_image(out: &mut Vec<u8>, level: PsLevel, binary: bool, dict:
             "{{ /CraftSrc currentfile {} () /SubFileDecode filter def\n{dict}\n/DataSource CraftSrc {filter} filter >> image\nCraftSrc flushfile }} exec\n",
             bytes.len()
         ),
-        PsLevel::Level2 => format!("{{ {dict}\n/DataSource currentfile {filter} filter >> image }} exec\n"),
+        PsLevel::Level2 => {
+            format!("{{ /CraftSrc currentfile {filter} filter def\n{dict}\n/DataSource CraftSrc >> image\nCraftSrc flushfile }} exec\n")
+        }
     };
     let total = program.len() + bytes.len() + 1;
     out.extend_from_slice(format!("%%BeginData: {total} Binary Bytes\n").as_bytes());
@@ -89,25 +93,49 @@ pub(super) fn run_length(data: &[u8]) -> Vec<u8> {
 /// Whether a JPEG has an Adobe `APP14` segment and four components: Adobe applications store
 /// such CMYK data inverted, so it is read with `Decode [1 0 1 0 1 0 1 0]`.
 pub(super) fn adobe_inverted(jpeg: &[u8]) -> bool {
+    frame(jpeg).is_some_and(|f| f.adobe && f.components == 4)
+}
+
+/// Whether a JPEG is baseline sequential (`SOF0`), the one process `DCTDecode` must read: a
+/// progressive or other JPEG is written as its samples instead.
+pub(super) fn baseline(jpeg: &[u8]) -> bool {
+    frame(jpeg).is_some_and(|f| f.marker == 0xC0)
+}
+
+/// A JPEG's start of frame, and whether an Adobe `APP14` segment comes before it.
+struct Frame {
+    marker: u8,
+    components: u8,
+    adobe: bool,
+}
+
+/// The first start of frame of `jpeg`; `None` when the header doesn't read or the scan comes
+/// first.
+fn frame(jpeg: &[u8]) -> Option<Frame> {
     let mut adobe = false;
     let mut at = 2;
-    while at + 4 <= jpeg.len() {
-        if jpeg[at] != 0xFF {
-            return false;
+    loop {
+        if *jpeg.get(at)? != 0xFF {
+            return None;
         }
-        let marker = jpeg[at + 1];
-        let len = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        // Any number of 0xFF fill bytes may come before a marker.
+        while jpeg.get(at + 1) == Some(&0xFF) {
+            at += 1;
+        }
+        let marker = *jpeg.get(at + 1)?;
+        let len = usize::from(u16::from_be_bytes([*jpeg.get(at + 2)?, *jpeg.get(at + 3)?]));
         let segment = jpeg.get(at + 4..at + 2 + len).unwrap_or_default();
         match marker {
             0xEE if segment.starts_with(b"Adobe") => adobe = true,
             // Start of frame: the component count follows the precision and size.
-            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => return adobe && segment.get(5) == Some(&4),
-            0xDA => return false,
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                return Some(Frame { marker, components: *segment.get(5)?, adobe });
+            }
+            0xDA => return None,
             _ => {}
         }
         at += 2 + len;
     }
-    false
 }
 
 #[cfg(test)]
@@ -142,5 +170,33 @@ mod tests {
         assert_eq!(decode(&encoded), samples);
         assert!(run_length(&[9; 1000]).len() < 30);
         assert_eq!(decode(&run_length(&[])), Vec::<u8>::new());
+    }
+
+    /// A JPEG header: an Adobe `APP14` segment after `fill` fill bytes, then a four-component
+    /// start of frame `sof`.
+    fn header(fill: usize, sof: u8) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8];
+        out.extend(std::iter::repeat_n(0xFF, fill));
+        out.extend_from_slice(b"\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x00");
+        out.extend_from_slice(&[0xFF, sof, 0x00, 0x14, 8, 0, 16, 0, 16, 4]);
+        out.extend((1..=4u8).flat_map(|id| [id, 0x11, 0]));
+        out.extend_from_slice(&[0xFF, 0xDA]);
+        out
+    }
+
+    #[test]
+    fn fill_bytes_before_a_marker_do_not_hide_the_adobe_segment() {
+        assert!(adobe_inverted(&header(0, 0xC0)));
+        assert!(adobe_inverted(&header(1, 0xC0)));
+        assert!(adobe_inverted(&header(3, 0xC0)));
+    }
+
+    #[test]
+    fn only_a_baseline_jpeg_is_baseline() {
+        assert!(baseline(&header(0, 0xC0)));
+        assert!(baseline(&header(2, 0xC0)));
+        assert!(!baseline(&header(0, 0xC2)), "progressive");
+        assert!(!baseline(&header(0, 0xC1)), "extended sequential");
+        assert!(!baseline(&[0xFF, 0xD8, 0xFF, 0xDA]), "no frame before the scan");
     }
 }
