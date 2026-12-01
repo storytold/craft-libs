@@ -15,7 +15,7 @@ pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerS
 pub use range_slider::{RangeSlider, RangeSliderStyle};
 pub use slider::{Slider, SliderStyle, SliderThumb, TrackPress};
 pub use thumb_row::{
-    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
+    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanFace, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
     ThumbRowStyle, ThumbSpan,
 };
 pub use track::{SliderScale, TrackFace};

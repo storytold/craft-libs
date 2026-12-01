@@ -503,6 +503,10 @@ pub struct BezierOverlay<'a> {
     /// the marquee.
     #[prop]
     body_drag: bool,
+    /// The tooltip an anchor shows under the pointer: the gestures it takes, in the host's words (a mask vertex's drag,
+    /// Alt-click and Ctrl-click). None by default.
+    #[prop]
+    anchor_tip: Option<Label>,
     /// The paths are in an object's own coordinates (a clip's), which `transform` maps to the document: the overlay
     /// draws and hits them through it, and its edits, values and proposals come back in the object's coordinates.
     /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
@@ -528,6 +532,7 @@ impl<'a> BezierOverlay<'a> {
             segment_mark: SegmentMark::default(),
             path_options: None,
             body_drag: false,
+            anchor_tip: None,
             object: Affine::IDENTITY,
             report: Report::default(),
             marquee: None,
@@ -1475,6 +1480,10 @@ impl Component for BezierOverlay<'_> {
                 part
             };
             let part = if selected { part.flags(Flags::SELECTED) } else { part };
+            let part = match &self.anchor_tip {
+                Some(tip) if item.kind == Kind::Anchor && item.shown => part.tooltip(tip.clone()),
+                _ => part,
+            };
             if item.kind == Kind::Anchor && arrival == Some((item.key, item.knot)) {
                 part.selected();
             }

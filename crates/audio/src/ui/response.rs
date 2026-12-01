@@ -452,10 +452,11 @@ impl Component for ResponsePlot<'_> {
         }
         let mut outputs = Vec::new();
         for node in std::mem::take(&mut self.nodes) {
-            let PlotNode { key, automation_key, label: name, value, on, fixed_y } = node;
+            let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
             let center = map.point(map.placed(value.value().copied().as_ref().unwrap_or(&ALL_MIXED)));
             let rect = Rect::from_center_size(center, Vec2::splat(style.hit));
-            let handle = PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap);
+            let mut handle = PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap);
+            handle.step = step;
             let handle = match automation_key {
                 Some(script) => handle.automation_key(script),
                 None => handle,
@@ -478,12 +479,13 @@ pub struct PlotNode<'a> {
     value: Bind<'a, [Mixed<f64>; 2]>,
     on: bool,
     fixed_y: bool,
+    step: Option<[f64; 2]>,
 }
 
 impl<'a> PlotNode<'a> {
     /// A node with `key`, which tells it from the plot's other nodes, and `label`, editing `value`.
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Label>, value: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        Self { key: key.into(), automation_key: None, label: label.into(), value, on: true, fixed_y: false }
+        Self { key: key.into(), automation_key: None, label: label.into(), value, on: true, fixed_y: false, step: None }
     }
 
     /// The node's script name as its host names it, whole: the plot's key is not put before it (FilmCraft keys a node
@@ -505,6 +507,20 @@ impl<'a> PlotNode<'a> {
         self.fixed_y = true;
         self
     }
+
+    /// The precision of the node's values, along x and along y: a drag lands on whole multiples of them, and a host that
+    /// stores the value rounded to them (an EQ band's whole hertz and tenths of a decibel) keeps the drag running. Without
+    /// one a drag proposes the pointer's exact point, and a host that stores anything else ends the drag.
+    #[must_use]
+    pub fn step(mut self, x: f64, y: f64) -> Self {
+        self.step = Some([x, y]);
+        self
+    }
+}
+
+/// `value` on the nearest whole multiple of `step`; `value` itself for a step that is not positive and finite.
+fn snapped(value: f64, step: f64) -> f64 {
+    if step.is_finite() && step > 0.0 { (value / step).round() * step } else { value }
 }
 
 /// What [`ResponsePlot::show`](craft_ui::contract::Show::show) returns.
@@ -586,6 +602,7 @@ struct PlotHandle<'a> {
     gap: f32,
     on: bool,
     fixed_y: bool,
+    step: Option<[f64; 2]>,
     wheel: i32,
     toggled: bool,
 }
@@ -593,7 +610,7 @@ struct PlotHandle<'a> {
 impl<'a> PlotHandle<'a> {
     /// The ring named `label` editing `value` over `map`.
     fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool, caption: TextLook, gap: f32) -> Self {
-        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, wheel: 0, toggled: false }
+        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, step: None, wheel: 0, toggled: false }
             .label(label)
             .ltr_axis()
     }
@@ -601,7 +618,10 @@ impl<'a> PlotHandle<'a> {
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
     /// mixed.
     fn dragged(&self, now: [Mixed<f64>; 2], pos: Pos2) -> [Mixed<f64>; 2] {
-        let at = self.map.value(pos);
+        let mut at = self.map.value(pos);
+        if let Some(step) = self.step {
+            at = [snapped(at[0], step[0]), snapped(at[1], step[1])];
+        }
         [Mixed::Same(at[0]), if self.fixed_y { now[1] } else { Mixed::Same(at[1]) }]
     }
 
@@ -663,6 +683,18 @@ impl Component for PlotHandle<'_> {
 
     fn bind(&mut self) -> Option<BindMut<'_, [Mixed<f64>; 2]>> {
         Some(self.value.reborrow())
+    }
+
+    /// Within half a step on each axis, or equal in `f32`, a host's value is the proposal: a host that rounds a drag's
+    /// value to the node's step has not moved the document under it.
+    fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
+        (0..2).all(|axis| match (proposed[axis], host[axis]) {
+            (Mixed::Same(a), Mixed::Same(b)) => {
+                craft_behavior::same_in_f32(a, b) || self.step.is_some_and(|step| (a - b).abs() <= step[axis] / 2.0)
+            }
+            (Mixed::Mixed, Mixed::Mixed) => true,
+            _ => false,
+        })
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
