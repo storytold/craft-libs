@@ -104,6 +104,26 @@ fn stack_role_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// Clip strips at most a role's width: four columns in a stage too short for four strips narrow together to share it,
+/// each still wider than its content's least.
+#[story(Stack<'static>, covers = [], title = "Role width at most")]
+fn stack_role_width_at_most(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the strips a stage box shorter than four strips)
+        ui.allocate_ui(egui::vec2(300.0, 200.0), |ui| {
+            Row::new().fill().show(ui, |ui, _| {
+                for at in 0..4 {
+                    Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Strip)).gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
+                        words(ui, at..at + 1);
+                    });
+                }
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
 /// The two width roles of a content-sized stack: a side menu held at its least width with short items, and a column
 /// of settings whose paragraph breaks at the column's line length instead of widening it. The column also holds a
 /// dialog's least width, wider than its line length: where a paragraph's lines break moves with the text size, and the

@@ -28,8 +28,10 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>
                 let response = ChannelStrip::new("A", "Audio channel for dialogue and narration")
                     .kind(StripKind::Clip)
                     .switches(|ui, _| {
+                        // A clip strip is at most a strip wide (`Sizing::RoleWidthAtMost`): two switches, as a clip's
+                        // Mute and Solo, leave its content's least under that width.
                         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                            for label in ["M", "S", "R"] {
+                            for label in ["M", "S"] {
                                 Button::new(label).show(ui);
                             }
                         });
@@ -59,7 +61,7 @@ fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
     assert!(narrow.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "strips do not overlap: {narrow:?}");
     assert!(narrow[7].right() <= room, "eight strips fit before scrolling: {narrow:?}");
     drop(narrow);
-    let switches: Vec<_> = ["M", "S", "R"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
+    let switches: Vec<_> = ["M", "S"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
     assert!(
         switches.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().intersects(pair[1].y_range())),
         "the switches remain side by side: {switches:?}"
