@@ -122,6 +122,8 @@ pub struct BitmapInfo {
     pub compression: [u8; 4],
     /// `biSizeImage`: bytes of one uncompressed picture, often 0.
     pub size_image: u32,
+    /// `biClrUsed`: explicit colour-table length, or zero for the depth's default.
+    pub colors_used: u32,
     /// Bytes after the 40-byte header (codec setup, palette).
     pub extra: Vec<u8>,
 }
@@ -130,6 +132,23 @@ impl BitmapInfo {
     /// Uncompressed RGB (`BI_RGB` / `BI_BITFIELDS`).
     pub fn is_rgb(&self) -> bool {
         matches!(u32::from_le_bytes(self.compression), 0 | 3)
+    }
+
+    /// The 8-bit Windows colour table as RGB triplets, when the complete declared table is present.
+    pub fn palette(&self) -> Option<[u8; 768]> {
+        if self.bit_count == 0 || self.bit_count > 8 {
+            return None;
+        }
+        let default = 1usize.checked_shl(u32::from(self.bit_count))?;
+        let count = if self.colors_used == 0 { default } else { usize::try_from(self.colors_used).ok()? }.min(256);
+        let table = self.extra.get(..count.checked_mul(4)?)?;
+        let mut palette = [0; 768];
+        for (i, entry) in table.as_chunks::<4>().0.iter().enumerate() {
+            palette[i * 3] = entry[2];
+            palette[i * 3 + 1] = entry[1];
+            palette[i * 3 + 2] = entry[0];
+        }
+        Some(palette)
     }
 }
 
@@ -271,10 +290,16 @@ impl Stream {
                 b"CVID" => Id::Cinepak,
                 _ => Id::Unknown,
             };
-            return crate::CodecParams::new(id)
+            let mut params = crate::CodecParams::new(id)
                 .with_tag(b.compression)
                 .with_extradata(b.extra.clone())
                 .with_size(b.width.unsigned_abs(), b.height.unsigned_abs());
+            if id == Id::Cinepak
+                && let Some(palette) = b.palette()
+            {
+                params = params.with_palette(palette);
+            }
+            return params;
         }
         let Some(w) = &self.audio else { return crate::CodecParams::new(Id::Unknown) };
         let bits = w.bits_per_sample;
@@ -578,6 +603,7 @@ fn parse_strl<S: ByteSource + ?Sized>(src: &S, from: u64, to: u64) -> Result<Str
                     bit_count: le16(&b, 14),
                     compression: fourcc(&b, 16),
                     size_image: le32(&b, 20),
+                    colors_used: le32(&b, 32),
                     extra: b.get(40.min(b.len())..).unwrap_or_default().to_vec(),
                 });
             }

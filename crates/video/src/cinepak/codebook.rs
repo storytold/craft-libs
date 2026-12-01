@@ -30,12 +30,6 @@ impl Default for Codebook {
 }
 
 impl Codebook {
-    /// Create a new, blank codebook.
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Full codebook update from 12 bpp color entries (6 bytes per entry: `y0, y1, y2, y3, u, v`).
     pub fn update_full_color(&mut self, payload: &[u8]) -> Result<()> {
         let count = (payload.len() / 6).min(256);

@@ -50,14 +50,13 @@ fn h273(code: u8) -> u8 {
     if code == 0 { 2 } else { code }
 }
 
-#[cfg(feature = "cinepak")]
+#[cfg(feature = "cinepak-decode")]
 impl TryFrom<crate::cinepak::Frame> for VideoFrame {
     type Error = FrameError;
 
-    /// An 8-bit RGB frame, full range, identity matrix. Cinepak's own output is RGB (its 4:2:0
-    /// vectors are turned into RGB by the decoder, and 8-bit frames go through the grayscale ramp
-    /// or the palette), so the packed `rgb` samples are used and the planar `y`, `u` and `v` the
-    /// decoder also keeps are not. The packed samples are split into planes, which copies them.
+    /// Pure 12-bit Cinepak stays in its native 4:2:0 YUV planes. Indexed pictures and mixed-strip
+    /// pictures become RGB, applying their captured palette without retaining a second copy in the
+    /// decoder's frame.
     fn try_from(p: crate::cinepak::Frame) -> Result<Self, FrameError> {
         let (w, h) = (p.width, p.height);
         let pixels = usize::try_from(w)
@@ -65,13 +64,42 @@ impl TryFrom<crate::cinepak::Frame> for VideoFrame {
             .zip(usize::try_from(h).ok())
             .and_then(|(w, h)| w.checked_mul(h))
             .ok_or(FrameError::Plane("plane size overflows"))?;
-        if pixels.checked_mul(3) != Some(p.rgb.len()) {
+        if pixels != p.y.len() && p.rgb.is_none() {
             return Err(FrameError::Shape("sample count does not fit the frame"));
         }
-        let plane = |c: usize| Plane::packed(w, h, 8, Samples::U8(p.rgb.iter().skip(c).step_by(3).copied().collect()));
-        let planes = vec![plane(0)?, plane(1)?, plane(2)?];
-        let mut f = VideoFrame::new(w, h, ColorFamily::Rgb, Subsampling::S444, planes, None)?;
-        f.color = ColorTags { matrix: 0, full_range: true, ..ColorTags::UNSPECIFIED };
+        let (family, sub, planes) = if let Some(rgb) = p.rgb {
+            if pixels.checked_mul(3) != Some(rgb.len()) {
+                return Err(FrameError::Shape("sample count does not fit the frame"));
+            }
+            let plane = |c: usize| Plane::packed(w, h, 8, Samples::U8(rgb.iter().skip(c).step_by(3).copied().collect()));
+            (ColorFamily::Rgb, Subsampling::S444, vec![plane(0)?, plane(1)?, plane(2)?])
+        } else if p.is_color {
+            let (cw, ch) = Subsampling::S420.chroma_size(w, h);
+            let u = p.u.ok_or(FrameError::Shape("Cinepak color frame has no U plane"))?;
+            let v = p.v.ok_or(FrameError::Shape("Cinepak color frame has no V plane"))?;
+            (
+                ColorFamily::YCbCr,
+                Subsampling::S420,
+                vec![Plane::packed(w, h, 8, Samples::U8(p.y))?, Plane::packed(cw, ch, 8, Samples::U8(u))?, Plane::packed(cw, ch, 8, Samples::U8(v))?],
+            )
+        } else {
+            let palette = p.palette.ok_or(FrameError::Shape("Cinepak indexed frame has no palette"))?;
+            let mut channels = [Vec::with_capacity(pixels), Vec::with_capacity(pixels), Vec::with_capacity(pixels)];
+            for index in p.y {
+                let i = usize::from(index) * 3;
+                channels[0].push(palette[i]);
+                channels[1].push(palette[i + 1]);
+                channels[2].push(palette[i + 2]);
+            }
+            let planes = channels.into_iter().map(|samples| Plane::packed(w, h, 8, Samples::U8(samples))).collect::<Result<Vec<_>, _>>()?;
+            (ColorFamily::Rgb, Subsampling::S444, planes)
+        };
+        let mut f = VideoFrame::new(w, h, family, sub, planes, None)?;
+        f.color = if family == ColorFamily::Rgb {
+            ColorTags { matrix: 0, full_range: true, ..ColorTags::UNSPECIFIED }
+        } else {
+            ColorTags { matrix: 6, full_range: false, ..ColorTags::UNSPECIFIED }
+        };
         Ok(f)
     }
 }

@@ -3,6 +3,10 @@
 /// An error encountered while decoding a Cinepak video stream.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The stream uses an indexed picture, but no container palette was provided.
+    #[error("unsupported Cinepak indexed picture without a palette")]
+    MissingPalette,
+
     /// The bitstream data was truncated or shorter than expected.
     #[error("truncated Cinepak bitstream")]
     Truncated,
