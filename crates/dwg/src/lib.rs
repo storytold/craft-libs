@@ -988,10 +988,9 @@ mod native {
     /// The ASCII DXF with its `$ACADVER` set to `kept` when that is newer than the version it
     /// declares, or `None` to read it as it is (binary, no `$ACADVER`, or non-ASCII text without a
     /// `$DWGCODEPAGE` to decode it by). From AutoCAD 2007 (AC1021) a DXF is UTF-8, so other bytes
-    /// are first decoded with the code page the DXF declares. An older DXF escapes the characters
-    /// its code page lacks (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes),
-    /// and acadrust (0.6.9) reads them as text in a UTF-8 DXF, so they are decoded too
-    /// ([`decode_escapes`]).
+    /// are first decoded with the code page the DXF declares. The code-page escapes an older DXF
+    /// writes (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes) stay: `convert`
+    /// decodes them once its own scans are done ([`decode_escapes`]).
     pub(super) fn declare_version(dxf: &[u8], kept: acadrust::DxfVersion) -> Option<Vec<u8>> {
         if dxf.starts_with(b"AutoCAD Binary DXF") {
             return None;
@@ -1018,7 +1017,6 @@ mod native {
                 None => std::borrow::Cow::Borrowed(std::str::from_utf8(dxf).ok()?.as_bytes()),
             }
         };
-        let text = if declared < acadrust::DxfVersion::AC1021 && kept >= acadrust::DxfVersion::AC1021 { decode_escapes(text)? } else { text };
         let (at, value) = header_value(&text, b"$ACADVER")?;
         let code = kept.to_string();
         let mut out = Vec::with_capacity(text.len().saturating_add(code.len()));
@@ -1028,14 +1026,13 @@ mod native {
         Some(out)
     }
 
-    /// UTF-8 DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as
-    /// acadrust's reader decodes them in a DXF before 2007; `None` when `text` isn't UTF-8. A line
-    /// whose escapes stand for a line break keeps them, so no value is cut in two.
-    fn decode_escapes(text: std::borrow::Cow<'_, [u8]>) -> Option<std::borrow::Cow<'_, [u8]>> {
+    /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
+    /// reader decodes them in a DXF before 2007, or `None` when it has none. A line whose escapes
+    /// stand for a line break keeps them, so no value is cut in two.
+    pub(super) fn decode_escapes(s: &str) -> Option<String> {
         use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
-        let s = std::str::from_utf8(&text).ok()?;
         if !has_legacy_escape(s) {
-            return Some(text);
+            return None;
         }
         let mut out = String::with_capacity(s.len());
         for line in s.split_inclusive('\n') {
@@ -1050,7 +1047,7 @@ mod native {
             }
             out.push_str(line);
         }
-        Some(std::borrow::Cow::Owned(out.into_bytes()))
+        Some(out)
     }
 
     /// The format (group 4) of each FIELD record in an ASCII DXF, by handle. acadrust 0.6.6 reads
@@ -1309,6 +1306,9 @@ mod native {
                 mb(Limits::DEFAULT.max_dxf_bytes as u64)
             ));
         }
+        let older = header_value(dxf, b"$ACADVER")
+            .and_then(|(_, v)| std::str::from_utf8(v).ok())
+            .is_some_and(|v| acadrust::DxfVersion::from_version_string(v) < acadrust::DxfVersion::AC1021);
         // Decoding a code page to UTF-8 can grow the text, so the limit applies again.
         let (data, legacy) = match kept.and_then(|k| declare_version(dxf, k).map(|d| (k, d))) {
             Some((_, d)) if d.len() > Limits::DEFAULT.max_dxf_bytes => {
@@ -1322,12 +1322,16 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
+        // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
+        // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
+        let escapes = legacy && older;
         let (classes, source, legacy, numbers) = guarded(AssertUnwindSafe(|| {
             let legacy = if legacy { legacy_field_formats(&data) } else { Vec::new() };
             let numbers = super::proxy_transport::file_class_numbers(&data);
             (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
+        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -2040,28 +2044,58 @@ mod tests {
         dxf
     }
 
-    /// The kept version replaces the `$ACADVER` value. Declared as 2007 or later, the code-page
-    /// escapes the older DXF wrote are decoded, as acadrust reads them as text in a UTF-8 DXF;
-    /// declared as an older version, everything else stays byte for byte. Escapes that stand for a
-    /// line break stay, so the value isn't cut in two.
+    /// The kept version replaces only the `$ACADVER` value; everything else stays byte for byte.
     #[cfg(not(no_dwg_bridge))]
     #[test]
-    fn declare_version_changes_acadver_and_decodes_escapes_for_utf8_versions() {
-        let dxf = r2000(b"A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1");
-        let out = String::from_utf8(native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap()).unwrap();
-        let want = String::from_utf8(dxf.clone()).unwrap().replacen("AC1015", "AC1032", 1);
-        let want = want.replacen(
-            "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1",
-            &acadrust::io::dxf::code_page::decode_legacy_escapes("A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1"),
-            1,
-        );
-        assert!(want.contains("\r\nAção 😀 "), "{want}");
-        assert_eq!(out, want);
-        let legacy = native::declare_version(&dxf, acadrust::DxfVersion::AC1018).unwrap();
-        assert_eq!(String::from_utf8(legacy).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1018", 1));
-        let broken = r2000(b"one\\U+000Atwo \\U+00E7");
-        let out = String::from_utf8(native::declare_version(&broken, acadrust::DxfVersion::AC1032).unwrap()).unwrap();
-        assert!(out.contains("\r\none\\U+000Atwo \\U+00E7\r\n"), "{out}");
+    fn declare_version_changes_only_acadver() {
+        let dxf = r2000(b"A\\U+00E7\\U+00E3o");
+        let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
+    /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
+    /// break keeps them, and text without escapes gives nothing.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
+        let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n");
+        let out = native::decode_escapes(&text).unwrap();
+        let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
+        assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n"));
+        assert_eq!(native::decode_escapes("  1\nplain\n"), None);
+    }
+
+    /// An older DXF saved as a newer kept version has its escapes decoded once: text reaches the
+    /// DWG as the characters it escapes, and an escaped backslash stays a backslash in a class's
+    /// application name, which the DWG takes from the bridge's own scan of the CLASSES. A DXF of
+    /// 2007 or later is UTF-8, where acadrust reads escapes as text: they stay.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn kept_versions_decode_an_older_dxfs_escapes_once() {
+        let older = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n\
+                   0\nCLASS\n1\nCUSTOM\n2\nFirst\n3\n\\U+005CU+0041pp\n90\n1025\n91\n1\n280\n1\n281\n1\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n\
+                   0\nTEXT\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n0\n20\n0\n30\n0\n40\n1\n1\nA\\U+00E7\\U+00E3o\n100\nAcDbText\n\
+                   0\nACAD_PROXY_ENTITY\n5\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n\
+                   0\nENDSEC\n0\nEOF\n";
+        let newer = older.replacen("AC1015", "AC1021", 1);
+        for (dxf, want) in [(older, "Ação"), (newer.as_str(), "A\\U+00E7\\U+00E3o")] {
+            let (dwg, unwritten) = dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032").unwrap();
+            assert!(unwritten.is_empty(), "{unwritten:?}");
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let text = back.entities().find_map(|e| match e {
+                acadrust::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want));
+            if dxf == older {
+                let class = back.classes.iter().find(|c| c.dxf_name == "CUSTOM").map(|c| c.application_name.clone());
+                assert_eq!(class.as_deref(), Some("\\U+0041pp"));
+            }
+        }
     }
 
     /// A kept version not newer than the declared one, a binary DXF and a DXF without `$ACADVER`
