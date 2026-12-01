@@ -1412,7 +1412,7 @@ fn a_shift_marquee_adds_to_the_selection_the_press_began_with() {
     assert_eq!(panel.selection(), vec![ClipId(3)], "the marquee adds to the selection of its press only");
 }
 
-/// A compact clip body (under twice its name band high) gives the picture the whole body, the name band inside it; a
+/// A compact clip body (too short for a picture under its name band) gives the picture the whole body, the name band inside it; a
 /// tall one gives the picture the part of the body below the name band.
 #[trial]
 fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_below_the_name_band() {
