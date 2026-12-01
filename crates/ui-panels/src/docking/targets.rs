@@ -41,8 +41,8 @@ pub struct DockSizes {
     pub cascade_inset: f32,
     /// The size a command floats a panel at when the panel gives none (the float window size).
     pub float_size: Vec2,
-    /// The divider between two docked groups or between a dock and its neighbour (the tight gap: the references'
-    /// dock dividers are 3 px at 100%).
+    /// The divider between two docked groups or between a dock and its neighbour (`size.pane.gap`, which follows the
+    /// tight gap unless the app sets its own).
     pub gap: f32,
     /// The room between a dock and the node beside it: [`gap`](Self::gap), or none in a flush dock
     /// ([`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
@@ -159,8 +159,8 @@ impl DockSizes {
             new_dock_band: size.control.md,
             cascade_inset: size.window.cascade,
             float_size: Vec2::new(size.float.width, size.float.height),
-            gap: cx.tokens.space.gap.tight,
-            dock_gap: cx.tokens.space.gap.tight,
+            gap: size.pane.gap,
+            dock_gap: size.pane.gap,
             strip_reach: size.hit.target,
             least_pane: size.pane.least,
             strip: size.panel_header,

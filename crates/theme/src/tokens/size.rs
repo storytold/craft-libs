@@ -366,6 +366,9 @@ pub struct PaneSizes {
     /// beneath the panels' own limits, not a width their content is laid out to fit. A task pane's least body width
     /// is its own (`PaneSpec::limits`), from its content.
     pub least: f32,
+    /// The gap between two docked panes, and between a dock and its neighbour, where the window's background shows
+    /// (follows `space.gap.tight`).
+    pub gap: f32,
 }
 
 /// The sizes of a dock's columns, in logical pixels.

@@ -218,8 +218,9 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.float.height", len(*height));
     let WindowSizes { cascade } = window;
     out.line("size.window.cascade", len(*cascade));
-    let PaneSizes { least } = pane;
+    let PaneSizes { least, gap } = pane;
     out.line("size.pane.least", len(*least));
+    out.line("size.pane.gap", len(*gap));
     let DockColumnSizes { column } = dock;
     out.line("size.dock.column", len(*column));
     let DialogSizes { least, wrap, button, side_button, button_height } = dialog;

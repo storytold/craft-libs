@@ -91,6 +91,7 @@
         "margin": 40.0
       },
       "pane": {
+        "gap": 2.0,
         "least": 40.0
       },
       "panel_header": 28.0,

@@ -206,6 +206,7 @@ size.float.width = 240
 size.float.height = 300
 size.window.cascade = 38
 size.pane.least = 50
+size.pane.gap = 3
 size.dock.column = 340
 size.dialog.least = 380
 size.dialog.wrap = 440

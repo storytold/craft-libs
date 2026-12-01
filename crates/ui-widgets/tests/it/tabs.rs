@@ -465,7 +465,8 @@ fn a_document_tab_shows_its_own_tooltip() {
         });
         fixture.room(egui::Vec2::new(width, 120.0)).settle();
         let tab = tab_rect(fixture.tree(), "Poster.vc");
-        let cut = fixture.texts().iter().any(|run| run.elided);
+        // Cut means the name is not painted whole: elided to an ellipsis, or, below its least letters, not painted.
+        let cut = !fixture.texts().iter().any(|run| run.text == "Poster.vc" && !run.elided);
         assert_eq!(cut, width < 100.0, "the strip cuts the name at {width} pt only");
         fixture.frame(vec![moved(tab.center())]).advance(DELAY).settle();
         let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();

@@ -25,7 +25,7 @@ use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::motion::Animate as _;
-use craft_ui::tabs::{Tab, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
 use egui::Ui;
 
 use crate::shortcuts::rows::AreaId;
@@ -120,11 +120,11 @@ impl ItemSource<usize> for Titles<'_> {}
 
 /// A strip of text tabs named `name`, keyed by `id`, over `titles` with `shown` selected; the tab picked this pass.
 pub(super) fn tab_strip(ui: &mut Ui, id: &'static str, name: impl Into<Label>, titles: &[String], shown: usize) -> Option<usize> {
-    let strip = TabStrip::new(name)
-        .id_salt(id)
-        .kind(TabKind::Text)
-        .shown(shown)
-        .show_items(ui, &Titles(titles), &mut |key, _| Tab::new(titles[*key].clone()).id_salt(("tab", *key)));
+    let strip = TabStrip::new(name).id_salt(id).kind(craft_ui::runtime::env::Env::of(ui).get::<DialogTabLook>().kind()).shown(shown).show_items(
+        ui,
+        &Titles(titles),
+        &mut |key, _| Tab::new(titles[*key].clone()).id_salt(("tab", *key)),
+    );
     strip.picked.or_else(|| {
         strip.response.events.into_iter().find_map(|event| match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
