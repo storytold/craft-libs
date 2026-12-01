@@ -1156,9 +1156,24 @@ fn run_pass(
     // Not continuous, the wheel turns the page at the row's edge. The edge is read at the offset the pass started
     // with, not at `want.1`: the share that pans a long page to its edge has not been marked moved yet, and must not
     // also turn.
-    let wheel_turned = wheel
-        .filter(|_| !state.continuous)
-        .and_then(|wheel| wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line)));
+    let wheel_turned = wheel.filter(|_| !state.continuous).and_then(|wheel| {
+        let forward = wheel.scroll.y < 0.0;
+        let edge = edge_ahead(&geo, state.offset.1, vh, forward);
+        // Fitted rows cannot pan vertically. A row change can still move the canvas as it clamps its new
+        // geometry, so its gesture-wide movement mark must not swallow a discrete wheel message here.
+        if inputs.turn_per_line_event
+            && !zooming
+            && state.go_to.is_none()
+            && wheel.unit == craft_behavior::WheelUnit::Line
+            && wheel.scroll.y != 0.0
+            && edge == Some(forward)
+            && fits_vertically(&geo, vh)
+            && let Some(count) = pager::whole_line_events(ui.ctx(), forward)
+        {
+            return Some((forward, count));
+        }
+        wheel_turn(&wheel, edge, f64::from(navigation.wheel_line)).map(|forward| (forward, 1))
+    });
 
     let preliminary_view = shown.visible();
     let preliminary_view = DocRect::new(
@@ -1389,7 +1404,7 @@ struct Pending {
     want: (f64, f64),
     /// The offset a scroll bar's drag or press asks for, which overrides every other move.
     bar_want: Option<BarMove>,
-    wheel_turned: Option<bool>,
+    wheel_turned: Option<(bool, usize)>,
     pointer_zoom: bool,
     started_on: usize,
     space: CanvasSpace,
@@ -1414,12 +1429,7 @@ impl Pending {
         let step = state.turn.take();
         let mut go_to = keys.go_to;
         let before_turn = state.current;
-        if let Some(forward) = keys.turn.or(step).or(wheel_turned) {
-            let turns = if inputs.turn_per_line_event && keys.turn.is_none() && step.is_none() && fits_vertically(&geo, vh) {
-                pager::whole_line_events(ctx, forward)
-            } else {
-                1
-            };
+        if let Some((forward, turns)) = keys.turn.or(step).map(|forward| (forward, 1)).or(wheel_turned) {
             let row = if state.continuous { shown_row(count, state.current, &options) } else { geo.row.clone() };
             match turned_row(count, &row, &options, forward) {
                 // A continuous view scrolls to the row, as a go-to of its first page.

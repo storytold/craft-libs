@@ -37,7 +37,7 @@ pub(crate) fn wheel_turn(wheel: &Wheel, at_edge: Option<bool>, notch: f64) -> Op
 
 /// Recover the number of separate Windows-style wheel messages from an already routed turn. An accelerated
 /// message is one step, irrespective of its magnitude. Mixed batches retain the wheel service's single turn.
-pub(super) fn whole_line_events(ctx: &egui::Context, forward: bool) -> usize {
+pub(super) fn whole_line_events(ctx: &egui::Context, forward: bool) -> Option<usize> {
     use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
     ctx.input(|input| {
         let mut count = 0;
@@ -52,11 +52,11 @@ pub(super) fn whole_line_events(ctx: &egui::Context, forward: bool) -> usize {
                     || delta.y.abs() < 1.0
                     || (delta.y < 0.0) != forward
                 {
-                    return 1;
+                    return None;
                 }
                 count += 1;
             }
         }
-        count.max(1)
+        (count > 0).then_some(count)
     })
 }
