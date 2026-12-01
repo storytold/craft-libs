@@ -288,3 +288,34 @@ fn flat_and_extreme_pictures_survive_the_forbidden_dc_values() {
         assert!(mean.abs_diff(u32::from(level)) <= 2, "level {level} decoded to {mean}");
     }
 }
+
+#[test]
+fn codec_params_and_track_encoder_describe_h263() {
+    use craft_media::CodecId;
+    use craft_video::TrackEncoder;
+    use craft_video::frame::{ColorFamily, Plane, Samples, Subsampling, VideoFrame};
+
+    let cfg = config(176, 144);
+    let params = Encoder::new(cfg.clone()).expect("encoder").codec_params();
+    assert_eq!(params.codec, CodecId::H263);
+    assert_eq!(params.tag, Some(*b"s263"));
+    assert_eq!((params.width, params.height), (Some(176), Some(144)));
+
+    let mut encoder = TrackEncoder::new(cfg).expect("track encoder");
+    assert_eq!(encoder.codec_params(), params);
+    let frame = VideoFrame::new(
+        176,
+        144,
+        ColorFamily::YCbCr,
+        Subsampling::S420,
+        vec![
+            Plane::packed(176, 144, 8, Samples::U8(vec![96; 176 * 144])).expect("Y"),
+            Plane::packed(88, 72, 8, Samples::U8(vec![128; 88 * 72])).expect("Cb"),
+            Plane::packed(88, 72, 8, Samples::U8(vec![128; 88 * 72])).expect("Cr"),
+        ],
+        None,
+    )
+    .expect("frame");
+    let packet = encoder.encode(&frame).expect("track encode");
+    assert!(!packet.data.is_empty());
+}

@@ -3,9 +3,19 @@
 
 use craft_media::bitstream::BitWriter;
 
-use crate::mpeg4::encode::dct::{fdct, idct};
-use crate::mpeg4::encode::picture::{Frame, block_origin, block_origin_mut, chroma_mv, dequant, events, median, mvd_bits, predict, put, write_mvd};
-use crate::mpeg4::encode::tables::{self, CBPY, ESCAPE, MCBPC_INTER, MCBPC_INTRA, Tcoef};
+use crate::mpeg4::common::dct::{fdct, idct};
+use crate::mpeg4::common::dequant_h263 as dequant;
+use crate::mpeg4::common::mc::{chroma_mv_1mv, median, predict_halfpel};
+use crate::mpeg4::common::motion_search;
+use crate::mpeg4::common::tables::{self, CBPY, ESCAPE, MCBPC_INTER, MCBPC_INTRA, Tcoef};
+use crate::mpeg4::encode::picture::{Frame, block_origin, block_origin_mut, events, put, write_mvd};
+
+#[inline]
+fn chroma_mv(mv: (i32, i32)) -> (i32, i32) {
+    chroma_mv_1mv(mv, false)
+}
+
+use predict_halfpel as predict;
 
 /// The largest vector component the search tries, in half samples. Without Annex D a vector
 /// component lies in [-16, 15.5] (§6.1.1).
@@ -197,41 +207,7 @@ impl PictureCoder<'_> {
     /// Motion search: the best of the predictor, the neighbours' vectors and zero, a small
     /// diamond search in whole samples, then the eight half-sample positions around it.
     fn search(&self, r: &Frame, mx: usize, my: usize, pred: (i32, i32), cands: &[(i32, i32)]) -> ((i32, i32), u32) {
-        let lambda = self.qp as u32;
-        let cost = |mv: (i32, i32)| -> Option<(u32, u32)> {
-            if !self.mv_ok(mx, my, mv) {
-                return None;
-            }
-            let sad = self.sad(r, mx, my, mv);
-            Some((sad + lambda * (mvd_bits(mv.0 - pred.0) + mvd_bits(mv.1 - pred.1)), sad))
-        };
-        let mut best = ((0, 0), cost((0, 0)).unwrap_or((u32::MAX, u32::MAX)));
-        for &c in cands {
-            let c = (c.0 & !1, c.1 & !1);
-            if let Some(k) = cost(c).filter(|k| k.0 < best.1.0) {
-                best = (c, k);
-            }
-        }
-        for _ in 0..32 {
-            let centre = best.0;
-            for d in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
-                let mv = (centre.0 + d.0, centre.1 + d.1);
-                if let Some(k) = cost(mv).filter(|k| k.0 < best.1.0) {
-                    best = (mv, k);
-                }
-            }
-            if best.0 == centre {
-                break;
-            }
-        }
-        let centre = best.0;
-        for d in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-            let mv = (centre.0 + d.0, centre.1 + d.1);
-            if let Some(k) = cost(mv).filter(|k| k.0 < best.1.0) {
-                best = (mv, k);
-            }
-        }
-        (best.0, best.1.1)
+        motion_search(pred, cands, self.qp as u32, |mv| self.mv_ok(mx, my, mv), |mv| self.sad(r, mx, my, mv))
     }
 
     fn inter_or_intra(&self, r: &Frame, mx: usize, my: usize, pred: (i32, i32), mbs: &[Mb], recon: &mut Frame) -> Mb {

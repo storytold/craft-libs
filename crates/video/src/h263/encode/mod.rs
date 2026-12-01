@@ -25,6 +25,7 @@
 mod picture;
 
 use craft_media::bitstream::BitWriter;
+use craft_media::{CodecId, CodecParams};
 
 pub use crate::mpeg4::{Packet, RateControl, Reconstruction, YuvFrame};
 
@@ -230,6 +231,11 @@ impl Encoder {
         self.since_key = if intra { 1 } else { self.since_key + 1 };
         self.force_key = false;
         Ok(Packet { data, keyframe: intra, pts, quant: qp })
+    }
+
+    /// Track description for muxers (`CodecId::H263`, `s263` tag and coded picture size).
+    pub fn codec_params(&self) -> CodecParams {
+        CodecParams::new(CodecId::H263).with_tag(*b"s263").with_size(self.cfg.width, self.cfg.height)
     }
 
     /// The picture header (§5.1): the baseline PTYPE for a standard size, PLUSPTYPE otherwise.

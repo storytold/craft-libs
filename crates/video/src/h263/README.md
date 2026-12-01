@@ -52,7 +52,8 @@ quantiser or a 1-pass average bitrate, and an intra macroblock after at most 128
   `Encoder::reconstruction` is the picture a decoder makes of the last packet, to within the
   accuracy of the inverse transform.
 
-The encoder has no `codec_params`: `craft_media::CodecId` has no H.263 entry yet.
+`Encoder::codec_params` reports `CodecId::H263` with the `s263` tag. `TrackEncoder` converts an
+8-bit 4:2:0 `VideoFrame` through `Planar8::h263`, and `TrackDecoder` accepts H.263 tracks.
 
 ## Specifications
 
@@ -69,7 +70,6 @@ the tests cut and flip every bit of small streams and expect an error, never a p
 
 ## Not done yet
 
-`TrackDecoder` and `TrackEncoder` integration (`craft_media::CodecId` has no H.263 entry), the
-annexes above in the decoder, and in the encoder every annex (Annex D for vectors beyond the
+The annexes above in the decoder, and in the encoder every annex (Annex D for vectors beyond the
 picture, Annex F, Annex J, Annex I and Annex T would each improve quality or rate) and
 four-vector, B- and PB-pictures. Each is its own change.

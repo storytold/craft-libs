@@ -68,7 +68,7 @@ pub(super) fn dc_scaler(qp: i32, luma: bool) -> i32 {
 
 /// The second inverse quantisation method (H.263 style, §7.4.2.2), saturated to [-2048, 2047].
 #[inline]
-fn dequant(level: i32, qp: i32) -> i32 {
+pub(crate) fn dequant(level: i32, qp: i32) -> i32 {
     dequant_h263(level, qp)
 }
 
@@ -127,7 +127,7 @@ impl DcStore {
 /// The chrominance vector of a 16×16 luminance vector: halved, with every fraction to a half
 /// sample (§7.6.2.2).
 #[inline]
-fn chroma_mv(mv: (i32, i32)) -> (i32, i32) {
+pub(crate) fn chroma_mv(mv: (i32, i32)) -> (i32, i32) {
     chroma_mv_1mv(mv, false)
 }
 
@@ -342,7 +342,7 @@ impl PictureCoder<'_> {
 }
 
 /// The plane and top-left sample of block `b` (0–3 luminance in raster order, 4 Cb, 5 Cr).
-pub(super) fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
+pub(crate) fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
     match b {
         0..=3 => (&f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
         4 => (&f.u, mx * 8, my * 8),
@@ -350,7 +350,7 @@ pub(super) fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane
     }
 }
 
-pub(super) fn block_origin_mut(f: &mut Frame, b: usize, mx: usize, my: usize) -> (&mut Plane, usize, usize) {
+pub(crate) fn block_origin_mut(f: &mut Frame, b: usize, mx: usize, my: usize) -> (&mut Plane, usize, usize) {
     match b {
         0..=3 => (&mut f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
         4 => (&mut f.u, mx * 8, my * 8),
@@ -376,13 +376,13 @@ pub(super) fn mv_pred(mbs: &[Mb], mb_w: usize, mx: usize, my: usize) -> (i32, i3
     }
 }
 
-fn put(w: &mut BitWriter, (code, len): (u16, u8)) {
+pub(crate) fn put(w: &mut BitWriter, (code, len): (u16, u8)) {
     w.write_bits(u32::from(code), u32::from(len));
 }
 
 /// One `motion_code` and `motion_residual` (§7.6.3), the difference wrapped into the range of
 /// `fcode`.
-fn write_mvd(w: &mut BitWriter, d: i32, fcode: u8) {
+pub(crate) fn write_mvd(w: &mut BitWriter, d: i32, fcode: u8) {
     let r_size = u32::from(fcode - 1);
     let f = 1i32 << r_size;
     let (low, high, range) = (-32 * f, 32 * f - 1, 64 * f);
@@ -407,7 +407,7 @@ fn write_mvd(w: &mut BitWriter, d: i32, fcode: u8) {
 }
 
 /// The run-length events of a block from scan position `start`, as `(run, level)`.
-fn events(levels: &[i16; 64], start: usize) -> Vec<(usize, i32)> {
+pub(crate) fn events(levels: &[i16; 64], start: usize) -> Vec<(usize, i32)> {
     let mut out = Vec::new();
     let mut run = 0;
     for &z in &ZIGZAG[start..] {

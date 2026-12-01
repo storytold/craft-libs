@@ -78,6 +78,11 @@ mod track;
 ))]
 pub use track::{TrackDecoder, TrackDecoderOptions};
 
+#[cfg(feature = "h263-encode")]
+mod track_encode;
+#[cfg(feature = "h263-encode")]
+pub use track_encode::{Planar8, TrackEncoder};
+
 #[cfg(any(feature = "apv-decode", feature = "apv-encode"))]
 pub mod apv;
 
