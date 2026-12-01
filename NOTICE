@@ -502,3 +502,9 @@ crates/raster3d/tests/it/reference/pdfcraft.rs are adapted from:
   Version 2.0, at your option.
   https://github.com/storytold/pdfcraft
   Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors.
+
+The DCL parser in crates/dcl (craft-dcl) is moved from CADCraft, unchanged, with its tests:
+- CADCraft, crates/engine/src/lisp/dcl.rs, revision 5e12481c3c0477a738e48c7265b1f15147ea38a9
+  (storytold/cadcraft#3565), licensed MIT OR Apache-2.0.
+  https://github.com/storytold/cadcraft
+  Copyright (c) 2026 ArtCraft Team and the CADCraft contributors.
