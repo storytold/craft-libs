@@ -1,0 +1,187 @@
+//! Items that are members of the collection's run (`Collection::MEMBERS`): sensed with their parts in the collection's
+//! arena, updated, painted and finished at their rows, reported as sub-nodes of the collection.
+
+use super::{ITEM_NODE, ItemsHooks, key_hash};
+use crate::contract::collection::ShownRow;
+use crate::contract::run;
+use crate::contract::{Collection, Component as _, Cx, Internal, ItemOpener, ItemOutput as _, Meta as _};
+use crate::primitives::sensing::{self, MemberSpec};
+use crate::runtime::access::{self, SetPosition};
+use crate::runtime::env::{ArenaId, Env};
+use crate::style::Flags;
+use craft_behavior::Sense;
+use egui::{Context, Id, Rect, Ui, ViewportId};
+use std::any::Any;
+use std::collections::HashMap;
+
+/// A member with its id, whether it is enabled, its sense and what its run prepared.
+type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, run::MemberPrep<I>);
+
+/// A visible item of a members collection, built by the row loop and shown once every member has joined the arena.
+pub(super) struct Member<K, I> {
+    pub at: usize,
+    pub key: K,
+    pub item: I,
+    pub row: Rect,
+    /// The row's clip: below the frozen rows.
+    pub clip: Rect,
+    /// The row's flags: selected, lead, expanded, current, dragging, drop target.
+    pub flags: Flags,
+    pub position: SetPosition,
+    pub renaming: bool,
+    pub openers: Vec<ItemOpener>,
+    /// The member's place in the pass's shown rows.
+    pub shown: usize,
+}
+
+impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
+    /// Runs each member's parts step, joins the members to the collection's arena in one read, then runs each member's
+    /// update, paint, report and finish at its row; leaves the hovered member's tooltip for step 16 and reports its
+    /// output as the collection's item events.
+    pub(super) fn show_members(
+        &mut self,
+        comp: &mut C,
+        ui: &mut Ui,
+        cx: &mut Cx<'_, C>,
+        ((ctx, id, rtl), env): ((&Context, Id, bool), &Env),
+        members: Vec<Member<C::Key, C::Item<'r>>>,
+        shown_rows: &mut [ShownRow<C::Key>],
+    ) {
+        let enabled = cx.core.resolved.enabled;
+        let reported = cx.core.node;
+        let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
+        let hover = sensing::read_outcome(ctx, ArenaId::new(id)).hover;
+        let mut prepared: Vec<Prepared<C::Key, C::Item<'r>>> = members
+            .into_iter()
+            .map(|member| {
+                let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
+                let member_id = item_id(ctx, id, &key);
+                let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
+                let item_sense = item.sense();
+                let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
+                let member = Member { at, key, item: (), row, clip, flags, position, renaming, openers, shown };
+                (member, member_id, on, item_sense, prep)
+            })
+            .collect();
+        let specs: Vec<MemberSpec<'_>> = prepared
+            .iter()
+            .map(|(member, member_id, on, _, prep)| MemberSpec {
+                id: *member_id,
+                rect: member.row,
+                sense: prep.sense,
+                parts: prep.decls.parts(),
+                enabled: *on,
+            })
+            .collect();
+        let sensed = sensing::sense_members(ui, ArenaId::new(id), &specs);
+        drop(specs);
+        let clip = ui.clip_rect();
+        for ((member, member_id, on, item_sense, prep), sensed) in prepared.drain(..).zip(sensed) {
+            let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
+            let node = run::MemberNode { owner: id, part: ITEM_NODE.at(key_hash(&key)), parent, position, flags, enabled: on, item_sense, reported };
+            ui.set_clip_rect(row_clip);
+            let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
+            ui.set_clip_rect(clip);
+            if tip.is_some() {
+                cx.core.member_tip = tip;
+            }
+            if let Some(shown) = shown_rows.get_mut(shown) {
+                shown.openers = self.item_openers(ui, ctx, id, enabled, openers);
+            }
+            let label = output.label_rect().unwrap_or(row);
+            self.report_item_output(ctx, id, &key, output);
+            if renaming {
+                self.rename_row(comp, ui, (ctx, id, rtl), (at, &key), label);
+            }
+        }
+    }
+}
+
+/// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id. A key takes
+/// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in the same pass of the
+/// viewport, or in the next pass. From then on the keys of that hash are listed for the collection, the earlier key
+/// first and the others in the order they came, and the key at place `n` of the list takes `("key", hash)` for `n` 0
+/// and `("key", hash, n)` after, in every later pass, whichever of them the pass shows.
+pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    let hash = key_hash(key);
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    // Measuring items must not mark the collection itself as shown.
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
+        if slots.pass != Some((viewport, pass_nr)) {
+            slots.last = std::mem::take(&mut slots.seen);
+            slots.pass = Some((viewport, pass_nr));
+        }
+        slots.slot(hash, key)
+    });
+    if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
+}
+
+/// The item keys of one collection, by key hash: the key that held each hash in this pass and in the pass before, and
+/// the keys of each hash that two unequal keys shared, in the order they met, kept across passes until the collection's
+/// shown state is evicted. Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+#[derive(Clone, Default)]
+struct KeySlots {
+    pass: Option<(ViewportId, u64)>,
+    seen: HashMap<u64, Box<dyn HeldKey>>,
+    last: HashMap<u64, Box<dyn HeldKey>>,
+    shared: HashMap<u64, Vec<Box<dyn HeldKey>>>,
+}
+
+/// An erased key that retains its concrete equality and clone operations.
+trait HeldKey: Any + Send + Sync {
+    fn clone_box(&self) -> Box<dyn HeldKey>;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<K: Clone + Eq + Send + Sync + 'static> HeldKey for K {
+    fn clone_box(&self) -> Box<dyn HeldKey> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl Clone for Box<dyn HeldKey> {
+    fn clone(&self) -> Self {
+        self.as_ref().clone_box()
+    }
+}
+
+impl KeySlots {
+    /// The place of `key` among the keys of its hash in the collection.
+    fn slot<K: Clone + Eq + Send + Sync + 'static>(&mut self, hash: u64, key: &K) -> usize {
+        let same = |held: &dyn HeldKey| held.as_any().downcast_ref::<K>() == Some(key);
+        if let Some(keys) = self.shared.get_mut(&hash) {
+            return keys.iter().position(|held| same(held.as_ref())).unwrap_or_else(|| {
+                keys.push(Box::new(key.clone()));
+                keys.len() - 1
+            });
+        }
+        let holder = self.seen.remove(&hash).or_else(|| self.last.remove(&hash));
+        match holder {
+            None => {
+                self.seen.insert(hash, Box::new(key.clone()));
+                0
+            }
+            Some(first) if same(first.as_ref()) => {
+                self.seen.insert(hash, first);
+                0
+            }
+            Some(first) => {
+                self.shared.insert(hash, vec![first, Box::new(key.clone())]);
+                1
+            }
+        }
+    }
+}
+
+/// The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its
+/// item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the
+/// focused collection.
+pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id {
+    access::sub_node_id(id, ITEM_NODE.at(key_hash(key)))
+}
