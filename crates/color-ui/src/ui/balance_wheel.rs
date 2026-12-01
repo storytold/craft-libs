@@ -43,7 +43,6 @@ pub struct BalanceWheelStyle {
     inset: f32,
     slider_width: f32,
     gap: f32,
-    least: f32,
     most: f32,
     cross_size: f32,
     well: StyleColor,
@@ -131,7 +130,6 @@ impl Component for BalanceWheel<'_> {
             inset: t.space.gap.tight,
             slider_width: t.size.hit.target,
             gap: t.space.gap.tight,
-            least: t.size.plot.height,
             most: t.size.plot.width,
             cross_size: t.size.icon.sm,
             well: cx.color(t.color.surface.sunken),
@@ -142,7 +140,10 @@ impl Component for BalanceWheel<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let extra = if self.lightness.is_some() { cx.style.slider_width + cx.style.gap } else { 0.0 };
-        cx.picture_size(cx.style.least + extra, f32::INFINITY, |width| (width - extra).max(0.0).min(cx.style.most.max(cx.style.least)))
+        // The wheel shrinks with the room it is given down to its parts: the ring at its full width on either side of
+        // the centre cross. A row of wheels in a narrow inspector shrinks them rather than running past its edge.
+        let least = 2.0 * (cx.style.inset + cx.style.ring_max) + cx.style.cross_size;
+        cx.picture_size(least + extra, f32::INFINITY, |width| (width - extra).max(least).min(cx.style.most.max(least)))
     }
 
     fn sense(&self) -> Sense {
@@ -220,14 +221,15 @@ impl Component for BalanceWheel<'_> {
         ui.content_painter(cx).painter.add(ring_mesh(&g));
         let draw = ui.draw();
         draw.fill(&PaintShape::Circle(g.center, g.inner), cx.style.well);
-        let half = cx.style.cross_size / 2.0;
-        for axis in [vec2(half, 0.0), vec2(0.0, half)] {
-            draw.stroke(&PaintShape::Path(vec![g.center - axis, g.center + axis]), StrokeWidth::Thin, cx.style.cross);
-        }
         if let Some(value) = cx.value().copied() {
             let [x, y] = bounded(value);
             let at = g.center + vec2(x as f32, -(y as f32)) * g.inner;
             draw.marker(&cx.style.knob, &Marker::hollow(at));
+        }
+        // The centre cross lies over the puck, so a puck at rest reads as a crosshair circle.
+        let half = cx.style.cross_size / 2.0;
+        for axis in [vec2(half, 0.0), vec2(0.0, half)] {
+            draw.stroke(&PaintShape::Path(vec![g.center - axis, g.center + axis]), StrokeWidth::Thin, cx.style.cross);
         }
         if let Some((value, range)) = &mut self.lightness {
             let rect = Rect::from_min_size(cx.rect.min, vec2(cx.style.slider_width.min(cx.rect.width()), cx.rect.height()));

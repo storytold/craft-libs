@@ -40,9 +40,7 @@ const SEPARATOR: PartKey = PartKey::new("separator");
 const NAME_ROLE: TypeRole = TypeRole::Label;
 /// The face of a heading row's name.
 const HEADING_ROLE: TypeRole = TypeRole::BodyStrong;
-/// A plain row's value cell is this many button sides wide.
-const VALUE_SIDES: f32 = 6.0;
-/// A property's value cell is at least this many button sides wide: a row whose parts leave less starts its value
+/// A row's value cell is at least this many button sides wide: a row whose parts leave less starts its value
 /// before the value column.
 const LEAST_VALUE_SIDES: f32 = 3.0;
 
@@ -221,9 +219,9 @@ impl<'a> PropertyRowInfo<'a> {
 pub enum Cell {
     /// The value cell.
     Value,
-    /// The trailing cell of a group row.
+    /// A group row's value (a mask's mode), in the value column; a group that shows nothing there takes no room.
     Trailing,
-    /// The content of a plain row.
+    /// The content of a plain row: in the value column after its name, or across the row when it has no name.
     Content,
     /// The list of a detail row.
     DetailList,
@@ -317,16 +315,19 @@ impl<'a> PropertyRows<'a> {
                 _ => None,
             })
             .collect();
-        // What each property's value takes at its least: a value cell keeps at least that much, so a value is not cut.
+        // What each row's value takes at its least: a value cell keeps at least that much, so a value is not cut.
         let needs: Vec<f32> = rows
             .iter()
             .enumerate()
-            .map(|(at, row)| match row.kind {
-                RowKind::Property { .. } => {
-                    let mut stack = Stack::new().id_salt(("propertyRows.value", at));
-                    stack.measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, Cell::Value)).x
-                }
-                _ => 0.0,
+            .map(|(at, row)| {
+                let part = match row.kind {
+                    RowKind::Property { .. } => Cell::Value,
+                    RowKind::Group { .. } => Cell::Trailing,
+                    RowKind::Plain => Cell::Content,
+                    _ => return 0.0,
+                };
+                let mut stack = Stack::new().id_salt(("propertyRows.value", at));
+                stack.measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, part)).x
             })
             .collect();
 
@@ -480,9 +481,7 @@ struct RowSizes {
     pad: f32,
     /// The gap between neighbouring parts.
     gap: f32,
-    /// The width of a plain row's value cell.
-    value: f32,
-    /// The least width of a property's value cell.
+    /// The least width of a row's value cell.
     least_value: f32,
     /// Where the property values start, from the list cell's leading edge: the value column.
     column: f32,
@@ -493,7 +492,7 @@ impl RowSizes {
         let side = tokens.size.control.sm;
         let pad = tokens.space.pad.regular;
         let md = tokens.size.control.md;
-        RowSizes { side, pad, gap: pad / 2.0, value: md * VALUE_SIDES, least_value: md * LEAST_VALUE_SIDES, column: 0.0 }
+        RowSizes { side, pad, gap: pad / 2.0, least_value: md * LEAST_VALUE_SIDES, column: 0.0 }
     }
 
     /// The sizes with the value column at `column`.
@@ -560,6 +559,17 @@ impl Cursor {
     fn rest(&self) -> Rect {
         Rect::from_min_max(pos2(self.left, self.mid - self.side / 2.0), pos2(self.right.max(self.left), self.mid + self.side / 2.0))
     }
+
+    /// The rest of the row split into the name and the value: the value starts at the value column, or earlier where
+    /// the row's parts leave the value less than it needs. A value that measured its need keeps that; the least value
+    /// width stands in for one that did not.
+    fn value_column(&self, list: Rect, sizes: &RowSizes, need: f32) -> (Rect, Rect) {
+        let least = if need > 0.0 { need } else { sizes.least_value };
+        let column = (list.left() + sizes.column).min(self.right - least).max(self.left);
+        let rest = self.rest();
+        let name = Rect::from_min_max(rest.min, pos2((column - sizes.gap).max(rest.left()), rest.bottom()));
+        (name, Rect::from_min_max(pos2(column, rest.top()), rest.max))
+    }
 }
 
 impl Places {
@@ -579,8 +589,14 @@ impl Places {
                 places.gate = gate.map(|_| cursor.lead(sizes.side));
                 places.icon = icon.as_ref().map(|_| cursor.lead(sizes.side));
                 places.reset = reset.then(|| cursor.trail(sizes.side));
-                places.trailing = Some(cursor.trail(sizes.side));
-                places.name = Some(cursor.rest());
+                // A group that carries a value (a mask's mode) shows it in the value column, as a property does.
+                if need > 0.0 {
+                    let (name, value) = cursor.value_column(list, sizes, need);
+                    places.trailing = Some(value);
+                    places.name = Some(name);
+                } else {
+                    places.name = Some(cursor.rest());
+                }
             }
             RowKind::Property { animation, graphs, navigator, reset } => {
                 places.graphs = graphs.map(|_| cursor.lead(sizes.side));
@@ -593,18 +609,21 @@ impl Places {
                     places.add = Some(cursor.trail(sizes.side));
                     places.previous = Some(cursor.trail(sizes.side));
                 }
-                // The value starts at the value column, or earlier where the row's parts leave the value less than it
-                // needs.
-                // A value that measured its need keeps that; the least value width stands in for one that did not.
-                let least = if need > 0.0 { need } else { sizes.least_value };
-                let column = (list.left() + sizes.column).min(cursor.right - least).max(cursor.left);
-                let rest = cursor.rest();
-                places.value = Some(Rect::from_min_max(pos2(column, rest.top()), rest.max));
-                places.name = Some(Rect::from_min_max(rest.min, pos2((column - sizes.gap).max(rest.left()), rest.bottom())));
+                let (name, value) = cursor.value_column(list, sizes, need);
+                places.value = Some(value);
+                places.name = Some(name);
             }
             RowKind::Plain => {
-                places.value = Some(cursor.trail(sizes.value));
-                places.name = Some(cursor.rest());
+                // A plain row keeps the stopwatch's place too, so its name lines up with the properties' names. Its
+                // content stands in the value column after the name; a row without a name gives it the whole row.
+                cursor.lead(sizes.side);
+                if row.label.as_str().is_empty() {
+                    places.value = Some(cursor.rest());
+                } else {
+                    let (name, value) = cursor.value_column(list, sizes, need);
+                    places.value = Some(value);
+                    places.name = Some(name);
+                }
             }
             RowKind::Heading => {
                 cursor.left = list.left() + sizes.pad;
@@ -922,8 +941,10 @@ pub struct RowItemStyle {
     /// The row's name.
     #[style(text)]
     name: TextLook,
-    /// A group's icon.
+    /// A group's icon (a mask's shape), in the accent ink as the shape is drawn over the picture.
     icon: StyleColor,
+    /// The side of a group's icon, centred in its button-sized place.
+    icon_side: f32,
     /// A selected row's fill.
     selected: StyleColor,
     /// The rule above a row that starts a section.
@@ -984,7 +1005,8 @@ impl Component for RowItem<'_> {
             surface: SurfaceLook::new(Stateful::new(cx.color(color.surface.panel))),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
-            icon: cx.color(color.text.muted),
+            icon: cx.color(color.accent.solid),
+            icon_side: cx.tokens.size.icon.sm,
             selected: cx.color(color.accent.soft),
             accent: cx.color(color.accent.solid),
             rule: cx.tokens.stroke.thin,
@@ -1057,7 +1079,7 @@ impl Component for RowItem<'_> {
         draw.edge_rule(RuleKind::Divider, row, RectSide::Bottom);
         let Some(places) = self.places() else { return };
         if let (RowKind::Group { icon: Some(icon), .. }, Some(rect)) = (&self.info.kind, places.icon) {
-            draw.icon(rect, &icon.clone().color(style.icon));
+            draw.icon(Rect::from_center_size(rect.center(), Vec2::splat(style.icon_side)), &icon.clone().color(style.icon));
         }
         if let Some(name) = places.name {
             let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
