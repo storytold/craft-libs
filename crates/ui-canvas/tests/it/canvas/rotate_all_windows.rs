@@ -1,9 +1,13 @@
 //! Rotate All Windows exposes a checkbox and reports only the tool's absolute drag angles (#18739).
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, Mixed};
-use craft_ui::canvas::{Canvas, Momentary, MomentaryCommands, NavigateBar, NavigationOptions, NoTool, RotateViewTool, ToolHost, tool_pass};
+use craft_behavior::{CancelReason, CanvasView, Mixed};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, Momentary, MomentaryCommands, NavigateBar, NavigationOptions, NoTool, RotateViewTool, ToolAction, ToolContext, ToolHost,
+    ToolPath, ToolPointer, tool_pass,
+};
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::primitives::Draw;
 use craft_ui::runtime::commands::FirePhase;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect};
@@ -121,4 +125,56 @@ fn escape_and_direct_angle_edits_report_no_shared_rotation() {
         rig.fixture.frame(Vec::new());
         assert_eq!(rig.angle.get(), None, "a direct field edit stays local");
     }
+}
+
+/// Produces the two callbacks' requests at the merge boundary without depending on Escape routing in the fixture.
+struct SharedThenLocal;
+
+impl CanvasTool for SharedThenLocal {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if let Some(space) = cx.space() {
+            cx.rotate_view(space.view.rotation(30.0));
+        }
+    }
+
+    fn hover(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(space) = cx.space() {
+            cx.set_view(space.view.rotation(0.0));
+        }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        NoTool.command_form()
+    }
+}
+
+#[trial]
+fn a_later_local_callback_supersedes_the_shared_drag_angle() {
+    let reply = Rc::new(RefCell::new(None));
+    let shown_reply = Rc::clone(&reply);
+    let mut tool = SharedThenLocal;
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(1500.0, 1000.0), 0.25);
+        Canvas::new("Document").document(Size::new(3000.0, 2000.0)).view(view).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                *shown_reply.borrow_mut() = Some(ToolHost::new().run(ui, &pass, &mut tool));
+            }
+        });
+    });
+    fixture.settle();
+    let center = reply.borrow().as_ref().and_then(|reply| reply.view).expect("the tool's view").rect.center();
+    fixture.frame(vec![pointer::moved(center)]);
+    let reply = reply.borrow();
+    let reply = reply.as_ref().expect("the host response");
+    assert_eq!(reply.view.expect("the later local view").rotation, 0.0);
+    assert_eq!(reply.rotation, None, "a local view callback must supersede earlier shared rotation metadata");
 }

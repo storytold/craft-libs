@@ -21,7 +21,7 @@ pub(crate) mod stories;
 pub(crate) mod testing;
 mod words;
 
-mod tool;
+pub(crate) mod tool;
 mod tool_groups;
 mod tool_host;
 

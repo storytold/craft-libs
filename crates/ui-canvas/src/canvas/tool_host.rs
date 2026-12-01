@@ -1132,7 +1132,6 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.snapped.extend(asked.snapped);
         self.requests.urls.extend(asked.urls);
         self.requests.pan = asked.pan.or(self.requests.pan);
-        self.requests.rotation = asked.rotation.or(self.requests.rotation);
         if let Some(request) = asked.drag {
             self.request_session(request);
         }
@@ -1140,6 +1139,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
             self.scroll_past(at);
         }
         if let Some(view) = asked.view {
+            // The last view wins, including a local Escape/reset that supersedes a drag earlier in this pass.
+            self.requests.rotation = asked.rotation;
             if let Some(space) = self.space.as_mut() {
                 space.set_view(view);
             }

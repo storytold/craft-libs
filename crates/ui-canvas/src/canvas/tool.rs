@@ -458,6 +458,7 @@ impl<'a> ToolContext<'a> {
     pub fn set_view(&mut self, view: CanvasView) {
         self.requests.view = Some(view);
         self.requests.ease = None;
+        self.requests.rotation = None;
         if let Some(space) = self.space.as_mut() {
             space.set_view(view);
         }
@@ -966,5 +967,31 @@ impl CanvasTool for NoTool {
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Freehand("the canvas has no tool, so there is nothing to do by keyboard")
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod rotation_request_trials {
+    use super::ToolContext;
+    use crate::testing::trial;
+    use craft_behavior::CanvasView;
+    use craft_behavior::kurbo::Point;
+    use egui::Rect;
+
+    #[trial]
+    fn a_local_view_supersedes_the_drag_angle_requested_in_the_same_call() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.expect("the replacement view").rotation, 0.0);
+        assert_eq!(asked.rotation, None, "the local view supersedes the earlier shared drag angle");
+
+        cx.set_view(view);
+        cx.rotate_view(view.rotation(-45.0));
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.expect("the final drag view").rotation, -45.0);
+        assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
     }
 }
