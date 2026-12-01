@@ -2394,6 +2394,124 @@ fn a_pointer_resting_after_a_handled_press_gets_the_tip_again() {
     assert!(fixture.texts().iter().any(|run| run.text == TIP), "the tip shows again once the pointer rested for the tooltip delay");
 }
 
+/// A tool that asks for a hud beside a fixed screen point on every drag step.
+struct Pinned {
+    at: Pos2,
+}
+
+impl CanvasTool for Pinned {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.hud_at(self.at, vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())]);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Pinned command")
+    }
+}
+
+#[trial]
+fn a_hud_at_a_point_stays_there_while_the_pointer_drags() {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let pinned = Rc::new(Cell::new(Pos2::ZERO));
+    let pin = Rc::clone(&pinned);
+    let tool = RefCell::new(Pinned { at: Pos2::ZERO });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        tool.borrow_mut().at = pin.get();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    pinned.set(centre);
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    let mut places = Vec::new();
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+        let painted = fixture.texts().iter().find(|run| run.text.contains("123 px")).map(|run| run.rect.min);
+        places.push((reported.get(), painted));
+    }
+    assert!(places.iter().all(|(at, _)| *at == Some(centre)), "the host reports the hud at the pinned point: {places:?}");
+    assert!(places[0].1.is_some() && places.iter().all(|(_, painted)| *painted == places[0].1), "and paints it in one place: {places:?}");
+}
+
+/// A tool that asks on every pass for a hud, beside `at` when given and beside the pointer otherwise.
+struct Steady {
+    at: Option<Pos2>,
+}
+
+impl CanvasTool for Steady {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        let rows = vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())];
+        match self.at {
+            Some(at) => cx.hud_at(at, rows),
+            None => cx.hud(rows),
+        }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Steady command")
+    }
+}
+
+/// The place the host reports a [`Steady`] tool's hud at, with no pointer ever over the canvas, and whether its box
+/// is painted.
+fn hud_with_no_pointer(at: Option<Pos2>) -> (Option<Pos2>, bool) {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let tool = RefCell::new(Steady { at });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    (reported.get(), fixture.texts().iter().any(|run| run.text.contains("123 px")))
+}
+
+/// A hud at a named place needs no pointer to stand beside, so it shows with none over the canvas; a hud beside the
+/// pointer has nowhere to go then.
+#[trial]
+fn a_hud_at_a_point_shows_without_a_pointer() {
+    let at = Pos2::new(120.0, 80.0);
+    assert_eq!(hud_with_no_pointer(Some(at)), (Some(at), true), "the hud stands at its point, painted");
+    assert_eq!(hud_with_no_pointer(None), (None, false), "a hud beside the pointer waits for one");
+}
+
 /// A tool that keeps the points of its gesture: the press and every drag.
 #[derive(Default)]
 struct Trail {
