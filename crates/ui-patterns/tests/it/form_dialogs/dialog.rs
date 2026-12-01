@@ -360,8 +360,7 @@ fn a_radio_row_before_a_wider_caption_leaves_no_band_over_the_footer() {
 }
 
 /// A form dialog whose fields fill their rows, with a name row, a radio group and a four-line description holding
-/// `description`. Returns the
-/// description field's rect and OK's rect.
+/// `description`. Returns the description field's rect and OK's rect.
 fn described(description: &'static str) -> (egui::Rect, egui::Rect) {
     let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Motion"), ("type", "scale"), ("notes", description)])));
     let mut fixture = Fixture::new(move |ui| {
