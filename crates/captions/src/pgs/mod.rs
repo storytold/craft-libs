@@ -32,7 +32,7 @@ pub use segment::{
     pcs, pds, wds,
 };
 
-use crate::bitmap::{BitmapCue, BitmapTrack, Rgba, tick_from_90k, tick_to_90k};
+use crate::bitmap::{BitmapCue, BitmapTrack, Rgba, tick_from_90k, tick_to_90k, warn};
 use crate::time::Tick;
 
 /// What went wrong reading or writing presentation graphics.
@@ -206,13 +206,13 @@ pub fn read_sup(data: &[u8]) -> Result<(Vec<TimedSegment>, Vec<String>)> {
     let mut pos = 0;
     while pos < data.len() {
         let Some(header) = data.get(pos..pos + 13).filter(|h| h.starts_with(b"PG")) else {
-            warnings.push(format!("byte {pos}: not a segment; the rest of the file was skipped"));
+            warn(&mut warnings, || format!("byte {pos}: not a segment; the rest of the file was skipped"));
             break;
         };
         let field = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
         let length = usize::from(u16::from_be_bytes([header[11], header[12]]));
         let Some(segment) = data.get(pos + 10..pos + 13 + length) else {
-            warnings.push(format!("byte {pos}: the segment is cut off"));
+            warn(&mut warnings, || format!("byte {pos}: the segment is cut off"));
             break;
         };
         segments.push(TimedSegment { pts: pts_clock.continued(field(2)), dts: dts_clock.continued(field(6)), data: segment.to_vec() });
@@ -249,9 +249,12 @@ pub fn read(data: &[u8]) -> Result<BitmapTrack> {
 
 /// [`read`] with the colour matrix given (`None` picks it by the video height).
 pub fn read_with(data: &[u8], matrix: Option<ColorMatrix>) -> Result<BitmapTrack> {
-    let (segments, warnings) = read_sup(data)?;
+    let (segments, mut warnings) = read_sup(data)?;
     let mut track = decode_segments(&segments, matrix);
-    track.warnings.splice(0..0, warnings);
+    for w in std::mem::take(&mut track.warnings) {
+        warn(&mut warnings, || w);
+    }
+    track.warnings = warnings;
     Ok(track)
 }
 

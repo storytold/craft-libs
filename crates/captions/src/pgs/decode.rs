@@ -2,7 +2,7 @@
 
 use super::segment::{Composition, CompositionState, ObjectFragment, PaletteEntry, Segment, Window, parse_segment};
 use super::{ColorMatrix, TimedSegment};
-use crate::bitmap::{Bitmap, BitmapCue, BitmapTrack, MAX_BITMAP_PIXELS, MAX_TRACK_PIXELS, Rgba, close_open_ends};
+use crate::bitmap::{Bitmap, BitmapCue, BitmapTrack, MAX_BITMAP_PIXELS, MAX_TRACK_PIXELS, Rgba, close_open_ends, warn};
 use crate::time::Tick;
 use std::collections::BTreeMap;
 
@@ -56,7 +56,7 @@ impl Budget {
         self.pixels = self.pixels.saturating_add(pixels);
         if self.pixels > MAX_TRACK_PIXELS && !self.full {
             self.full = true;
-            warnings.push(format!("more than {MAX_TRACK_PIXELS} pixels: the rest of the stream was skipped"));
+            warn(warnings, || format!("more than {MAX_TRACK_PIXELS} pixels: the rest of the stream was skipped"));
         }
         !self.full
     }
@@ -73,11 +73,11 @@ pub fn decode_segments(segments: &[TimedSegment], matrix: Option<ColorMatrix>) -
         }
         match parse_segment(&segment.data) {
             Ok(s) => d.segment(segment.pts, s),
-            Err(e) => d.track.warnings.push(format!("segment {i} was skipped: {e}")),
+            Err(e) => warn(&mut d.track.warnings, || format!("segment {i} was skipped: {e}")),
         }
     }
     if d.composition.is_some() {
-        d.track.warnings.push("the last display set has no end segment".into());
+        warn(&mut d.track.warnings, || "the last display set has no end segment".into());
         d.show();
     }
     d.track.cues.sort_by_key(|c| c.start);
@@ -90,7 +90,7 @@ impl Decoder {
         match segment {
             Segment::Composition(c) => {
                 if self.composition.is_some() {
-                    self.track.warnings.push("a display set has no end segment".into());
+                    warn(&mut self.track.warnings, || "a display set has no end segment".into());
                     self.show();
                 }
                 if self.track.width == 0 && self.track.height == 0 {
@@ -128,7 +128,7 @@ impl Decoder {
         } else if let Some(p) = self.epoch.pending.get_mut(&id) {
             p.data.extend_from_slice(&data);
         } else {
-            self.track.warnings.push(format!("object {id}: a fragment without its first one was skipped"));
+            warn(&mut self.track.warnings, || format!("object {id}: a fragment without its first one was skipped"));
             return;
         }
         if !last {
@@ -140,7 +140,7 @@ impl Decoder {
         self.epoch.pixels -= replaced;
         let count = usize::from(p.width) * usize::from(p.height);
         if self.epoch.pixels + count > MAX_EPOCH_PIXELS {
-            self.track.warnings.push(format!("object {id} was skipped: the epoch's objects hold more than {MAX_EPOCH_PIXELS} pixels"));
+            warn(&mut self.track.warnings, || format!("object {id} was skipped: the epoch's objects hold more than {MAX_EPOCH_PIXELS} pixels"));
             return;
         }
         match super::rle::rle_decode(p.width, p.height, &p.data) {
@@ -148,7 +148,7 @@ impl Decoder {
                 self.epoch.pixels += pixels.len();
                 self.epoch.objects.insert(id, Object { width: p.width, height: p.height, pixels });
             }
-            Err(e) => self.track.warnings.push(format!("object {id} was skipped: {e}")),
+            Err(e) => warn(&mut self.track.warnings, || format!("object {id} was skipped: {e}")),
         }
     }
 
@@ -167,14 +167,14 @@ impl Decoder {
         let palette: Vec<Rgba> = match self.epoch.palettes.get(&composition.palette_id) {
             Some(entries) => entries.iter().map(|e| e.map_or(Rgba::TRANSPARENT, |e| e.to_rgba(matrix))).collect(),
             None => {
-                self.track.warnings.push(format!("palette {} is not defined", composition.palette_id));
+                warn(&mut self.track.warnings, || format!("palette {} is not defined", composition.palette_id));
                 Vec::new()
             }
         };
         let mut bitmaps = Vec::new();
         for placed in &composition.objects {
             let Some(object) = self.epoch.objects.get(&placed.object_id) else {
-                self.track.warnings.push(format!("object {} is not defined", placed.object_id));
+                warn(&mut self.track.warnings, || format!("object {} is not defined", placed.object_id));
                 continue;
             };
             // The part of the object shown, in object coordinates, and where it goes on the frame.
