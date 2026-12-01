@@ -243,6 +243,8 @@ pub(crate) struct ToolRequests {
     pub(crate) pan: Option<bool>,
     /// An absolute angle produced by a Rotate View drag, from [`ToolContext::rotate_view`].
     pub(crate) rotation: Option<f64>,
+    /// A valid discrete Zoom click, including a source view that is already at its limit.
+    pub(crate) zoom_step: Option<super::ViewZoomStep>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
     pub(crate) hud: Option<Vec<(Label, String)>>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -471,6 +473,11 @@ impl<'a> ToolContext<'a> {
         self.requests.ease = Some(ViewEase { anchor });
     }
 
+    /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
+    pub(crate) fn zoom_step(&mut self, out: bool) {
+        self.requests.zoom_step = Some(super::ViewZoomStep { out });
+    }
+
     /// Paints marching ants along `points` (closed when `closed`) in a paint call; it paints nothing in any other.
     /// The ants march on the runtime's pass clock, step by step, and the pass asks for its next repaint a step ahead
     /// only while some are painted; where motion is off they stand still.
@@ -525,6 +532,16 @@ impl<'a> ToolContext<'a> {
     pub fn snap_rect_of(&mut self, rect: kurbo::Rect, kinds: SnapKinds) -> kurbo::Vec2 {
         let Some(snap) = self.snap else { return kurbo::Vec2::ZERO };
         let (offset, lines) = snap.rect_of(rect, self.mods, kinds);
+        self.requests.snapped.extend(lines);
+        offset
+    }
+
+    /// [`snap_rect`](Self::snap_rect) by the rect's edges only, never its centre, and only to the lines that run along
+    /// an axis in `along` (`Axis::Y` lines move it across x): a frame moved onto other layers' edges, or held to one
+    /// direction with Shift. Zero when Control suspends snapping or the canvas has no snap.
+    pub fn snap_rect_edges(&mut self, rect: kurbo::Rect, along: &[Axis]) -> kurbo::Vec2 {
+        let Some(snap) = self.snap else { return kurbo::Vec2::ZERO };
+        let (offset, lines) = snap.rect_edges_of(rect, self.mods, SnapKinds::ALL, along);
         self.requests.snapped.extend(lines);
         offset
     }
@@ -993,5 +1010,23 @@ pub(crate) mod rotation_request_trials {
         let asked = cx.take_requests();
         assert_eq!(asked.view.map(|view| view.rotation), Some(-45.0));
         assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
+    }
+
+    #[trial]
+    fn local_rotation_overrides_and_zoom_click_receipts_remain_independent() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.zoom_step(true);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, None, "the later local view replaces shared rotation");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(true), "a valid discrete click stays a receipt");
+
+        cx.rotate_view(view.rotation(-45.0));
+        cx.zoom_step(false);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, Some(-45.0), "a receipt alone does not replace the view");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(false));
     }
 }
