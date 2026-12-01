@@ -591,12 +591,17 @@ impl Line<'_> {
     }
 
     /// Shows `body` across the form for a full-width row, without a label, or else beside the row's label.
-    fn show_body(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    fn show_body(&self, ui: &mut Ui, body: impl FnMut(&mut Ui)) {
         if self.param.option().full_width() {
-            Row::new().id_salt(self.key).enabled(self.enabled).fill().show(ui, |ui, _| body(ui));
+            self.show_across(ui, body);
         } else {
             self.show(ui, body);
         }
+    }
+
+    /// Shows `body` across the form, without a label.
+    fn show_across(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+        Row::new().id_salt(self.key).enabled(self.enabled).fill().show(ui, |ui, _| body(ui));
     }
 }
 
@@ -1423,26 +1428,36 @@ impl<'p> Pass<'p> {
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
-                    let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
-                    if let Some(key) = &option_prefix {
-                        radio = radio.automation_key(crate::runtime::access::part_key(key, id));
-                    }
-                    if let Some(reason) = line.param.disabled_reason(id) {
-                        radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
-                    }
-                    if let Some(detail) = details.get(at) {
-                        radio = radio.detail(detail.clone());
-                    }
-                    match line.param.option_description_text(id) {
-                        Some(text) => {
-                            let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
-                            cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                    // Rows of the option that stand beside it (`under_option` with `beside_previous`) follow its label on
+                    // its line, as in a row of options.
+                    let beside = !in_row && nested.iter().any(|param| param.nested_under() == Some(id.as_str()) && param.option().beside());
+                    let mut option = |ui: &mut Ui| {
+                        let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
+                        if let Some(key) = &option_prefix {
+                            radio = radio.automation_key(crate::runtime::access::part_key(key, id));
                         }
-                        None => {
-                            radio.label(label.clone()).show(ui);
+                        if let Some(reason) = line.param.disabled_reason(id) {
+                            radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
                         }
+                        if let Some(detail) = details.get(at) {
+                            radio = radio.detail(detail.clone());
+                        }
+                        match line.param.option_description_text(id) {
+                            Some(text) => {
+                                let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
+                                cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                            }
+                            None => {
+                                radio.label(label.clone()).show(ui);
+                            }
+                        }
+                        self.under(ui, nested, id, in_row || beside);
+                    };
+                    if beside {
+                        Row::new().id_salt(("beside", id.as_str())).gap(Gap::Item).show(ui, |ui, _| option(ui));
+                    } else {
+                        option(ui);
                     }
-                    self.under(ui, nested, id, in_row);
                 }
             };
             // Options side by side are neighbouring controls: each radio stands apart from the label before it.
@@ -1791,9 +1806,9 @@ impl<'p> Pass<'p> {
 fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
     let env = Env::of(ui);
     let shown = env.view().resolve(text);
-    // A note is a read-only text no caption names.
+    // A note is a read-only text no caption names: muted, from the row's start across the form.
     let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
-    line.show_body(ui, |ui| {
+    let body = |ui: &mut Ui| {
         let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
         let text = if note { text.shade(Shade::Muted) } else { text.field_inset() };
         match &line.automation_key {
@@ -1801,7 +1816,12 @@ fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
             None => text,
         }
         .show(ui);
-    });
+    };
+    if note {
+        line.show_across(ui, body);
+    } else {
+        line.show_body(ui, body);
+    }
 }
 
 /// The strength of a form heading that takes `standard` under [`FormLook::Standard`]: plain label text under

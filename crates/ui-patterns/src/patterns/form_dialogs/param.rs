@@ -1512,7 +1512,9 @@ impl Param {
     /// The row belongs to the option `id` of the radio row it follows: it stands under that option, one indent step in
     /// (production's Pages per file under Number of pages), or right after the option, with no caption of its own,
     /// when the radio row's options stand in a row ([`options_in_row`](Param::options_in_row); production's colour
-    /// well after From colour). Only the rows that directly follow a radio row nest; elsewhere the mark is ignored.
+    /// well after From colour). With [`beside_previous`](Param::beside_previous) it stands right after its option's
+    /// label in stacked options too (production's Audio Gain amounts). Only the rows that directly follow a radio row
+    /// nest; elsewhere the mark is ignored.
     #[must_use]
     pub fn under_option(mut self, id: impl Into<String>) -> Self {
         self.options.get_or_insert_default().under_option = Some(id.into());
