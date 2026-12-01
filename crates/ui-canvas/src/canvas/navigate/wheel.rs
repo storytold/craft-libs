@@ -136,10 +136,36 @@ impl WheelNavigation {
     }
 
     /// The view change for `wheel`, given to a taker whose wheel line is `line` points, on `os`, under `options`, if
-    /// any.
+    /// any. For the viewport-sized Ctrl+Shift wheel pan, use [`Self::read_for_view`].
     pub fn read(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions) -> Option<WheelAction> {
         self.fine_zoom |= wheel.zoom_fine;
         self.classify(WheelInput::of(wheel, line, os), options)
+    }
+
+    /// Reads `wheel` for `view`, using its width for a Ctrl+Shift wheel pan. With `ctrl_wheel_sideways` under the Scroll
+    /// scheme on Windows and Linux, a vertical mouse wheel pans one view width minus 16 screen points per whole line.
+    /// Classification runs first so a trackpad or a gesture with finer motion keeps its zoom. Horizontal wheels,
+    /// macOS and other modifiers keep the action from [`Self::read`].
+    pub fn read_for_view(&mut self, wheel: &Wheel, line: f32, os: Platform, options: &NavigationOptions, view: &CanvasView) -> Option<WheelAction> {
+        let action = self.read(wheel, line, os, options)?;
+        let width = view.rect.width();
+        if matches!(action, WheelAction::Pan(_))
+            && options.ctrl_wheel_sideways
+            && options.wheel == WheelScheme::Scroll
+            && matches!(os, Platform::Windows | Platform::Linux)
+            && (wheel.mods.cmd || wheel.mods.ctrl)
+            && wheel.mods.shift
+            && !wheel.mods.alt
+            && wheel.unit == WheelUnit::Line
+            && wheel.zoom_lines.x == 0.0
+            && wheel.zoom_lines.y != 0.0
+            && width.is_finite()
+        {
+            // A viewport narrower than the overlap must not reverse the wheel's direction.
+            let page = (width - 16.0).max(0.0);
+            return Some(WheelAction::Pan(Vec2::new(wheel.zoom_lines.y * page, 0.0)));
+        }
+        Some(action)
     }
 
     /// The degrees `input` adds to the view's rotation: the trackpad's with `trackpad_rotate`, the fingers' twist with

@@ -664,7 +664,7 @@ impl<'a> Canvas<'a> {
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
-        if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
+        if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,
