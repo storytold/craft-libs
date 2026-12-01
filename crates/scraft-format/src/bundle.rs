@@ -51,7 +51,13 @@ pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>,
     let mut total = 0u64;
 
     for source in &mut fresh.sources {
-        let Some(audio) = fresh.pool.get(source.id) else { continue };
+        let Some(audio) = fresh.pool.get(source.id) else {
+            // A source whose audio exists but cannot be read must not be left out silently.
+            if fresh.pool.media(source.id).is_some() {
+                return Err(BundleError::Invalid(format!("{}: audio cannot be read", source.name)));
+            }
+            continue;
+        };
         let bytes = encode(&audio.buffer, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Float32))
             .map_err(|e| BundleError::Audio(e.to_string()))?;
         let base = sanitize_name(&source.name);
@@ -219,6 +225,36 @@ mod tests {
         let wav = files.get(&source.path).unwrap();
         let (_, decoded) = craft_audio::decode(wav, Some("wav")).unwrap();
         assert_eq!(decoded.channels[0], samples);
+    }
+
+    #[test]
+    fn a_paged_source_that_cannot_be_read_fails_the_save() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+
+        #[derive(Debug)]
+        struct Unplugged;
+        impl MonoReader for Unplugged {
+            fn read(&self, _: usize, _: usize) -> std::io::Result<Vec<f32>> {
+                Err(std::io::Error::other("drive disconnected"))
+            }
+        }
+        let id = SourceId(7);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Boom".into(),
+            path: "/Volumes/Shuttle/boom.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(Arc::new(PagedAudio::new(48_000, 1000, Box::new(Unplugged)).unwrap())));
+        let error = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap_err();
+        assert!(error.to_string().contains("Boom: audio cannot be read"), "{error}");
     }
 
     #[test]

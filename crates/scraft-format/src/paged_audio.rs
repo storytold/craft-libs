@@ -25,6 +25,8 @@ pub struct PagedAudio {
     rate: u32,
     reader: Box<dyn MonoReader>,
     whole: OnceLock<Arc<SourceAudio>>,
+    /// Held while the whole recording is built, so concurrent first callers build it once.
+    building: Mutex<()>,
     error: OnceLock<String>,
     misses: AtomicU64,
 }
@@ -111,7 +113,7 @@ impl PagedAudio {
             }
         }
         LazyLock::force(&PLAYBACK);
-        Ok(Self { first_key, frames, rate, reader, whole: OnceLock::new(), error: OnceLock::new(), misses: 0.into() })
+        Ok(Self { first_key, frames, rate, reader, whole: OnceLock::new(), building: Mutex::new(()), error: OnceLock::new(), misses: 0.into() })
     }
     fn key(&self, page: usize) -> Option<u64> {
         (page < self.frames.div_ceil(AUDIO_PAGE_FRAMES)).then(|| self.first_key + page as u64)
@@ -123,6 +125,11 @@ impl PagedAudio {
         self.load(&OFFLINE, page)
     }
     fn load(&self, cache: &Cache, page: usize) -> std::io::Result<Arc<SourceAudio>> {
+        // A page past the end is the caller's mistake, not a failed read: it must not mark the
+        // recording unavailable.
+        if self.key(page).is_none() {
+            return Err(std::io::Error::other("page outside recording"));
+        }
         if let Some(error) = self.error.get() {
             return Err(std::io::Error::other(error.clone()));
         }
@@ -151,6 +158,10 @@ impl PagedAudio {
         hit
     }
     fn materialize(&self) -> Option<&Arc<SourceAudio>> {
+        if let Some(full) = self.whole.get() {
+            return Some(full);
+        }
+        let _building = self.building.lock().ok()?;
         if let Some(full) = self.whole.get() {
             return Some(full);
         }
@@ -261,6 +272,7 @@ mod tests {
         audio.page(2).unwrap();
         assert_eq!(reads.lock().unwrap().len(), 1, "a cached page is not read again");
         assert!(audio.page(3).is_err(), "a page past the recording is refused");
+        assert!(audio.error().is_none() && audio.page(0).is_ok(), "an out-of-range request does not mark the recording unavailable");
     }
 
     #[test]
