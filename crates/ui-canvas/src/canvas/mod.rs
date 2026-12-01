@@ -624,7 +624,8 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
+        let bounds = self.scroll_bounds(cx);
+        let target = clamped(view, bounds, &self.navigation);
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
         }
@@ -649,6 +650,9 @@ impl<'a> Canvas<'a> {
             None => {}
         }
         let shown = motion.animation.shown(&target, progress);
+        // Zoom and centre interpolate independently: valid endpoints can still lose the image strip in between.
+        // Constrain only the displayed image view; the requested target and other bounds policies stay as settled.
+        let shown = clamped(shown, bounds.filter(|target| target.scroll == ScrollBounds::Image), &self.navigation);
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);

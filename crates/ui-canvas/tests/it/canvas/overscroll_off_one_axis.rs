@@ -1,7 +1,7 @@
 //! photocraft#17789: overflowing one axis unlocks both axes with Overscroll off.
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
-use craft_behavior::{Axis, CanvasView};
+use craft_behavior::{Axis, CanvasView, MotionMode};
 use craft_keymap::Platform;
 use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewTarget, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -116,6 +116,57 @@ fn one_axis_overflow_scrollbars_have_the_same_endpoints_with_overscroll_off_and_
                 view.get().center
             });
             assert!((centers[0] - centers[1]).hypot() < 0.01, "{document:?} in {room:?} toward {delta:?}: both settings reach the same endpoint");
+        }
+    }
+}
+
+#[trial]
+fn overscroll_off_one_axis_strip_stays_visible_during_animated_zoom() {
+    for (document, room, _) in ORIENTATIONS {
+        for end in [false, true] {
+            let rect = Rect::from_min_size(Pos2::ZERO, room);
+            let at = if end { 10000.0 } else { -10000.0 };
+            let mut start = CanvasView::new(rect, Point::new(at, at), 1.55);
+            let document_rect = DocRect::from_origin_size(Point::ZERO, document);
+            CanvasScrollbars::clamp_image(&mut start, document_rect);
+            let view = Rc::new(Cell::new(start));
+            let space = Rc::new(Cell::new(None));
+            let ease = Rc::new(Cell::new(None));
+            let (given, seen, asked) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&ease));
+            let mut navigation = NavigationOptions::default();
+            navigation.overscroll = false;
+            navigation.animated_zoom = true;
+            let mut fixture = Fixture::new(move |ui| {
+                let mut canvas =
+                    Canvas::new("Document").document(ViewTarget::new(document).scroll(ScrollBounds::Image)).navigation(navigation).view(given.get());
+                if let Some(from) = asked.take() {
+                    canvas = canvas.ease_from(from, None);
+                }
+                let output = canvas.show_at(ui, rect, |_, _| {});
+                given.set(output.output.view.unwrap_or(given.get()));
+                seen.set(output.output.space);
+            });
+            fixture.motion(MotionMode::Full).pixels_per_point(1.0).room(room).settle();
+            let mut target = start;
+            target.zoom = 1.8;
+            CanvasScrollbars::clamp_image(&mut target, document_rect);
+            view.set(target);
+            ease.set(Some(start));
+            let mut intermediate = 0;
+            for _ in 0..60 {
+                fixture.frame(vec![]);
+                let space = space.get().expect("the canvas publishes its display view");
+                assert_eq!(space.target(), target, "the retained target stays unchanged");
+                if space.easing() && space.view.zoom > 1.56 && space.view.zoom < 1.79 {
+                    intermediate += 1;
+                    assert_corner_strip(space.view, document, end);
+                }
+                if !space.easing() {
+                    break;
+                }
+            }
+            assert!(intermediate > 0, "the test inspected intermediate displayed frames, not only the target");
+            assert!(!space.get().expect("the final display view").easing(), "the animation completes");
         }
     }
 }
