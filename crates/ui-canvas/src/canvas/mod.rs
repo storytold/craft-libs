@@ -1182,11 +1182,14 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
-        // Otherwise the normal clamp would undo a deliberate Ctrl/Cmd corner jump in its release or next idle pass.
-        && !PageKey::at_limit(&view, target.document)
     {
         let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        let before = view;
+        let moved = CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        // Otherwise the normal clamp would undo a deliberate Ctrl/Cmd corner jump in its release or next idle pass.
+        if moved && PageKey::at_limit(&before, target.document) {
+            view = before;
+        }
     }
     view
 }

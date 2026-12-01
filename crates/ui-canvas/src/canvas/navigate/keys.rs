@@ -1,6 +1,7 @@
 //! Page keys: Photoshop's keyboard scrolling of a canvas, read from the intents a focused canvas takes.
 
 use super::pan;
+use crate::canvas::scrollbars::KEPT_IN_VIEW;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, MoveMods, NavMove};
 use egui::Vec2;
@@ -72,7 +73,7 @@ impl PageKey {
                 let at = if limit {
                     // Keep the same 100-point strip as the scroll bars, or the whole image if it is smaller.
                     let extent = view.extent(DocRect::from_origin_size(Point::ORIGIN, size));
-                    let kept = extent.min(canvas).min(Vec2::splat(100.0));
+                    let kept = extent.min(canvas).min(Vec2::splat(KEPT_IN_VIEW as f32));
                     Vec2::new(dir.x.signum() * (canvas.x / 2.0 - kept.x), dir.y.signum() * (canvas.y / 2.0 - kept.y))
                 } else {
                     Vec2::new(-dir.x.signum() * canvas.x / 2.0, -dir.y.signum() * canvas.y / 2.0)

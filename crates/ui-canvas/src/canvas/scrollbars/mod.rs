@@ -51,7 +51,7 @@ const ARROW_HOLD_INTERVAL: f64 = 0.06;
 
 /// With overscroll on, how much of the document stays in view, in screen points, when a thumb is at either end of its
 /// track: the reference application keeps 100 screen pixels at every zoom, on both axes.
-const KEPT_IN_VIEW: f64 = 100.0;
+pub(crate) const KEPT_IN_VIEW: f64 = 100.0;
 
 /// The popup of the tip beside a dragged vertical thumb.
 const TIP: &str = "tip";

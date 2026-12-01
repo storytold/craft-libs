@@ -3,7 +3,7 @@
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, Granularity, MoveMods, NavMove};
 use craft_ui::canvas::{Canvas, NavigationOptions, PageKey};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::ShowContainer as _;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 use std::cell::Cell;
