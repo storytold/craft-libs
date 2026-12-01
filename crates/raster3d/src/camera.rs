@@ -296,7 +296,9 @@ impl Camera {
                 if !need.is_finite() {
                     return Err(CameraError::OutOfRange);
                 }
-                // A fit that lost points to rounding is widened around the same target.
+                // A fit that lost points to rounding is widened around the same target. The
+                // check guarantees containment only: rounding that moves points toward the edge
+                // without leaving the image keeps the height, and the margin can shrink.
                 if 2.0 * need > height {
                     let wider = 2.0 * need * FIT_MARGIN;
                     if !wider.is_finite() {

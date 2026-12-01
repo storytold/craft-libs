@@ -360,11 +360,11 @@ Changes from those files:
 
 The camera fit comes from PdfCraft's `crates/prc-render/src/render.rs` (`Camera::fit`,
 `Camera::fit_meshes`, `Bounds`) and `src/vec3.rs`, at `4f23ee1c1`, and the render ceilings from
-its `MAX_RENDER_PIXELS` and `MAX_RENDER_WORK` and its 2^24 triangle and vertex ceilings. For
-finite, ordered bounds and points whose diagonal fits `f64`, and whose fitted camera holds them in
-its own basis and inside its `f32` transform, every fitted camera's
-eye, target, up direction and projection match PdfCraft's bit for bit; `tests/it/camera.rs` runs a
-copy of PdfCraft's code on the same inputs. Changes from those files:
+its `MAX_RENDER_PIXELS` and `MAX_RENDER_WORK` and its 2^24 triangle and vertex ceilings. On
+the fixtures in `tests/it/camera.rs`, which runs a copy of PdfCraft's code on the same inputs, every
+fitted camera's eye, target, up direction and projection match PdfCraft's bit for bit. Other inputs
+can differ, for example an up direction small enough that PdfCraft's cross product rounds (see the
+list below). Changes from those files:
 
 - `Camera::fit_scene` frames the vertices of a `Scene`'s drawn triangles in place of PdfCraft's
   meshes, and `Camera::apply` writes the camera into the scene's `f32` transforms. PdfCraft
