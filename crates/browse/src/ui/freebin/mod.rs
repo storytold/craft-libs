@@ -100,12 +100,12 @@ pub struct FreeBinStyle {
 }
 
 impl FreeBinStyle {
-    fn build(cx: &StyleCx<'_>) -> FreeBinStyle {
+    fn build(cx: &StyleCx<'_>, caption: CaptionPlace) -> FreeBinStyle {
         FreeBinStyle {
             metrics: Metrics::new(),
             // The card thumbnail, as a card `TileGrid` sizes its pictures at the same zoom.
             thumb: cx.tokens.size.thumb.card,
-            around: Tile::around_picture(cx, CaptionPlace::Below, false),
+            around: Tile::around_picture(cx, caption, false),
             gap: cx.tokens.space.gap.inline,
         }
     }
@@ -155,6 +155,11 @@ pub struct FreeBin<'a, K: TextureKey + 'static> {
     /// Every card is placed by the flow, whatever the host stores.
     #[prop]
     flow_all: bool,
+    /// Where each card's caption sits: under its picture by default, `BelowInline` for a bin whose tiles caption the
+    /// name and the detail on one line, as its icon view's do.
+    #[style_key]
+    #[prop]
+    caption: CaptionPlace,
     /// The drag in progress, as the last pass's output gave it.
     #[prop]
     moving: Option<FreeBinMove<K>>,
@@ -186,6 +191,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             placement: FreePlacement::View,
             grid: None,
             flow_all: false,
+            caption: CaptionPlace::Below,
             moving: None,
             drop_into: None,
             drops: Vec::new(),
@@ -217,7 +223,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
     /// The layout of this pass: every card at its stored place, else in the next cell of the flow, shifted by the drag
     /// in progress. Rects count from the screen's left, so a right-to-left view mirrors the positions.
     fn laid_out(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> craft_behavior::FreeLayout {
-        let style = FreeBinStyle::build(cx);
+        let style = FreeBinStyle::build(cx, self.caption);
         let scale = self.position_scale();
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let cell = style.card(style.thumb * self.zoom.max(f32::EPSILON), aspect);
@@ -354,8 +360,8 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
     type Style = FreeBinStyle;
     type Output = FreeBinOutput<K>;
 
-    fn style(cx: &StyleCx<'_>, _: FreeBinStyleKey<K>) -> FreeBinStyle {
-        FreeBinStyle::build(cx)
+    fn style(cx: &StyleCx<'_>, key: FreeBinStyleKey<K>) -> FreeBinStyle {
+        FreeBinStyle::build(cx, key.caption)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -446,7 +452,7 @@ impl<K: TextureKey> Collection for FreeBin<'_, K> {
 
     /// Every tile gets the bin's caption place and its row's rename state.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
-        tile.caption(CaptionPlace::Below).renaming(row.renaming)
+        tile.caption(self.caption).renaming(row.renaming)
     }
 
     fn drops(&self) -> &[DropKind<'_, K>] {

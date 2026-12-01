@@ -103,6 +103,22 @@ fn a_rows_key_tail_is_the_hosts() {
     }
 }
 
+/// A search in the List view keeps the tree: each match shows under its bin, every bin shows open, and an item that
+/// does not match is left out.
+#[trial]
+fn a_list_search_shows_each_match_under_its_open_bin() {
+    let mut state = BinState::<u32> { search: "old".to_owned(), ..Default::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let row = |label: &str| fixture.by_label(label).map(|rect| rect.center().y);
+    let (archive, matched) = (row("Archive").expect("the match's bin shows"), row("Old beach.mov").expect("the match shows"));
+    assert!(matched > archive, "the match sits under its bin");
+    assert!(row("Footage").is_some() && row("Interviews").is_some(), "every bin shows, the nested one under its open bin");
+    assert!(row("Beach.mov").is_none(), "an item that does not match is left out");
+}
+
 /// `Project` with Beach.mov unreadable.
 struct Unreadable;
 
