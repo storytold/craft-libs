@@ -125,7 +125,7 @@ name = "MediaControls"
 old = "craft_timeline::ui::MediaControls"
 new = "craft_timeline::ui::MediaControls"
 status = "replaced"
-note = "A `Pattern` over a toolbar `Bar`: `MediaControls::new(label, position, duration)`, `.playing(bool)`, `.trim(start, end)`."
+note = "A `Pattern` over a toolbar `Bar`: `MediaControls::new(label, position, duration)`, `.playing(bool)`, `.trim(start, end)`, `.error(label)` for a bad-tone caption below the bar, `.background_press(BarBackgroundPress::Absorb)` to own empty-space presses through release (default PassThrough)."
 
 [[type]]
 name = "MediaControlsOutput"

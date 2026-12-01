@@ -8,7 +8,7 @@
 
 use super::layout::Around;
 use super::words::TileWords;
-use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, TileBadge, TileFlag, TileMark, TileStatus};
+use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, TileBadge, TileFlag, TileMark, TileStatus};
 use crate::buttons::IconButton;
 use crate::choice::{Checkbox, ChoiceWords, Rating};
 use crate::contract::{
@@ -17,7 +17,7 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
@@ -27,7 +27,7 @@ use crate::style::{
 use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -62,6 +62,35 @@ pub enum TileActionPlace {
     Corner,
     /// Below the caption, with the check above the picture and a selection fill across the tile.
     Band,
+}
+
+/// How the edge of a picture shows round a tile that is not a card.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureEdge {
+    /// No edge at rest: a thin muted ring under the pointer and a square accent ring while selected or current.
+    #[default]
+    Open,
+    /// Every picture framed, as a slide or a page lying on the pane: a thin frame line at rest, a thin muted ring under
+    /// the pointer, and an accent ring with rounded corners that stands a tight gap off the picture while selected or
+    /// current. The ring lies on the pane, not against the picture, so it needs no halo. A dimmed, rejected or hidden
+    /// picture fades into the surface under the grid instead of going under the scrim, and the marks keep their faint
+    /// ink while the tile is selected.
+    Framed,
+    /// No edge or ring: the selected tile takes the selection fill across the whole cell, its glyph and name in the
+    /// selection's ink, as a picker of bullet or numbering styles shows its choice.
+    Fill,
+}
+
+/// How a text glyph sizes its cell.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlyphLayout {
+    /// A square cell, like an icon.
+    #[default]
+    Square,
+    /// A cell as wide as the text needs, retaining at least the usual icon height and width.
+    Wide,
 }
 
 /// How a stacked tile shows its stack.
@@ -126,10 +155,14 @@ struct Sizes {
     tight: f32,
     bar: f32,
     glyph: f32,
+    /// A mark under a start caption: a glyph that reads below the caption's cap height.
+    mark: f32,
     band: f32,
     dot: f32,
     range_bar: f32,
     face: f32,
+    /// The lines the caption keeps for the name, and their height.
+    name_lines: u8,
     name_line: f32,
     detail_line: f32,
     start: f32,
@@ -146,14 +179,23 @@ struct Sizes {
 pub(super) struct AroundPicture {
     below: Around,
     below_detail: Around,
+    wrapped: Around,
+    wrapped_detail: Around,
     start: Around,
     bare: Around,
 }
 
 impl AroundPicture {
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, regular_card_padding: bool, action_place: TileActionPlace) -> AroundPicture {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+    ) -> AroundPicture {
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, place, regular_card_padding);
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding);
             let mut around = sizes.around(place, detail);
             if action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
@@ -166,6 +208,8 @@ impl AroundPicture {
         AroundPicture {
             below: around(CaptionPlace::Below, false),
             below_detail: around(CaptionPlace::Below, true),
+            wrapped: around(CaptionPlace::BelowWrapped, false),
+            wrapped_detail: around(CaptionPlace::BelowWrapped, true),
             start: around(CaptionPlace::Start, false),
             bare: around(CaptionPlace::None, false),
         }
@@ -176,6 +220,8 @@ impl AroundPicture {
         match (place, detail) {
             (CaptionPlace::Below, false) => self.below,
             (CaptionPlace::Below, true) => self.below_detail,
+            (CaptionPlace::BelowWrapped, false) => self.wrapped,
+            (CaptionPlace::BelowWrapped, true) => self.wrapped_detail,
             (CaptionPlace::Start, _) => self.start,
             _ => self.bare,
         }
@@ -185,10 +231,16 @@ impl AroundPicture {
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
+    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, caption_type: CaptionType, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
-        let name_line = if card { tokens.typography.get(text.name_role()).line_height * f32::from(text.name_lines()) } else { line };
+        let name_lines = match (place, card) {
+            (CaptionPlace::BelowWrapped, _) => 2,
+            (_, true) => text.name_lines(),
+            (_, false) => 1,
+        };
+        let name_role = if card { text.name_role() } else { caption_type.role() };
+        let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
         let inset = match (card, place) {
             (true, _) if regular_card_padding => tokens.space.pad.regular,
             (true, _) => tokens.space.pad.control,
@@ -202,10 +254,12 @@ impl Sizes {
             tight: tokens.space.gap.tight,
             bar: control.height,
             glyph: control.icon,
+            mark: tokens.size.icon.glyph_sm,
             band: tokens.size.icon.md,
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
             face: tokens.size.icon.lg,
+            name_lines,
             name_line,
             detail_line: line,
             start: control.height,
@@ -223,7 +277,7 @@ impl Sizes {
     /// The height of the caption band under the picture.
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => {
                 let gaps = if self.card { self.inset } else { 2.0 * self.tight };
                 gaps + self.name_line + if detail { self.detail_line } else { 0.0 }
             }
@@ -249,6 +303,9 @@ pub struct TileStyle {
     /// The name.
     #[style(text)]
     name: TextLook,
+    /// The text face in the picture area.
+    #[style(text)]
+    glyph: TextLook,
     /// The name of an offline tile.
     #[style(text)]
     name_failed: TextLook,
@@ -282,11 +339,20 @@ pub struct TileStyle {
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
+    /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
+    /// framed picture the surface under the grid, which the picture fades into.
     dim: StyleColor,
-    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer.
+    dim_on_sunken: StyleColor,
+    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
+    /// line at rest round a framed picture.
     ring: Stateful<StyleColor>,
-    /// The ring's width: thick when selected or current, thin under the pointer, none at rest.
+    /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
+    /// picture).
     ring_width: Stateful<f32>,
+    /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
+    ring_radius: Stateful<f32>,
+    /// How far the ring stands off the picture: a tight gap while a framed picture is selected or current, else none.
+    ring_gap: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
     halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
@@ -386,10 +452,18 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     card_text: CardText,
+    /// The type of the name of a tile that is not a card; the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    caption_type: CaptionType,
     /// Draws the preview directly on the tile so a small symbol has no separate background or selection frame.
     #[style_key]
     #[prop(flag)]
     flat_thumbnail: bool,
+    /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    picture_edge: PictureEdge,
     /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
     #[prop(into)]
     paper: Option<DataColor>,
@@ -469,6 +543,10 @@ pub struct Tile<'a> {
     /// A picture component shown as the tile's picture, for a face that is more than a painter.
     picture: Option<Picture<'a>>,
     icon: Option<IconSpec<'static>>,
+    glyph: Option<String>,
+    /// The glyph's cell shape; wide cells fit the text at the usual icon height.
+    #[prop]
+    glyph_layout: GlyphLayout,
     badges: Vec<TileBadge>,
     marks: Vec<TileMark>,
     pills: Vec<TileBadge>,
@@ -480,6 +558,17 @@ pub struct Tile<'a> {
 }
 
 impl<'a> Tile<'a> {
+    /// Shows a text glyph in the resolved state ink; the last glyph, icon, picture or thumb setter wins.
+    #[must_use]
+    pub fn glyph(mut self, text: impl Into<String>) -> Self {
+        self.glyph = Some(text.into());
+        self.aspect = ThumbAspect::SQUARE;
+        self.icon = None;
+        self.picture = None;
+        self.first = None;
+        self
+    }
+
     /// A tile named `label`, which is its caption and its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         Tile {
@@ -489,7 +578,9 @@ impl<'a> Tile<'a> {
             detail_line: false,
             card: false,
             card_text: CardText::File,
+            caption_type: CaptionType::Small,
             flat_thumbnail: false,
+            picture_edge: PictureEdge::Open,
             paper: None,
             icon_zoom: None,
             detail: None,
@@ -510,6 +601,8 @@ impl<'a> Tile<'a> {
             hidden: false,
             folder: false,
             icon: None,
+            glyph: None,
+            glyph_layout: GlyphLayout::default(),
             renaming: false,
             check: None,
             action_place: TileActionPlace::Corner,
@@ -536,27 +629,30 @@ impl<'a> Tile<'a> {
         self.first = Some(Box::new(paint));
         self.picture = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The tile's picture is `picture`, `aspect` times as wide as high, shown in the picture's rect as its own
-    /// component (a stored or off-frame image). The last of `thumb`, `picture` and `icon` called wins.
+    /// component (a stored or off-frame image). The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn picture(mut self, aspect: ThumbAspect, picture: Picture<'a>) -> Self {
         self.aspect = aspect;
         self.picture = Some(picture);
         self.first = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The picture area shows `icon` centred on the placeholder, in the style's face size and ink, in place of a
-    /// picture. The last of `thumb` and `icon` called wins.
+    /// picture. The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
         self.icon = Some(icon.into());
         self.first = None;
         self.picture = None;
+        self.glyph = None;
         self
     }
 
@@ -606,12 +702,19 @@ impl<'a> Tile<'a> {
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
     /// reading start. A tile grid sizes a tile as the picture plus this.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, CardText::File, place, false).around(place, detail)
+        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false).around(place, detail)
     }
 
     /// What a tile adds around its picture for every caption arrangement.
-    pub(super) fn around(cx: &StyleCx<'_>, card: bool, text: CardText, regular_card_padding: bool, action_place: TileActionPlace) -> AroundPicture {
-        AroundPicture::of(cx, card, text, regular_card_padding, action_place)
+    pub(super) fn around(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+    ) -> AroundPicture {
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place)
     }
 
     /// Whether the caption band holds a detail line.
@@ -658,7 +761,7 @@ impl<'a> Tile<'a> {
         let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
         let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max - Vec2::new(0.0, controls));
         let (caption, name, detail, marks) = match self.caption {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => {
                 let above = if sizes.card { sizes.inset } else { sizes.tight };
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
@@ -669,8 +772,8 @@ impl<'a> Tile<'a> {
                 let first = name.bottom() + sizes.tight;
                 let marks = (0..self.marks.len())
                     .map(|at| {
-                        let top = first + at as f32 * (sizes.glyph + sizes.tight);
-                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.glyph / 2.0), Vec2::splat(sizes.glyph))
+                        let top = first + at as f32 * (sizes.mark + sizes.tight);
+                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.mark / 2.0), Vec2::splat(sizes.mark))
                     })
                     .collect();
                 (start, name, None, marks)
@@ -829,10 +932,11 @@ impl Component for Tile<'_> {
         let (state, text) = (&colors.state, &colors.text);
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
-        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption, key.regular_card_padding);
-        // Band tiles use the collection's selection fill over the whole tile. Otherwise selection and hover are rings
-        // around the picture; only a card has a fill of its own.
-        let fill = if key.action_place == TileActionPlace::Band {
+        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding);
+        // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
+        // are rings around the picture; only a card has a fill of its own.
+        let filled = key.picture_edge == PictureEdge::Fill;
+        let fill = if key.action_place == TileActionPlace::Band || filled {
             Stateful::new(c(clear)).off(States::new(c(clear), c(state.hover), c(state.pressed), c(clear))).on(States::new(
                 c(state.selected),
                 c(state.selected_hover),
@@ -842,6 +946,10 @@ impl Component for Tile<'_> {
         } else if key.card && key.card_text == CardText::Page {
             // A page card lies flat on the surface under it.
             let (rest, hover, pressed) = (c(clear), c(state.hover), c(state.pressed));
+            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
+        } else if key.card && key.card_text == CardText::PageTile {
+            // A page card on a tile: a veil of the scrim darkens the surface under it at rest.
+            let (rest, hover, pressed) = (c(colors.surface.scrim.faded(Opacity::TINT)), c(state.hover), c(state.pressed));
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card {
             let raised = colors.surface.raised;
@@ -857,33 +965,40 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(c(clear))
         };
-        let (line, accent) = (c(clear), c(colors.accent.solid));
+        let framed = key.picture_edge == PictureEdge::Framed;
+        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
         let ring = Stateful::new(line)
             .off(States::new(line, c(text.muted), c(text.muted), line))
             .on(States::new(accent, accent, accent, accent))
             .when(Flags::CURRENT, accent);
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
-        let ring_width = if key.action_place == TileActionPlace::Band {
+        let rest = if framed { thin } else { 0.0 };
+        let ring_width = if key.action_place == TileActionPlace::Band || filled {
             Stateful::new(0.0)
         } else {
-            Stateful::new(0.0).off(States::new(0.0, thin, thin, 0.0)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
+            Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
         };
-        let halo_width = if key.action_place == TileActionPlace::Band {
+        let round = if framed { tokens.shape.radius.sm } else { 0.0 };
+        let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
+        let gap = if framed { tokens.space.gap.tight } else { 0.0 };
+        let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
+        let halo_width = if key.action_place == TileActionPlace::Band || framed || filled {
             Stateful::new(0.0)
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
         };
         let radius = UiTokens::corner(tokens.shape.radius.control);
         let mut surface = SurfaceLook::new(fill).radius(radius);
-        let page_card = key.card && key.card_text == CardText::Page;
+        let page_card = key.card && key.card_text.page();
         if key.action_place == TileActionPlace::Band || page_card {
             // A band tile or a page card has no ring round its picture: the selected tile is outlined as a whole.
             let (line, accent) = (c(clear), c(colors.accent.solid));
             surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
         }
         let surface = if key.card && !page_card { surface.kind(SurfaceKind::Raised) } else { surface };
-        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name.
-        let normal = c(text.normal);
+        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name. A filled
+        // tile's reads in the selection's ink, over its fill.
+        let normal = c(if filled { text.on_selected } else { text.normal });
         let ink = |base: StyleColor| Stateful::new(base).on(States::new(normal, normal, normal, normal));
         let fixed = |color: Rgba| Stateful::new(c(color));
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
@@ -900,16 +1015,17 @@ impl Component for Tile<'_> {
                 ))
                 .gap(sizes.tight),
             focus: cx.focus_look(),
-            name: if key.card {
-                TextLook::new(key.card_text.name_role(), ink(c(text.normal)))
-            } else {
-                TextLook::new(TypeRole::Caption, ink(c(text.muted)))
+            name: match (key.card, key.caption_type) {
+                (true, _) => TextLook::new(key.card_text.name_role(), ink(c(text.normal))),
+                (false, CaptionType::Body) => TextLook::new(CaptionType::Body.role(), ink(c(text.normal))),
+                (false, _) => TextLook::new(CaptionType::Small.role(), ink(c(text.muted))),
             },
-            name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { TypeRole::Caption }, ink(cx.tone(Tone::Bad))),
+            name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { key.caption_type.role() }, ink(cx.tone(Tone::Bad))),
+            glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
-            mark: IconLook::new(sizes.glyph, ink(c(text.faint))),
+            mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
             stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
@@ -917,9 +1033,12 @@ impl Component for Tile<'_> {
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
-            dim: c(colors.surface.scrim.faded(DIM_VEIL)),
+            dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
+            dim_on_sunken: c(if framed { colors.surface.sunken } else { colors.surface.scrim }.faded(DIM_VEIL)),
             ring,
             ring_width,
+            ring_radius,
+            ring_gap,
             halo: c(colors.overlay.halo),
             halo_width,
             plate,
@@ -947,14 +1066,22 @@ impl Component for Tile<'_> {
         let column = sizes.column(self.caption);
         // An icon tile's picture is its icon. Any other picture is a card of a grid at zoom 1: as wide as the thumbnail
         // side, with what the density adds around it. A narrower room shrinks the picture to fit.
-        let side = match (&self.icon, cx.proposal) {
-            (Some(_), _) if !self.card => {
+        let side = match (self.icon.is_some() || self.glyph.is_some(), cx.proposal) {
+            (true, _) if !self.card => {
                 let zoom = clean_zoom(self.icon_zoom, 1.0);
                 cx.style.face.side * zoom
             }
-            (Some(_) | None, Proposal::Min) => sizes.thumbs[0],
-            (Some(_) | None, _) => sizes.thumbs[1],
+            (_, Proposal::Min) => sizes.thumbs[0],
+            (_, _) => sizes.thumbs[1],
         };
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).role(cx.style.glyph.role), f32::INFINITY).size();
+            let natural = Vec2::splat(side).max(text);
+            let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
+            return Vec2::new(width, natural.y + caption);
+        }
         let width = cx.room.map_or(side + column, |room| room.min(side + column));
         Vec2::new(width, ((width - column).max(0.0) / ratio) + caption)
     }
@@ -1062,6 +1189,12 @@ impl Component for Tile<'_> {
         let words = cx.words::<TileWords>();
         let label = cx.resolved.label;
         access.name(Name::Text(self.full_name(cx, &words)));
+        // A wide face is a text sample a narrow cell cuts, so the reader gets it whole.
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            access.description(glyph.clone());
+        }
         if self.check.is_some() {
             access.node(CHECK, Role::CHECK_BOX).name = Name::Text(words.select.fill(&[("name", label)]));
         }
@@ -1093,14 +1226,19 @@ impl Component for Tile<'_> {
         // A card's picture is the sunken surface, which the placeholder's fill matches.
         let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
         if !self.flat_thumbnail {
-            // Filled from the outside in, under the picture, so the rings sit outside its edge.
-            let (ring, halo) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width));
+            // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
+            let (ring, halo, gap) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width), cx.resolve(&style.ring_gap));
+            let round = UiTokens::corner(cx.resolve(&style.ring_radius));
             let draw = ui.draw();
+            let outside = |inset: f32, width: f32, color: StyleColor| {
+                let edge = PaintShape::Rect(picture.expand(inset), round);
+                draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
+            };
             if halo > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring + halo), flat), style.halo);
+                outside(gap + ring, halo, style.halo);
             }
             if ring > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring), flat), cx.resolve(&style.ring));
+                outside(gap, ring, cx.resolve(&style.ring));
             }
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
@@ -1133,8 +1271,9 @@ impl Component for Tile<'_> {
         };
         {
             let draw = ui.draw();
-            let face = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder"))));
-            if let Some(face) = face {
+            if let Some(glyph) = &self.glyph {
+                Self::paint_glyph(&draw, cx, picture, glyph, self.glyph_layout);
+            } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
                 let max_side = picture.width().min(picture.height()).max(0.0);
@@ -1148,7 +1287,8 @@ impl Component for Tile<'_> {
                 draw.icon(icon, &face.color(color));
             }
             if self.dimmed || self.rejected || self.hidden {
-                draw.fill(&PaintShape::Rect(picture, flat), style.dim);
+                let veil = if cx.env.surface() == SurfaceKind::Sunken { style.dim_on_sunken } else { style.dim };
+                draw.fill(&PaintShape::Rect(picture, flat), veil);
             }
             self.paint_range_and_scrub(&draw, cx, picture);
         }
@@ -1176,7 +1316,7 @@ impl Component for Tile<'_> {
         }
         self.paint_caption(ui, cx, &placed);
         self.caption_rect = match self.caption {
-            CaptionPlace::Below => Some(placed.caption),
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => Some(placed.caption),
             CaptionPlace::Start => Some(placed.name),
             CaptionPlace::None => None,
         };
@@ -1188,6 +1328,21 @@ impl Component for Tile<'_> {
 }
 
 impl Tile<'_> {
+    /// A wide face is a text sample: it reads in its own direction, not the interface's, so a right-to-left
+    /// interface neither reorders nor remeasures "1. 2. 3.".
+    fn glyph_run(glyph: &str, layout: GlyphLayout) -> TextRun<'_> {
+        let mut run = TextRun::new(glyph);
+        run.ltr = layout == GlyphLayout::Wide && craft_i18n::base_direction(glyph) != Some(craft_i18n::Direction::Rtl);
+        run
+    }
+
+    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
+        let look = &cx.style.glyph;
+        let run = Self::glyph_run(glyph, layout).role(look.role).color(cx.resolve(&look.color)).elide();
+        let layout = draw.layout(&run, area.width());
+        draw.galley(area.center() - layout.size() / 2.0, &layout);
+    }
+
     fn paint_summary_card(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, action: &str) {
         let style = cx.style;
         let picture = placed.picture;
@@ -1205,7 +1360,9 @@ impl Tile<'_> {
             let cell = flow.span(0.0, icon_side);
             Rect::from_min_size(cell.min, Vec2::splat(icon_side))
         };
-        if let Some(face) = self.icon.take() {
+        if let Some(glyph) = &self.glyph {
+            Self::paint_glyph(&draw, cx, icon, glyph, self.glyph_layout);
+        } else if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
         let title = TextRun::new(cx.resolved.label).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
@@ -1371,7 +1528,7 @@ impl Tile<'_> {
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
         if !self.renaming {
-            let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
+            let lines = style.sizes.name_lines;
             let run = TextRun::new(cx.resolved.label).role(look.role).color(ink);
             let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
             let layout = draw.layout(&run, placed.name.width());
@@ -1387,7 +1544,7 @@ impl Tile<'_> {
             let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::ElideMiddle);
             let layout = draw.layout(&run, rect.width());
             // Under a name of fewer lines than the card keeps, the detail follows the name.
-            let top = if style.sizes.card && style.sizes.text.name_lines() > 1 { name_bottom } else { rect.top() };
+            let top = if style.sizes.name_lines > 1 { name_bottom } else { rect.top() };
             draw.galley(Pos2::new(Self::text_x(rect, layout.size().x, cx), top), &layout);
         }
         for (mark, rect) in self.marks.iter().zip(&placed.marks) {

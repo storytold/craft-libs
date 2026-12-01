@@ -2,13 +2,26 @@
 
 use craft_svg::tree::draw::{self as svg_draw, tiny_skia};
 use egui::{Color32, ColorImage};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::svg_tree;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
+// The trials of the catalogue's drawings: beside the generated `svg`, `stroke_width` and `DIRECTIONAL`, whose routing
+// they read without a public accessor. The module is `pub(crate)` so the crate's `registry!()` reaches its trials by
+// path.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod inspector_trials;
+
 /// An app's own icon set: SVG documents drawn beside the built-in catalog in every `IconSet`.
+/// Unclassed parts take the ink, `accent` parts take the accent ink, and `fixed` parts keep their colours, in document
+/// order; `on` and `off` parts paint only in the enabled and disabled look, respectively.
+/// Each non-shared root child has one inherited colour class; differing nested colour classes are refused.
+/// A root child's `accent` or `fixed` chooses its colour; otherwise it takes Ink. Descendants may inherit or repeat
+/// that colour, and `on`/`off` affect visibility only. Shared `defs` and `style` do not consume run positions.
+/// Visibility wrappers sit inside colour wrappers, and differing fill and stroke colours use consecutive parts,
+/// fill first. Adjacent equal-colour runs retain source order; disabled icons form one silhouette.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct AppIcons {
@@ -39,6 +52,8 @@ impl AppIcons {
 ///
 /// Registering the same set again is a no-op; a name the built-in catalog or an earlier app set has is refused with a
 /// log line.
+/// Icons follow [`AppIcons`]'s homogeneous root-part convention and paint adjacent equal-colour runs in document
+/// order. Invalid documents are logged and refused individually, so valid siblings remain available.
 pub fn register_app_icons(set: &'static AppIcons) {
     let mut guard = APPS.write().unwrap_or_else(PoisonError::into_inner);
     let registry = &mut *guard;
@@ -47,7 +62,9 @@ pub fn register_app_icons(set: &'static AppIcons) {
     }
     let set_at = registry.sets.len();
     registry.sets.push(set);
-    for (icon, (name, _)) in set.icons.iter().enumerate() {
+    registry.runs.push(Vec::with_capacity(set.icons.len()));
+    for (icon, (name, svg)) in set.icons.iter().enumerate() {
+        registry.runs[set_at].push(IconRuns::default());
         if find(name).is_some() {
             log::warn!("app icon set {:?}: icon {name:?} is refused, the built-in catalog has it", set.name);
             continue;
@@ -57,7 +74,13 @@ pub fn register_app_icons(set: &'static AppIcons) {
                 let earlier = registry.sets[registry.index[at].1].name;
                 log::warn!("app icon set {:?}: icon {name:?} is refused, set {earlier:?} has it", set.name);
             }
-            Err(at) => registry.index.insert(at, (name, set_at, icon)),
+            Err(at) => match icon_runs(svg) {
+                Ok(runs) => {
+                    registry.runs[set_at][icon] = runs;
+                    registry.index.insert(at, (name, set_at, icon));
+                }
+                Err(reason) => log::warn!("app icon set {:?}: icon {name:?} is refused: {reason}", set.name),
+            },
         }
     }
 }
@@ -66,10 +89,27 @@ pub fn register_app_icons(set: &'static AppIcons) {
 struct Registry {
     sets: Vec<&'static AppIcons>,
     index: Vec<(&'static str, usize, usize)>,
+    runs: Vec<Vec<IconRuns>>,
+}
+
+#[derive(Default)]
+struct IconRuns {
+    documents: Vec<Arc<[u8]>>,
+    order: Arc<[(u16, Class)]>,
+}
+
+fn icon_runs(svg: &[u8]) -> Result<IconRuns, String> {
+    let documents = svg_tree::classified_runs(svg)?;
+    let mut order = Vec::with_capacity(documents.len());
+    for (run, (class, _)) in documents.iter().enumerate() {
+        let run = u16::try_from(run).map_err(|e| e.to_string())?;
+        order.push((run, *class));
+    }
+    Ok(IconRuns { documents: documents.into_iter().map(|(_, document)| Arc::from(document.into_bytes())).collect(), order: Arc::from(order) })
 }
 
 /// Process-wide like the generated catalog: it is the icon catalog, not pass state.
-static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new() });
+static APPS: RwLock<Registry> = RwLock::new(Registry { sets: Vec::new(), index: Vec::new(), runs: Vec::new() });
 
 /// An icon the lookup found: a catalog position or an app set's icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,43 +181,100 @@ pub(crate) fn entry_stroke_width(entry: Entry, set: IconSet) -> Option<f32> {
     }
 }
 
-/// One class set of an icon's drawing. An app icon's parts marked `class="accent"` read in the accent ink and those
-/// marked `class="fixed"` keep their own colours; every other part reads in the icon's ink.
+/// The ink class of a run of consecutive icon parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Class {
+    /// Unclassed parts take the icon's ink.
+    Ink,
+    /// Accent parts take the accent ink.
+    Accent,
+    /// Fixed parts retain their drawn colours.
+    Fixed,
+}
+
+impl Class {
+    /// The colour chosen by a root part; an unclassed part takes the icon's ink.
+    pub(crate) fn root(classes: Option<&str>) -> Result<Self, String> {
+        Ok(Self::of(classes)?.unwrap_or(Self::Ink))
+    }
+
+    /// The explicit colour class, refusing ambiguous parts; visibility classes do not choose an ink.
+    pub(crate) fn of(classes: Option<&str>) -> Result<Option<Self>, String> {
+        let mut color = None;
+        for class in classes.unwrap_or_default().split_ascii_whitespace() {
+            let next = match class {
+                "accent" => Self::Accent,
+                "fixed" => Self::Fixed,
+                _ => continue,
+            };
+            if color.is_some_and(|known| known != next) {
+                return Err("an icon part declares differing colour classes".to_owned());
+            }
+            color = Some(next);
+        }
+        Ok(color)
+    }
+}
+
+/// The paint order of an icon's runs, split once at registration.
+pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
+    let Entry::App { set, icon } = entry else { return Arc::from([]) };
+    let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(&registry.runs[set][icon].order)
+}
+
+/// One run under its class sheet, or the whole icon as one silhouette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Layer {
-    /// The parts outside both classes, in white.
-    Ink,
-    /// The `accent` parts, in white.
-    Accent,
-    /// The `fixed` parts in their own colours.
-    Fixed,
-    /// The `fixed` parts in white, for an icon that paints every layer in one ink (disabled).
-    FixedMask,
+    /// A run in document order, painted under its class sheet.
+    Run {
+        /// The run's position in the icon.
+        run: u16,
+        /// The run's ink class.
+        class: Class,
+    },
+    /// The whole icon in one ink.
+    Silhouette,
 }
 
 impl Layer {
     /// The style sheet that hides every part outside the layer; the SVG engine applies it, so the class is matched
     /// by its own selectors.
-    fn style_sheet(self) -> &'static str {
-        match self {
-            Layer::Ink => ".accent, .accent *, .fixed, .fixed * { visibility: hidden }",
-            Layer::Accent => "* { visibility: hidden } .accent, .accent * { visibility: visible }",
-            Layer::Fixed | Layer::FixedMask => "* { visibility: hidden } .fixed, .fixed * { visibility: visible }",
-        }
+    fn style_sheet(self) -> Option<&'static str> {
+        Some(match self {
+            Layer::Run { class: Class::Ink, .. } => ".accent, .accent *, .fixed, .fixed *, .off, .off * { visibility: hidden }",
+            Layer::Run { class: Class::Accent, .. } => {
+                "* { visibility: hidden } .accent, .accent * { visibility: visible } .off, .off * { visibility: hidden }"
+            }
+            Layer::Run { class: Class::Fixed, .. } => {
+                "* { visibility: hidden } .fixed, .fixed * { visibility: visible } .off, .off * { visibility: hidden }"
+            }
+            Layer::Silhouette => ".on, .on * { visibility: hidden }",
+        })
     }
 }
 
-/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for [`Layer::Fixed`], as drawn. A catalog entry
-/// has only an ink layer, drawn as [`rasterise`]; its other layers are transparent. An app entry is drawn with its
+/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. A catalog entry
+/// has only a silhouette, drawn as [`rasterise`]; its run layers are transparent. An app entry is drawn with its
 /// set's stroke width, the layer's parts only.
 pub(crate) fn rasterise_entry(entry: Entry, set: IconSet, px: u32, stroke_px: f32, mirrored: bool, layer: Layer) -> ColorImage {
     match (entry, layer) {
-        (Entry::Catalog(index), Layer::Ink) => rasterise(index, set, px, stroke_px, mirrored),
+        (Entry::Catalog(index), Layer::Silhouette) => rasterise(index, set, px, stroke_px, mirrored),
         (Entry::Catalog(_), _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
         (Entry::App { set: s, icon }, layer) => {
             let (name, svg, own) = app_icon(s, icon);
-            let drawn = draw(svg, Some(layer.style_sheet()), own, px, stroke_px, mirrored);
-            image(drawn, px, layer == Layer::Fixed, || format!("app icon {name}"))
+            let run = match layer {
+                Layer::Run { run, .. } => {
+                    let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
+                    registry.runs[s][icon].documents.get(usize::from(run)).cloned()
+                }
+                Layer::Silhouette => None,
+            };
+            let drawn = match (&run, layer) {
+                (None, Layer::Run { .. }) => Err("unknown icon run".to_owned()),
+                _ => draw(run.as_deref().unwrap_or(svg), layer.style_sheet(), own, px, stroke_px, mirrored),
+            };
+            image(drawn, px, matches!(layer, Layer::Run { class: Class::Fixed, .. }), || format!("app icon {name}"))
         }
     }
 }
@@ -216,8 +313,8 @@ fn draw(svg: &[u8], style_sheet: Option<&str>, own: Option<f32>, px: u32, stroke
     if let Some(own) = own {
         // Every `stroke-width` scales by the same factor, so a set's thinner details stay thinner.
         let units = stroke_px * view.width() / px as f32;
-        let text = std::str::from_utf8(svg).map_err(|e| e.to_string())?;
-        tree = svg_tree::parse_styled(scale_stroke_widths(text, units / own).as_bytes(), style_sheet)?;
+        let text = svg_tree::icon_text(svg)?;
+        tree = svg_tree::parse_styled(scale_stroke_widths(&text, units / own).as_bytes(), style_sheet)?;
     }
     let (sx, sy) = (px as f32 / view.width(), px as f32 / view.height());
     let transform =
