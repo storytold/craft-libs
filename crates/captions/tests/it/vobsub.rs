@@ -1,0 +1,370 @@
+//! DVD subtitles: subpicture units and the VobSub `.idx` / `.sub` pair, with ffmpeg as the
+//! reference (oracle; skipped when ffmpeg is absent, a failure with `CRAFT_MEDIA_REQUIRE_ORACLES=1`).
+
+use craft_captions::bitmap::{BitmapTrack, Rgba};
+use craft_captions::time::Tick;
+use craft_captions::vobsub::{
+    Error, Spu, SubPicture, VobSub, VobSubStream, decode_spu, delay_to_tick, encode_spu, parse_idx, read_pair, scan_sub, write_pair,
+};
+use proptest::prelude::*;
+use std::path::Path;
+use std::process::Command;
+
+fn ms(n: i64) -> Tick {
+    Tick::from_units(n, 1000)
+}
+
+/// A picture of `width × height` made of runs: each line a sequence of (value, length) runs.
+fn runs_picture(width: u16, height: u16, seed: u32) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height));
+    for _ in 0..height {
+        let mut x = 0usize;
+        while x < usize::from(width) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let value = (state & 3) as u8;
+            let run = 1 + (state >> 8) as usize % 300;
+            let n = run.min(usize::from(width) - x);
+            pixels.extend(std::iter::repeat_n(value, n));
+            x += n;
+        }
+    }
+    pixels
+}
+
+fn spu(x: u16, y: u16, width: u16, height: u16, seed: u32) -> Spu {
+    Spu {
+        x,
+        y,
+        width,
+        height,
+        pixels: runs_picture(width, height, seed),
+        colors: [0, 1, 2, 3],
+        contrast: [0, 15, 15, 15],
+        forced: false,
+        start: 0,
+        stop: Some(88),
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_unit_round_trips_its_picture_area_colours_and_times(
+        width in 1u16..=720,
+        height in 1u16..=40,
+        seed in any::<u32>(),
+        colors in any::<[u8; 4]>(),
+        contrast in any::<[u8; 4]>(),
+        forced in any::<bool>(),
+        start in 0u16..100,
+        stop in proptest::option::of(100u16..),
+    ) {
+        let unit = Spu {
+            x: 720 - width,
+            y: 7,
+            width,
+            height,
+            pixels: runs_picture(width, height, seed),
+            colors: colors.map(|c| c & 15),
+            contrast: contrast.map(|c| c & 15),
+            forced,
+            start,
+            stop,
+        };
+        let bytes = encode_spu(&unit).expect("encodes");
+        prop_assert_eq!(decode_spu(&bytes).expect("decodes"), unit);
+    }
+}
+
+#[test]
+fn units_that_cannot_be_coded_are_refused() {
+    let mut unit = spu(0, 0, 4, 2, 1);
+    unit.pixels[3] = 4;
+    assert!(matches!(encode_spu(&unit), Err(Error::Invalid(_))));
+    // 12-bit coordinates: the area ends at 4095 at most.
+    let wide = spu(4000, 0, 100, 1, 1);
+    assert!(matches!(encode_spu(&wide), Err(Error::TooLarge(_))));
+    // A noisy full DVD frame does not fit DVD-Video's unit size.
+    let mut noisy = spu(0, 0, 720, 576, 1);
+    noisy.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = (i % 4) as u8);
+    assert!(matches!(encode_spu(&noisy), Err(Error::TooLarge(_))));
+}
+
+#[test]
+fn colour_and_contrast_changes_per_pixel_are_refused() {
+    let mut bytes = encode_spu(&spu(0, 0, 8, 4, 3)).expect("encodes");
+    let table = usize::from(u16::from_be_bytes([bytes[2], bytes[3]]));
+    // The first command after the sequence's delay and next offset.
+    bytes[table + 4] = 0x07;
+    assert!(matches!(decode_spu(&bytes), Err(Error::Unsupported(_))));
+}
+
+fn palette() -> [[u8; 3]; 16] {
+    let mut p = [[0u8; 3]; 16];
+    for (i, c) in p.iter_mut().enumerate() {
+        let v = (i * 16) as u8;
+        *c = [v, 255 - v, (i * 37 % 256) as u8];
+    }
+    p[1] = [255, 255, 255];
+    p[2] = [20, 20, 20];
+    p[3] = [255, 200, 0];
+    p
+}
+
+fn sample_pair() -> VobSub {
+    let mut big = spu(0, 300, 720, 120, 9);
+    // Fine detail, so the unit spans several 2048-byte packs.
+    for (i, p) in big.pixels.iter_mut().enumerate() {
+        if (i / 3) % 5 == 0 {
+            *p = ((i / 7) % 4) as u8;
+        }
+    }
+    big.stop = None;
+    VobSub {
+        width: 720,
+        height: 480,
+        palette: palette(),
+        streams: vec![
+            VobSubStream {
+                language: "en".into(),
+                index: 0,
+                pictures: vec![
+                    SubPicture { time: ms(1000), spu: spu(100, 380, 300, 40, 5) },
+                    SubPicture { time: ms(3000), spu: big },
+                    SubPicture { time: ms(5000), spu: Spu { forced: true, start: 2, ..spu(10, 20, 33, 7, 6) } },
+                ],
+            },
+            VobSubStream { language: "ja".into(), index: 3, pictures: vec![SubPicture { time: ms(2000), spu: spu(5, 5, 64, 16, 8) }] },
+        ],
+        warnings: Vec::new(),
+    }
+}
+
+#[test]
+fn a_pair_round_trips_through_its_idx_and_sub() {
+    let pair = sample_pair();
+    let (idx, sub) = write_pair(&pair).expect("writes");
+    assert!(sub.len() > 3 * 2048, "the large unit spans several packs");
+    assert_eq!(sub.len() % 2048, 0);
+    assert_eq!(read_pair(idx.as_bytes(), &sub).expect("reads"), pair);
+}
+
+#[test]
+fn a_track_takes_its_colours_from_the_palette_and_its_times_from_the_delays() {
+    let track: BitmapTrack = sample_pair().track(0).expect("stream 0");
+    assert_eq!((track.width, track.height, track.language.as_deref()), (720, 480, Some("en")));
+    let first = &track.cues[0];
+    assert_eq!(first.start, ms(1000));
+    assert_eq!(first.end, Some(ms(1000) + delay_to_tick(88)));
+    let bitmap = &first.bitmaps[0];
+    assert_eq!((bitmap.x, bitmap.y, bitmap.width, bitmap.height), (100, 380, 300, 40));
+    assert_eq!(bitmap.palette[0].a, 0, "contrast 0 is transparent");
+    assert_eq!(bitmap.palette[1], Rgba::new(255, 255, 255, 255));
+    assert_eq!(bitmap.palette[3], Rgba::new(255, 200, 0, 255));
+    // The second unit has no stop: it lasts until the third starts, which is delayed and forced.
+    let third_start = ms(5000) + delay_to_tick(2);
+    assert_eq!(track.cues[1].end, Some(third_start));
+    assert_eq!((track.cues[2].start, track.cues[2].forced), (third_start, true));
+}
+
+#[test]
+fn a_hand_written_idx_reads_its_streams_and_reports_what_it_does_not_apply() {
+    let text = "\u{feff}# VobSub index file, v7 (do not modify this line!)\r\n\
+        # Settings\r\nsize: 720x576\r\norg: 0, 0\r\nscale: 100%, 100%\r\nalpha: 100%\r\nfadein/out: 50, 50\r\n\
+        palette: 000000, ffffff, 808080, 0000ff, 00ff00, ff0000, 111111, 222222, 333333, 444444, 555555, 666666, 777777, 888888, 999999, aaaaaa\r\n\
+        time offset: 250\r\n\r\nid: de, index: 1\r\n# a comment\r\ntimestamp: 00:01:02:345, filepos: 00000a800\r\n\
+        delay: 00:00:01:000\r\ntimestamp: 01:00:00:001, filepos: 000001000\r\n";
+    let idx = parse_idx(text.as_bytes()).expect("parses");
+    assert_eq!((idx.width, idx.height), (720, 576));
+    assert_eq!(idx.palette[3], [0, 0, 255]);
+    assert_eq!(idx.streams.len(), 1);
+    let stream = &idx.streams[0];
+    assert_eq!((stream.language.as_str(), stream.index), ("de", 1));
+    assert_eq!(stream.entries[0].time, ms(62_345));
+    assert_eq!(stream.entries[0].filepos, 0xa800);
+    assert_eq!(stream.entries[1].time, ms(3_600_001));
+    assert_eq!(idx.warnings.len(), 2, "time offset and delay: {:?}", idx.warnings);
+    assert!(matches!(parse_idx(b"size: 720x480\n"), Err(Error::Invalid(_))), "no signature line");
+}
+
+#[test]
+fn units_missing_from_the_sub_or_not_decodable_are_skipped_with_a_warning() {
+    let pair = sample_pair();
+    let (idx, mut sub) = write_pair(&pair).expect("writes");
+    // Point the last entry of stream 0 past the end of the .sub file, and break the first unit.
+    let idx = idx.replacen("timestamp: 00:00:05:000, filepos: ", "timestamp: 00:00:05:000, filepos: f", 1);
+    // The first unit follows the pack header (14 bytes), its PES header with a time stamp (14) and
+    // the sub-stream id.
+    let first = 14 + 14 + 1;
+    let table = first + usize::from(u16::from_be_bytes([sub[first + 2], sub[first + 3]]));
+    sub[table + 4] = 0x07;
+    let read = read_pair(idx.as_bytes(), &sub).expect("reads");
+    assert_eq!(read.streams[0].pictures.len(), 1);
+    assert_eq!(read.streams[0].pictures[0], pair.streams[0].pictures[1]);
+    assert_eq!(read.warnings.len(), 2, "{:?}", read.warnings);
+}
+
+#[test]
+fn hostile_units_and_pairs_never_panic() {
+    let unit = encode_spu(&spu(3, 4, 40, 9, 11)).expect("encodes");
+    craft_media_testkit::hostile::hammer("vobsub unit", &unit, 20_000, |d| {
+        let _ = decode_spu(d);
+    });
+    let (idx, sub) = write_pair(&sample_pair()).expect("writes");
+    let idx = std::sync::Arc::new(idx);
+    let text = idx.clone();
+    craft_media_testkit::hostile::hammer("vobsub sub", &sub[..4096], 5_000, move |d| {
+        let _ = scan_sub(d);
+        let _ = read_pair(text.as_bytes(), d);
+    });
+    let sub = std::sync::Arc::new(sub);
+    craft_media_testkit::hostile::hammer("vobsub idx", idx.as_bytes(), 10_000, move |d| {
+        let _ = read_pair(d, &sub);
+    });
+}
+
+// --- ffmpeg as the reference ------------------------------------------------------------------
+
+fn ffmpeg_run(ff: &Path, args: &[&str]) {
+    let out = Command::new(ff).args(["-v", "error", "-nostdin", "-y"]).args(args).output().expect("run ffmpeg");
+    assert!(out.status.success(), "ffmpeg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn path(p: &Path) -> &str {
+    p.to_str().expect("utf-8 path")
+}
+
+/// Two opaque cues on a 720 × 480 frame: white and yellow text-like blocks over a dark outline.
+fn oracle_pair() -> VobSub {
+    let mut a = spu(80, 360, 400, 48, 21);
+    a.stop = Some(tick_delay(ms(1000)));
+    // Fine detail, so the unit takes several packets in either muxer's stream.
+    for (i, p) in a.pixels.iter_mut().enumerate() {
+        if (i / 2) % 3 == 0 {
+            *p = ((i / 5) % 3 + 1) as u8;
+        }
+    }
+    let mut b = spu(200, 40, 160, 30, 22);
+    b.colors = [0, 3, 2, 1];
+    b.stop = Some(tick_delay(ms(1000)));
+    VobSub {
+        width: 720,
+        height: 480,
+        palette: palette(),
+        streams: vec![VobSubStream {
+            language: "en".into(),
+            index: 0,
+            pictures: vec![SubPicture { time: ms(1000), spu: a }, SubPicture { time: ms(3000), spu: b }],
+        }],
+        warnings: Vec::new(),
+    }
+}
+
+fn tick_delay(t: Tick) -> u16 {
+    craft_captions::vobsub::tick_to_delay(t)
+}
+
+/// The colour the frame shows at `x`, `y` with `track`'s cue at `t` drawn over black.
+fn expected_pixel(track: &BitmapTrack, t: Tick, x: u16, y: u16) -> [u8; 3] {
+    let shown = track.cues.iter().find(|c| c.start <= t && c.end.is_none_or(|e| t < e));
+    let Some(cue) = shown else { return [0, 0, 0] };
+    for b in &cue.bitmaps {
+        if x >= b.x
+            && y >= b.y
+            && let Some(c) = b.color(x - b.x, y - b.y)
+        {
+            let mix = |v: u8| ((u16::from(v) * u16::from(c.a) + 127) / 255) as u8;
+            return [mix(c.r), mix(c.g), mix(c.b)];
+        }
+    }
+    [0, 0, 0]
+}
+
+#[test]
+fn ffmpeg_shows_our_pair_at_its_times_in_its_colours() {
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    let dir = craft_media_testkit::private_dir("captions-vobsub-overlay");
+    let pair = oracle_pair();
+    let (idx, sub) = write_pair(&pair).expect("writes");
+    std::fs::write(dir.join("ours.idx"), idx).expect("write idx");
+    std::fs::write(dir.join("ours.sub"), sub).expect("write sub");
+    let raw = dir.join("frames.rgb");
+    ffmpeg_run(
+        &ff,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=720x480:r=25:d=5,format=rgb24",
+            "-i",
+            path(&dir.join("ours.idx")),
+            "-filter_complex",
+            "[0:v][1:s]overlay=format=rgb,format=rgb24",
+            "-f",
+            "rawvideo",
+            path(&raw),
+        ],
+    );
+    let frames = std::fs::read(&raw).expect("frames");
+    let _ = std::fs::remove_dir_all(&dir);
+    let track = pair.track(0).expect("track");
+    let frame_size = 720 * 480 * 3;
+    // Frames well inside and outside the cues (25 fps).
+    for frame in [10usize, 30, 40, 60, 80, 90, 110] {
+        let t = Tick::from_units(frame as i64, 25);
+        let image = frames.get(frame * frame_size..(frame + 1) * frame_size).expect("frame");
+        let (mut wrong, mut lit) = (0usize, 0usize);
+        for y in 0..480u16 {
+            for x in 0..720u16 {
+                let i = (usize::from(y) * 720 + usize::from(x)) * 3;
+                let want = expected_pixel(&track, t, x, y);
+                let got = [image[i], image[i + 1], image[i + 2]];
+                if want.iter().zip(got).any(|(&w, g)| w.abs_diff(g) > 2) {
+                    wrong += 1;
+                }
+                lit += usize::from(want != [0, 0, 0]);
+            }
+        }
+        assert_eq!(wrong, 0, "frame {frame}: {wrong} pixels differ from our own reading");
+        let inside = track.cues.iter().any(|c| c.start <= t && c.end.is_none_or(|e| t < e));
+        assert_eq!(lit > 0, inside, "frame {frame}: a cue shows exactly while one is due");
+    }
+}
+
+#[test]
+fn we_read_the_units_ffmpeg_encodes_from_our_pair() {
+    let Some(ff) = craft_media_testkit::ffmpeg() else { return };
+    let dir = craft_media_testkit::private_dir("captions-vobsub-reencode");
+    let pair = oracle_pair();
+    let (idx, sub) = write_pair(&pair).expect("writes");
+    std::fs::write(dir.join("ours.idx"), idx).expect("write idx");
+    std::fs::write(dir.join("ours.sub"), sub).expect("write sub");
+    let vob = dir.join("theirs.vob");
+    ffmpeg_run(&ff, &["-i", path(&dir.join("ours.idx")), "-c:s", "dvdsub", "-f", "vob", path(&vob)]);
+    let bytes = std::fs::read(&vob).expect("vob");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (units, warnings) = scan_sub(&bytes).expect("scans");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(units[0].data.len() > 4096, "the first unit spans packets: {} bytes", units[0].data.len());
+    let decoded: Vec<(Tick, Spu)> = units.iter().map(|u| (u.pts.expect("time stamp"), decode_spu(&u.data).expect("ffmpeg's unit decodes"))).collect();
+    let ours = &pair.streams[0].pictures;
+    assert_eq!(decoded.len(), ours.len());
+    for ((pts, theirs), mine) in decoded.iter().zip(ours) {
+        let start = *pts + delay_to_tick(theirs.start);
+        assert!((start - mine.time).abs() < ms(12), "start {start:?} vs {:?}", mine.time);
+        // Which pixels are visible, on the frame: ffmpeg may crop the picture to them.
+        for y in 0..480u16 {
+            for x in 0..720u16 {
+                let visible = |s: &Spu| {
+                    x >= s.x && y >= s.y && x - s.x < s.width && y - s.y < s.height && {
+                        let p = s.pixels[usize::from(y - s.y) * usize::from(s.width) + usize::from(x - s.x)];
+                        s.contrast[usize::from(p)] > 0
+                    }
+                };
+                assert_eq!(visible(theirs), visible(&mine.spu), "pixel {x}, {y} at {:?}", mine.time);
+            }
+        }
+    }
+}
