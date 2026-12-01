@@ -736,8 +736,9 @@ fn show_controls(
             if let Some(state) = navigator {
                 // Without animation only the diamond shows: it turns animation on.
                 let animated = *animation != Some(false);
-                let left = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let right = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
+                // filled triangles either side of the diamond, as FilmCraft's navigator and `KeyframeNavigator`
+                let left = IconSpec::svg(IconId::new("key_previous")).mirror(Mirror::Never);
+                let right = IconSpec::svg(IconId::new("key_next")).mirror(Mirror::Never);
                 let diamond = IconSpec::svg(IconId::new(if state.at_key { "key_linear_filled" } else { "diamond" }));
                 if let (true, Some(rect)) = (animated, places.previous)
                     && clicked(&step(row, "prevKeyframe", &keys.previous, left, state.has_previous).show_at(ui, rect))

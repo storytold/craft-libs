@@ -140,8 +140,10 @@ pub struct KeyframeLaneStyle {
     selected: StyleColor,
     /// A key on a disabled lane.
     disabled: StyleColor,
-    /// The side of a key's glyph, and of its hit area.
+    /// The side of a key's hit area.
     glyph: f32,
+    /// The side of a key's drawn mark, inside its hit area: FilmCraft's small grey diamonds.
+    mark: f32,
     /// How near the playhead or another key a Shift-dragged key snaps, in points.
     snap_reach: f32,
 }
@@ -289,6 +291,7 @@ impl Component for KeyframeLane<'_> {
             selected: cx.color(tokens.color.accent.text),
             disabled: cx.color(tokens.color.text.disabled),
             glyph: tokens.size.icon.md,
+            mark: tokens.size.icon.sm,
             snap_reach: tokens.size.hit.target,
         }
     }
@@ -480,7 +483,7 @@ impl Component for KeyframeLane<'_> {
                 (true, true) => style.selected,
                 (true, false) => style.key,
             };
-            draw.icon(at, &keyframe_icon(key.interpolation).color(color));
+            draw.icon(Rect::from_center_size(at.center(), vec2(style.mark, style.mark)), &keyframe_icon(key.interpolation).color(color));
         }
     }
 
@@ -685,8 +688,8 @@ impl Outcome for KeyframeLaneOutput {
 }
 
 /// Premiere's keyframe navigator at a property row: a previous-key button, a diamond that adds a key at the playhead
-/// or removes the one there, and a next-key button. A button without a key that way is disabled; the diamond is filled
-/// when a key is at the playhead, else an outline. Three Tab stops, Space or Enter presses.
+/// or removes the one there, and a next-key button, the two filled triangles. A button without a key that way is
+/// disabled; the diamond is filled when a key is at the playhead, else an outline. Three Tab stops, Space or Enter presses.
 #[derive(Pattern)]
 pub struct KeyframeNavigator {
     label: Label,
@@ -731,7 +734,7 @@ impl KeyframeNavigator {
         let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
-                let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
+                let previous = IconSpec::svg(IconId::new("key_previous")).mirror(Mirror::Never);
                 let mut button =
                     IconButton::new(previous).label(named(&words.previous_of, &words.previous)).tooltip(words.previous.clone()).enabled(has_previous);
                 if let Some(key) = &key {
@@ -747,7 +750,7 @@ impl KeyframeNavigator {
             }
             out.toggle = clicked(&button.show(ui));
             if animated {
-                let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
+                let next = IconSpec::svg(IconId::new("key_next")).mirror(Mirror::Never);
                 let mut button = IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));

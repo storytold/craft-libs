@@ -43,7 +43,7 @@ stroke_drawings = [
     "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
     "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
-    "key-hold", "key-linear", "key-linear-filled", "keyframe-auto-bezier", "keyframe-bezier",
+    "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
     "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop",
     "mark-in", "mark-out", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
@@ -2434,6 +2434,16 @@ phosphor = "key-linear"
 name = "key_linear_filled"
 directional = false
 phosphor = "key-linear-filled"
+
+[[icon]]
+name = "key_previous"
+directional = false
+phosphor = "key-previous"
+
+[[icon]]
+name = "key_next"
+directional = false
+phosphor = "key-next"
 
 [[icon]]
 name = "key_hold"
