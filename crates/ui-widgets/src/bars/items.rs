@@ -479,8 +479,7 @@ impl Component for BarItems {
             } else {
                 None
             };
-            // An item's secondary click opens only the menu the host hangs on the strip (`BarItemsOutput::menu`).
-            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled).context_by_opener();
+            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled);
             if enabled {
                 part = part.focusable();
             }

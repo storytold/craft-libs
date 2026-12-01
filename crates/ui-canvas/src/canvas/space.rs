@@ -482,10 +482,9 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
 /// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
     let part = part.into();
-    if let Some(at) = cx.part_if_declared(part).and_then(|result| context_click(&result.press)) {
-        return Some(at);
-    }
-    cx.part_context_menu(part).map(|(at, _)| at)
+    // `part_context_menu` runs in every pass: it declares the menu the canvas answers, so the part offers it.
+    let asked = cx.part_context_menu(part).map(|(at, _)| at);
+    cx.part_if_declared(part).and_then(|result| context_click(&result.press)).or(asked)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that

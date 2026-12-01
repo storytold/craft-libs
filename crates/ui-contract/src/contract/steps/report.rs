@@ -226,7 +226,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         read_only: resolved.read_only,
         focusable,
         clickable: resolved.enabled && input.sense.contains(Sense::CLICK),
-        context_menu: offers_menu(ctx, id, core, input.decls),
+        context_menu: crate::runtime::egui::access::offers_context_menu(ctx, id),
         keeps_name: resolved.keeps_name,
         scrolls: input.scrolls,
         access: &access,
@@ -296,14 +296,6 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     report_parts(core, input.decls, &access.nodes, &paint.faces, parent);
 }
 
-/// Whether the root's node offers a context menu: a context opener on it, or, while enabled, a value part that takes a
-/// secondary click (a value part stands for the root, which has no node of its own for it).
-fn offers_menu(ctx: &egui::Context, id: egui::Id, core: &CxCore<'_>, decls: &Decls) -> bool {
-    crate::runtime::egui::access::offers_context_menu(ctx, id)
-        || (core.resolved.enabled
-            && decls.iter().any(|(decl, _)| core.value_parts.contains(&(decl.key, decl.index)) && decl.sense.contains(Sense::CONTEXT_CLICK)))
-}
-
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
 pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], faces: &[FaceRecord], parent: Id) {
@@ -358,11 +350,8 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         clickable: core.resolved.enabled
             && node.enabled
             && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
-        // A part that takes a secondary click offers its context menu to AccessKit too, unless only a menu the host hangs
-        // on the component answers it (`context_by_opener`, offered below while one is hung).
-        context_menu: core.resolved.enabled
-            && node.enabled
-            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CONTEXT_CLICK) && !extras.context_by_opener),
+        // A part's node offers the context menu only while one would open (`offer_part_context_menu` below).
+        context_menu: false,
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
