@@ -20,7 +20,7 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 
 /// The style of a toggle button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::SECONDARY])]
+#[style(variants = [Variant::SECONDARY, Variant::GHOST])]
 #[non_exhaustive]
 pub struct ToggleButtonStyle {
     #[style(surface)]
@@ -41,6 +41,7 @@ pub struct ToggleButtonStyle {
 /// A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface
 /// draws pressed in. A click flips the value; AccessKit reports the button toggled. An `icon_only` button looks like an
 /// `IconButton`: its icon on a ghost square, the accent plate while on, and the label as its accessible name.
+/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has no edge.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ToggleButton<'a> {
     #[common]
@@ -163,6 +164,7 @@ impl Component for ToggleButton<'_> {
         // labelled one is then a small filled tile at rest.
         let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
         let tile = tone.is_some() && !key.icon_only;
+        let ghost = cx.variant == Variant::GHOST;
         let cx = &if key.icon_only {
             super::over_picture(&cx.with_variant(Variant::GHOST))
         } else if tile {
@@ -187,7 +189,11 @@ impl Component for ToggleButton<'_> {
                 (None, None) => face::icon_face(cx),
             };
             icon = face.glyph;
-            (face.surface, face.metrics)
+            let mut surface = face.surface;
+            if ghost {
+                surface.border = None;
+            }
+            (surface, face.metrics)
         } else if tile {
             icon.color = icon.color.on(on.text.off);
             (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))
