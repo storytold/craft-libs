@@ -120,3 +120,32 @@ fn a_label_after_its_control_is_not_squeezed_by_a_wide_label_column() {
         assert!(run.clip.contains_rect(run.rect.shrink(SLACK)), "{name:?} shows whole: {:?} under the clip {:?}", run.rect, run.clip);
     }
 }
+
+/// photocraft#18833: a labelled check box that starts a content-sized row (with its field after it) before the form's
+/// widest label shows its label whole on one line at every width the form is resized to; it showed only its first
+/// letter, the rest wrapped into a sliver past the label column and clipped to the row.
+#[trial]
+fn a_check_box_starting_a_row_shows_its_label_whole_as_the_form_is_resized() {
+    const LONG: &str = "GPU Memory (MB, 0 = Automatic)";
+    const PERCENT: &str = "Memory Usage Percent";
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Performance").show(ui, |ui, _| {
+            craft_ui::layout_components::Stack::new().show(ui, |ui, _| {
+                craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::given(true)).label(PERCENT).show(ui);
+                    NumberField::new("Percent", Bind::given(Some(70.0))).show(ui);
+                });
+            });
+            number(ui, LONG, 1.0);
+        });
+    });
+    for width in [1200.0, 500.0, 1500.0] {
+        fixture.room(Vec2::new(width, 600.0));
+        fixture.settle();
+        let texts = fixture.texts();
+        let line = texts.iter().find(|run| run.text == LONG).map_or(0.0, |run| run.rect.height());
+        let run = texts.iter().find(|run| run.text == PERCENT).unwrap_or_else(|| panic!("at {width}: {PERCENT:?} is painted: {texts:?}"));
+        assert!(run.rect.height() < line * 1.5, "at {width}: {PERCENT:?} stays on one line: {:?}, a line is {line}", run.rect);
+        assert!(run.clip.contains_rect(run.rect.shrink(SLACK)), "at {width}: {PERCENT:?} shows whole: {:?} under the clip {:?}", run.rect, run.clip);
+    }
+}
