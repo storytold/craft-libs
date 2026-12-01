@@ -584,7 +584,10 @@ pub(super) fn focused_claims(record: &focus::FocusedRecord, stage: &Stage) -> Ve
 fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
     let mut claims = Vec::new();
     let canvas = record.canvas.filter(|_| !record.foreign);
-    let holds = |owner: Id| [record.focused, record.root, record.menu, record.menu_bar].contains(&Some(owner));
+    // A text field in a menu (Help's search) keeps its typing: the letters the menu level claims for its rows'
+    // mnemonics hold only while focus is on a row.
+    let menu = record.menu.filter(|_| !record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text));
+    let holds = |owner: Id| [record.focused, record.root, menu, record.menu_bar].contains(&Some(owner));
     // The unfocused canvas's tool never takes Tab or Shift+Tab: with nothing focused they move focus into the window,
     // so a tool that claims the plain keys cannot trap keyboard navigation.
     let canvas_holds =
