@@ -11,6 +11,7 @@ use std::sync::Arc;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Axis, CanvasView, ColumnKey, ColumnWidth, DisplayOrder, ItemSource, PixelSize, RulerUnits, Selection};
 use craft_host::target::ShellInfo;
+use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Canvas, Guide, GuideKey, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, RulerText, Rulers, ToolHost, pan, tool_pass,
 };
@@ -19,6 +20,7 @@ use craft_ui::contract::ColumnSpec;
 use craft_ui::contract::{
     Bind, Collapse, ContainerProps, Mount, Overlay, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
+use craft_ui::contract::{MemoProps, MemoView};
 use craft_ui::dialog::Dialog;
 use craft_ui::layout::ColumnGroup;
 use craft_ui::list::{List, ListRow};
@@ -66,16 +68,21 @@ impl Library for Foundation {
 
     fn build(&self, name: &str) -> SceneBuild {
         let (scene, equivalent): (Box<dyn Scene>, &'static str) = match name {
-            "inspector-500-fields" => (
-                Box::new(InspectorScene::new()),
+            "memo-regions-stationary" | "memo-regions-changing" => (
+                Box::new(MemoRegions { changing: name == "memo-regions-changing" }),
+                "20 fixed memo regions containing 20 buttons each; unchanged or one region invalidated per frame",
+            ),
+            "inspector-500-fields" | "inspector-1000-fields" => (
+                Box::new(InspectorScene::new(if name == "inspector-500-fields" { 500 } else { 1000 })),
                 // F8-MERGE: family (Field row): the field's own side label stands in for the `Field` row.
-                "500 rows alternating NumberField and TextField, each with its side label (no Field row component yet)",
+                "500 (or 1000) rows alternating NumberField and TextField, each with its side label (no Field row component yet)",
             ),
             "virtual-list-10000" => (Box::new(ListScene::new(Selected::None)), "List over 10,000 ListRow rows, one selected row"),
             "sheet-50x200" => (Box::new(SheetScene), "BenchList of 200 rows, each with 50 cell parts that paint their text"),
             // F8-MERGE: canvas: the canvas component and its declared controls.
             "canvas-50-controls" => (Box::new(CanvasScene), "a leaf with 50 control parts painted as knobs"),
-            "menu-40-rows" => (Box::new(MenuScene), "a Menu open from the first frame over 40 MenuItem rows"),
+            "menu-40-rows" => (Box::new(MenuScene { rows: 40 }), "a Menu open from the first frame over 40 MenuItem rows"),
+            "menu-80-rows" => (Box::new(MenuScene { rows: 80 }), "a Menu open from the first frame over 80 MenuItem rows"),
             "table-1000x5" => (Box::new(TableScene), "a Table of 1,000 rows and 5 columns, text in every cell"),
             "tile-grid-500" => (Box::new(TileGridScene), "a TileGrid of 500 Tiles"),
             "text-field-100kb" => (Box::new(TextScene::new()), "TextField::lines(30) bound with Bind::bound over a 100 KB String"),
@@ -108,14 +115,48 @@ impl Library for Foundation {
     }
 }
 
+/// Fixed regions isolate registration replay from layout motion. The changing case
+/// rebuilds one region per frame to exercise transitions back to real registration.
+struct MemoRegions {
+    changing: bool,
+}
+
+#[derive(MemoProps)]
+struct MemoButtons {
+    revision: u64,
+}
+
+fn memo_buttons(props: &mut MemoButtons, ui: &mut Ui) {
+    for index in 0..20 {
+        Button::new(format!("Action {index}: {}", props.revision)).id_salt(index).show(ui);
+    }
+}
+
+impl Scene for MemoRegions {
+    fn size(&self) -> Vec2 {
+        vec2(1800.0, 1200.0)
+    }
+
+    fn show(&mut self, ui: &mut Ui, frame: u64) {
+        for region in 0..20_u64 {
+            let min = Pos2::new(10.0 + (region % 10) as f32 * 175.0, 10.0 + (region / 10) as f32 * 580.0);
+            let rect = egui::Rect::from_min_size(min, vec2(165.0, 570.0));
+            let revision = if self.changing { (frame + 19 - region) / 20 } else { 0 };
+            ui.scope_builder(egui::UiBuilder::new().id_salt(region).max_rect(rect), |ui| {
+                MemoView::new("buttons", MemoButtons { revision }, memo_buttons).show(ui);
+            });
+        }
+    }
+}
+
 struct InspectorScene {
     values: Vec<Option<f64>>,
     texts: Vec<String>,
 }
 
 impl InspectorScene {
-    fn new() -> Self {
-        Self { values: (0..500).map(|i| Some(f64::from(i))).collect(), texts: (0..500).map(|i| format!("Value {i}")).collect() }
+    fn new(count: i32) -> Self {
+        Self { values: (0..count).map(|i| Some(f64::from(i))).collect(), texts: (0..count).map(|i| format!("Value {i}")).collect() }
     }
 }
 
@@ -195,7 +236,10 @@ impl Scene for CanvasScene {
     }
 }
 
-struct MenuScene;
+/// A menu open over `rows` items.
+struct MenuScene {
+    rows: usize,
+}
 
 impl Scene for MenuScene {
     fn size(&self) -> Vec2 {
@@ -205,7 +249,7 @@ impl Scene for MenuScene {
     fn show(&mut self, ui: &mut Ui, _frame: u64) {
         let mut open = true;
         let _ = Menu::new("Items").open(Bind::bound(&mut open)).id_salt("menu").show(ui, |ui, _| {
-            for key in 0..40 {
+            for key in 0..self.rows {
                 let _ = MenuItem::new(format!("Item {key}")).id_salt(key).show(ui);
             }
         });
@@ -475,9 +519,9 @@ impl Scene for CanvasViewScene {
         let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
         let canvas = ui.scope_id().with("canvas scene");
         let mut hosted = None;
-        let shown = Canvas::new("Document").id(canvas).view(*view).rulers(text, text, *zero).show_rulers(true).show(ui, |ui, body| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut *zero));
+        let shown = Canvas::new("Document").id(canvas).view(*view).rulers(text, text).with_rulers(Some(strips)).show(ui, |ui, body| {
             let _ = Guides::new("Guides", canvas, Bind::bound(&mut *guides)).show_at(ui, body.rect);
-            let _ = Rulers::new("Rulers", Bind::bound(&mut *zero)).show_at(ui, body.rect);
             if let Some(pass) = tool_pass(&body.env) {
                 hosted = Some(ToolHost::new().run(ui, &pass, &mut *hand));
             }
@@ -533,8 +577,17 @@ impl Scene for ReadoutScene {
 }
 
 fn main() -> std::process::ExitCode {
-    let report = run_all(&Foundation { root: RootEnv::default() });
+    // `--only <scenario>` runs one scenario and prints its row: for profiling, it writes no baseline and runs no gate.
+    let mut args = std::env::args().skip(1);
+    let only = match (args.next().as_deref(), args.next()) {
+        (Some("--only"), Some(name)) => Some(name),
+        _ => None,
+    };
+    let report = run_all(&Foundation { root: RootEnv::default() }, only.as_deref());
     print_table(&report);
+    if only.is_some() {
+        return std::process::ExitCode::SUCCESS;
+    }
     let baseline = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("baseline");
     let outcome = write_json(&report, &baseline.join("foundation.json")).and_then(|()| read_json(&baseline.join("legacy.json")));
     let legacy = match outcome {

@@ -2,12 +2,12 @@
 //! host adds. A container: its body lays the parts out with the form layouts, the "Field shows" choice is a
 //! `RadioGroup` and the channel rows share one label column.
 
-mod channel;
+pub(crate) mod channel;
 mod compact;
 mod full;
-mod screen_pick;
-#[cfg(feature = "screen-testing")]
-mod stories;
+pub(crate) mod screen_pick;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 mod value;
 
 use std::sync::Arc;
@@ -20,7 +20,9 @@ use craft_ui::runtime::env::Label;
 use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
-pub(crate) use channel::{ChannelRow, ChannelRule, ChannelUnit, channel_name};
+pub(crate) use channel::channel_name;
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
+pub(crate) use full::TWO_COLUMNS;
 pub use value::ColorConstraint;
 use value::Rules;
 
@@ -104,6 +106,8 @@ pub struct ColorPickerOutput {
     pub events: EditEvents<PickedColor>,
     /// The screen-pick button's press this pass.
     pub screen_pick: Option<ScreenPickGesture>,
+    /// The compare block's current half was activated this pass.
+    pub restored: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -158,7 +162,7 @@ craft_ui::words! {
 /// What the picker keeps between passes.
 #[derive(Clone, Default)]
 struct Memo {
-    /// The model of the Compact rows.
+    /// The model of the Compact rows while the host binds none ([`ColorPicker::shown_model`]).
     model: Option<&'static str>,
     /// What the area and strip show while the host holds no mode.
     mode: AreaMode,
@@ -179,6 +183,7 @@ struct Collected {
     edits: EditEvents<PickedColor>,
     /// Colours the compare swatch and the warning chips set.
     clicks: Vec<PickedColor>,
+    restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
     /// The mode the "Field shows" group picked.
@@ -301,6 +306,10 @@ pub struct ColorPicker<'a> {
     /// picker's first show.
     #[prop(into)]
     compare: Option<Mixed<PickedColor>>,
+    /// The compare block's current half shows no colour (the "no colour" diagonal) and is not a restore button; the
+    /// host has no colour to go back to.
+    #[prop]
+    compare_none: bool,
     warnings: Vec<ColorWarning>,
     /// Applied to every colour before it is reported, after Only Web Colors' snap.
     #[prop(func = "Fn(Srgba) -> Srgba")]
@@ -308,6 +317,9 @@ pub struct ColorPicker<'a> {
     /// The host's answer to a screen or canvas pick, for this pass; a `Set` that keeps the picker's alpha.
     #[prop]
     sampled: Option<Srgba>,
+    /// The Compact rows' model, held by the host; kept per picker without it.
+    #[prop]
+    shown_model: Option<Bind<'a, Option<&'static str>>>,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -325,9 +337,11 @@ impl<'a> ColorPicker<'a> {
             eyedropper: false,
             eyedropper_busy: false,
             compare: None,
+            compare_none: false,
             warnings: Vec::new(),
             constrain: None,
             sampled: None,
+            shown_model: None,
         }
     }
 
@@ -382,14 +396,26 @@ impl<'a> ColorPicker<'a> {
             eyedropper,
             eyedropper_busy,
             compare,
+            compare_none,
             warnings,
             constrain,
             sampled,
+            mut shown_model,
         } = self;
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
             .unwrap_or_else(|| builtin_models().into_iter().filter(|m| if full { m.default_on().full } else { m.default_on().compact }).collect());
-        let parts = compact::Body { layout, models: models.clone(), warnings, alpha, dynamic_tracks, eyedropper, eyedropper_busy };
+        let parts = compact::Body {
+            layout,
+            models: models.clone(),
+            warnings,
+            compare: compare.is_some(),
+            no_current: compare_none,
+            alpha,
+            dynamic_tracks,
+            eyedropper,
+            eyedropper_busy,
+        };
         let mut run = Run {
             name: Arc::from(label.as_str()),
             full,
@@ -397,6 +423,7 @@ impl<'a> ColorPicker<'a> {
             value: value.reborrow(),
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
+            shown_model: shown_model.as_mut().map(|held| held.reborrow()),
             constrain,
             sampled,
             compare,
@@ -406,8 +433,8 @@ impl<'a> ColorPicker<'a> {
             events: EditEvents::new(),
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick }
+        let (events, screen_pick, restored) = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, restored }
     }
 }
 
@@ -421,6 +448,8 @@ struct Run<'s, 'a> {
     value: BindMut<'s, PickedColor>,
     mode: Option<BindMut<'s, AreaMode>>,
     web: Option<BindMut<'s, bool>>,
+    /// The host's model of the Compact rows; without it `Memo.model` holds it.
+    shown_model: Option<BindMut<'s, Option<&'static str>>>,
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -435,7 +464,7 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
@@ -456,14 +485,18 @@ impl<'a> Run<'_, 'a> {
         }
 
         let first_show = !memo.opened;
-        let model = memo.model.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
+        let held_model = self.shown_model.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied()).flatten();
+        let wanted = if self.shown_model.is_some() { held_model } else { memo.model };
+        let model = wanted.filter(|id| self.models.iter().any(|m| m.id() == *id)).or_else(|| self.models.first().map(|m| m.id()));
         let focus_hex = first_show && body.resolved.enabled;
         let held = self.value.read(&mut *body).and_then(|held| held.same().copied());
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();
             memo.mode = mode;
-            memo.model = model;
+            if self.shown_model.is_none() {
+                memo.model = model;
+            }
             memo.opened = true;
             memo.first = first;
         }
@@ -507,10 +540,16 @@ impl<'a> Run<'_, 'a> {
                 }
             }
         }
-        if let Some(model) = got.model_pick {
-            body.memory::<Memo>().model = Some(model);
+        if let Some(next) = got.model_pick {
+            match self.shown_model.as_mut() {
+                Some(held) => {
+                    let event = EditEvent::set(Mixed::Same(model), Some(next), Arc::from("Color model"), None);
+                    let _ = held.write(&mut *body, &event);
+                }
+                None => body.memory::<Memo>().model = Some(next),
+            }
         }
-        (std::mem::take(&mut self.events), got.screen_pick)
+        (std::mem::take(&mut self.events), got.screen_pick, got.restored)
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the

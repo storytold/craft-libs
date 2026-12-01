@@ -8,6 +8,8 @@ use egui::Id;
 #[derive(Debug, Default)]
 #[doc(hidden)]
 pub struct PaintRecord {
+    /// A face dropped its label, as a compact group level drops an inline one: the label is no tooltip text.
+    pub label_dropped: bool,
     /// The full text of the first elided run, shown as the tooltip and accessible name when no tooltip is set.
     pub elided: Option<String>,
     /// The screen y of the first text's baseline; step 17 turns it into a distance from the component's top, which
@@ -52,8 +54,9 @@ impl std::fmt::Debug for Adopted {
 pub struct FaceRecord {
     /// The part the face looks for.
     pub part: PartRef,
-    /// The instance's resolved label, the full text when elided.
-    pub name: String,
+    /// The name the face's `access` declared (a `Kbd` names itself by its chord spoken), with `Name::FromLabel` and an
+    /// empty text resolved to the instance's label, the full text when elided.
+    pub name: crate::runtime::access::Name,
     /// The face's value flags.
     pub flags: crate::style::Flags,
     /// The face's role.

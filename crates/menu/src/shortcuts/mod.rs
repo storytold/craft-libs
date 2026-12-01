@@ -33,7 +33,7 @@
 //!         Some(Outcome::Import { formats, .. }) => self.pick_import_file(formats),
 //!         Some(Outcome::Export { name, json, .. }) => self.save_file(&name, json),
 //!         Some(Outcome::Summary { name, html, .. }) => self.show_summary(&name, html),
-//!         Some(Outcome::Remembered(answers)) => self.settings.import_answers.extend(answers),
+//!         Some(Outcome::Remembered { targets, codes }) => self.settings.import_answers.extend(targets, codes),
 //!         _ => {}
 //!     }
 //!     if !state.is_open() {
@@ -47,12 +47,13 @@
 //! | Outcome | The app |
 //! |---|---|
 //! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. |
+//! | `Ok` in [`Layout::CommandLists`] | Close: there is no Cancel, each edit is applied at once and reported as `Changed`, so closing keeps them. |
 //! | `Cancel` | Nothing to save: the keymap and the sets are as they were at open. When Cancel undid edits, `Changed` follows. |
 //! | `Changed` | Updates its menus, or saves at once if it saves live. It comes after each edit and after a Cancel that undid edits. When a pass also has another outcome, `Changed` comes on the next pass; `is_open()` stays true until it has. |
 //! | `Import { formats }` | Opens a file of one of the formats, then calls [`ShortcutsDialog::import_json`] (craft-keymap JSON, [`JSON_FORMAT`]) or reads it into a `ForeignSet` and calls [`ShortcutsDialog::review_import`]. |
 //! | `Export { name, json }`, `ExportAs { format, name, keymap }` | Writes the set where the user chooses (a download on the web). |
 //! | `Summary { name, html, text }` | Shows, saves or prints the summary. |
-//! | `Remembered(answers)` | Keeps the user's import answers for the next import (`ImportOptions::remembered`). |
+//! | `Remembered { targets, codes }` | Keeps the user's import answers for the next import (`ImportOptions::remembered` and `ImportOptions::codes`). |
 //!
 //! The crate never opens a file dialog or touches the file system. When the app's own step fails
 //! while the dialog is open (a file it cannot read), [`DialogState::show_error`] shows the
@@ -72,11 +73,14 @@
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
-//! rule for which keys a command may get, and a `visible` rule for which catalog entries the table
-//! lists (hidden entries keep their keys and still count in conflicts).
+//! rule for which keys a command may get, a `visible` rule for which catalog entries the table
+//! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
+//! offers Undo and Redo over the dialog's history or one button that steps the last change
+//! ([`UndoButtons`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
@@ -103,22 +107,22 @@ macro_rules! fill {
 
 mod codec;
 mod import_offer;
-mod keyboard;
+pub(crate) mod keyboard;
 mod pages;
-mod recorder;
+pub(crate) mod recorder;
 mod review;
 mod rows;
 mod sets;
 mod state;
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 pub mod summary;
-mod view;
+pub(crate) mod view;
 mod words;
 
 pub use codec::ChordCodec;
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
-pub use pages::{DialogSnapshot, DialogTab};
+pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use state::DialogState;
 pub use words::{ShortcutWords, kys_error_text, trigger_text};
 
@@ -172,8 +176,14 @@ pub enum Outcome {
         /// The summary as plain text.
         text: String,
     },
-    /// Import answers the user gave (item → command), for the app to keep for later imports.
-    Remembered(BTreeMap<String, CommandRef>),
+    /// Import answers the user gave, for the app to keep for later imports.
+    #[non_exhaustive]
+    Remembered {
+        /// The target picked by remember key (`None`: No equivalent), feeding `ImportOptions::remembered`.
+        targets: BTreeMap<String, Option<CommandRef>>,
+        /// The answer for each undecided code by `key:N` / `mods:N`, feeding `ImportOptions::codes`.
+        codes: BTreeMap<String, Option<String>>,
+    },
 }
 
 /// What happens when a recorded chord is held by other commands.
@@ -189,6 +199,19 @@ pub enum ConflictMode {
     Steal,
     /// Keep both bindings, then say so.
     Keep,
+}
+
+/// How the footer offers undo in [`Layout::Table`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UndoButtons {
+    /// Undo and Redo, side by side, over the whole history of the dialog's edits.
+    #[default]
+    History,
+    /// One button that steps the last change only: Undo reverts it and the button becomes Redo, which applies it
+    /// again and turns back into Undo. Starting to record a shortcut disables it until the next change. The undo
+    /// and redo keys step the same change.
+    Toggle,
 }
 
 /// An app's own Show entry.
@@ -257,6 +280,18 @@ impl Format {
     }
 }
 
+/// How the dialog arranges its body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Layout {
+    /// The table of the catalog beside the detail pane.
+    #[default]
+    Table,
+    /// Word's Customize Keyboard: a Categories list beside a Commands list, then the command's keys,
+    /// the New Shortcut recorder, the holder line and the Assign and Remove buttons.
+    CommandLists,
+}
+
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String>>;
 
@@ -267,6 +302,10 @@ pub struct Options {
     /// The window title [`ShortcutsDialog::show`] draws and the summary's heading, already translated.
     /// `None`: the dialog's own "Keyboard Shortcuts".
     pub title: Option<String>,
+    /// `None`: an editable dialog opens at the room the window gives it, and a read-only one at a moderate fixed size.
+    /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
+    /// ignored.
+    pub size: Option<egui::Vec2>,
     /// true; false shows the table read-only with Close and Summarize.
     pub editable: bool,
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
@@ -280,7 +319,7 @@ pub struct Options {
     pub double_press: bool,
     /// false: Backspace or Delete without modifiers removes the binding being recorded over.
     pub backspace_clears: bool,
-    /// false: Enter when idle is OK.
+    /// false: Enter closes nothing; true: Enter when idle is OK.
     pub enter_is_ok: bool,
     /// false: rows sort by translated label instead of catalog order.
     pub sort_by_label: bool,
@@ -288,6 +327,10 @@ pub struct Options {
     pub area_tabs: bool,
     /// The app's own Show entries.
     pub areas: Vec<Area>,
+    /// false: Show lists All Commands, each menu, Tools, each panel and Other before the app's own
+    /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
+    /// dialog opens on the first of them.
+    pub own_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
     /// in conflicts.
@@ -304,12 +347,18 @@ pub struct Options {
     pub summary: bool,
     /// The app's extra rule for which bindings a command may get.
     pub accept: Option<Accept>,
+    /// [`Layout::Table`]: how the body is arranged. The keymap, the `accept` rule, the conflict mode
+    /// and undo are the same in every layout.
+    pub layout: Layout,
+    /// [`UndoButtons::History`]: how the footer offers undo.
+    pub undo: UndoButtons,
 }
 
 impl Default for Options {
     fn default() -> Options {
         Options {
             title: None,
+            size: None,
             editable: true,
             custom_set_name: None,
             conflicts: ConflictMode::Ask,
@@ -320,6 +369,7 @@ impl Default for Options {
             sort_by_label: false,
             area_tabs: false,
             areas: Vec::new(),
+            own_areas: false,
             visible: None,
             keyboard: false,
             fixed: Vec::new(),
@@ -327,6 +377,8 @@ impl Default for Options {
             export_formats: Vec::new(),
             summary: true,
             accept: None,
+            layout: Layout::Table,
+            undo: UndoButtons::History,
         }
     }
 }
@@ -361,6 +413,25 @@ impl craft_ui::contract::Outcome for ShortcutsOutput {
     }
 }
 
+/// The Hold Shortcuts setting the dialog shows and edits.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct HoldSetting {
+    /// Whether hold shortcuts are on.
+    pub on: bool,
+    /// The delay, in seconds, before a held key counts as a hold.
+    pub delay: f64,
+    /// The delays the field accepts.
+    pub range: RangeInclusive<f64>,
+}
+
+impl HoldSetting {
+    /// Hold shortcuts `on`, holding after `delay` seconds, with the field accepting `range`.
+    pub fn new(on: bool, delay: f64, range: RangeInclusive<f64>) -> Self {
+        HoldSetting { on, delay, range }
+    }
+}
+
 /// The dialog for one pass: what it edits, borrowed, and how it behaves.
 #[must_use = "show the dialog with `show`"]
 #[derive(Pattern)]
@@ -369,18 +440,115 @@ pub struct ShortcutsDialog<'a> {
     sets: Option<(&'a mut Profiles, &'a Builtins<'a>)>,
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
+    holds: Option<&'a mut HoldSetting>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
+    /// Shows the Hold Shortcuts switch, its delay and the explanation, and a Hold column recorded like the
+    /// shortcut column. Cancel restores the setting; the app saves it on [`Outcome::Ok`].
+    pub fn holds(mut self, holds: &'a mut HoldSetting) -> Self {
+        self.holds = Some(holds);
+        self
+    }
+
     /// A dialog editing `keymap`; without further builder calls it has no sets and default options.
     pub fn new(keymap: &'a mut Keymap) -> Self {
-        ShortcutsDialog { keymap, sets: None, options: None, tabs: None }
+        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None }
     }
 
     /// Shows and edits named sets.
     pub fn sets(mut self, profiles: &'a mut Profiles, builtins: &'a Builtins<'a>) -> Self {
         self.sets = Some((profiles, builtins));
         self
+    }
+
+    /// Sets a dialog field for automation, as the user editing `search`, `area`, `command` or `pressed` would.
+    /// `assign` true presses Assign.
+    /// `remove` takes one of the selected command's keys as reported by [`DialogSnapshot::keys`]. `replace` takes
+    /// an object with `old` in the same form and `new` as [`Trigger`] text. It preserves the old scope and keeps
+    /// hold shortcuts in the Hold column. In [`ConflictMode::Ask`], a conflict leaves the old binding in place
+    /// until the user confirms. Hosts can use [`ConflictMode::Steal`] or [`ConflictMode::Keep`] for immediate
+    /// handling. Replacing a shortcut with an equivalent trigger leaves it alone. A replacement that changes
+    /// the shortcut can be undone in one step. `pressed`, `assign`, `remove` and `replace` are refused when the
+    /// user could not edit a shortcut: in a read-only dialog, while a prompt, review or recording is open, or on an
+    /// app tab. `Err` says why the field was refused.
+    pub fn set_json_field(self, ui: &Ui, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
+        use craft_ui::dialog::FieldRefusal;
+        let rejects = || FieldRefusal::Rejects(value).message(field);
+        let inactive = || FieldRefusal::Inactive.message(field);
+        self.with_env(&Say::of(ui), |env| -> Result<(), String> {
+            state.begin(env);
+            match field {
+                "search" => state.set_query(value.as_str().ok_or_else(rejects)?.to_owned()),
+                "area" => {
+                    let key = value.as_str().ok_or_else(rejects)?;
+                    let area = state.areas.iter().find(|area| view::area_key(&area.id) == key).map(|area| area.id.clone()).ok_or_else(rejects)?;
+                    state.set_area(area);
+                }
+                "command" => {
+                    let command = value.as_str().and_then(CommandRef::parse_key).filter(|command| env.keymap.bindable(command).is_some());
+                    state.select_row(&command.ok_or_else(rejects)?);
+                }
+                "pressed" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
+                    let trigger = Trigger::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
+                    let command = state.selected.clone().ok_or_else(inactive)?;
+                    state.set_field(env, command, trigger);
+                }
+                "assign" => match value {
+                    serde_json::Value::Bool(true) => {
+                        if !state.can_edit(env) || state.field.is_none() {
+                            return Err(inactive());
+                        }
+                        state.assign_field(env);
+                        state.edit_result()?;
+                    }
+                    serde_json::Value::Bool(false) => {}
+                    _ => return Err(rejects()),
+                },
+                "remove" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
+                    let wanted = Binding::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
+                    let command = state.selected.clone().ok_or_else(inactive)?;
+                    if !env.keymap.bindings(&command).contains(&wanted) {
+                        return Err(rejects());
+                    }
+                    state.remove(env, &command, &wanted);
+                    state.edit_result()?;
+                }
+                "replace" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
+                    let command = state.selected.clone().ok_or_else(inactive)?;
+                    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str).ok_or_else(rejects);
+                    let old_text = text("old")?;
+                    let bindings = env.keymap.bindings(&command);
+                    let mut matches = bindings.iter().filter(|binding| binding.to_string() == old_text);
+                    let old = matches.next().ok_or_else(rejects)?;
+                    let trigger = Trigger::parse(text("new")?).map_err(|_| rejects())?;
+                    if matches.next().is_some() || trigger.is_hold() != old.trigger.is_hold() {
+                        return Err(rejects());
+                    }
+                    let platform = env.keymap.platform();
+                    let effective = trigger.effective(platform);
+                    if effective == old.trigger.effective(platform) {
+                        return Ok(());
+                    }
+                    if bindings.iter().any(|binding| binding.scope == old.scope && binding.trigger.effective(platform) == effective) {
+                        return Err(rejects());
+                    }
+                    let new = Binding { trigger, scope: old.scope.clone() };
+                    state.replace_for_automation(env, &command, old, new)?;
+                }
+                _ => return Err(FieldRefusal::Unknown.message(field)),
+            }
+            Ok(())
+        })
     }
 
     /// Sets the dialog's [`Options`].
@@ -398,7 +566,8 @@ impl<'a> ShortcutsDialog<'a> {
                 &fallback
             }
         };
-        let mut env = Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say };
+        let mut env =
+            Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say, holds: self.holds };
         f(&mut env)
     }
 
@@ -445,19 +614,31 @@ impl<'a> ShortcutsDialog<'a> {
     }
 }
 
+/// The width a read-only shortcuts dialog opens at, in points.
+const READ_ONLY_WIDTH: f32 = 560.0;
+/// The height a read-only shortcuts dialog opens at, in points.
+const READ_ONLY_HEIGHT: f32 = 480.0;
+
 /// What a footer button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Undo,
     Redo,
+    /// [`UndoButtons::Toggle`]'s one button, reading Redo when `redoes`, else Undo. A footer label is fixed for its
+    /// pass, so the button acts only while the last change still steps the way it reads.
+    Toggle {
+        redoes: bool,
+    },
     ResetAll,
     Summarize,
     Ok,
     Cancel,
+    /// Close in [`Layout::CommandLists`]: it answers as OK.
+    Close,
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run.
-fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
+fn footer(env: &Env<'_>, state: &DialogState) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
     let mut acts = Vec::new();
     let mut add = |act: Act, label: String, role: DialogRole, stays_open: bool| {
@@ -465,9 +646,22 @@ fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
         acts.push(act);
     };
     let editable = env.options.editable;
+    if env.options.layout == Layout::CommandLists {
+        if editable {
+            add(Act::ResetAll, word!(env, reset_all_more), DialogRole::Other, true);
+        }
+        add(Act::Close, word!(env, close), DialogRole::Accept, false);
+        return (buttons, acts);
+    }
     if editable {
-        add(Act::Undo, word!(env, undo), DialogRole::Other, true);
-        add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+        match env.options.undo {
+            UndoButtons::Toggle if state.toggle_redoes() => add(Act::Toggle { redoes: true }, word!(env, redo), DialogRole::Other, true),
+            UndoButtons::Toggle => add(Act::Toggle { redoes: false }, word!(env, undo), DialogRole::Other, true),
+            UndoButtons::History => {
+                add(Act::Undo, word!(env, undo), DialogRole::Other, true);
+                add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+            }
+        }
         add(Act::ResetAll, word!(env, reset_all_more), DialogRole::Other, true);
     }
     // With sets, Summarize… is in the set row, which a read-only dialog does not show.
@@ -495,13 +689,22 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }
-    let (buttons, acts) = footer(env);
+    let (buttons, acts) = footer(env, state);
     let enter = env.options.enter_is_ok && !state.modal() && !state.is_recording();
     let title = env.title();
     let mut open = true;
+    // A read-only reference opens at a fixed, moderate height (production's key list scrolls inside it), not at the
+    // window's; the user's own resize is still remembered.
+    let reference = !env.options.editable;
+    let asked = env.options.size.filter(|size| size.is_finite());
+    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT)));
     let session = RefCell::new(Session { env, state });
     let shown = Dialog::new(title)
         .resizable(true)
+        .overlay(|overlay| match size {
+            Some(size) => overlay.size(size),
+            None => overlay,
+        })
         .remember(SaveKey::new("craft_menu.shortcuts"))
         .outer_gesture(true)
         .collection_body()
@@ -515,8 +718,9 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
                 button.set_enabled(match act {
                     Act::Undo => idle && state.can_undo(),
                     Act::Redo => idle && state.can_redo(),
+                    Act::Toggle { redoes } => idle && state.can_toggle() && state.toggle_redoes() == *redoes,
                     Act::ResetAll => idle && !env.keymap.overrides().is_empty(),
-                    Act::Ok => idle,
+                    Act::Ok | Act::Close => idle,
                     Act::Cancel => idle,
                     Act::Summarize => true,
                 });
@@ -530,12 +734,25 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         .show(ui, |ui, cx| {
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
-            while let Some(step) = cx.take_step(!state.modal() && state.can_undo(), !state.modal() && state.can_redo()) {
+            let redoes = state.toggle_redoes();
+            loop {
+                // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
+                let (undo, redo) = match env.options.undo {
+                    UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
+                    UndoButtons::History => (state.can_undo(), state.can_redo()),
+                };
+                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let Some(step) = cx.take_step(undo, redo) else { break };
+                // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
-                    Step::Undo => state.undo(env),
-                    Step::Redo => state.redo(env),
+                    Step::Undo if undo => state.undo(env),
+                    Step::Redo if redo => state.redo(env),
                     _ => {}
                 }
+            }
+            // The toggling button's label was fixed before the keys flipped it: show the new one on the next pass.
+            if state.toggle_redoes() != redoes {
+                cx.wake_at(cx.now());
             }
             view::body(ui, cx, env, state);
             if state.change_pending() {
@@ -547,9 +764,11 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     match picked.and_then(|at| acts.get(at)) {
         Some(Act::Undo) => state.undo(env),
         Some(Act::Redo) => state.redo(env),
+        Some(Act::Toggle { redoes }) if state.toggle_redoes() == *redoes => state.toggle(env),
+        Some(Act::Toggle { .. }) => {}
         Some(Act::ResetAll) => state.ask_reset_all(),
         Some(Act::Summarize) => state.summarize(env),
-        Some(Act::Ok) => state.ok(env),
+        Some(Act::Ok | Act::Close) => state.ok(env),
         Some(Act::Cancel) | None => {}
     }
     match closed {

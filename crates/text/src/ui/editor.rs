@@ -23,8 +23,8 @@
 
 mod commands;
 mod edits;
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use std::ops::Range;
 
@@ -34,13 +34,14 @@ use craft_behavior::{
 };
 use craft_ui::canvas::{canvas_space, context_click};
 use craft_ui::contract::{
-    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome,
-    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, EditorStep, FacesCx, Focus as _,
+    MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
 };
+use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::ClipItem;
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{FocusPolicy, KeyUse};
 use craft_ui::runtime::pending::Pending;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -49,10 +50,68 @@ pub use commands::TextEditorCommand;
 pub use edits::{click_count, click_selection, word_boundary};
 
 use crate::quotes::QuoteStyle;
-use craft_keymap::{Chord, Key};
+use craft_keymap::{Chord, Key, Mods};
 use edits::{Edits, Session, char_slice, fingerprint};
 
 const ESCAPE: Chord = Chord::plain(Key::Escape);
+const ENTER: Chord = Chord::plain(Key::Enter);
+const TAB: Chord = Chord::plain(Key::Tab);
+const SHIFT_TAB: Chord = Chord::new(Mods::SHIFT, Key::Tab);
+
+/// The keys that end a one-line field's session: Enter keeps the text, Tab and Shift+Tab keep it and move on.
+const FIELD_LINE_ENDS: [(Chord, EditorEnd); 3] = [(ENTER, EditorEnd::Commit), (TAB, EditorEnd::Next), (SHIFT_TAB, EditorEnd::Previous)];
+/// The keys that end a multi-line field's session; Enter is a line break there.
+const FIELD_LINES_ENDS: [(Chord, EditorEnd); 2] = [(TAB, EditorEnd::Next), (SHIFT_TAB, EditorEnd::Previous)];
+
+/// The side of a soft wrap to which a caret belongs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaretAffinity {
+    /// Chooses the row starting at the wrap.
+    #[default]
+    Downstream,
+    /// Chooses the row ending at the wrap.
+    Upstream,
+}
+
+/// The host's live marked character range and active subset relative to that range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EditorComposition {
+    /// The marked character range.
+    pub range: Range<usize>,
+    /// The active subset relative to the marked range.
+    pub active: Option<Range<usize>>,
+}
+
+impl EditorComposition {
+    /// Describes existing host composition without reinserting it.
+    pub fn new(range: Range<usize>, active: Option<Range<usize>>) -> Self {
+        Self { range, active }
+    }
+
+    fn marked_text<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let byte = |at| text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).nth(at);
+        text.get(byte(self.range.start)?..byte(self.range.end)?)
+    }
+}
+
+/// An accepted replacement's actual inserted range and authoritative post-edit selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextReplacement {
+    /// The actual resulting inserted or marked character range.
+    pub range: Range<usize>,
+    /// The authoritative post-edit selection, including affinity.
+    pub selection: TextSelection,
+}
+
+impl TextReplacement {
+    /// Describes the accepted inserted range and post-edit selection.
+    pub fn new(range: Range<usize>, selection: TextSelection) -> Self {
+        Self { range, selection }
+    }
+}
 
 /// The selection: `anchor` stays where it started, `caret` moves. Equal: a caret with nothing selected. Char
 /// offsets.
@@ -63,17 +122,25 @@ pub struct TextSelection {
     pub caret: usize,
     /// Char offset of the anchor, the end that stays.
     pub anchor: usize,
+    /// The caret's side of a soft wrap; downstream by default.
+    pub affinity: CaretAffinity,
 }
 
 impl TextSelection {
+    /// Chooses the caret's side of a soft wrap as part of selection equality and navigation.
+    pub fn with_affinity(mut self, affinity: CaretAffinity) -> Self {
+        self.affinity = affinity;
+        self
+    }
+
     /// A selection from `anchor` to `caret`.
     pub fn new(anchor: usize, caret: usize) -> Self {
-        TextSelection { caret, anchor }
+        TextSelection { caret, anchor, affinity: CaretAffinity::Downstream }
     }
 
     /// A caret at `at` with nothing selected.
     pub fn caret_at(at: usize) -> Self {
-        TextSelection { caret: at, anchor: at }
+        Self::new(at, at)
     }
 
     /// The selected chars, start before end.
@@ -203,26 +270,82 @@ impl HostLine {
     }
 }
 
+/// What the editor gives its host to lay the text out with ([`TextEditorHost::lay_out`]): the document faces of the
+/// editor's context, through [`FacesCx`].
+pub struct HostCx<'a> {
+    faces: &'a dyn Faces,
+}
+
+impl FacesCx for HostCx<'_> {
+    fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState
+    where
+        L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+    {
+        let mut job = Some(job);
+        self.faces.face(key, &mut || job.take().map(|job| Box::new(job()) as Load))
+    }
+
+    fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
+        self.faces.bytes(key)
+    }
+}
+
+/// A face load, as [`FacesCx::document_face`]'s job makes it.
+type Load = Box<dyn FnOnce() -> Option<FaceBytes> + Send>;
+
+/// [`FacesCx`] behind a reference: the editor's context, whose type names the editor's lifetimes.
+trait Faces {
+    fn face(&self, key: &str, job: &mut dyn FnMut() -> Option<Load>) -> FaceState;
+    fn bytes(&self, key: &str) -> Option<FaceBytes>;
+}
+
+impl<T: FacesCx> Faces for T {
+    fn face(&self, key: &str, job: &mut dyn FnMut() -> Option<Load>) -> FaceState {
+        self.document_face(key, || {
+            let load = job();
+            move || load.and_then(|load| load())
+        })
+    }
+
+    fn bytes(&self, key: &str) -> Option<FaceBytes> {
+        self.document_face_bytes(key)
+    }
+}
+
 /// The app's text as the editor sees it. Implemented over the edited text object (a type layer, a text frame, a
 /// cell) for one editing session.
 ///
 /// Geometry is in document units; the editor maps it to the screen with the canvas view of the pass. Layout calls
 /// take `&mut self` so the host may cache its layout between them.
 pub trait TextEditorHost {
+    /// Returns the host's live marked range and active subset, or none without external composition.
+    fn composition(&self) -> Option<EditorComposition> {
+        None
+    }
+
+    /// Settles composition when the editor ends it; hosts without external composition do nothing.
+    fn settle_composition(&mut self) {}
+
     /// The whole text, including the marked text while composing.
     fn text(&self) -> &str;
 
+    /// Lays the text out for the pass, before the editor asks for anything else in it. `cx` reaches the document
+    /// faces of the editor's context ([`FacesCx`]): a host whose text is set in a document's own fonts asks for them
+    /// here, wherever the editor is shown (over a canvas, in a page view's body). The default lays out nothing.
+    fn lay_out(&mut self, _cx: &HostCx<'_>) {}
+
     /// Replace the chars `range` with `text`. The host applies its insertion style (the style the Character panel
-    /// set at the caret), records history (one step per editing session) and lays the text out again. `false` when
-    /// it refused (a locked layer): the editor leaves its selection as it was.
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> bool;
+    /// set at the caret), records history (one step per editing session) and lays the text out again. It returns the
+    /// actual resulting inserted range and authoritative post-edit selection, including affinity.
+    /// `None` refuses without changing text, history, composition or selection.
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement>;
 
     /// The char offset nearest `at`, and the laid-out line it is on.
     fn hit(&mut self, at: Point) -> (usize, usize);
 
-    /// The caret at `offset` on line `line` (`None`: the line the offset starts, which differs only at a soft wrap).
+    /// The caret at `offset`, on the side of a soft wrap named by `affinity`.
     /// `None` while the text has no layout yet.
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine>;
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine>;
 
     /// The selection's highlight for `range`: one quadrilateral per line piece, corners in document units, in
     /// drawing order (bidi text gives several per line).
@@ -240,10 +363,10 @@ pub trait TextEditorHost {
 
     /// The offset `lines` lines above (negative) or below `offset`, nearest the caret's position along the line
     /// (columns in vertical text).
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize;
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity);
 
     /// The start or end of the laid-out line holding `offset` (Home / End, Cmd+Backspace).
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize;
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity);
 
     /// Whether the text runs vertically: the arrow keys turn with it.
     fn vertical(&self) -> bool {
@@ -254,6 +377,50 @@ pub trait TextEditorHost {
     fn style_key(&mut self, _key: StyleKey, _selection: TextSelection) -> bool {
         false
     }
+
+    /// The host's own Tab and Shift+Tab in the canvas editor. With them the editor keeps Shift+Tab for the host; `None`
+    /// (the default): Tab types a tab character and Shift+Tab moves the focus out of the editor.
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
+        None
+    }
+
+    /// The next caret stop of `stop` from `offset` toward the text's end (`forward`) or start, for the app's own word
+    /// or paragraph rules. `None` (the default): a word move goes to the next [`word_boundary`], and a paragraph move
+    /// is a line move.
+    fn caret_stop(&mut self, _offset: usize, _stop: CaretStop, _forward: bool) -> Option<usize> {
+        None
+    }
+
+    /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
+    /// selection after it. `None` (the default): the selection goes, or without one the text to the next
+    /// [`word_boundary`].
+    fn delete_word(&mut self, _selection: TextSelection, _forward: bool) -> Option<TextSelection> {
+        None
+    }
+
+    /// `selection` as HTML, offered beside its plain text by Copy and Cut so the formatting pastes along. `None` (the
+    /// default) offers the plain text only.
+    fn copy_html(&mut self, _selection: TextSelection) -> Option<String> {
+        None
+    }
+}
+
+/// A host's own Tab and Shift+Tab in the canvas editor ([`TextEditorHost::tab_keys`]).
+pub trait TabKeys {
+    /// Take Tab (`back`: Shift+Tab) at a paragraph's start or wherever the app gives it a meaning (a list level, the
+    /// next table cell), and return the selection after it. `None`: Tab types a tab character and Shift+Tab does
+    /// nothing.
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection>;
+}
+
+/// A unit a caret move goes by ([`TextEditorHost::caret_stop`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaretStop {
+    /// Cmd+Left and Cmd+Right (Alt on the Mac).
+    Word,
+    /// Ctrl+Up and Ctrl+Down off the Mac.
+    Paragraph,
 }
 
 /// The style of the editor: the selection fill, the caret's two strokes and the marked text's underline.
@@ -276,6 +443,62 @@ pub enum EditorEnd {
     Commit,
     /// The app undoes the session.
     Cancel,
+    /// Tab: the app keeps the text and moves to the next field.
+    Next,
+    /// Shift+Tab: the app keeps the text and moves to the previous field.
+    Previous,
+}
+
+/// What the editor is: which keys end its session and which are text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EditorMode {
+    /// The canvas text editor: Enter is a line break and Tab a tab character.
+    #[default]
+    Canvas,
+    /// A one-line form field: Enter commits, Tab and Shift+Tab move to the next or previous field, and pasted line
+    /// breaks become spaces.
+    FieldLine,
+    /// A multi-line form field: Enter is a line break, Tab and Shift+Tab move to the next or previous field.
+    FieldLines,
+}
+
+/// How successive clicks select larger text units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickRuns {
+    /// Caret, word, line, paragraph, then all text.
+    #[default]
+    Lines,
+    /// Caret, word, paragraph, then all text.
+    Paragraphs,
+}
+
+impl EditorMode {
+    /// Whether this mode accepts newlines.
+    fn multiline(self) -> bool {
+        self != EditorMode::FieldLine
+    }
+
+    /// Whether this mode inserts tab characters rather than moving focus.
+    fn takes_tab(self) -> bool {
+        self == EditorMode::Canvas
+    }
+
+    /// The chords that end a session in this mode and how each ends it. The editor claims them while focused, so
+    /// they reach it rather than focus navigation or its own text.
+    fn ending_keys(self) -> &'static [(Chord, EditorEnd)] {
+        match self {
+            EditorMode::Canvas => &[],
+            EditorMode::FieldLine => &FIELD_LINE_ENDS,
+            EditorMode::FieldLines => &FIELD_LINES_ENDS,
+        }
+    }
+}
+
+/// `text` on one line: each line ending (`\r\n`, `\r` or `\n`) becomes one space.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 /// What the editor did this pass.
@@ -292,11 +515,13 @@ pub struct TextEditorOutput {
     /// The text changes of the session as one gesture over the selection. The first text change gives `Begin`, later
     /// changes `Update`; the session's end ([`ended`](Self::ended)) commits or cancels the gesture when one runs.
     pub edit: EditResponse<TextSelection>,
-    /// The session ended this pass, whether or not its text changed. `Commit` is Cmd+Enter, a primary press on the
-    /// canvas background, or Esc when Esc commits ([`TextEditor::esc_commits`], Photoshop's Use ESC Key to Commit
-    /// Text, on by default): the app ends the session, keeps the text and records one undo step when it changed.
+    /// The session ended this pass, whether or not its text changed. `Commit` is Cmd+Enter, Enter in a
+    /// [`EditorMode::FieldLine`], a primary press on the canvas background, or Esc when Esc commits
+    /// ([`TextEditor::esc_commits`], Photoshop's Use ESC Key to Commit Text, on by default): the app ends the
+    /// session, keeps the text and records one undo step when it changed. `Next` and `Previous` are Tab and
+    /// Shift+Tab in a field mode: the app keeps the text as for `Commit` and moves to the next or previous field.
     /// `Cancel` is Cmd+., or Esc when it doesn't commit: the app ends the session and undoes it. While a composition
-    /// is open the keys give neither.
+    /// is open the keys give none of them.
     pub ended: Option<EditorEnd>,
     /// The Character panel command was pressed: the host shows or hides the panel. Set for the one pass.
     pub character_panel: bool,
@@ -327,18 +552,23 @@ impl Outcome for TextEditorOutput {
 ///   each edit or move. Marked text is underlined, the converted segment
 ///   thicker.
 /// - Clicks: one places the caret, Shift-click extends; quick clicks in one spot select more: two a word, three the
-///   laid-out line, four the paragraph, five all text, the sixth starts over (Photoshop). Dragging extends by char,
-///   and by word or line after a double or triple click. A primary press on the canvas outside the text commits.
+///   laid-out line, four the paragraph, five all text with [`ClickRuns::Lines`]. [`ClickRuns::Paragraphs`] skips
+///   the line: three selects the paragraph and four all text. Each run starts over at the caret. Dragging extends
+///   by the selected unit. A primary press on the canvas outside the text commits.
 /// - Keys: Left and Right by char (a selection collapses to its edge), with Cmd or Alt by word, Up and Down by
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
-///   Cmd+V the clipboard. Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
-///   Cmd+T asks the host for its Character panel. The
+///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
+///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
 ///   and Alt+Down track, Alt+Left and Alt+Right set the leading. A formatting key the host does not take moves the
 ///   caret as its arrow does: a line, a word, or with Cmd to the text's start or end; Shift extends.
 /// - Typed straight quotes become the language's marks while [`smart_quotes`](Self::smart_quotes) is set; pasted
-///   text is kept as it is. Pasted line endings become `\n`.
+///   text is kept as it is. Pasted line endings become `\n`, in a one-line field a space.
+/// - A [`masked`](Self::masked) editor is a password field: the host draws its text as bullets, and Copy and Cut
+///   put nothing on the clipboard.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct TextEditor<'a> {
     #[common]
@@ -352,11 +582,29 @@ pub struct TextEditor<'a> {
     /// Whether Esc commits (Photoshop's default) or cancels the session.
     #[prop]
     esc_commits: bool,
+    /// Whether focus goes back to the stop it came from when the session ends (on by default: the canvas text editor
+    /// hands it back to the canvas). Off, the editor opens no focus scope, and an ended session leaves focus where the
+    /// removal of a stop leaves it: for a form field whose own part handed it the focus, returning there would open the
+    /// field again.
+    #[prop]
+    returns_focus: bool,
+    /// What the editor is: the canvas text editor, or a one-line or multi-line form field.
+    #[prop]
+    mode: EditorMode,
+    /// The selection units successive clicks cycle through.
+    #[prop]
+    click_runs: ClickRuns,
+    /// Whether the text is a secret, for a password field: the host draws it as bullets, the input method and
+    /// assistive technology treat it as a password, and Copy and Cut put nothing on the clipboard.
+    #[prop(flag)]
+    masked: bool,
     changed: bool,
     selection_changed: bool,
     character_panel: bool,
     context: Option<Pos2>,
     ended: Option<EditorEnd>,
+    /// The host has its own Tab keys ([`TextEditorHost::tab_keys`]).
+    host_tabs: bool,
 }
 
 impl<'a> TextEditor<'a> {
@@ -364,10 +612,15 @@ impl<'a> TextEditor<'a> {
     pub fn new(label: impl Into<Label>, host: &'a mut dyn TextEditorHost, selection: Bind<'a, TextSelection>) -> Self {
         TextEditor {
             common: Common::new(),
+            host_tabs: host.tab_keys().is_some(),
             host,
             selection,
             smart_quotes: None,
             esc_commits: true,
+            returns_focus: true,
+            mode: EditorMode::Canvas,
+            click_runs: ClickRuns::Lines,
+            masked: false,
             changed: false,
             selection_changed: false,
             character_panel: false,
@@ -424,13 +677,31 @@ fn lines_of(host: &mut dyn TextEditorHost, fallback: Rect) -> Vec<HostLine> {
     vec![HostLine { text, chars, rect: fallback, baseline: fallback.bottom(), runs: Vec::new() }]
 }
 
-/// The position of char `at` among `lines`: the line that holds it (a soft wrap belongs to the line it ends) and
-/// the byte in that line.
-fn text_pos(lines: &[HostLine], at: usize) -> TextPos {
-    let index = lines
-        .iter()
-        .position(|line| line.chars.start <= at && at < line.chars.end)
-        .or_else(|| lines.iter().rposition(|line| line.chars.start <= at))
+/// A hit on the ending side of a shared soft wrap keeps the caret on the hit row.
+fn hit_affinity(lines: &[HostLine], at: usize, line: usize) -> CaretAffinity {
+    if lines.get(line).is_some_and(|row| row.chars.end == at)
+        && line.checked_add(1).and_then(|next| lines.get(next)).is_some_and(|row| row.chars.start == at)
+    {
+        CaretAffinity::Upstream
+    } else {
+        CaretAffinity::Downstream
+    }
+}
+
+/// The line and byte of `at`, preserving the chosen side of a shared soft wrap.
+fn text_pos(lines: &[HostLine], at: usize, affinity: CaretAffinity) -> TextPos {
+    let upstream = if affinity == CaretAffinity::Upstream {
+        lines.iter().enumerate().find_map(|(line, _)| (hit_affinity(lines, at, line) == CaretAffinity::Upstream).then_some(line))
+    } else {
+        None
+    };
+    let index = upstream
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|line| line.chars.start <= at && at < line.chars.end)
+                .or_else(|| lines.iter().rposition(|line| line.chars.start <= at))
+        })
         .unwrap_or(0);
     let Some(line) = lines.get(index) else { return TextPos::new(0, 0) };
     let within = at.saturating_sub(line.chars.start);
@@ -445,9 +716,99 @@ fn char_at(lines: &[HostLine], pos: TextPos) -> usize {
     line.chars.start + line.text[..byte].chars().count()
 }
 
+/// The I-beam is the editor's over its text and while its own press is held; elsewhere the canvas's tool or the rest
+/// of the UI sets the pointer.
+fn show_i_beam(cx: &mut Cx<'_, TextEditor<'_>>, phase: &PressPhase, vertical: bool) {
+    if !matches!(phase, PressPhase::Idle) {
+        cx.cursor(if vertical { CursorIcon::VerticalText } else { CursorIcon::Text }, CursorPriority::Hover);
+    }
+}
+
+/// Applies one pass's editor steps to `edits` in order: typing, the marked text, moves, deletes, selections, the edit
+/// commands and the commands keys fired. Returns what a Copy or Cut put on the clipboard, and whether a command asked
+/// for the character panel.
+fn apply_steps(
+    edits: &mut Edits<'_>,
+    steps: Vec<EditorStep<TextEditorCommand>>,
+    mode: EditorMode,
+    masked: bool,
+    pasted: Option<&str>,
+    fallback: Rect,
+) -> (Option<Vec<ClipItem>>, bool) {
+    let mut copied: Option<Vec<ClipItem>> = None;
+    let mut ending: Option<Range<usize>> = None;
+    let mut character_panel = false;
+    for step in steps {
+        // A commit or cancel ends the session; an input method's committed text still lands.
+        if (edits.done.commit || edits.done.cancel) && ending.is_none() {
+            break;
+        }
+        let input = match step {
+            EditorStep::Input(input) => input,
+            EditorStep::Command(command, _) => {
+                edits.command(command, &mut character_panel);
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(range) = ending.take() {
+            if let EditorInput::Text(text) = &input {
+                edits.commit_marked(range, text);
+                continue;
+            }
+            edits.drop_marked(range);
+        }
+        match input {
+            EditorInput::Preedit { text, cursor, .. } => {
+                let active = cursor.map(|bytes| byte_range_to_chars(&text, bytes));
+                ending = edits.preedit(&text, active);
+            }
+            EditorInput::ImeCommit => {
+                // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
+                ending = edits.session.preedit.clone();
+            }
+            EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
+            EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
+                edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
+            }
+            EditorInput::Tab if mode.takes_tab() => {
+                if !edits.host_tab(false) {
+                    edits.done.changed |= edits.insert_text("\t", EditKind::Typed);
+                }
+            }
+            EditorInput::Move(step, mods) => edits.motion(step, mods),
+            EditorInput::Delete { forward, by, .. } => edits.done.changed |= edits.delete(forward, by),
+            EditorInput::DeleteSurrounding { before, after, unit, .. } => edits.done.changed |= edits.delete_around(before, after, unit),
+            EditorInput::Select { anchor, focus, .. } => {
+                let lines = lines_of(&mut *edits.host, fallback);
+                edits.end_composition();
+                let caret = char_at(&lines, focus);
+                edits.selection = TextSelection::new(char_at(&lines, anchor), caret).with_affinity(hit_affinity(&lines, caret, focus.line));
+            }
+            EditorInput::Edit(EditCommand::SelectAll) => edits.select_all(),
+            EditorInput::Edit(EditCommand::Copy) if !masked => copied = edits.copied(),
+            EditorInput::Edit(EditCommand::Cut) if !masked => {
+                copied = edits.copied();
+                edits.done.changed |= edits.delete_selection();
+            }
+            EditorInput::Edit(EditCommand::Paste) => {
+                if let Some(text) = pasted {
+                    let text = if mode.multiline() { text.to_string() } else { one_line(text) };
+                    edits.done.changed |= edits.insert_text(&text, EditKind::Pasted);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(range) = ending {
+        edits.drop_marked(range);
+    }
+    (copied, character_panel)
+}
+
 /// The clipboard's text when the pass's input asks to paste and the clipboard has it ready.
-fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, inputs: &[EditorInput]) -> Option<std::sync::Arc<str>> {
-    if !inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))) {
+fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[EditorStep<TextEditorCommand>]) -> Option<std::sync::Arc<str>> {
+    if !steps.iter().any(|step| matches!(step, EditorStep::Input(EditorInput::Edit(EditCommand::Paste)))) {
         return None;
     }
     match cx.clipboard().paste() {
@@ -460,9 +821,20 @@ impl Component for TextEditor<'_> {
     const ROLE: Role = Role::MULTILINE_TEXT_INPUT;
     const INPUT: craft_ui::contract::Input = craft_ui::contract::Input::Editor;
     /// Escape always ends the session, so the editor keeps it from its row and from the shortcuts while focused.
-    const KEYS: KeyUse = KeyUse::CODE.with_claims(&[ESCAPE]);
+    const KEYS: KeyUse = KeyUse::CODE.with_claims(&[ESCAPE]).with_holds_drafts();
+    /// When the session ends, focus goes back to the stop it came from (the canvas), not to the stop before the editor.
+    const FOCUS_SCOPE: FocusPolicy = FocusPolicy::TAB_LAYER;
     type Style = TextEditorStyle;
     type Output = TextEditorOutput;
+
+    fn focus_scope(&self) -> FocusPolicy {
+        if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
+    }
+
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    fn keys(&self) -> KeyUse {
+        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+    }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
         let overlay = &cx.tokens.color.overlay;
@@ -488,21 +860,26 @@ impl Component for TextEditor<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.editor(EDITOR, rect, EditorPurpose::Text);
+        cx.editor(EDITOR, rect, if self.masked { EditorPurpose::Password } else { EditorPurpose::Text });
+        if let Some(composition) = self.host.composition()
+            && let Some(marked) = composition.marked_text(self.host.text())
+        {
+            craft_ui::runtime::ime::adopt_composition(cx.ui.ctx(), cx.id, EDITOR, marked);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // Update runs before paint, so one layout serves the pass's edits and its paint.
+        self.host.lay_out(&HostCx { faces: &*cx });
         let space = Space::of(&cx.env);
         let before = cx.value().copied().unwrap_or_default();
-        let inputs: Vec<EditorInput> = cx.editor_input().collect();
-        let mut fired = Vec::new();
-        while let Some((command, _)) = cx.take_command::<TextEditorCommand>() {
-            fired.push(command);
-        }
+        // The inputs and the commands keys fired, in the order their events came: typing after a commit's chord is
+        // not the session's.
+        let steps = cx.editor_steps::<TextEditorCommand>();
         let press = *cx.press();
         let now = cx.now();
-        let pasted = pasted_text(cx, &inputs);
-        let mut copied: Option<String> = None;
+        let pasted = pasted_text(cx, &steps);
+        let (mode, masked) = (self.mode, self.masked);
         let mut session = std::mem::take(cx.memory::<Session>());
         let mut edits = Edits {
             host: &mut *self.host,
@@ -512,59 +889,18 @@ impl Component for TextEditor<'_> {
             esc_commits: self.esc_commits,
             done: Default::default(),
         };
+        edits.reconcile();
         if edits.session.last_selection.is_some_and(|last| last != before) {
             edits.end_composition();
         }
-        edits.reconcile();
         let fallback = space.doc_rect(cx.rect);
 
-        let mut ending: Option<Range<usize>> = None;
-        for input in inputs {
-            if let Some(range) = ending.take() {
-                if let EditorInput::Text(text) = &input {
-                    edits.commit_marked(range, text);
-                    continue;
-                }
-                edits.drop_marked(range);
-            }
-            match input {
-                EditorInput::Preedit { text, cursor, .. } => {
-                    let active = cursor.map(|bytes| byte_range_to_chars(&text, bytes));
-                    ending = edits.preedit(&text, active);
-                }
-                EditorInput::ImeCommit => ending = edits.session.preedit.take(),
-                EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
-                EditorInput::Newline if edits.session.preedit.is_none() => edits.done.changed |= edits.insert_text("\n", EditKind::Typed),
-                EditorInput::Tab => edits.done.changed |= edits.insert_text("\t", EditKind::Typed),
-                EditorInput::Move(step, mods) => edits.motion(step, mods),
-                EditorInput::Delete { forward, by, .. } => edits.done.changed |= edits.delete(forward, by),
-                EditorInput::DeleteSurrounding { before, after, unit, .. } => edits.done.changed |= edits.delete_around(before, after, unit),
-                EditorInput::Select { anchor, focus, .. } => {
-                    let lines = lines_of(&mut *edits.host, fallback);
-                    edits.end_composition();
-                    edits.selection = TextSelection { anchor: char_at(&lines, anchor), caret: char_at(&lines, focus) };
-                }
-                EditorInput::Edit(EditCommand::SelectAll) => edits.select_all(),
-                EditorInput::Edit(EditCommand::Copy) => copied = edits.selected_text(),
-                EditorInput::Edit(EditCommand::Cut) => {
-                    copied = edits.selected_text();
-                    edits.done.changed |= edits.delete_selection();
-                }
-                EditorInput::Edit(EditCommand::Paste) => {
-                    if let Some(text) = &pasted {
-                        edits.done.changed |= edits.insert_text(text, EditKind::Pasted);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(range) = ending {
-            edits.drop_marked(range);
-        }
-        // A press is the pass's last pointer event (H0), so the pass's editor input came before it.
+        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, masked, pasted.as_deref(), fallback);
+        // runtime::pointer::begin feeds only this pass's presses, so a second pass repeats no click. A press is the
+        // pass's last pointer event (H0), after its editor input.
         match press.phase {
             PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary => {
-                edits.press(space.doc(start.origin), press.mods.shift, start.clicks, now);
+                edits.press(space.doc(start.origin), press.mods.shift, start.clicks, self.click_runs, now);
             }
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => edits.drag(space.doc(pos)),
             PressPhase::Release { .. } | PressPhase::Cancel { .. } => edits.session.dragging = None,
@@ -577,10 +913,15 @@ impl Component for TextEditor<'_> {
             edits.session.dragging = None;
             edits.done.commit = true;
         }
+        if mode != EditorMode::Canvas && cx.editor_commit_requested() {
+            edits.end_composition();
+            edits.session.dragging = None;
+            edits.done.commit = true;
+        }
 
-        // Commands and the claimed Escape arrive with the pass's own input: a second pass of the frame takes none, so
-        // a commit, a cancel or the panel toggle is reported by one pass only. Commit and Cancel wait while a
-        // composition is open: the key belongs to the input method then.
+        // Commands and the claimed keys arrive with the pass's own input: a second pass of the frame takes none, so
+        // a commit, a cancel, a move to another field or the panel toggle is reported by one pass only. No key ends
+        // the session while a composition is open: the key belongs to the input method then.
         if cx.take_claimed(ESCAPE) && edits.session.preedit.is_none() {
             if edits.esc_commits {
                 edits.done.commit = true;
@@ -588,23 +929,29 @@ impl Component for TextEditor<'_> {
                 edits.done.cancel = true;
             }
         }
-        let mut character_panel = false;
-        for command in fired {
-            match command.along_flow(edits.host.vertical()) {
-                TextEditorCommand::Commit => edits.done.commit |= edits.session.preedit.is_none(),
-                TextEditorCommand::Cancel => edits.done.cancel |= edits.session.preedit.is_none(),
-                TextEditorCommand::CharacterPanel => character_panel = true,
-                command => {
-                    if let Some(key) = command.style_key(edits.selection.is_empty()) {
-                        let handled = edits.host.style_key(key, edits.selection);
-                        if !handled && let Some((step, mods)) = command.fallback() {
-                            edits.move_along(step, mods);
-                        }
-                    }
+        for &(chord, end) in mode.ending_keys() {
+            cx.claim(chord);
+            if cx.take_claimed(chord) && edits.session.preedit.is_none() {
+                match end {
+                    EditorEnd::Commit => edits.done.commit = true,
+                    EditorEnd::Next => edits.done.next = true,
+                    EditorEnd::Previous => edits.done.previous = true,
+                    EditorEnd::Cancel => edits.done.cancel = true,
                 }
             }
         }
+        // The canvas editor of a host with its own Tab keeps Shift+Tab beside the Tab it types, for the host to take (an
+        // outdent); it never moves the focus out of the session.
+        if mode.takes_tab() && self.host_tabs {
+            cx.claim(SHIFT_TAB);
+            if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
+                edits.host_tab(true);
+            }
+        }
 
+        if edits.done.commit || edits.done.cancel || edits.done.next || edits.done.previous {
+            edits.end_composition();
+        }
         let selection = edits.selection;
         let done = edits.done;
         if done.changed || selection != before {
@@ -615,10 +962,10 @@ impl Component for TextEditor<'_> {
         let vertical = edits.host.vertical();
         *cx.memory::<Session>() = session;
 
-        if let Some(text) = copied {
-            cx.clipboard().put(&[ClipItem::Text(text.into())]);
+        if let Some(items) = copied {
+            cx.clipboard().put(&items);
         }
-        cx.cursor(if vertical { CursorIcon::VerticalText } else { CursorIcon::Text }, CursorPriority::Hover);
+        show_i_beam(cx, &press.phase, vertical);
         if done.changed {
             cx.propose(selection);
         } else if selection != before {
@@ -628,13 +975,17 @@ impl Component for TextEditor<'_> {
                 cx.set(selection);
             }
         }
-        if done.commit {
+        if done.commit || done.next || done.previous {
             cx.commit();
         } else if done.cancel {
             cx.cancel(CancelReason::Escape);
         }
         self.ended = if done.commit {
             Some(EditorEnd::Commit)
+        } else if done.next {
+            Some(EditorEnd::Next)
+        } else if done.previous {
+            Some(EditorEnd::Previous)
         } else if done.cancel {
             Some(EditorEnd::Cancel)
         } else {
@@ -674,11 +1025,11 @@ impl Component for TextEditor<'_> {
             }
         }
         let caret_at = selection.caret.min(chars);
-        let caret = self.host.caret(caret_at, None);
-        let caret_rect = caret.map(|CaretLine { top, bottom }| Rect::from_two_pos(screen(top), screen(bottom)).expand(1.0));
+        let caret = self.host.caret(caret_at, selection.affinity);
+        let caret_rect = caret.map(|CaretLine { top, bottom, .. }| Rect::from_two_pos(screen(top), screen(bottom)).expand(1.0));
         if range.is_empty()
             && (session.dragging.is_some() || cx.blink(session.blink_start))
-            && let Some(CaretLine { top, bottom }) = caret
+            && let Some(CaretLine { top, bottom, .. }) = caret
         {
             let stroke = PaintShape::Path(vec![screen(top), screen(bottom)]);
             draw.stroke(&stroke, StrokeWidth::Thick, cx.style.halo);
@@ -717,9 +1068,10 @@ impl Component for TextEditor<'_> {
                 EditorLine::new(&line.text, rect, rect.top() + (line.baseline - line.rect.top()) * zoom, runs)
             })
             .collect();
-        let mut state = EditorState::new(caret_rect, &lines, text_pos(&host_lines, caret_at));
-        state.composing = session.preedit.is_some();
-        state.selection = (!range.is_empty()).then(|| (text_pos(&host_lines, selection.anchor.min(chars)), text_pos(&host_lines, caret_at)));
+        let mut state = EditorState::new(caret_rect, &lines, text_pos(&host_lines, caret_at, selection.affinity)).marked(session.preedit.is_some());
+        state.selection = (!range.is_empty()).then(|| {
+            (text_pos(&host_lines, selection.anchor.min(chars), CaretAffinity::Downstream), text_pos(&host_lines, caret_at, selection.affinity))
+        });
         cx.editor_state(state);
     }
 

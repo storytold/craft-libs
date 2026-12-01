@@ -3,7 +3,7 @@
 use egui::util::IdTypeMap;
 use egui::util::id_type_map::RawKey;
 use egui::{Context, Id};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -22,7 +22,11 @@ pub(crate) fn take_raw<T: Any + Send + Sync>(data: &mut Map, id: Id) -> Option<R
 
 /// Moves the slot of type `T` under `id` out of context data as the box it is stored in.
 pub(crate) fn take_boxed<T: Any + Send + Sync>(ctx: &Context, id: Id) -> Option<Removed> {
-    ctx.data_mut(|data| take_raw::<T>(data, id))
+    remove(ctx, RawKey::new::<T>(id))
+}
+
+fn remove(ctx: &Context, key: RawKey) -> Option<Removed> {
+    ctx.data_mut(|data| data.remove_temp_raw(key))
 }
 
 /// Moves the slot of type `T` under `id` out of context data.
@@ -46,13 +50,12 @@ pub(crate) fn peek_copy<T: Any + Copy + Send + Sync>(ctx: &Context, id: Id) -> O
     ctx.data(|data| data.get_temp::<T>(id))
 }
 
-/// Stores `mark` under `id` unless a value of its type is there already; true when it stored it.
-pub(crate) fn mark_seen<T: Any + Clone + Send + Sync>(data: &mut Map, id: Id, mark: T) -> bool {
-    let absent = data.get_temp::<T>(id).is_none();
-    if absent {
-        data.insert_temp(id, mark);
-    }
-    absent
+/// Stores `mark(None)` under `id`, or `mark(Some(old))` over the value of its type there already; true when there
+/// was none. `T` is a plain mark: `Copy`, so no slot code runs under the data lock.
+pub(crate) fn mark_seen<T: Any + Copy + Send + Sync>(data: &mut Map, id: Id, mark: impl FnOnce(Option<T>) -> T) -> bool {
+    let old = data.get_temp::<T>(id);
+    data.insert_temp(id, mark(old));
+    old.is_none()
 }
 
 /// Puts a taken-out box back under `id`, in the allocation it left in. The value it replaced, if any, is returned
@@ -64,10 +67,15 @@ pub(crate) fn put_boxed<T: Any + Clone + Send + Sync>(data: &mut Map, id: Id, va
 /// Runs `f` on the slot under `id` (`None` when no slot of type `T` is stored) without running slot code under the
 /// data lock: the entry moves out, `f` reads it in place and it moves back.
 pub(crate) fn peek_with<T: Any + Clone + Send + Sync, R>(ctx: &Context, id: Id, f: impl FnOnce(Option<&T>) -> R) -> R {
-    let Some(moved) = take::<T>(ctx, id) else { return f(None) };
+    let Some(moved) = take_boxed::<T>(ctx, id).and_then(|stored| stored.downcast::<T>().ok()) else { return f(None) };
     let out = f(Some(&moved));
-    ctx.data_mut(|data| data.insert_temp(id, moved));
+    restore(ctx, id, moved);
     out
+}
+
+/// Return the original slot allocation. Any replaced value drops after the data lock is released.
+fn restore<T: Any + Clone + Send + Sync>(ctx: &Context, id: Id, value: Box<T>) {
+    drop(ctx.data_mut(|data| put_boxed(data, id, value)));
 }
 
 /// A copy of the slot under `id`, read as [`peek_with`] reads it.
@@ -77,7 +85,11 @@ pub(crate) fn peek_clone<T: Any + Clone + Send + Sync>(ctx: &Context, id: Id) ->
 
 /// Whether a slot of type `T` is stored under `id`.
 pub(crate) fn exists<T: Any + Send + Sync>(ctx: &Context, id: Id) -> bool {
-    ctx.data(|data| data.get_temp_raw(RawKey::new::<T>(id)).is_some())
+    contains(ctx, RawKey::new::<T>(id))
+}
+
+fn contains(ctx: &Context, key: RawKey) -> bool {
+    ctx.data(|data| data.get_temp_raw(key).is_some())
 }
 
 /// Runs `f` on the context's data under its lock; `f` runs no app code and makes no call that reaches the context.
@@ -158,14 +170,98 @@ pub fn service_lookups() -> u64 {
     LOOKUPS.with(std::cell::Cell::get)
 }
 
+/// The context data slot every service sits under, one per type.
+fn service_slot() -> Id {
+    static SLOT: OnceLock<Id> = OnceLock::new();
+    *SLOT.get_or_init(|| unique("craft_ui.service"))
+}
+
+/// How to move one service type's handle out of context data and back: every type a context created, so
+/// [`keep_own_services`] can tell runtime state from the rest of a context's data.
+#[derive(Clone, Copy)]
+struct Kind {
+    take: fn(&mut Map) -> Option<Removed>,
+    put: fn(&mut Map, Removed) -> Option<Removed>,
+}
+
+fn kinds() -> &'static Mutex<FastMap<TypeId, Kind>> {
+    static KINDS: OnceLock<Mutex<FastMap<TypeId, Kind>>> = OnceLock::new();
+    KINDS.get_or_init(Mutex::default)
+}
+
+fn take_service<S: Send + 'static>(data: &mut Map) -> Option<Removed> {
+    take_raw::<Service<S>>(data, service_slot())
+}
+
+fn put_service<S: Send + 'static>(data: &mut Map, handle: Removed) -> Option<Removed> {
+    match handle.downcast::<Service<S>>() {
+        Ok(handle) => put_boxed(data, service_slot(), handle),
+        Err(other) => Some(other),
+    }
+}
+
+/// Whether `from` and `to` are one context: two handles to the same egui `Context` share their data, so a fork would
+/// copy a context onto itself and detach the original's own state instead of a copy's.
+///
+/// `Context::ptr_eq` answers exactly that: the handles are `Clone` around one `Arc`, so a clone compares equal and any
+/// two contexts an app built separately do not, whatever either holds. (A probe written into one context and read from
+/// the other would answer the same question, but two forks running in opposite directions at once would each see the
+/// other's probe and both would refuse a pair that is not aliased.)
+pub(crate) fn aliased(from: &Context, to: &Context) -> bool {
+    from.ptr_eq(to)
+}
+
+/// Replaces `to`'s egui memory with a copy of `from`'s, and leaves `to` with its own runtime services (see
+/// [`keep_own_services`]). Both contexts' egui memory closures stay in this module, the one layer the workspace's
+/// `contract/egui-import` rule lets at egui's memory.
+pub(crate) fn copy_memory(from: &Context, to: &Context) {
+    let copied = from.memory(Clone::clone);
+    let mut replaced = None;
+    let gone = keep_own_services(to, || replaced = Some(to.memory_mut(|memory| std::mem::replace(memory, copied))));
+    drop(replaced);
+    drop(gone);
+}
+
+/// Runs `copy` (which replaces `to`'s egui memory) and leaves `to` with the runtime services it had before: the
+/// handles `copy` brought in share another context's state (a `Service` clone shares it), so they are dropped, and a
+/// type `to` had none of starts fresh on first use. Returns what was moved out, to drop outside every lock.
+pub(crate) fn keep_own_services(to: &Context, copy: impl FnOnce()) -> Vec<Removed> {
+    /// The service types a context has created, read with context data held: `Service::of` registers a type's kind under
+    /// that same lock before it publishes the handle, so a snapshot taken here holds every handle already in the data.
+    /// Returns them with context data held, as `of` takes them in that order too (data, then kinds).
+    fn kinds_of() -> Vec<Kind> {
+        kinds().lock().unwrap_or_else(PoisonError::into_inner).values().copied().collect()
+    }
+    let own: Vec<(Kind, Removed)> = locked(to, |data| kinds_of().iter().filter_map(|kind| (kind.take)(data).map(|handle| (*kind, handle))).collect());
+    copy();
+    // Read after the copy: a type created while it ran is in this list too, so the handle it brought in is removed.
+    let kinds = kinds_of();
+    locked(to, |data| {
+        let mut gone: Vec<Removed> = kinds.iter().filter_map(|kind| (kind.take)(data)).collect();
+        gone.extend(own.into_iter().filter_map(|(kind, handle)| (kind.put)(data, handle)));
+        gone
+    })
+}
+
 impl<S: Default + Send + 'static> Service<S> {
     /// The context's service of type `S`, created on first use.
     pub(crate) fn of(ctx: &Context) -> Service<S> {
         #[cfg(feature = "testing")]
         LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
-        static SLOT: OnceLock<Id> = OnceLock::new();
-        let slot = *SLOT.get_or_init(|| unique("craft_ui.service"));
-        locked(ctx, |data| data.get_temp_mut_or_default::<Service<S>>(slot).clone())
+        let slot = service_slot();
+        locked(ctx, |data| match data.get_temp::<Service<S>>(slot) {
+            Some(handle) => handle,
+            None => {
+                // The kind goes in before the handle does, under the data lock a fork holds while it copies: a fork
+                // that copies this handle therefore finds its kind and removes it from the copy.
+                kinds()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(TypeId::of::<S>())
+                    .or_insert(Kind { take: take_service::<S>, put: put_service::<S> });
+                data.get_temp_mut_or_default::<Service<S>>(slot).clone()
+            }
+        })
     }
 
     /// Runs `f` on the context's service of type `S`, created on first use.
@@ -185,6 +281,13 @@ impl<S: Default + Send + 'static> Service<S> {
 #[doc(hidden)]
 pub fn with<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S) -> R) -> R {
     Service::<S>::run(ctx, f)
+}
+
+/// A child `Ui` of `ui` whose ids, its auto ids included, come from `ui`'s scope and `salt` alone, taking no space in the
+/// parent: equal widgets under different salts never meet, and the child's ids do not change when children shown before
+/// it in `ui` come or go.
+pub(crate) fn salted_child(ui: &mut egui::Ui, salt: Id) -> egui::Ui {
+    ui.new_child(egui::UiBuilder::new().scope_id(ui.scope_id().with(salt)))
 }
 
 /// Runs `f` on a child `Ui` of `ui` whose auto ids start from `salt`: equal widgets under different salts never meet.

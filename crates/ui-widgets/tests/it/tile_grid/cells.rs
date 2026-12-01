@@ -2,13 +2,31 @@
 //! changes, and packs tiles without a caption closer than captioned ones.
 
 use craft_behavior::{IconId, keyed};
-use craft_ui::contract::ShowCollection as _;
+use craft_ui::contract::{Props as _, ShowCollection as _, Sizing};
 use craft_ui::primitives::IconSpec;
 use craft_ui::testing::{Fixture, pointer, trial, widest_runs};
-use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use craft_ui::tile_grid::{CaptionPlace, Tile, TileActionPlace, TileGrid};
 use egui::Vec2;
+use std::cell::Cell;
+use std::rc::Rc;
 
 const KEYS: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+#[trial]
+fn band_tile_check_does_not_cover_its_picture() {
+    let picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let painted = Rc::clone(&picture);
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..1], |key: &usize| *key);
+        let _ = TileGrid::new("Pages").checks(true).action_place(TileActionPlace::Band).show_items(ui, &source, &mut |_, _| {
+            let painted = Rc::clone(&painted);
+            Tile::new("Page").thumb(craft_ui::list::ThumbAspect::SQUARE, move |_, rect| painted.set(rect))
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let check = fixture.by_role(craft_ui::contract::Role::CHECK_BOX).first().expect("page check").rect;
+    assert!(check.bottom() <= picture.get().top(), "check {check:?} overlaps picture {:?}", picture.get());
+}
 
 fn icon_grid(content_cells: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
@@ -38,6 +56,33 @@ fn content_cells_fit_the_icons_and_keep_their_measure() {
     let over = cells.by_label("Icon 1").expect("tile").center();
     cells.frame(vec![pointer::moved(over)]);
     assert!(widest_runs(cells.ctx()).is_empty(), "a pointer move measured the tiles again: {:?}", widest_runs(cells.ctx()));
+}
+
+/// A content-sized grid of `count` icon cells that asks for nine columns, with an empty text.
+fn nine_columns(count: usize) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let source = keyed(&KEYS[..count], |key: &usize| *key);
+        let grid = TileGrid::new("Icons")
+            .caption(CaptionPlace::None)
+            .content_cells()
+            .card_columns(9)
+            .sizing(Sizing::Content)
+            .empty("No icons match.")
+            .rows_stamp(1);
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Icon {key}")).icon(IconSpec::svg(IconId::new("settings"))));
+    });
+    fixture.room(Vec2::new(1600.0, 400.0));
+    fixture.settle();
+    fixture
+}
+
+/// With no tiles there is no cell to size the asked columns from: an empty content-cell grid is no wider than the same
+/// grid with its columns full, not as wide as the columns of thumbnail cards.
+#[trial]
+fn an_empty_content_cell_grid_asks_no_wider_than_its_full_columns() {
+    let width = |fixture: &Fixture| fixture.by_label("Icons").expect("the grid has a node").rect.width();
+    let (full, empty) = (nine_columns(9), nine_columns(0));
+    assert!(width(&empty) <= width(&full), "the empty grid ({}) is wider than its full columns ({})", width(&empty), width(&full));
 }
 
 fn photo_grid(caption: CaptionPlace) -> Fixture {

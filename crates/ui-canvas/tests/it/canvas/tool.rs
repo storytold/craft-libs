@@ -3,27 +3,36 @@
 
 use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, GesturePhase, PointerButton, PointerSample};
+use craft_behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, GesturePhase, PointerButton, PointerKind, PointerSample};
 use craft_keymap::Mods;
+use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryTool,
     NavigationOptions, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion,
     canvas_space, tool_pass,
 };
-use craft_ui::contract::{Bind, Lazy, Sampler as _, Show as _, ShowContainer as _};
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{
+    Bind, Common, Component, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Pointer as _, Props as _, Sampler as _,
+    Show as _, ShowContainer as _,
+};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{CommandGate, CommandSet as _};
+use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
-use craft_ui::style::DataColor;
+use craft_ui::style::{DataColor, StyleCx};
+use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, ToolFixture, last_frame_memo_runs, pointer, trial};
 use craft_ui::text::NumberField;
-use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, Shape, Vec2};
+use craft_ui_test_kit::contract::PlainStyle;
+use egui::{Color32, Event, Id, Key, Modifiers, Pos2, Rect, Response, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -106,6 +115,45 @@ fn a_drag_reaches_the_tool_as_one_press_drags_and_one_release() {
     assert_eq!(phases.last(), Some(&GesturePhase::Commit), "{phases:?}");
     assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Begin).count(), 1, "one Begin: {phases:?}");
     assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Commit).count(), 1, "one Commit: {phases:?}");
+}
+
+#[trial]
+fn escape_mid_drag_cancels_the_tool_once_and_its_release_reaches_nothing() {
+    let mut fixture = ToolFixture::new("Document", Recorder::default());
+    let from = fixture.canvas().rect.center();
+    fixture.drag_and_escape_from(from, BY);
+    let tool = fixture.tool();
+    let calls = &tool.calls;
+    assert_eq!(calls.first(), Some(&Call::Press), "the drag starts with the press: {calls:?}");
+    assert_eq!(tool.count(Call::Cancel(CancelReason::Escape)), 1, "Escape cancels the gesture once: {calls:?}");
+    assert_eq!(calls.iter().filter(|call| matches!(call, Call::Cancel(_))).count(), 1, "one cancel, with its reason: {calls:?}");
+    let cancel = calls.iter().position(|call| matches!(call, Call::Cancel(_))).expect("the tool is cancelled");
+    assert!(calls[cancel + 1..].is_empty(), "no drag or release reaches the tool after the cancel: {calls:?}");
+    assert_eq!(tool.count(Call::Release), 0, "the release after Escape reaches no release: {calls:?}");
+}
+
+#[trial]
+fn a_release_before_escape_in_one_frame_commits_the_drag() {
+    let mut fixture = ToolFixture::new("Document", Recorder::default());
+    let from = fixture.canvas().rect.center();
+    let to = from + BY;
+    fixture.press_at(from).move_to(to);
+    fixture.fixture().frame(vec![pointer::release(to), key_press(Key::Escape, Modifiers::NONE)]).idle(2);
+    let tool = fixture.tool();
+    assert_eq!(tool.count(Call::Release), 1, "the earlier release commits: {:?}", tool.calls);
+    assert_eq!(tool.count(Call::Cancel(CancelReason::Escape)), 0, "Escape does not cancel an ended drag: {:?}", tool.calls);
+}
+
+#[trial]
+fn escape_before_a_release_in_one_frame_cancels_the_drag() {
+    let mut fixture = ToolFixture::new("Document", Recorder::default());
+    let from = fixture.canvas().rect.center();
+    let to = from + BY;
+    fixture.press_at(from).move_to(to);
+    fixture.fixture().frame(vec![key_press(Key::Escape, Modifiers::NONE), pointer::release(to)]).idle(2);
+    let tool = fixture.tool();
+    assert_eq!(tool.count(Call::Cancel(CancelReason::Escape)), 1, "the earlier Escape cancels: {:?}", tool.calls);
+    assert_eq!(tool.count(Call::Release), 0, "the later release does not commit: {:?}", tool.calls);
 }
 
 #[trial]
@@ -214,13 +262,52 @@ fn a_gesture_cancelled_by_the_app_starts_no_new_one_while_the_button_stays_down(
     let from = fixture.canvas().center();
     fixture.press_at(from);
     let (ctx, id) = (fixture.fixture().ctx().clone(), fixture.canvas_id());
-    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed), "a gesture was running");
+    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed).cancelled, "a gesture was running");
 
     fixture.move_to(from + BY).move_to(from + BY * 2.0).release_at(from + BY * 2.0);
     assert_eq!(fixture.tool().calls, [Call::Press, Call::Cancel(CancelReason::Dismissed)], "the held button is not the tool's any more");
 
     fixture.press_at(from).release_at(from);
     assert_eq!(fixture.tool().count(Call::Press), 2, "the next press starts a gesture again: {:?}", fixture.tool().calls);
+}
+
+#[trial]
+fn a_body_hides_the_pointer_over_the_canvas_over_the_tools_cursor_while_it_asks() {
+    let hide = Rc::new(Cell::new(false));
+    let asks = Rc::clone(&hide);
+    let room = Rc::new(Cell::new(Rect::NOTHING));
+    let shown_room = Rc::clone(&room);
+    let tool = RefCell::new(Recorder::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        shown_room.set(room);
+        let view = CanvasView::new(room, Point::new(600.0, 450.0), 1.0);
+        Canvas::new("Document").document(DOCUMENT).view(view).show_at(ui, room.shrink(40.0), |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut());
+                if asks.get() {
+                    pass.hide_pointer(ui);
+                }
+            }
+        });
+    });
+    fixture.settle();
+    let hidden =
+        |fixture: &Fixture| craft_ui::runtime::cursor::current(fixture.ctx()) == Some(Cursor::Painted(craft_behavior::PaintedCursor::Hidden));
+    let (over, beside) = (room.get().center(), room.get().min + Vec2::splat(10.0));
+    fixture.frame(vec![pointer::moved(over)]);
+    fixture.frame(Vec::new());
+    assert!(!hidden(&fixture), "precondition: the tool's cursor shows over the canvas");
+    hide.set(true);
+    fixture.frame(Vec::new());
+    assert!(hidden(&fixture), "the body's request hides the pointer over the canvas");
+    fixture.frame(vec![pointer::moved(beside)]);
+    fixture.frame(Vec::new());
+    assert!(!hidden(&fixture), "beside the canvas the pointer shows");
+    fixture.frame(vec![pointer::moved(over)]);
+    hide.set(false);
+    fixture.frame(Vec::new());
+    assert!(!hidden(&fixture), "once the body stops asking, the pointer shows again");
 }
 
 /// A tool with a rubber band that follows the hovering pointer, which asks for the hover autoscroll when `scrolls`.
@@ -495,6 +582,11 @@ struct Probe {
     /// Whether Space was held at each drag.
     space_drags: Vec<bool>,
     pass_time: f64,
+    movement: Vec<bool>,
+    press_urls: Vec<String>,
+    cancel_urls: Vec<String>,
+    secondary_presses: usize,
+    release_count: usize,
     log: Log,
 }
 
@@ -510,6 +602,11 @@ impl Probe {
             drags: Vec::new(),
             space_drags: Vec::new(),
             pass_time: 0.0,
+            movement: Vec::new(),
+            press_urls: Vec::new(),
+            cancel_urls: Vec::new(),
+            secondary_presses: 0,
+            release_count: 0,
             log: Rc::clone(log),
         }
     }
@@ -530,13 +627,18 @@ fn holds(key: Option<StandInKey>, mods: Mods) -> bool {
 impl CanvasTool for Probe {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.pass_time = cx.time;
+        self.movement.push(cx.pointer_moved());
         if self.snaps {
             let _ = cx.snap_rect(craft_behavior::kurbo::Rect::new(98.0, 40.0, 198.0, 90.0));
         }
     }
 
-    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.note("press");
+        self.secondary_presses += usize::from(pointer.button == PointerButton::Secondary);
+        for url in &self.press_urls {
+            cx.open_url(url.clone());
+        }
         if holds(self.ignores, pointer.mods) { ToolAction::Ignored } else { ToolAction::Claimed }
     }
 
@@ -548,14 +650,18 @@ impl CanvasTool for Probe {
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("release");
+        self.release_count += 1;
     }
 
     fn hover(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("hover");
     }
 
-    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
+    fn cancel(&mut self, _: CancelReason, cx: &mut ToolContext<'_>) {
         self.note("cancel");
+        for url in &self.cancel_urls {
+            cx.open_url(url.clone());
+        }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -588,6 +694,8 @@ struct Setup {
     smart_color: Option<DataColor>,
     /// Set by a trial: the next pass is discarded after the host ran, so egui runs it again in the same frame.
     rerun: Rc<Cell<bool>>,
+    /// Requests explicit cancellation through the host on the next canvas body pass.
+    cancel: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -633,7 +741,15 @@ impl Rig {
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
-                    reply = Some(host.run(ui, &pass, &mut *shown_main.borrow_mut()));
+                    let response = if setup.cancel.replace(false) {
+                        host.cancel(ui.ctx(), pass.id, &mut *shown_main.borrow_mut(), CancelReason::HostChanged)
+                    } else {
+                        host.run(ui, &pass, &mut *shown_main.borrow_mut())
+                    };
+                    for url in &response.urls {
+                        body.open_url(url, true);
+                    }
+                    reply = Some(response);
                 }
             });
             shown_canvas.set(shown.output.response.id);
@@ -669,7 +785,7 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     let at = rig.centre();
 
     // Command at the press, up mid-drag: the stand-in keeps the gesture to the release.
-    rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture.hold(Modifiers::COMMAND).frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
     rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + BY * 2.0)]).frame(vec![pointer::release(at + BY * 2.0)]);
     let calls = rig.calls();
     assert_eq!(calls.first().map(String::as_str), Some("command press"), "{calls:?}");
@@ -704,7 +820,11 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     main.ignores = Some(StandInKey::Command);
     let mut rig = Rig::new(main, &log, None);
     let at = rig.centre();
-    rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
+    rig.fixture
+        .hold(Modifiers::COMMAND)
+        .frame_held(vec![pointer::press(at)])
+        .frame(vec![pointer::moved(at + BY)])
+        .frame(vec![pointer::release(at + BY)]);
     let calls = rig.calls();
     assert_eq!(&calls[..2], ["main press", "command press"], "{calls:?}");
     assert_eq!(calls.last().map(String::as_str), Some("command release"), "{calls:?}");
@@ -715,7 +835,7 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     main.refuses = Some(StandInKey::Alt);
     let mut rig = Rig::new(main, &log, None);
     let at = rig.centre();
-    rig.fixture.hold(Modifiers::ALT).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    rig.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
     assert_eq!(rig.calls().first().map(String::as_str), Some("alt press"), "{:?}", rig.calls());
 
     // The hover cursor is the stand-in's while its key is held, no gesture runs and the selected tool does not take
@@ -737,7 +857,7 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     let mut rig = Rig::with(main, &log, None, Setup { momentary: Some(Momentary::new(NavigationOptions::default())), ..Setup::default() });
     let at = rig.centre();
     rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at), key_press(Key::Space, Modifiers::COMMAND)]);
-    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
+    rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]);
     assert!(rig.calls().is_empty(), "neither the selected tool nor a stand-in sees a press under a momentary tool: {:?}", rig.calls());
 
     // With the Hand selected, Cmd at a press is Zoom In, not the Command stand-in.
@@ -748,7 +868,7 @@ fn a_held_command_or_alt_runs_its_stand_in_for_one_gesture() {
     momentary.hand_selected(true);
     let mut rig = Rig::with(main, &log, None, Setup { momentary: Some(momentary), ..Setup::default() });
     let at = rig.centre();
-    rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at)]).frame_held(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
     assert!(!rig.calls().iter().any(|call| call == "command press"), "Cmd over the selected Hand is Zoom In: {:?}", rig.calls());
 }
 
@@ -761,7 +881,7 @@ fn a_gesture_a_stand_in_holds_is_cancelled_on_the_stand_in() {
     main.refuses = Some(StandInKey::Command);
     let mut rig = Rig::new(main, &log, None);
     let at = rig.centre();
-    rig.fixture.hold(Modifiers::COMMAND).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
+    rig.fixture.hold(Modifiers::COMMAND).frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]);
     rig.log.borrow_mut().clear();
     let (ctx, canvas) = (rig.fixture.ctx().clone(), rig.canvas.get());
     let cancelled = {
@@ -773,7 +893,7 @@ fn a_gesture_a_stand_in_holds_is_cancelled_on_the_stand_in() {
             CancelReason::HostChanged,
         )
     };
-    assert!(cancelled, "the Command stand-in's gesture was running");
+    assert!(cancelled.cancelled, "the Command stand-in's gesture was running");
     assert_eq!(rig.calls(), ["command cancel"], "the stand-in that holds the gesture is cancelled, the selected tool is not");
 }
 
@@ -785,15 +905,17 @@ fn a_queued_space_covers_the_moves_queued_after_it_and_not_those_after_its_relea
     let at = rig.centre();
     let (ctx, canvas) = (rig.fixture.ctx().clone(), rig.canvas.get());
     let space = craft_keymap::Key::Space;
+    // Short steps keep every move clear of the edge band, where a resting pointer gets a drag in each pass.
+    let step = BY / 2.0;
     for input in [
         ToolInput::down(PointerButton::Primary, at),
-        ToolInput::moved(at + BY),
+        ToolInput::moved(at + step),
         ToolInput::hold(space),
-        ToolInput::moved(at + BY * 2.0),
-        ToolInput::moved(at + BY * 3.0),
+        ToolInput::moved(at + step * 2.0),
+        ToolInput::moved(at + step * 3.0),
         ToolInput::let_go(space),
-        ToolInput::moved(at + BY * 4.0),
-        ToolInput::up(at + BY * 4.0),
+        ToolInput::moved(at + step * 4.0),
+        ToolInput::up(at + step * 4.0),
     ] {
         ToolHost::inject(&ctx, canvas, input);
     }
@@ -821,20 +943,25 @@ fn a_held_space_ends_when_the_injected_input_is_cancelled() {
     assert_eq!(rig.main.borrow().space_drags, [true, false], "Space is held for the first drag and not after the cancel");
 }
 
-/// A tool that records the pen pressure of its press and drags.
+/// A tool that records the pen pressure of its press and drags, and the click count of each press.
 #[derive(Default)]
 struct PenProbe {
     pressures: Vec<f32>,
+    kinds: Vec<PointerKind>,
+    clicks: Vec<u32>,
 }
 
 impl CanvasTool for PenProbe {
     fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.clicks.push(pointer.clicks);
         self.pressures.push(pointer.sample.pressure);
+        self.kinds.push(pointer.kind);
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
         self.pressures.push(pointer.sample.pressure);
+        self.kinds.push(pointer.kind);
     }
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
@@ -848,12 +975,9 @@ impl CanvasTool for PenProbe {
     }
 }
 
-/// An injected pen reading reaches the tool as a tablet's does: the press and the drag carry the pressure their steps
-/// were injected with.
-#[trial]
-fn an_injected_pen_reading_reaches_the_tool() {
-    let probe = Rc::new(RefCell::new(PenProbe::default()));
-    let (shown_probe, canvas) = (Rc::clone(&probe), Rc::new(Cell::new(Id::NULL)));
+/// A canvas showing `probe` as its tool; the canvas's id is in the returned cell after the first pass.
+fn probe_fixture(probe: &Rc<RefCell<PenProbe>>) -> (Fixture, Rc<Cell<Id>>) {
+    let (shown_probe, canvas) = (Rc::clone(probe), Rc::new(Cell::new(Id::NULL)));
     let shown_canvas = Rc::clone(&canvas);
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
@@ -865,6 +989,42 @@ fn an_injected_pen_reading_reaches_the_tool() {
         shown_canvas.set(shown.output.response.id);
     });
     fixture.settle();
+    (fixture, canvas)
+}
+
+/// Injected clicks in a row reach the tool as one press each, counted as a double and then a triple click.
+#[trial]
+fn injected_clicks_reach_the_tool_as_a_multi_click() {
+    let probe = Rc::new(RefCell::new(PenProbe::default()));
+    let (mut fixture, canvas) = probe_fixture(&probe);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    ToolHost::inject(&fixture.ctx().clone(), canvas.get(), ToolInput::clicks(PointerButton::Primary, at, 3));
+    fixture.run_injected();
+    let clicks = probe.borrow().clicks.clone();
+    assert!(clicks.len() == 3 && clicks.windows(2).all(|pair| pair[1] > pair[0]), "each press counts one more: {clicks:?}");
+    assert_eq!(clicks.last(), Some(&3), "the third press is a triple click");
+}
+
+/// Two clicks whose presses and releases all came in one frame (a stalled window delivers a double click at once)
+/// reach the tool as two presses in the frames the runtime asks for (one press per pass), the second counted as a
+/// double click.
+#[trial]
+fn two_clicks_in_one_frame_reach_the_tool_as_a_double_click() {
+    let probe = Rc::new(RefCell::new(PenProbe::default()));
+    let (mut fixture, _) = probe_fixture(&probe);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::press(at), pointer::release(at), pointer::press(at), pointer::release(at)]).settle();
+    let clicks = probe.borrow().clicks.clone();
+    assert!(clicks.len() == 2 && clicks[1] > clicks[0], "each click reaches the tool, the second counted on: {clicks:?}");
+}
+
+/// An injected pen reading reaches the tool as a tablet's does: the press and the drag carry the pressure their steps
+/// were injected with, and the pointer kind of a pen.
+#[trial]
+fn an_injected_pen_reading_reaches_the_tool() {
+    let probe = Rc::new(RefCell::new(PenProbe::default()));
+    let (mut fixture, canvas) = probe_fixture(&probe);
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
     let ctx = fixture.ctx().clone();
     for input in [
@@ -877,6 +1037,196 @@ fn an_injected_pen_reading_reaches_the_tool() {
     fixture.run_injected();
     let pressures = probe.borrow().pressures.clone();
     assert!(pressures.len() == 2 && (pressures[0] - 0.3).abs() < 1e-4 && (pressures[1] - 0.7).abs() < 1e-4, "{pressures:?}");
+    let kinds = probe.borrow().kinds.clone();
+    assert_eq!(kinds, [PointerKind::Pen, PointerKind::Pen], "the press and the drag of a pen reach the tool as a pen's");
+}
+
+/// A pass whose only news is a key or a modifier change hovers a still pointer and drags a still press once, in the
+/// frame's first pass; the rerun pass of the same frame, which has no input, does neither.
+#[trial]
+fn a_pass_with_only_a_key_or_modifier_change_re_hovers_a_still_pointer_and_re_drags_a_still_press_once() {
+    let log = Log::default();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    let count = |rig: &Rig, call: &str| rig.calls().iter().filter(|logged| logged.as_str() == call).count();
+
+    rig.fixture.frame(vec![pointer::moved(at)]).idle(2);
+    rig.log.borrow_mut().clear();
+    rig.fixture.idle(1);
+    assert_eq!(count(&rig, "main hover"), 0, "a still pointer is not hovered again by a pass with no news: {:?}", rig.calls());
+
+    rerun.set(true);
+    rig.fixture.frame(vec![key_press(Key::A, Modifiers::NONE)]);
+    assert_eq!(count(&rig, "main hover"), 1, "a key press hovers the still pointer once, the rerun pass not again: {:?}", rig.calls());
+
+    rig.log.borrow_mut().clear();
+    rerun.set(true);
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+    assert_eq!(count(&rig, "main hover"), 1, "Shift going down hovers the still pointer once: {:?}", rig.calls());
+    rig.fixture.hold(Modifiers::NONE).frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).idle(1);
+    rig.log.borrow_mut().clear();
+    rig.fixture.idle(1);
+    assert_eq!(count(&rig, "main drag"), 0, "a still press is not dragged by a pass with no news: {:?}", rig.calls());
+    rerun.set(true);
+    rig.fixture.frame(vec![key_press(Key::B, Modifiers::NONE)]);
+    assert_eq!(count(&rig, "main drag"), 1, "a key press drags the still press once, the rerun pass not again: {:?}", rig.calls());
+    rig.fixture.frame(vec![pointer::release(at + BY)]);
+}
+
+/// A pointer move to the position of the last move does not hover the still pointer again, in any number of passes. A
+/// move somewhere else hovers once, and so does a move back in after the pointer left the window.
+#[trial]
+fn a_move_to_the_same_position_does_not_re_hover_a_still_pointer() {
+    let log = Log::default();
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup::default());
+    let at = rig.centre();
+    let count = |rig: &Rig| rig.calls().iter().filter(|logged| logged.as_str() == "main hover").count();
+
+    rig.fixture.frame(vec![pointer::moved(at)]).idle(2);
+    rig.log.borrow_mut().clear();
+    for _ in 0..3 {
+        rig.fixture.frame(vec![pointer::moved(at)]);
+    }
+    rig.fixture.frame(vec![pointer::moved(at), pointer::moved(at)]);
+    assert_eq!(count(&rig), 0, "moves to the same position hover nothing: {:?}", rig.calls());
+
+    rig.fixture.frame(vec![pointer::moved(at + BY)]);
+    assert_eq!(count(&rig), 1, "a move somewhere else hovers once: {:?}", rig.calls());
+
+    rig.log.borrow_mut().clear();
+    rig.fixture.frame(vec![pointer::gone()]).frame(vec![pointer::moved(at + BY)]);
+    assert_eq!(count(&rig), 1, "a move back in at the same position hovers once: {:?}", rig.calls());
+}
+
+/// What the drag session of `DropperTool` carries.
+#[derive(Clone, Debug, PartialEq)]
+struct Parcel(u32);
+
+/// Takes every `Parcel` dropped on it.
+struct TakesParcel;
+
+impl DropTarget<Parcel> for TakesParcel {
+    type Drop = u32;
+
+    fn accept(&self, payload: &Parcel, _: Pos2, _: craft_behavior::DropOperation) -> Option<u32> {
+        Some(payload.0)
+    }
+
+    fn mark(&self, _: &u32) -> DropMark {
+        DropMark::region(TARGET)
+    }
+}
+
+/// Where the drop target lies in the fixture's room: the room's top left corner.
+const TARGET: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(100.0, 50.0) };
+
+/// A drop target for `Parcel`s that records what it took.
+#[derive(Component)]
+struct DropSlot<'a> {
+    #[common]
+    common: Common,
+    taken: &'a RefCell<Vec<u32>>,
+}
+
+impl Component for DropSlot<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: DropSlotStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        TARGET.size()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(parcel) = cx.drop_target(&TakesParcel) {
+            self.taken.borrow_mut().push(parcel);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A tool that hands a `Parcel` to a drag session in every drag and notes whether a target would take it.
+struct DropperTool {
+    seen: Rc<RefCell<Vec<(&'static str, bool)>>>,
+}
+
+impl CanvasTool for DropperTool {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.start_drag(Parcel(7), DragPreview::None);
+        self.seen.borrow_mut().push(("drag", cx.over_drop_target()));
+    }
+
+    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.seen.borrow_mut().push(("release", cx.over_drop_target()));
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the probe only records")
+    }
+}
+
+/// A tool's `start_drag` starts one session under the canvas, however many `drag` calls repeat it; a target takes the
+/// drop, `over_drop_target` is true in `release` over the target and false off it, and the session ends with the
+/// gesture.
+#[trial]
+fn a_tools_start_drag_session_reaches_a_target_and_the_tool_reads_over_drop_target_at_its_release() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let tool = Rc::new(RefCell::new(DropperTool { seen: Rc::clone(&seen) }));
+    let (shown_tool, shown_taken) = (Rc::clone(&tool), Rc::clone(&taken));
+    let canvas = Rc::new(Cell::new(Id::NULL));
+    let shown_canvas = Rc::clone(&canvas);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+            }
+        });
+        shown_canvas.set(shown.output.response.id);
+        DropSlot { common: Common::new(), taken: &shown_taken }.id_salt("slot").show_at(ui, TARGET.translate(room.min.to_vec2()));
+    });
+    fixture.settle();
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let (at, slot) = (room.center(), TARGET.translate(room.min.to_vec2()).center());
+    let ctx = fixture.ctx().clone();
+    let before = drag::started(&ctx);
+
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at.lerp(slot, step as f32 / 4.0))]);
+    }
+    fixture.idle(1);
+    assert_eq!(drag::started(&ctx) - before, 1, "several drag calls start one session");
+    assert_eq!(seen.borrow().first(), Some(&("drag", false)), "no target takes the drag before the session runs: {:?}", seen.borrow());
+    fixture.frame(vec![pointer::release(slot)]).idle(1);
+    assert_eq!(seen.borrow().last(), Some(&("release", true)), "the release over the target reads it: {:?}", seen.borrow());
+    assert_eq!(taken.borrow().clone(), vec![7], "the target took the drop");
+    assert!(!ToolHost::in_gesture(&ctx, canvas.get()) && drag::mark(&ctx).is_none(), "the session ends with the gesture");
+
+    let away = at + BY;
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(away)]).idle(1);
+    fixture.frame(vec![pointer::release(away)]).idle(1);
+    assert_eq!(seen.borrow().last(), Some(&("release", false)), "a release off the target reads none: {:?}", seen.borrow());
+    assert_eq!(taken.borrow().clone(), vec![7], "a release off the target drops nothing");
 }
 
 /// A tool that asks for a repaint in every drag, as a brush that previews its stroke does.
@@ -906,23 +1256,29 @@ impl CanvasTool for Painter {
     }
 }
 
-/// A stroke on the canvas, whose tool asks for a repaint in every drag, runs neither of the settled panels beside it
-/// (each shows a content version), from its press to its release, and each of its move frames runs one pass.
+/// A panel beside the canvas, showing its name.
+#[derive(MemoProps)]
+struct SidePanel {
+    name: &'static str,
+}
+
+fn side_panel(props: &mut SidePanel, ui: &mut egui::Ui) {
+    Text::new(props.name).show(ui);
+}
+
+/// A stroke on the canvas, whose tool asks for a repaint in every drag, runs neither of the panels beside it (each a
+/// memoized view), from its press to its release, and each of its move frames runs one pass.
 #[trial]
 fn a_stroke_runs_no_settled_panel_beside_the_canvas_and_one_pass_per_move() {
     let painter = Rc::new(RefCell::new(Painter::default()));
-    let runs: Rc<[Cell<usize>; 2]> = Rc::default();
     let canvas = Rc::new(Cell::new(Id::NULL));
-    let (shown_painter, shown_runs, shown_canvas) = (Rc::clone(&painter), Rc::clone(&runs), Rc::clone(&canvas));
+    let (shown_painter, shown_canvas) = (Rc::clone(&painter), Rc::clone(&canvas));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let (side, document) = room.split_left_right_at_x(room.left() + 160.0);
         in_region(ui, side, |ui| {
-            for (at, name) in ["Layers", "Navigator"].into_iter().enumerate() {
-                Lazy::new(name, 0.0).settles(true).content(1).show(ui, |ui| {
-                    shown_runs[at].set(shown_runs[at].get() + 1);
-                    Text::new(name).show(ui);
-                });
+            for name in ["Layers", "Navigator"] {
+                MemoView::new(name, SidePanel { name }, side_panel).show(ui);
             }
         });
         in_region(ui, document, |ui| {
@@ -946,12 +1302,12 @@ fn a_stroke_runs_no_settled_panel_beside_the_canvas_and_one_pass_per_move() {
     let host = WindowHost::of(&ctx);
     let mut frames = Vec::new();
     while !host.injected_idle() && frames.len() < 64 {
-        runs.iter().for_each(|runs| runs.set(0));
         fixture.frame(Vec::new());
-        frames.push((fixture.passes(), [runs[0].get(), runs[1].get()]));
+        let runs = last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == MemoRun::Ran).count();
+        frames.push((fixture.passes(), runs));
     }
     assert!(painter.borrow().drags > 0, "the moves reach the tool, which asks for repaints");
-    assert!(frames.iter().all(|(_, runs)| *runs == [0, 0]), "no settled panel runs during the stroke: {frames:?}");
+    assert!(frames.iter().all(|(_, runs)| *runs == 0), "no panel runs during the stroke: {frames:?}");
     let moves = &frames[1..frames.len() - 1];
     assert!(moves.iter().all(|(passes, _)| *passes == 1), "each move frame runs one pass: {frames:?}");
 }
@@ -965,11 +1321,22 @@ fn momentary_canvas(main: Probe) -> CanvasRig<Id> {
 }
 
 /// `momentary_canvas` with `body` as the canvas's body.
-fn momentary_canvas_with(main: Probe, mut body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static) -> CanvasRig<Id> {
+fn momentary_canvas_with(main: Probe, body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static) -> CanvasRig<Id> {
+    momentary_canvas_under(NavigationOptions::default(), Rc::default(), main, body)
+}
+
+/// `momentary_canvas_with` under the navigation choices `options`, its host told in each pass whether the pointer
+/// `navigates`.
+fn momentary_canvas_under(
+    options: NavigationOptions,
+    navigates: Rc<Cell<bool>>,
+    main: Probe,
+    mut body: impl FnMut(&mut egui::Ui, &mut craft_ui::contract::BodyCx<'_>) + 'static,
+) -> CanvasRig<Id> {
     let main = RefCell::new(main);
     let (view, canvas) = (Rc::new(Cell::new(None::<CanvasView>)), Rc::new(Cell::new(Id::NULL)));
     let (shown_view, shown_canvas) = (Rc::clone(&view), Rc::clone(&canvas));
-    let mut set = Momentary::new(NavigationOptions::default());
+    let mut set = Momentary::new(options);
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
@@ -977,7 +1344,7 @@ fn momentary_canvas_with(main: Probe, mut body: impl FnMut(&mut egui::Ui, &mut c
         let shown = Canvas::new("Document").document(DOCUMENT).view(current).show(ui, |ui, cx| {
             body(ui, cx);
             if let Some(pass) = tool_pass(&cx.env) {
-                reply = Some(ToolHost::new().momentary(&mut set).run(ui, &pass, &mut *main.borrow_mut()));
+                reply = Some(ToolHost::new().momentary(&mut set).navigates(navigates.get()).run(ui, &pass, &mut *main.borrow_mut()));
             }
         });
         shown_canvas.set(shown.output.response.id);
@@ -1011,6 +1378,54 @@ fn a_queued_space_held_over_a_press_pans_with_the_hand_and_the_press_after_its_r
     let calls = log.borrow().clone();
     assert_eq!(calls.iter().filter(|call| *call == "main press").count(), 1, "only the press after the release is the selected tool's: {calls:?}");
     assert!(!calls.iter().any(|call| call == "main drag"), "the Hand's drag never reaches the selected tool: {calls:?}");
+}
+
+/// Palm rejection: a press the host says navigates (a finger once a pen has been seen) pans with the Hand to its
+/// release, even once the host stops saying so mid-drag, and never reaches the selected tool; the next press that does
+/// not navigate is the tool's.
+#[trial]
+fn a_press_the_host_says_navigates_pans_with_the_hand_to_its_release() {
+    let log = Log::default();
+    let navigates = Rc::new(Cell::new(true));
+    let (mut fixture, view, _) = momentary_canvas_under(NavigationOptions::default(), Rc::clone(&navigates), Probe::new("main", &log), |_, _| {});
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY * 0.5)]);
+    navigates.set(false);
+    fixture.frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the navigating press pans the view");
+    let calls = log.borrow().clone();
+    let pressed = |call: &String| ["main press", "main drag", "main release"].contains(&call.as_str());
+    assert!(!calls.iter().any(pressed), "the navigating press never reaches the selected tool: {calls:?}");
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    let calls = log.borrow().clone();
+    assert_eq!(calls.iter().filter(|call| *call == "main press").count(), 1, "the next press is the selected tool's: {calls:?}");
+}
+
+/// The zoom rectangle of a momentary Zoom that Cmd+Space started keeps being sized by the drag once Cmd is let go, and
+/// moves with Space once Space is let go and pressed again, as a marquee does: the release zooms to the moved
+/// rectangle. Space held since the press sizes it until let go.
+#[trial]
+fn space_pressed_again_moves_a_cmd_space_zoom_rectangle() {
+    let log = Log::default();
+    let mut options = NavigationOptions::default();
+    options.scrubby_zoom = false;
+    options.animated_zoom = false;
+    let (mut fixture, view, _) = momentary_canvas_under(options, Rc::default(), Probe::new("main", &log), |_, _| {});
+    let room = fixture.by_role(Role::CANVAS)[0].rect;
+    let at = room.center() - Vec2::new(180.0, 90.0);
+    let before = view.get().expect("the canvas ran").zoom;
+    let (none, by) = (Modifiers::NONE, |x: f32| at + Vec2::new(x, x / 2.0));
+    fixture.hold(Modifiers::COMMAND).frame(vec![pointer::moved(at), key_press(Key::Space, Modifiers::COMMAND)]);
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(by(100.0))]);
+    fixture.hold(none).frame(vec![pointer::moved(by(200.0))]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.frame(vec![key_press(Key::Space, none), pointer::moved(by(240.0))]).frame(vec![pointer::moved(by(280.0))]);
+    fixture.frame(vec![key_release(Key::Space, none), pointer::moved(by(360.0))]).frame(vec![pointer::release(by(360.0))]).settle();
+    let zoomed = view.get().expect("the canvas ran").zoom / before;
+    // Moved by Space, the rectangle spans 280 x 140 points; never moved, it would span 360 x 180.
+    let fit = |w: f32, h: f32| f64::from((room.width() / w).min(room.height() / h));
+    assert!((zoomed - fit(280.0, 140.0)).abs() < (zoomed - fit(360.0, 180.0)).abs(), "zoomed by {zoomed}: to the moved rectangle");
 }
 
 /// The momentary Zoom's direction comes from the keys that chose it: a click with Alt and Space held zooms out, and the
@@ -1082,7 +1497,7 @@ fn a_held_space_pans_over_a_canvas_control_and_leaves_it_unchanged() {
 fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_tool() {
     let log = Log::default();
     let (mut fixture, view, canvas) = momentary_canvas(Probe::new("main", &log));
-    fixture.gate(CommandGate::new(|command| !matches!(MomentaryCommands::from_ref(command), Some(MomentaryCommands::Hand)))).settle();
+    fixture.gate(CommandGate::new((), |_: &(), command| !matches!(MomentaryCommands::from_ref(command), Some(MomentaryCommands::Hand)))).settle();
     let at = fixture.by_role(Role::CANVAS)[0].rect.center();
     let before = view.get().expect("the canvas ran").center;
     let space = craft_keymap::Key::Space;
@@ -1279,12 +1694,57 @@ fn moves_inside_the_click_distance_reach_a_tool_that_takes_every_move() {
     }
 }
 
+/// During a drag past the click distance, a move to the position of the last move still reaches a tool that takes every
+/// move, one drag call per move. Any other tool gets no drag for it.
+#[trial]
+fn a_move_to_the_same_position_reaches_a_tool_that_takes_every_move() {
+    for every in [true, false] {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        main.every_move = every;
+        let mut rig = Rig::with(main, &log, None, Setup::default());
+        let at = rig.centre();
+        let to = at + Vec2::new(40.0, 0.0);
+        rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(to)]);
+        let before = rig.main.borrow().drags.len();
+        rig.fixture.frame(vec![pointer::moved(to), pointer::moved(to)]);
+        let seen: Vec<Pos2> = rig.main.borrow().drags[before..].iter().map(|(pos, _)| *pos).collect();
+        if every {
+            assert_eq!(seen, [to, to], "each move to the same position reaches the tool");
+        } else {
+            assert!(seen.is_empty(), "a tool that does not take every move gets no drag for a still pointer: {seen:?}");
+        }
+        rig.fixture.frame(vec![pointer::release(to)]);
+    }
+}
+
+/// A right-click during a drag asks for the menu where it came up and leaves the drag to the tool: no release and no
+/// cancel until the primary button comes up (a dragged comment keeps moving while its page menu opens).
+#[trial]
+fn a_secondary_click_during_a_drag_asks_for_the_menu_and_the_drag_goes_on() {
+    let log = Log::default();
+    let mut rig = Rig::new(Probe::new("main", &log), &log, None);
+    let at = rig.centre();
+    let menu = at + BY;
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(menu)]);
+    rig.fixture.frame(vec![pointer::secondary(menu, true)]).frame(vec![pointer::secondary(menu, false)]);
+    let asked = rig.contexts.borrow().clone();
+    assert_eq!(asked.iter().map(|request| request.at).collect::<Vec<_>>(), [menu], "the secondary release asks once, where it came up");
+    let calls = rig.calls();
+    assert!(!calls.iter().any(|call| call.ends_with("release") || call.ends_with("cancel")), "the drag goes on: {calls:?}");
+    rig.fixture.frame(vec![pointer::moved(menu + BY)]).frame(vec![pointer::release(menu + BY)]);
+    let calls = rig.calls();
+    assert_eq!(calls.iter().filter(|call| call.ends_with("press")).count(), 1, "one gesture: {calls:?}");
+    assert_eq!(calls.last().map(String::as_str), Some("main release"), "it ends on the primary release: {calls:?}");
+    assert_eq!(rig.contexts.borrow().len(), 1, "and asks no more");
+}
+
 #[trial]
 fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let log = Log::default();
     let mut rig = Rig::new(Probe::new("main", &log), &log, None);
     let at = rig.centre();
-    rig.fixture.hold(Modifiers::SHIFT).frame(vec![pointer::secondary(at, true)]);
+    rig.fixture.hold(Modifiers::SHIFT).frame_held(vec![pointer::secondary(at, true)]);
     rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at, false)]);
     let asked = rig.contexts.borrow().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
@@ -1329,6 +1789,93 @@ fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let at = rect.get().center();
     fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
     assert_eq!(contexts.borrow().len(), 1, "{:?}", contexts.borrow());
+}
+
+#[trial]
+fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
+    let log = Log::default();
+    let mut main = Probe::new("main", &log);
+    main.secondary = true;
+    main.ignores = Some(StandInKey::Alt);
+    let mut rig = Rig::new(main, &log, None);
+    // The Alt stand-in takes primary presses only, so the secondary press remains with the selected tool.
+    let at = rig.centre();
+    rig.log.borrow_mut().clear();
+    rig.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::secondary(at, true)]);
+    assert!(rig.main.borrow().secondary_presses > 0, "selection receives the secondary press");
+    assert!(rig.contexts.borrow().is_empty(), "the menu waits for release");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at, false)]);
+    let contexts = rig.contexts.borrow();
+    assert!(contexts.first().is_some_and(|request| request.at == at && request.mods.alt));
+    assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
+}
+
+#[trial]
+fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    let log = Log::default();
+    let urls = vec![String::from("https://example.invalid/first"), String::from("https://example.invalid/second")];
+    let mut main = Probe::new("main", &log);
+    main.press_urls = urls.clone();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::press(at)]);
+    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    assert_eq!(opened, urls, "the input pass delivers ordered requests once");
+    rig.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
+}
+
+#[trial]
+fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    for explicit in [false, true] {
+        let log = Log::default();
+        let urls = vec![String::from("https://example.invalid/cancel-first"), String::from("https://example.invalid/cancel-second")];
+        let mut main = Probe::new("main", &log);
+        main.cancel_urls = urls.clone();
+        let rerun = Rc::new(Cell::new(false));
+        let cancel = Rc::new(Cell::new(false));
+        let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), cancel: Rc::clone(&cancel), ..Setup::default() });
+        let at = rig.centre();
+        rig.fixture.frame(vec![pointer::press(at)]);
+        rerun.set(true);
+        if explicit {
+            cancel.set(true);
+            rig.fixture.frame(Vec::new());
+        } else {
+            rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        }
+        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
+        rig.fixture.frame(vec![pointer::release(at)]).settle();
+        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
+        assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
+    }
+}
+
+#[trial]
+fn tool_movement_reads_only_move_events_and_never_the_rerun_or_rehover() {
+    let log = Log::default();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rig.main.borrow_mut().movement.clear();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    {
+        let main = rig.main.borrow();
+        assert!(main.movement.first().copied().unwrap_or(false), "entry is a move even without a previous position");
+        assert!(main.movement.iter().skip(1).all(|moved| !moved), "reruns have no move event");
+    }
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    rig.fixture.key(Key::A, Modifiers::SHIFT).settle();
+    assert!(rig.main.borrow().movement.iter().all(|moved| !moved), "presses, keys, modifiers and rehover do not move the pointer");
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::moved(at + BY)]);
+    assert!(rig.main.borrow().movement.iter().any(|moved| *moved), "real motion reaches the tool");
 }
 
 /// With Space held a secondary click asks for the menu with the momentary Hand, whose secondary drag pans.
@@ -1382,6 +1929,52 @@ fn menu_canvas(momentary: bool, bars: bool) -> MenuRig {
     (fixture, contexts, view, rect)
 }
 
+/// A right-click on the canvas while another control's context menu is open closes that menu and reaches the canvas,
+/// which asks for its own menu where the button came up, as a second right-click does in a native app: only a primary
+/// press outside a menu goes no further.
+#[trial]
+fn a_right_click_on_the_canvas_closes_another_context_menu_and_asks_for_the_canvas_menu() {
+    const OPENER: Rect = Rect { min: Pos2::new(8.0, 8.0), max: Pos2::new(120.0, 32.0) };
+    let (contexts, rect) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(Rect::NOTHING)));
+    let (shown_contexts, shown_rect, shown_view) = (Rc::clone(&contexts), Rc::clone(&rect), Cell::new(None::<CanvasView>));
+    let mut hand = HandTool::new(NavigationOptions::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let layers = Button::new("Layers").show_at(ui, OPENER);
+        Menu::context("Layers menu", &layers).show(ui, |ui, _| {
+            MenuItem::new("Duplicate layer").show(ui);
+        });
+        // The canvas fills the right half of the window, clear of the opener and of the menu it opens.
+        let room = ui.max_rect();
+        let room = Rect::from_min_max(Pos2::new(room.center().x, room.min.y), room.max);
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        shown_rect.set(room);
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).view(current).show_at(ui, room, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut hand));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_contexts.borrow_mut().extend(reply.context);
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    let right_click = |fixture: &mut Fixture, at: Pos2| {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
+        fixture.settle();
+    };
+    let opener = fixture.by_label("Layers").expect("the opener has a node").center();
+    right_click(&mut fixture, opener);
+    let menu = fixture.by_role(Role::MENU).first().map(|menu| menu.rect).expect("the right-click on Layers opens its menu");
+    let at = rect.get().center();
+    assert!(!menu.contains(at), "the canvas point lies outside the menu: {menu:?} {at:?}");
+    assert!(contexts.borrow().is_empty(), "the canvas was not asked yet: {:?}", contexts.borrow());
+    right_click(&mut fixture, at);
+    assert!(fixture.by_label("Duplicate layer").is_none(), "the right-click on the canvas closed the Layers menu");
+    let asked = contexts.borrow().iter().map(|request| request.at).collect::<Vec<_>>();
+    assert_eq!(asked, [at], "the secondary press reached the canvas, which asks for its menu where it came up");
+}
+
 #[trial]
 fn a_drag_past_the_canvas_edge_scrolls_the_view_and_a_turned_view_scrolls_on_the_clipped_axis() {
     for (rotation, upright) in [(0.0, true), (90.0, false)] {
@@ -1403,9 +1996,32 @@ fn a_drag_past_the_canvas_edge_scrolls_the_view_and_a_turned_view_scrolls_on_the
     }
 }
 
+/// A drag held still in the band inside the canvas edge scrolls the view: a canvas that fills the screen leaves the
+/// pointer no room past its edge. A drag held away from the edge leaves the view.
+#[trial]
+fn a_drag_held_in_the_band_inside_the_canvas_edge_scrolls_the_view() {
+    let (mut fixture, view) = scroll_canvas(Rc::new(RefCell::new(Recorder::default())), 0.0);
+    let canvas = fixture.by_role(Role::CANVAS)[0].rect;
+    let centre = || view.get().expect("the canvas ran").center;
+    let start = canvas.center();
+    fixture.frame(vec![pointer::press(start)]);
+    fixture.frame(vec![pointer::moved(start + Vec2::new(30.0, 0.0))]);
+    let held = centre();
+    fixture.idle(3);
+    assert_eq!(centre(), held, "a drag held away from the edge leaves the view");
+
+    let band = Pos2::new(canvas.right() - 4.0, start.y);
+    fixture.frame(vec![pointer::moved(band)]);
+    let entered = centre();
+    fixture.idle(3);
+    let rested = centre();
+    assert!(rested.x > entered.x && rested.y == entered.y, "resting in the band scrolls toward the edge: {entered:?} -> {rested:?}");
+    fixture.frame(vec![pointer::release(band)]);
+}
+
 /// A canvas whose app reads the window's intents after the tool host, last in its UI: returns the fixture and how many
-/// Cancels the window took.
-fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u32>>) {
+/// of `intent` the window took.
+fn window_reading_canvas(tool: impl CanvasTool + 'static, intent: craft_behavior::Intent) -> (Fixture, Rc<Cell<u32>>) {
     let tool = RefCell::new(tool);
     let cancels = Rc::new(Cell::new(0));
     let seen = Rc::clone(&cancels);
@@ -1417,7 +2033,7 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
             }
         });
         craft_ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| {
-            let took = window.take(craft_behavior::Intent::Cancel);
+            let took = window.take(intent.clone());
             seen.set(seen.get() + u32::from(took));
             took
         });
@@ -1431,14 +2047,38 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
 #[trial]
 fn a_focused_canvas_leaves_the_cancel_no_tool_took_to_the_window() {
     for takes in [false, true] {
-        let (mut fixture, cancels) =
-            if takes { window_reading_canvas(Recorder::default()) } else { window_reading_canvas(Probe::new("main", &Log::default())) };
+        let cancel = craft_behavior::Intent::Cancel;
+        let (mut fixture, cancels) = if takes {
+            window_reading_canvas(Recorder::default(), cancel)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), cancel)
+        };
         let canvas = fixture.by_role(Role::CANVAS).remove(0);
         fixture.click(&canvas).settle();
         cancels.set(0);
         fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]).settle();
         let want = if takes { 0 } else { 1 };
         assert_eq!(cancels.get(), want, "the window sees the Escape only when the tool leaves it (tool takes it: {takes})");
+    }
+}
+
+/// On a canvas focused by a click, a plain Enter the tool does not take reaches the window's intents once, as its
+/// Escape does, and one the tool takes does not: the page around the canvas acts on the Enter its tool leaves.
+#[trial]
+fn a_focused_canvas_leaves_the_submit_no_tool_took_to_the_window() {
+    for takes in [false, true] {
+        let submit = craft_behavior::Intent::Submit;
+        let (mut fixture, submits) = if takes {
+            window_reading_canvas(Recorder::default(), submit)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), submit)
+        };
+        let canvas = fixture.by_role(Role::CANVAS).remove(0);
+        fixture.click(&canvas).settle();
+        submits.set(0);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+        let want = if takes { 0 } else { 1 };
+        assert_eq!(submits.get(), want, "the window sees the Enter only when the tool leaves it (tool takes it: {takes})");
     }
 }
 
@@ -1579,6 +2219,74 @@ fn a_drags_readout_is_not_reported_in_the_pass_its_release_ends_the_gesture() {
     assert!(!reported.get(), "the release pass reports none");
 }
 
+/// A tool whose drag asks for a readout while `asks` holds and for none once it is cleared.
+struct Pausing {
+    asks: Rc<Cell<bool>>,
+}
+
+impl CanvasTool for Pausing {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.asks.get() {
+            cx.readout(vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())]);
+        }
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Pause command")
+    }
+}
+
+#[trial]
+fn a_drags_readout_stands_in_the_passes_between_its_moves() {
+    let reported = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reported);
+    let asks = Rc::new(Cell::new(true));
+    let tool = RefCell::new(Pausing { asks: Rc::clone(&asks) });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.is_some());
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+    }
+    // A pass with no move (the pointer rests, the ants or anything else repaint) gives the tool no drag call.
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+        assert!(reported.get(), "the readout stays while the pointer rests mid-drag");
+        assert!(fixture.texts().iter().any(|run| run.text.contains("123 px")), "and it still paints");
+    }
+    asks.set(false);
+    fixture.frame(vec![pointer::moved(centre + BY * 1.25)]);
+    assert!(!reported.get(), "a drag that asks for none drops it");
+    fixture.frame(Vec::new());
+    assert!(!reported.get(), "and it does not come back while the pointer rests");
+    asks.set(true);
+    fixture.frame(vec![pointer::moved(centre + BY * 1.5)]);
+    fixture.frame(vec![pointer::release(centre + BY * 1.5)]);
+    fixture.frame(Vec::new());
+    assert!(!reported.get(), "the readout ends with its gesture");
+}
+
 #[trial]
 fn show_transformation_values_gates_the_readouts_paint_and_never_the_hud() {
     assert_eq!(readout_during_a_drag(false, None), (true, true), "by default a tool's readout paints and is reported");
@@ -1588,6 +2296,102 @@ fn show_transformation_values_gates_the_readouts_paint_and_never_the_hud() {
         "Show Transformation Values off: nothing paints, the rows are still reported"
     );
     assert_eq!(readout_during_a_drag(true, Some(false)), (true, true), "a hud paints with Show Transformation Values off");
+}
+
+/// The tip [`Tipping`] asks for.
+const TIP: &str = "Follow the link";
+
+/// A tool that asks for a tip on every hover and claims every press.
+struct Tipping;
+
+impl CanvasTool for Tipping {
+    fn hover(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.tip(TIP);
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Follow command")
+    }
+}
+
+/// Guards the host's tip rule: the tool answers only when the pointer moves, so the host must keep its tip while the
+/// pointer rests through the tooltip delay, and drop it at a press.
+#[trial]
+fn a_hovering_tools_tip_shows_at_the_pointer_and_a_press_hides_it() {
+    let reported = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reported);
+    let tool = RefCell::new(Tipping);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().tip.is_some());
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = fixture.texts().iter().find(|run| run.text == TIP).map(|run| run.rect);
+    let tip = tip.expect("the tip shows once the pointer rested for the tooltip delay");
+    assert!(tip.min.y >= centre.y, "the tip hangs below the pointer: {tip:?} for {centre:?}");
+    assert!(reported.get(), "the host reports the standing tip");
+    fixture.frame(vec![pointer::press(centre)]);
+    fixture.settle();
+    assert!(!fixture.texts().iter().any(|run| run.text == TIP), "a press hides the tip");
+    assert!(!reported.get(), "a press drops the tip");
+}
+
+/// After a handled press comes up, a pointer that rests where it was gets the tool's tip again, as the WordCraft
+/// canvas showed a link's tip again after a Ctrl+click on it. The press drops the tip and the tool answers only on a
+/// hover, so the host hovers once at the resting pointer when a press ends. Before that, a still pointer never got
+/// the tip back.
+#[trial]
+fn a_pointer_resting_after_a_handled_press_gets_the_tip_again() {
+    let reported = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reported);
+    let tool = RefCell::new(Tipping);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().tip.is_some());
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(reported.get(), "the hover asks for the tip");
+    fixture.frame(vec![pointer::press(centre)]);
+    fixture.settle();
+    assert!(!reported.get(), "the press drops the tip");
+    fixture.frame(vec![pointer::release(centre)]);
+    fixture.settle();
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(reported.get(), "the host reports the tip again with the pointer resting where the press was");
+    assert!(fixture.texts().iter().any(|run| run.text == TIP), "the tip shows again once the pointer rested for the tooltip delay");
 }
 
 /// A tool that keeps the points of its gesture: the press and every drag.

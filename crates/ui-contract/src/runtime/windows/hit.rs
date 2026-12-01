@@ -35,6 +35,8 @@ pub enum ResizeEdge {
     BottomRight,
 }
 
+crate::stays!(WindowHit);
+
 /// What a part of the window does for the operating system: a press on it moves the window, resizes it from an edge,
 /// or is a caption button. A component tags a part with it through `PartBuilder::exclusive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,11 +248,17 @@ fn regions_of(ctx: &Context, viewport: ViewportId, parts: &[ExclusivePart]) -> O
 /// clipped to the band: each interactive egui widget of the running pass that egui's hit test puts above the
 /// component's widgets, and each of the component's own shapes that a press there goes to instead of the band (a
 /// member over it, a higher part). The component's widgets resolve as the component (8.3), so they are not hits
-/// over the band themselves.
+/// over the band themselves. Another component's widget resolves the same way: only its parts that take a press
+/// cover the band, so a dialog's title row covers it with its close button and not with its whole row, whose title
+/// leaves the press to the band (photocraft: Preferences in its own window did not move by its title row).
 fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band: Rect) -> Vec<Rect> {
     let over = pointer::over_part(ctx, viewport, owner, part);
     widgets::above(ctx, owner, &over.widgets)
         .into_iter()
+        .flat_map(|(widget, rect)| match pointer::press_shapes_of_widget(ctx, viewport, widget) {
+            Some(shapes) => shapes.into_iter().map(|shape| shape.intersect(rect)).collect(),
+            None => vec![rect],
+        })
         .chain(over.above)
         .map(|cover| cover.intersect(band))
         .filter(|cover| cover.is_positive())
@@ -307,11 +315,11 @@ pub(super) fn with_exclusive<R>(ctx: &Context, viewport: ViewportId, f: impl FnO
     )
 }
 
-/// Records that `part` of the component `owner` is, over `rect`, what `hit` says for the running viewport's window.
-/// A part declared again in the same pass replaces its entry. A settled region that replays its last run declares
+/// Records that `part` of the component `owner` is, over `rect`, what `hit` says for the running viewport's window. A
+/// part declared again in the same pass replaces its entry. A settled memoized view that replays its last run declares
 /// its parts again, so a settled title bar keeps its caption regions.
 pub(crate) fn note_exclusive(ctx: &Context, owner: Id, part: PartRef, hit: WindowHit, rect: Rect) {
-    crate::runtime::replay::journal(ctx, || move |ctx: &Context| note_exclusive(ctx, owner, part, hit, rect));
+    crate::runtime::replay::journal(ctx, || (owner, part, hit, rect), |ctx, &(owner, part, hit, rect)| note_exclusive(ctx, owner, part, hit, rect));
     with_exclusive(ctx, pass::current_viewport(ctx), |exclusive| {
         let entry = ExclusivePart { owner, part, hit, rect };
         match exclusive.current.iter_mut().find(|held| held.owner == owner && held.part == part) {

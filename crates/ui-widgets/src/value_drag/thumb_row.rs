@@ -32,8 +32,8 @@ use std::ops::RangeInclusive;
 /// How far a thumb's width runs past the standard handle side, in small handle sides (the old levels thumb: 8 + 6 / 2).
 const THUMB_WIDTH_IN_SMALL_HANDLES: f32 = 0.5;
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// The row-wide part: a press off the thumbs lands here.
 pub(crate) const ROW: PartKey = PartKey::new("row");
@@ -977,10 +977,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         Some(craft_behavior::Axis::X)
     }
 
-    /// No wheel bits: as a value control the row takes the vertical wheel only while focused or armed, and no scope
-    /// frees it, since a wheel over the track has no one thumb to step.
+    /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
+    /// over the track has no one thumb to step: it steps the focused one.
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::WHEEL_Y_FOCUSED
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {

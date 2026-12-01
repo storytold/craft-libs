@@ -1,8 +1,8 @@
 //! `ToggleButton`: a button that stays pressed while on.
 
-use super::face::{self, FaceLook, FaceSpec};
+use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, Pointer as _, Props, Role,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, Pointer as _, Props, Role,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
@@ -69,6 +69,10 @@ pub struct ToggleButton<'a> {
     /// The name a screen reader hears when it differs from the face (a modifier key's symbol face).
     #[prop]
     spoken: Option<Label>,
+    /// How the icon and label are laid out: beside each other, or the icon over the label.
+    #[style_key]
+    #[prop]
+    arrangement: Arrangement,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -84,6 +88,7 @@ impl<'a> ToggleButton<'a> {
             icon_only: false,
             escape_disarms: false,
             spoken: None,
+            arrangement: Arrangement::default(),
         }
         .label(label)
     }
@@ -100,6 +105,7 @@ impl<'a> ToggleButton<'a> {
             icon_only: false,
             escape_disarms: false,
             spoken: None,
+            arrangement: Arrangement::default(),
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -107,13 +113,17 @@ impl<'a> ToggleButton<'a> {
     fn spec<'s>(&'s self, label: &'s str, on: bool) -> FaceSpec<'s> {
         let lead = if on { self.on_icon.as_ref().or(self.icon.as_ref()) } else { self.icon.as_ref() };
         FaceSpec {
+            arrangement: self.arrangement,
             label: if self.icon_only { "" } else { label },
             role: self.role,
             lead,
+            picture: None,
             trail: self.trailing_icon.as_ref(),
             loading: false,
             mnemonic: None,
             align: crate::primitives::HAlign::Center,
+            chord: None,
+            detail: None,
         }
     }
 }
@@ -123,22 +133,18 @@ impl Component for ToggleButton<'_> {
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
     type Style = ToggleButtonStyle;
-    type Output = EditResponse<bool>;
+    type Output = ToggleButtonOutput;
 
     fn shows_label(&self) -> bool {
         !self.icon_only
     }
 
     fn style(cx: &StyleCx<'_>, key: ToggleButtonStyleKey) -> ToggleButtonStyle {
-        // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on.
-        let ghost;
-        let cx = if key.icon_only {
-            ghost = cx.with_variant(Variant::GHOST);
-            &ghost
-        } else {
-            cx
-        };
-        let (off, on) = (cx.variant_look(), face::on_parts(cx));
+        // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
+        // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
+        // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
+        let cx = &if key.icon_only { super::over_picture(&cx.with_variant(Variant::GHOST)) } else { super::placed(cx) };
+        let (off, on) = (face::arranged_look(cx, key.arrangement), face::on_parts(cx));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
             let face = face::icon_face(cx);
@@ -146,7 +152,7 @@ impl Component for ToggleButton<'_> {
             (face.surface, face.metrics)
         } else {
             icon.color = icon.color.on(on.text.off);
-            (face::on_surface(cx, &off, &on), face::metrics(cx, &off))
+            (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
@@ -195,7 +201,48 @@ impl Component for ToggleButton<'_> {
         face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, on), cx.content_rect);
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
-        cx.edit_response()
+    fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
+        let clicks = super::ButtonOutput::of(&cx, cx.activation().is_some()).clicks;
+        ToggleButtonOutput { edit: cx.edit_response(), clicks }
+    }
+}
+
+/// The toggle's edit and the press count of the click that activated it this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ToggleButtonOutput {
+    /// The toggle's edit response.
+    pub edit: EditResponse<bool>,
+    /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise. Each pass
+    /// reports only its own input.
+    pub clicks: u32,
+}
+
+impl std::ops::Deref for ToggleButtonOutput {
+    type Target = EditResponse<bool>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.edit
+    }
+}
+
+impl Outcome for ToggleButtonOutput {
+    type Value = bool;
+
+    fn response(&self) -> &egui::Response {
+        self.edit.response()
+    }
+
+    fn unshown(response: egui::Response) -> Option<Self> {
+        EditResponse::unshown(response).map(|edit| Self { edit, clicks: 0 })
+    }
+
+    fn value_text(&self) -> Option<&str> {
+        self.edit.value_text()
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        self.edit.story_facts()
     }
 }

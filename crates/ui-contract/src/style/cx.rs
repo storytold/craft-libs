@@ -1,24 +1,26 @@
 //! `StyleCx`: what `style` and the app colour hooks get. Tokens are readable only through it.
 
 use super::key::{EnvKey, Ink};
-use super::look::{DataColor, FocusLook, StyleColor, SurfaceKind, SurfaceLook, TrackLook};
+use super::look::{DataColor, FocusLook, StyleColor, SurfaceKind, SurfaceLook, TrackFill, TrackLook};
 use super::paint::{
-    HandleLook, MarkerLook, ResetMarkLook, RuleKind, RuleLook, ScrollBarKind, ScrollBarLook, handle_look, marker_look, reset_mark_look, rule_look,
-    scroll_bar_look_of,
+    AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, RuleKind, RuleLook, ScrollBarKind, ScrollBarLook, auto_scroll_mark_look, handle_look,
+    marker_look, reset_mark_look, rule_look, scroll_bar_look_of,
 };
 use super::surface::{SurfaceStyle, surface_style};
 use super::tokens::UiTokens;
 use crate::fonts::stack_facts;
-use crate::runtime::env::{AppValues, Scale, StyleValue};
+use crate::runtime::env::{AppValues, MotionPolicy, Scale, StyleValue};
+use crate::runtime::motion::{MotionSpec, Presence};
 use crate::runtime::pass_state;
 use craft_behavior::ControlMetrics;
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_theme::Stroke as StrokeStep;
 use craft_theme::{BySize, Contrast, ControlSize, Flags, RadiusStep, Rgba, Size, Stateful, States, TokenGroup, Variant, VariantLook, variant::Tone};
-use egui::{Color32, Context, CornerRadius};
+use egui::{Color32, Context, CornerRadius, Id};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 /// How the icon-only buttons of a scope show their glyph, set by the container that holds them
@@ -36,6 +38,9 @@ pub enum GlyphRole {
     ToolRail,
     /// A list row's trailing icon button: the control glyph, resting in `text.faint` and in the variant's ink under the pointer.
     PanelRail,
+    /// A stack of small arrow buttons (a gallery's scroll arrows): `size.icon.glyph_sm` whatever the control size, and
+    /// a ribbon's small icon side does not widen it.
+    Compact,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
@@ -56,6 +61,8 @@ pub struct StyleCx<'a> {
     pub os: Os,
     /// Whether the window is active, so selection and focus looks dim in an inactive window.
     pub active: bool,
+    /// The inherited surface ink, for controls that read against their containing surface.
+    pub surface_ink: Ink,
     /// The key of everything above that the style cache depends on.
     pub key: EnvKey,
     /// The glyph role of the scope; the key folds it in when it is not `Control`.
@@ -68,6 +75,11 @@ pub struct StyleCx<'a> {
     line_ratio: f32,
     ctx: &'a Context,
     values: &'a AppValues,
+    /// The component whose motion memory `exiting` reads, and the motion policy it runs under; set by the collection
+    /// hook for the layout it asks of the component.
+    owner: Option<(Id, MotionPolicy)>,
+    /// The `Ui` a collection's layout hook measures faces in; none elsewhere.
+    pub(crate) measuring: Option<&'a egui::Ui>,
 }
 
 /// A variant's look as style parts.
@@ -129,6 +141,11 @@ impl<'a> StyleCx<'a> {
         self.tokens.density()
     }
 
+    /// The component set of the scope, for a component that maps it to one of its named variants.
+    pub fn set(&self) -> craft_theme::ComponentSet {
+        self.env::<craft_theme::ComponentSet>()
+    }
+
     /// A style context for the scope the pipeline or an app colour hook runs in.
     #[expect(clippy::too_many_arguments, reason = "one argument per input the style cache key covers")]
     #[doc(hidden)]
@@ -153,6 +170,7 @@ impl<'a> StyleCx<'a> {
             scale,
             os,
             active,
+            surface_ink: Ink::default(),
             key,
             glyphs: GlyphRole::Control,
             host: None,
@@ -160,7 +178,15 @@ impl<'a> StyleCx<'a> {
             line_ratio,
             ctx,
             values,
+            owner: None,
+            measuring: None,
         }
+    }
+
+    /// Supplies the inherited surface ink and includes it in the style cache key.
+    pub fn surface_ink(self, ink: Ink) -> Self {
+        let key = self.key.folded(ink as u64);
+        StyleCx { surface_ink: ink, key, ..self }
     }
 
     /// The style context of the scope `env` describes, in the secondary variant: for code outside a style function
@@ -184,8 +210,47 @@ impl<'a> StyleCx<'a> {
     /// Runs `f` with the style context of the root scope (`Env::of_root(ctx)`), for code with no `Ui` that reads a
     /// component's style, such as the dock's sizes outside a style pass.
     pub fn with_root<R>(ctx: &Context, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
-        let env = crate::runtime::env::Env::of_root(ctx);
+        Self::with_root_scoped(ctx, &crate::runtime::env::ThemeScope::new(), f)
+    }
+
+    /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
+    pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
+        let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
         f(&StyleCx::of_env(ctx, &env))
+    }
+
+    /// The one link look: body role, underlined, `accent.text`, `text.disabled` when not `enabled`.
+    ///
+    /// The theme holds `accent.text` to the text minimum on the panel, raised and sunken surfaces at every contrast.
+    pub fn link_look(&self, enabled: bool) -> super::look::TextLook {
+        let colors = &self.tokens.color;
+        let (ink, off) = (self.color(colors.accent.text), self.color(colors.text.disabled));
+        let rest = if enabled { ink } else { off };
+        super::look::TextLook::new(craft_theme::TypeRole::Body, Stateful::new(rest).off(States::new(rest, rest, rest, off)))
+    }
+
+    /// The same context measuring faces in `ui`; the collection hook calls it before it asks for a layout.
+    pub(crate) fn measured_by<'b>(&self, ui: &'b egui::Ui) -> StyleCx<'b>
+    where
+        'a: 'b,
+    {
+        StyleCx { measuring: Some(ui), ..*self }
+    }
+
+    /// The same context scoped to the component `id`, whose keyed presences `exiting` reads under `policy`.
+    pub(crate) fn owned_by(&self, id: Id, policy: MotionPolicy) -> StyleCx<'a> {
+        StyleCx { owner: Some((id, policy)), ..*self }
+    }
+
+    /// The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys
+    /// not among `listed` (the keys its source lists now): each is still fading out, with the payload it was last
+    /// given and the presence it has at this pass's clock, as `Animate::exiting` computes it. It reads without
+    /// driving, so a collection's `item_layout` can keep the room of an item that is leaving until its exit ends.
+    /// Empty outside a collection's layout.
+    pub fn exiting<P: Clone + Send + Sync + 'static>(&self, name: &'static str, spec: MotionSpec, listed: &[impl Hash]) -> Vec<(Presence, P)> {
+        let Some((id, policy)) = self.owner else { return Vec::new() };
+        let listed: Vec<Id> = listed.iter().map(crate::runtime::motion::key_id).collect();
+        crate::runtime::motion::peek_exiting(self.ctx, id, policy, name, spec, &listed)
     }
 
     /// The same context with another variant.
@@ -217,7 +282,8 @@ impl<'a> StyleCx<'a> {
         self.values.get::<T>()
     }
 
-    /// The one constructor of `StyleColor`: a semantic token read or a token-group field becomes a style colour here.
+    /// The constructor of `StyleColor` for styles: a semantic token read or a token-group field becomes a style colour
+    /// here. Content paint picks a role through `Draw::role`.
     pub fn color(&self, color: Rgba) -> StyleColor {
         StyleColor(egui_color(color))
     }
@@ -235,22 +301,35 @@ impl<'a> StyleCx<'a> {
         self.color(craft_theme::ensure_contrast(start, fill, craft_theme::text_contrast_min(self.contrast())))
     }
 
+    /// The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
+    ///
+    /// The fill picks the higher-contrast of `text.normal` and `text.on_strong`, and that colour is adjusted to the
+    /// non-text minimum: 3.0 in standard contrast, 4.5 in high contrast.
+    pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor {
+        let fill = Rgba::from(fill.0);
+        let text = &self.tokens.color.text;
+        let start = if craft_theme::contrast_ratio(text.on_strong, fill) > craft_theme::contrast_ratio(text.normal, fill) {
+            text.on_strong
+        } else {
+            text.normal
+        };
+        self.color(craft_theme::ensure_contrast(start, fill, craft_theme::non_text_contrast_min(self.contrast())))
+    }
+
+    /// The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text
+    /// needs: the inverse of [`ink_on`](Self::ink_on).
+    pub fn ink_of(&self, color: DataColor, on: Rgba) -> StyleColor {
+        self.color(craft_theme::ensure_contrast(Rgba::from(color.0), on, craft_theme::text_contrast_min(self.contrast())))
+    }
+
     /// The one builder of the focus ring: the line's focus colour at the medium stroke, on the shape's edge.
     pub fn focus_look(&self) -> FocusLook {
-        FocusLook::new(egui::Stroke::new(self.tokens.stroke.medium, self.color(self.tokens.color.line.focus).egui()), 0.0)
+        FocusLook::new(egui::Stroke::new(self.tokens.stroke.focus, self.color(self.tokens.color.line.focus).egui()), 0.0)
     }
 
     /// The colour text and icons of `tone` read in.
     pub fn tone(&self, tone: Tone) -> StyleColor {
-        let c = &self.tokens.color;
-        self.color(match tone {
-            Tone::Accent => c.accent.text,
-            Tone::Info => c.status.info.fg,
-            Tone::Good => c.status.good.fg,
-            Tone::Warn => c.status.warn.fg,
-            Tone::Bad => c.status.bad.fg,
-            _ => c.text.normal,
-        })
+        self.color(tone.ink(self.tokens))
     }
 
     /// The tinted background text and icons of `tone` sit on: the status or accent background, and the sunken surface
@@ -298,14 +377,23 @@ impl<'a> StyleCx<'a> {
         ))
     }
 
-    /// The look of a value track: a groove of `size.groove` with the part a value fills over it, and its marks.
+    /// A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
+    pub fn track_fill(&self, base: StyleColor) -> Stateful<StyleColor> {
+        Stateful::new(base).off(States::new(base, base, base, self.color(self.tokens.color.text.disabled)))
+    }
+
+    /// The look of a value track: a groove of `size.groove` with the part a value fills over it, in the scope's
+    /// [`TrackFill`], and its marks.
     pub fn track(&self) -> TrackLook {
         let colors = &self.tokens.color;
-        let groove = self.color(colors.line.control_edge);
-        let muted = self.color(colors.text.muted);
+        let (groove, fill) = match self.env::<TrackFill>() {
+            TrackFill::Muted => (colors.line.control_edge, colors.text.muted),
+            TrackFill::Accent => (colors.line.outline, colors.accent.solid),
+        };
+        let (groove, fill) = (self.color(groove), self.color(fill));
         TrackLook {
             unfilled: Stateful::new(groove),
-            filled: Stateful::new(muted).off(States::new(muted, muted, muted, self.color(colors.text.disabled))),
+            filled: self.track_fill(fill),
             edge: Stateful::new(self.color(colors.line.control_edge)),
             edge_width: self.tokens.stroke.thin,
             thickness: self.tokens.size.groove,
@@ -340,6 +428,33 @@ impl<'a> StyleCx<'a> {
         BySize { sm: icon.glyph_sm, md: icon.glyph_md }.get(self.size)
     }
 
+    /// The height of a push button at the ambient size: `size.button` at the medium size, grown as a control's height
+    /// is; a small button stands a small control high.
+    pub fn button_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.button, self.line_ratio),
+        }
+    }
+
+    /// The height of a dialog's footer button at the ambient size: `size.dialog.button_height` at the medium size, grown
+    /// as a control's height is; a small button stands a small control high.
+    pub fn dialog_button_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.dialog.button_height, self.line_ratio),
+        }
+    }
+
+    /// The height of a menu row at the ambient size: `size.row.menu` at the medium size, grown as a control's height
+    /// is; a small row stands a small control high.
+    pub fn menu_row_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.row.menu, self.line_ratio),
+        }
+    }
+
     /// How the icon-only buttons of the scope show their glyph.
     pub fn glyph_role(&self) -> GlyphRole {
         self.glyphs
@@ -371,6 +486,14 @@ impl<'a> StyleCx<'a> {
         surface_style(self.tokens, kind)
     }
 
+    /// The surface of content over a picture: a pill scrim, shared by `BarLook::OverPicture` bars and hints painted
+    /// with `Draw::surface_look`. Its Scrim kind resolves on-dark ink for what it holds.
+    pub fn over_picture_surface(&self) -> SurfaceLook {
+        SurfaceLook::new(Stateful::new(self.color(self.tokens.color.surface.scrim)))
+            .kind(SurfaceKind::Scrim)
+            .radius(UiTokens::corner(self.tokens.shape.radius.pill))
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -400,6 +523,44 @@ impl<'a> StyleCx<'a> {
             edge.when.push((Flags::INVALID.into(), bad));
             let clear = self.color(Rgba::TRANSPARENT);
             look.inner = Some(Stateful::new(clear).when(Flags::INVALID | Flags::FOCUSED, bad));
+        }
+        look
+    }
+
+    /// The look of a field that sits in a bar (a title bar's search box,
+    /// [`FieldLook::Quiet`](crate::style::FieldLook::Quiet)): [`field`](Self::field) filled with the window background
+    /// (`surface.background`) at rest and with the field fill under the pointer and while it holds focus, and with
+    /// the quieter `line.border` edge at rest. The focus and invalid edges are the field's own. A bevelled well keeps
+    /// its bevel; only its fill changes. At high contrast, and in a theme whose `line.border` is the window background
+    /// itself, the field keeps its own edge, so it still shows at rest.
+    pub fn quiet_field(&self) -> SurfaceLook {
+        let mut look = self.field();
+        let (surface, line) = (&self.tokens.color.surface, &self.tokens.color.line);
+        let (bar, sunken) = (self.color(surface.background), self.color(surface.sunken));
+        let off = self.color(self.tokens.color.state.disabled_fill);
+        look.fill = Stateful::new(bar).off(States::new(bar, sunken, sunken, off)).when(Flags::FOCUSED, sunken);
+        let quiet_edge_shows = self.contrast() == Contrast::Standard && line.border != surface.background;
+        if let Some(edge) = &mut look.border
+            && edge.off.rest != self.color(Rgba::TRANSPARENT)
+            && quiet_edge_shows
+        {
+            let (rest, disabled) = (self.color(line.border), self.color(line.divider));
+            edge.off = States::new(rest, rest, rest, disabled);
+        }
+        look
+    }
+
+    /// The look of a field set in running text ([`FieldLook::Inline`](crate::style::FieldLook::Inline)): no fill and
+    /// no edge at rest, so its text reads as the text around it; the hover fill under the pointer; the field fill and
+    /// the field's focus and invalid edges while it holds focus or its value is invalid. No well bevel.
+    pub fn inline_field(&self) -> SurfaceLook {
+        let mut look = self.field();
+        let clear = self.color(Rgba::TRANSPARENT);
+        let (hover, fill) = (self.color(self.tokens.color.state.hover), look.fill.off.rest);
+        look.kind = None;
+        look.fill = Stateful::new(clear).off(States::new(clear, hover, hover, clear)).when(Flags::FOCUSED, fill);
+        if let Some(edge) = &mut look.border {
+            edge.off = States::new(clear, clear, clear, clear);
         }
         look
     }
@@ -445,6 +606,11 @@ impl<'a> StyleCx<'a> {
         super::paint::state_layer_look(self.tokens)
     }
 
+    /// The look of the auto-scroll mark.
+    pub fn auto_scroll_mark(&self) -> AutoScrollMarkLook {
+        auto_scroll_mark_look(self.tokens)
+    }
+
     /// The look of the reset mark.
     pub fn reset_mark(&self) -> ResetMarkLook {
         reset_mark_look(self.tokens)
@@ -461,6 +627,7 @@ impl<'a> StyleCx<'a> {
         let px = match look.radius {
             RadiusStep::Button => radius.button,
             RadiusStep::Pill => radius.pill,
+            RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
         VariantParts {
@@ -503,10 +670,15 @@ impl<'a> StyleCx<'a> {
 /// token's type line: the control's vertical padding (the token height less the label role's line height, which
 /// the token already holds) around the leading face's line height at the label size. `line_ratio` is that face's
 /// line height per point of text (`0` with no stack installed: the token alone).
+/// A control height token grown by what a label line under `line_ratio` takes beyond the label's line height.
+fn grown(tokens: &UiTokens, token: f32, line_ratio: f32) -> f32 {
+    let label = tokens.typography.label;
+    token + (line_ratio * label.size - label.line_height).max(0.0)
+}
+
 pub(crate) fn control_metrics(tokens: &UiTokens, size: ControlSize, line_ratio: f32) -> ControlMetrics {
     let sizes = &tokens.size;
-    let label = tokens.typography.label;
-    let grown = |token: f32| token + (line_ratio * label.size - label.line_height).max(0.0);
+    let grown = |token: f32| grown(tokens, token, line_ratio);
     let pad = tokens.space.pad.control;
     let gap = tokens.space.gap.inline;
     ControlMetrics::at(

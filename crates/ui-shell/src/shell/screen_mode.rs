@@ -4,13 +4,15 @@ use crate::contract::{BindMut, BodyCx};
 use crate::runtime::commands::Commands as _;
 use crate::runtime::egui::pass;
 use crate::runtime::windows::{WindowAction, WindowHost, os_of};
+use crate::style::SurfaceKind;
 use craft_behavior::{EditEvent, Mixed};
 use craft_host::target::{Os, WindowState};
 use egui::Context;
 use std::sync::Arc;
 
-/// The three screen modes. The shell keeps the current one in its `screen_mode` binding and maps it to the body mode,
-/// the document tabs and the scroll bars. Saved as `"standard"`, `"fullScreenWithMenuBar"` and `"fullScreen"`.
+/// The screen modes. The shell keeps the current one in its `screen_mode` binding and maps it to the body mode,
+/// the document tabs and the scroll bars; its [`ScreenModeSet`] says which of them the F key cycles through. Saved as
+/// `"standard"`, `"fullScreenWithMenuBar"`, `"fullScreen"`, `"focus"` and `"immersive"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -22,12 +24,49 @@ pub enum ScreenMode {
     FullScreenWithMenuBar,
     /// The body only.
     FullScreen,
+    /// The body only, with the screen bar; the surround is black.
+    Focus,
+    /// The body only, with the screen bar, filling the pages' canvas.
+    Immersive,
+}
+
+/// Which screen modes the F key cycles through. The shell publishes its set to its regions as an env value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScreenModeSet {
+    /// Standard, Full Screen With Menu Bar and Full Screen.
+    #[default]
+    Panels,
+    /// Standard, Full Screen With Menu Bar, Focus and Immersive; F11 gives Full Screen With Menu Bar.
+    Document,
+}
+
+impl ScreenModeSet {
+    /// The modes the set cycles through, in order.
+    pub fn modes(self) -> &'static [ScreenMode] {
+        match self {
+            ScreenModeSet::Panels => &[ScreenMode::Standard, ScreenMode::FullScreenWithMenuBar, ScreenMode::FullScreen],
+            ScreenModeSet::Document => &[ScreenMode::Standard, ScreenMode::FullScreenWithMenuBar, ScreenMode::Focus, ScreenMode::Immersive],
+        }
+    }
 }
 
 impl ScreenMode {
-    /// Whether the shell shows the body only.
+    /// The surface around the body in this mode: `Some(Scrim)` for `Focus` only, `None` for every other mode.
+    /// Immersive fills the room with the body's own canvas, so it paints nothing behind it.
+    pub fn surround(self) -> Option<SurfaceKind> {
+        (self == Self::Focus).then_some(SurfaceKind::Scrim)
+    }
+
+    /// Whether the shell shows the body only: Full Screen, Focus and Immersive.
     pub fn body_only(self) -> bool {
-        self == Self::FullScreen
+        matches!(self, Self::FullScreen | Self::Focus | Self::Immersive)
+    }
+
+    /// Whether the mode shows the screen bar: Focus and Immersive.
+    pub(super) fn has_screen_bar(self) -> bool {
+        matches!(self, Self::Focus | Self::Immersive)
     }
 
     /// Whether the document tabs show.
@@ -40,26 +79,29 @@ impl ScreenMode {
         self != Self::Standard
     }
 
-    /// The mode the F key selects: Standard, Full Screen With Menu Bar, Full Screen, Standard.
-    pub fn next(self) -> Self {
-        match self {
-            Self::Standard => Self::FullScreenWithMenuBar,
-            Self::FullScreenWithMenuBar => Self::FullScreen,
-            Self::FullScreen => Self::Standard,
-        }
+    /// The mode the F key selects: the one after this in `set`'s order, wrapping to the first. A mode outside the set
+    /// steps to Standard.
+    pub fn next(self, set: ScreenModeSet) -> Self {
+        self.step(set, 1)
     }
 
-    /// The mode Shift+F selects.
-    pub fn previous(self) -> Self {
-        match self {
-            Self::Standard => Self::FullScreen,
-            Self::FullScreenWithMenuBar => Self::Standard,
-            Self::FullScreen => Self::FullScreenWithMenuBar,
+    /// The mode Shift+F selects: the one before this in `set`'s order, wrapping to the last. A mode outside the set
+    /// steps to Standard.
+    pub fn previous(self, set: ScreenModeSet) -> Self {
+        self.step(set, set.modes().len().saturating_sub(1))
+    }
+
+    /// The mode `by` places after this one in `set`'s order, wrapping.
+    fn step(self, set: ScreenModeSet, by: usize) -> Self {
+        let modes = set.modes();
+        match modes.iter().position(|mode| *mode == self) {
+            Some(at) => modes.get((at + by) % modes.len()).copied().unwrap_or_default(),
+            None => Self::Standard,
         }
     }
 }
 
-/// The screen-mode commands of a window. The three modes are radio rows of View > Screen Mode; the cycle commands are
+/// The screen-mode commands of a window. The modes are radio rows of View > Screen Mode; the cycle commands are
 /// the F key and Shift+F. The window's shell takes them and writes its `screen_mode` binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
 #[command(prefix = "screenMode", scope = "window")]
@@ -74,6 +116,12 @@ pub enum ScreenModeCommands {
     /// The body only.
     #[command(label = "Full Screen Mode", kind = "radio", group = "screen_mode", alias = "screenMode.fullScreen")]
     FullScreen,
+    /// The body only, with the screen bar; the surround is black.
+    #[command(label = "Focus Screen Mode", kind = "radio", group = "screen_mode")]
+    Focus,
+    /// The body only, with the screen bar, filling the pages' canvas.
+    #[command(label = "Immersive Screen Mode", kind = "radio", group = "screen_mode")]
+    Immersive,
     /// The next mode.
     #[command(label = "Cycle Screen Mode", default = "F", icon = "app_window")]
     Cycle,
@@ -89,31 +137,48 @@ impl ScreenModeCommands {
             ScreenMode::Standard => ScreenModeCommands::Standard,
             ScreenMode::FullScreenWithMenuBar => ScreenModeCommands::FullScreenWithMenuBar,
             ScreenMode::FullScreen => ScreenModeCommands::FullScreen,
+            ScreenMode::Focus => ScreenModeCommands::Focus,
+            ScreenMode::Immersive => ScreenModeCommands::Immersive,
         }
     }
 
     /// The mode the command leaves a window in that is in `current`.
-    pub fn apply(self, current: ScreenMode) -> ScreenMode {
+    pub fn apply(self, current: ScreenMode, set: ScreenModeSet) -> ScreenMode {
         match self {
             ScreenModeCommands::Standard => ScreenMode::Standard,
             ScreenModeCommands::FullScreenWithMenuBar => ScreenMode::FullScreenWithMenuBar,
             ScreenModeCommands::FullScreen => ScreenMode::FullScreen,
-            ScreenModeCommands::Cycle => current.next(),
-            ScreenModeCommands::CycleBack => current.previous(),
+            ScreenModeCommands::Focus => ScreenMode::Focus,
+            ScreenModeCommands::Immersive => ScreenMode::Immersive,
+            ScreenModeCommands::Cycle => current.next(set),
+            ScreenModeCommands::CycleBack => current.previous(set),
         }
     }
 }
 
+/// What a pass of [`ScreenModeFollow::follow`] goes by besides the binding.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FollowBy {
+    /// Whether the shell brings its window to the mode (not an embedded shell).
+    pub(super) os: bool,
+    /// The modes the cycle commands step through.
+    pub(super) set: ScreenModeSet,
+    /// The mode a page holds the window in while it shows, without writing the binding.
+    pub(super) held: Option<ScreenMode>,
+}
+
 /// The shell's record of how its window follows the screen mode, kept between passes.
 ///
-/// The window is brought to the mode in one pass, with the actions of [`sequence`]; the shell acts whenever the
-/// bound mode and the mode last applied differ in full screen, whoever wrote the bound mode (the F key, a menu
-/// command, an app writing Standard on Escape). When the OS leaves full screen on its own (the macOS green button),
-/// the mode follows it back to Standard.
+/// A hold brings the window to its target without writing the bound mode, so hiding a presentation restores the
+/// user's window mode. An OS exit releases the hold and keeps the window in Standard until the hold ends, without
+/// writing the binding. Without a hold, an OS exit writes Standard. The actions of [`sequence`] bring the window to its target
+/// in one pass, whoever wrote the binding (the F key, a menu command, an app writing Standard on Escape).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// An OS exit releases a held mode until the hold ends.
+    released: bool,
     /// The window was in OS full screen in the last pass that had its facts.
     os_full: bool,
     /// The window was maximized when it went to full screen, and returns to it on Windows.
@@ -121,18 +186,19 @@ pub(super) struct ScreenModeFollow {
 }
 
 impl ScreenModeFollow {
-    /// Reads the mode from `bind` and applies this pass's screen-mode commands. With `os`, follows the OS window and
-    /// brings it to the mode; an embedded shell passes false and its mode only changes what its own region shows.
-    /// Writes the mode back under `name` when this pass changed it. Returns the mode and whether it differs from the mode
-    /// the last pass applied, whoever wrote it.
+    /// Reads `bind` and drains only the commands delivered to this pass; a second pass does not replay them.
+    /// With `by.os`, brings the window to `by.held` or the bound mode; an embedded shell only changes its own region.
+    /// A hold never writes the binding; an OS exit keeps its target at Standard until `held` is None. Writes a changed bound mode
+    /// under `name`. Returns that bound mode and whether the window target differs from the last applied target.
     pub(super) fn follow(
         &mut self,
         ctx: &Context,
         cx: &mut BodyCx<'_>,
         mut bind: BindMut<'_, ScreenMode>,
         name: Arc<str>,
-        os: bool,
+        by: FollowBy,
     ) -> (ScreenMode, bool) {
+        let FollowBy { os, set, held } = by;
         let before = match bind.read(cx) {
             Some(Mixed::Same(held)) => held,
             _ => ScreenMode::default(),
@@ -140,22 +206,29 @@ impl ScreenModeFollow {
         let last = self.applied;
         let mut mode = before;
         while let Some((command, _)) = cx.take_command::<ScreenModeCommands>() {
-            mode = command.apply(mode);
+            mode = command.apply(mode, set);
         }
+        if held.is_none() {
+            self.released = false;
+        }
+        let mut target = if self.released { ScreenMode::Standard } else { held.unwrap_or(mode) };
         if os {
-            mode = self.follow_window(ctx, mode);
+            target = self.follow_window(ctx, target, held.is_some());
+            if held.is_none() {
+                mode = target;
+            }
         }
-        self.applied = mode;
+        self.applied = target;
         if mode != before {
             let event = EditEvent::set(Mixed::Same(before), mode, name, None);
             let _ = bind.write(cx, &event);
         }
-        (mode, mode != last)
+        (mode, target != last)
     }
 
-    /// Follows the OS window out of full screen and sends the actions that bring it to `mode`. Returns the mode the
-    /// window is in.
-    fn follow_window(&mut self, ctx: &Context, mut mode: ScreenMode) -> ScreenMode {
+    /// An OS exit selects Standard as the window target, releasing an active hold without writing its binding.
+    /// Sends the actions that bring the window to the target, keeping its maximized state through a full-screen hold.
+    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool) -> ScreenMode {
         let host = WindowHost::of(ctx);
         let viewport = pass::current_viewport(ctx);
         let state = host.facts(viewport).map(|facts| facts.state);
@@ -163,20 +236,25 @@ impl ScreenModeFollow {
             let in_full_screen = state == WindowState::Fullscreen;
             let left = self.os_full && !in_full_screen;
             self.os_full = in_full_screen;
-            if left && mode.is_full_screen() && self.applied.is_full_screen() {
-                mode = ScreenMode::Standard;
-                self.applied = mode;
+            if left && target.is_full_screen() && self.applied.is_full_screen() {
+                if held && !self.released {
+                    self.released = true;
+                    target = ScreenMode::Standard;
+                } else if !held {
+                    target = ScreenMode::Standard;
+                }
+                self.applied = ScreenMode::Standard;
             }
         }
-        if mode.is_full_screen() != self.applied.is_full_screen() {
+        if target.is_full_screen() != self.applied.is_full_screen() {
             let keep_apart = os_of(ctx) == Os::Windows;
-            let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, mode.is_full_screen());
+            let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, target.is_full_screen());
             self.was_maximized = was_maximized;
             for action in actions {
                 host.act(viewport, action);
             }
         }
-        mode
+        target
     }
 }
 
