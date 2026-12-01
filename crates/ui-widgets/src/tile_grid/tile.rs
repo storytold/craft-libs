@@ -689,7 +689,7 @@ impl<'a> Tile<'a> {
 
     fn badge_face(badge: &TileBadge) -> Option<Badge> {
         match &badge.kind {
-            BadgeKind::Text(text) => Some(Badge::new(text.clone()).shape(badge.shape).variant(pill_variant(badge.tone))),
+            BadgeKind::Text(text) => Some(Badge::new(text.clone()).shape(badge.shape).variant(badge.variant())),
             BadgeKind::Glyph(_) => None,
         }
     }

@@ -14,7 +14,7 @@ use crate::choice::Segmented;
 use crate::contract::Gap;
 use crate::contract::{
     Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, LeastWidth, NoValue, Outcome, Props as _, Remember as _, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, clicked,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use crate::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Divider, Picture, PictureSize, Shade, Text};
@@ -22,6 +22,7 @@ use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::list::{ListRow, ThumbSize};
 use crate::pickers::Select;
+use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -129,6 +130,10 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
+    /// From the start edge, one block under another in a dialog as wide as its content: the app's mark, the name as a
+    /// heading with the version and the blurb under it, the community button across the body, the links one to a line
+    /// with their icons, the built-with line as a faint caption; Close closes.
+    Column,
 }
 
 /// A tab the app adds after Models and Licenses: a name for the hosted dialog's `tab` field, a title and a body.
@@ -236,7 +241,9 @@ impl Outcome for AboutOutput {
 ///
 /// - **About.** The app's mark when it has one, the blurb, the version, the community button and the link row
 ///   centred, then "Part of" with the suite's logo when it has one, the built-with line faint; or, with
-///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK.
+///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK; or, with
+///   [`AboutLayout::Column`], the mark, name, version and blurb, the community button and the links one to a line,
+///   and Close.
 /// - **Contributors.** Show (Username, Display name, Real name), Sort (the list, with a button to reverse) and View
 ///   (Grab bag or Table). The grab bag flows the names as links to contributor profiles, when available, and the
 ///   link's tooltip is the summary. The table has every figure; a
@@ -297,7 +304,7 @@ impl<'a> AboutDialog<'a> {
         let view = RefCell::new(View::default());
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
-            AboutLayout::Listed => words.close.clone(),
+            AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
         let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
         if let Some(open) = open {
@@ -383,7 +390,7 @@ impl Shown<'_> {
         // its text.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred => TabKind::Text,
+            AboutLayout::Centred | AboutLayout::Column => TabKind::Text,
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
             let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
@@ -426,6 +433,44 @@ impl Shown<'_> {
             return;
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
+        if self.layout == AboutLayout::Column {
+            // Blocks set apart by the item gap: the mark; the name, version and blurb; the community button; the links;
+            // the built-with line.
+            Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
+                if let Some(mark) = &info.mark {
+                    Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
+                }
+                Stack::new().show(ui, |ui, _| {
+                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                    Text::new(words.version.fill(&[("version", info.version.as_str())])).show(ui);
+                    Text::new(info.blurb.clone()).show(ui);
+                });
+                if let Some(community) = &info.community {
+                    let mut button = Button::new(community.label.clone()).variant(Variant::PRIMARY).sizing(Sizing::FillWidth).align(HAlign::Start);
+                    if let Some(icon) = &community.icon {
+                        button = button.icon(icon.clone());
+                    }
+                    if clicked(&button.id_salt("community").show(ui)) {
+                        open_link(ui, &community.url);
+                    }
+                }
+                if !info.links.is_empty() {
+                    Stack::new().fill_width().show(ui, |ui, _| {
+                        for (at, item) in info.links.iter().enumerate() {
+                            let mut button = Button::new(item.label.clone()).variant(Variant::GHOST).sizing(Sizing::FillWidth).align(HAlign::Start);
+                            if let Some(icon) = &item.icon {
+                                button = button.icon(icon.clone());
+                            }
+                            if clicked(&button.id_salt(("link", at)).show(ui)) {
+                                open_link(ui, &item.url);
+                            }
+                        }
+                    });
+                }
+                Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+            });
+            return;
+        }
         // Four blocks set apart by the section gap: the blurb and version at the start edge, the community button and
         // the link row each centred across the body, the built-with line at the start edge. The app's mark, when it has
         // one, is centred above them, and "Part of" with the suite's logo, when it has one, follows the link row.

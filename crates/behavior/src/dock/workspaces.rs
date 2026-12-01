@@ -83,6 +83,18 @@ pub enum WorkspaceEdits {
     UntilSaved,
 }
 
+/// The order a set lists its workspaces in, wherever they are listed together (the Edit Workspaces list, a
+/// Workspaces menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceOrder {
+    /// The built-in workspaces in the app's order, then the saved ones in the order they were saved.
+    #[default]
+    Defined,
+    /// Built-in and saved workspaces together, by name, ignoring case.
+    ByName,
+}
+
 /// The app's workspaces: built-ins first, saved ones after, one current. It is a settings
 /// section (serialized as [`Workspace`] is); the layouts of built-ins are
 /// code, and only their user edits ([`edited`](Self::edited)) are stored. Files of an older
@@ -110,6 +122,9 @@ pub struct WorkspaceSet<P> {
     /// Whether leaving a workspace keeps its edits.
     #[serde(skip)]
     pub edits: WorkspaceEdits,
+    /// The order [`listed`](Self::listed) gives.
+    #[serde(skip)]
+    pub order: WorkspaceOrder,
     /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
     pub overrides: BTreeMap<String, Workspace<P>>,
 }
@@ -123,8 +138,20 @@ impl<P> Default for WorkspaceSet<P> {
             locked: false,
             edited: BTreeMap::new(),
             edits: WorkspaceEdits::default(),
+            order: WorkspaceOrder::default(),
             overrides: BTreeMap::new(),
         }
+    }
+}
+
+impl<P> WorkspaceSet<P> {
+    /// Every workspace, built-in and saved, in the set's [`order`](Self::order).
+    pub fn listed(&self) -> Vec<&NamedWorkspace<P>> {
+        let mut all: Vec<&NamedWorkspace<P>> = self.builtin.iter().chain(&self.saved).collect();
+        if self.order == WorkspaceOrder::ByName {
+            all.sort_by_cached_key(|w| w.name.to_lowercase());
+        }
+        all
     }
 }
 
@@ -145,6 +172,12 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     /// The set with `edits` as its edit policy.
     pub fn edits(mut self, edits: WorkspaceEdits) -> Self {
         self.edits = edits;
+        self
+    }
+
+    /// The set listing its workspaces in `order`.
+    pub fn order(mut self, order: WorkspaceOrder) -> Self {
+        self.order = order;
         self
     }
 
@@ -410,6 +443,15 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             }
             edited.insert(id, stored.workspace);
         }
-        Self { builtin: Vec::new(), saved, current: stored.current, locked, edited, edits: WorkspaceEdits::default(), overrides: stored.overrides }
+        Self {
+            builtin: Vec::new(),
+            saved,
+            current: stored.current,
+            locked,
+            edited,
+            edits: WorkspaceEdits::default(),
+            order: WorkspaceOrder::default(),
+            overrides: stored.overrides,
+        }
     }
 }

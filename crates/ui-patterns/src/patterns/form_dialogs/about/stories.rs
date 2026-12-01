@@ -65,6 +65,15 @@ fn about_dialog_listed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).layout(AboutLayout::Listed))
 }
 
+/// The About tab in the column layout: the mark, name, version and blurb, the community button across the body, the
+/// links one to a line with their icons, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    let mark = *data.value("mark", true);
+    hosted(ui, data, (community, mark), || HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column))
+}
+
 /// The dialog with one app tab after Models, open on it.
 #[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
 fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

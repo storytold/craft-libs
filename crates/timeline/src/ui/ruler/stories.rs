@@ -169,6 +169,14 @@ fn whole_sequence() -> TimeView {
     TimeView::new(Tick::ZERO, MINUTE_ZOOM * 2.0)
 }
 
+/// An inspector's lane header: the label line over the ticks, with the timeline's In and Out shading and no work band,
+/// render bar or split marks, though the ruler is given them.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Lane header")]
+fn lane_header(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, work_area, render } = data.value("lane", Demo::at(secs(4.0), SECOND_ZOOM));
+    in_view(ui, view, |ui| Some(ruler(Bind::bound(&mut *playhead), *work_area, render).look(RulerLook::Lane).show(ui)))
+}
+
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, no marks")]
 fn monitor_without_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, whole_sequence(), (None, None), false, false)

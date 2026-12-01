@@ -104,6 +104,12 @@ pub enum ActiveLook {
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
     /// button's look: FilmCraft's current tool, a filled accent square with a white glyph.
     Solid,
+    /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
+    /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
+    Ink,
+    /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
+    /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
+    Bare,
 }
 
 /// What a toggle switches, where that has a colour of its own in some apps: a track's or a mixer strip's Mute and Solo,

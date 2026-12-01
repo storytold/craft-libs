@@ -84,6 +84,19 @@ pub enum NumberLook {
     Inline,
 }
 
+/// What a number field's width holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NumberFit {
+    /// The widest value the range holds, so the field keeps one width as its value changes.
+    #[default]
+    Range,
+    /// The value it shows, as a run of text in a row of values does: the field grows and shrinks with its value, so a
+    /// pair of fields ("960.0 540.0") takes the room of its numbers, not of its range's ends. Sizes only a field whose
+    /// width is its content (`Sizing::Content` or the inline field look).
+    Value,
+}
+
 /// How many decimals a number field without a codec, fixed or maximum decimals of its own shows. An app sets it once
 /// at its root (`RootEnv::values`); the default is the standard precision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -199,6 +212,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[style_key]
     #[prop(name = "look")]
     field_look: super::FieldLook,
+    /// What a content-sized field's width holds: the range's widest value (the default) or the value it shows.
+    #[prop]
+    fit: NumberFit,
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
@@ -340,6 +356,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             lengths: None,
             scale: 1.0,
             look: NumberLook::Centred,
+            fit: NumberFit::Range,
             precision: NumberPrecision::Standard,
             options: TextOptions::default(),
             positive_only: false,
@@ -830,7 +847,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let role = self.value_role();
             let units = cx.env.units();
             codec
-                .samples(shown.unwrap_or(&blank))
+                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
                 .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
                 .map(|sample| {
                     let span = Span::new(sample.as_str());
@@ -840,7 +857,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 .fold(Vec2::ZERO, Vec2::max)
         };
         // A floor text (`-inf` at the range's floor) is a value the field shows too.
-        if let Some(floor) = self.range.as_ref().map(|range| V::of_number((*range.start()).min(*range.end())))
+        // A field fitted to its value sizes for the floor text only while it shows it.
+        let floor = self.range.as_ref().map(|range| V::of_number((*range.start()).min(*range.end())));
+        let floor = if content && self.fit == NumberFit::Value { shown.cloned() } else { floor };
+        if let Some(floor) = floor
             && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
         {
             let span = Span::new(word.as_str());

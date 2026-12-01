@@ -116,3 +116,9 @@ pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str()).muted();
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
 }
+
+/// The run of a disabled strong trailing part: `trailing_run`'s face without the muted shade, so the caller's disabled
+/// ink shows.
+pub(super) fn disabled_run(text: &Label) -> TextRun<'_> {
+    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption)
+}
