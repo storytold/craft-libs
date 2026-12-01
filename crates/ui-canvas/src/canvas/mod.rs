@@ -1182,8 +1182,13 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
+        let document = DocRect::from_origin_size(Point::ZERO, target.document);
+        if target.scroll == ScrollBounds::Document {
+            CanvasScrollbars::clamp(&mut view, document);
+        } else {
+            let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+            CanvasScrollbars::clamp_with_margin(&mut view, document, margin);
+        }
     }
     view
 }
