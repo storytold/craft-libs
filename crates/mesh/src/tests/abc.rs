@@ -1,5 +1,5 @@
 use super::*;
-use crate::abc::read;
+use crate::abc::{Animated, Timeline, read, read_at, timeline, write, write_animated};
 
 const DATA_BIT: u64 = 1 << 63;
 const OGAWA_MAGIC: &[u8] = b"Ogawa";
@@ -50,6 +50,16 @@ struct P {
     meta: String,
     info: u32,
     group: u64,
+    /// Header fields of a scalar or array: samples, first and last changed, time sampling.
+    samples: u32,
+    changed: Option<(u32, u32)>,
+    sampling: Option<u32>,
+}
+
+impl P {
+    fn new(name: &'static str, meta: String, info: u32, group: u64) -> P {
+        P { name, meta, info, group, samples: 1, changed: None, sampling: None }
+    }
 }
 
 struct Abc {
@@ -66,13 +76,27 @@ impl Abc {
     fn array(&mut self, name: &'static str, meta: &str, pod: u32, extent: u32, raw: &[u8]) -> P {
         let (d, dims) = (self.sample(raw), self.w.data(&[]));
         let group = self.w.group(&[d, dims]);
-        P { name, meta: meta.into(), info: 2 | (2 << 2) | (pod << 4) | (extent << 12), group }
+        P::new(name, meta.into(), 2 | (2 << 2) | (pod << 4) | (extent << 12), group)
+    }
+
+    /// An array property with one stored sample per entry of `stored`, `samples` in all.
+    /// `header`: samples in all, the first and last that change, and the time sampling.
+    fn array_samples(&mut self, name: &'static str, pod: u32, extent: u32, stored: &[Vec<u8>], header: (u32, (u32, u32), u32)) -> P {
+        let (samples, changed, sampling) = header;
+        let mut kids = Vec::new();
+        for raw in stored {
+            kids.push(self.sample(raw));
+            kids.push(self.w.data(&[]));
+        }
+        let group = self.w.group(&kids);
+        let info = 2 | (2 << 2) | (pod << 4) | (extent << 12) | 0x100 | 0x200;
+        P { samples, changed: Some(changed), sampling: Some(sampling), ..P::new(name, String::new(), info, group) }
     }
 
     fn scalar(&mut self, name: &'static str, pod: u32, extent: u32, raw: &[u8]) -> P {
         let d = self.sample(raw);
         let group = self.w.group(&[d]);
-        P { name, meta: String::new(), info: 1 | (2 << 2) | (pod << 4) | (extent << 12), group }
+        P::new(name, String::new(), 1 | (2 << 2) | (pod << 4) | (extent << 12), group)
     }
 
     fn compound(&mut self, name: &'static str, meta: &str, props: Vec<P>) -> P {
@@ -81,7 +105,14 @@ impl Abc {
             let info = p.info | (0xff << 20);
             header.extend_from_slice(&info.to_le_bytes());
             if info & 3 != 0 {
-                header.extend_from_slice(&1u32.to_le_bytes());
+                header.extend_from_slice(&p.samples.to_le_bytes());
+                if let Some((first, last)) = p.changed {
+                    header.extend_from_slice(&first.to_le_bytes());
+                    header.extend_from_slice(&last.to_le_bytes());
+                }
+                if let Some(ts) = p.sampling {
+                    header.extend_from_slice(&ts.to_le_bytes());
+                }
             }
             header.extend_from_slice(&(p.name.len() as u32).to_le_bytes());
             header.extend_from_slice(p.name.as_bytes());
@@ -91,7 +122,7 @@ impl Abc {
         let mut children: Vec<u64> = props.iter().map(|p| p.group).collect();
         children.push(self.w.data(&header));
         let group = self.w.group(&children);
-        P { name, meta: meta.into(), info: 2 << 2, group }
+        P::new(name, meta.into(), 2 << 2, group)
     }
 
     fn object(&mut self, props: Vec<P>, children: &[(&str, &str, u64)]) -> u64 {
@@ -115,7 +146,11 @@ impl Abc {
         self.w.group(&kids)
     }
 
-    fn archive(mut self, top: u64, indexed_meta: &[&str]) -> Vec<u8> {
+    fn archive(self, top: u64, indexed_meta: &[&str]) -> Vec<u8> {
+        self.archive_timed(top, indexed_meta, &[])
+    }
+
+    fn archive_timed(mut self, top: u64, indexed_meta: &[&str], samplings: &[u8]) -> Vec<u8> {
         let mut im = Vec::new();
         for m in indexed_meta {
             im.push(m.len() as u8);
@@ -126,7 +161,7 @@ impl Abc {
             self.w.data(&10709i32.to_le_bytes()),
             top,
             self.w.data(b"_ai_Application=test"),
-            self.w.data(&[]),
+            self.w.data(samplings),
             self.w.data(&im),
         ];
         let root = self.w.group(&kids);
@@ -195,4 +230,187 @@ fn hdf5_returns_unsupported() {
 #[test]
 fn hammer_never_panics() {
     hammer(&sample_file(), &|b| read(b, &Limits::default()));
+}
+
+// ---- time samples ----
+
+/// A quad whose `P` has five samples but stores three: sample 0, then the two that change
+/// (2 and 3); samples 1 and 4 repeat their neighbours. Time sampling 1 is uniform: a quarter of
+/// a second per cycle, starting at 1 s.
+fn sampled_file() -> Vec<u8> {
+    let mut a = Abc { w: Writer::new() };
+    let quad = |x: f32| f32s(&[x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x + 1.0, 1.0, 0.0, x, 1.0, 0.0]);
+    let pp = a.array_samples("P", F32, 3, &[quad(0.0), quad(2.0), quad(3.0)], (5, (2, 3), 1));
+    let fi = a.array(".faceIndices", "", I32, 1, &i32s(&[0, 1, 2, 3]));
+    let fc = a.array(".faceCounts", "", I32, 1, &i32s(&[4]));
+    let geom = a.compound(".geom", "schema=AbcGeom_PolyMesh_v1", vec![pp, fi, fc]);
+    let mesh = a.object(vec![geom], &[]);
+    let top = a.object(vec![], &[("quad", "schema=AbcGeom_PolyMesh_v1", mesh)]);
+    let mut ts = Vec::new();
+    for (most, per_cycle, times) in [(1u32, 1.0f64, vec![0.0f64]), (5, 0.25, vec![1.0])] {
+        ts.extend_from_slice(&most.to_le_bytes());
+        ts.extend_from_slice(&per_cycle.to_le_bytes());
+        ts.extend_from_slice(&(times.len() as u32).to_le_bytes());
+        ts.extend(times.iter().flat_map(|t| t.to_le_bytes()));
+    }
+    a.archive_timed(top, &[], &ts)
+}
+
+#[test]
+fn samples_that_are_not_stored_repeat_their_neighbours() {
+    let bytes = sampled_file();
+    let x_at = |i: usize| read_at(&bytes, &Limits::default(), i).unwrap().meshes[0].positions[0][0];
+    assert_eq!([0, 1, 2, 3, 4, 9].map(x_at), [0.0, 0.0, 2.0, 3.0, 3.0, 3.0]);
+    assert_eq!(read(&bytes, &Limits::default()).unwrap(), read_at(&bytes, &Limits::default(), 0).unwrap());
+    assert_eq!(timeline(&bytes, &Limits::default()).unwrap(), Timeline { samples: 5, times: vec![1.0, 1.25, 1.5, 1.75, 2.0] });
+}
+
+#[test]
+fn a_still_file_has_one_sample_at_time_zero() {
+    assert_eq!(timeline(&sample_file(), &Limits::default()).unwrap(), Timeline { samples: 1, times: vec![0.0] });
+}
+
+#[test]
+fn sampled_reading_never_panics() {
+    hammer(&sampled_file(), &|b| read_at(b, &Limits::default(), 3));
+    hammer(&sampled_file(), &|b| timeline(b, &Limits::default()).map(|_| Scene::default()));
+}
+
+// ---- writing ----
+
+/// A face's material name and, per corner, its world position, normal and UV.
+type Face = (Option<String>, Vec<([f64; 3], [f64; 3], [f32; 2])>);
+
+fn material(name: &str) -> Material {
+    Material { name: name.into(), ..Material::default() }
+}
+
+/// A quad (material "red") and a triangle (material "blue") with normals and UVs, under a
+/// node moved and scaled, under a root moved again.
+fn written_scene() -> Scene {
+    let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+    let normals = vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
+    let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.5, 0.25]];
+    let corner = |p: u32, n: u32, uv: u32| Corner { position: p, normal: n, uv };
+    let quad = Part {
+        material: Some(0),
+        face_sizes: vec![4],
+        corners: vec![corner(0, 0, 0), corner(1, 0, 1), corner(2, 0, 2), corner(3, 0, 3)],
+        ..Part::default()
+    };
+    let tri = Part { material: Some(1), corners: vec![corner(1, 1, 1), corner(4, 1, 4), corner(2, 1, 2)], ..Part::default() };
+    let mesh = Mesh { name: "plate".into(), positions, normals, uv_sets: vec![uvs], parts: vec![quad, tri], ..Mesh::default() };
+    let mut child = Node { name: "plate".into(), mesh: Some(0), ..Node::default() };
+    child.transform = [2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0];
+    let mut root = Node { name: "rig/top".into(), children: vec![1], ..Node::default() };
+    root.transform[13] = 10.0;
+    Scene { meshes: vec![mesh], materials: vec![material("red"), material("blue")], nodes: vec![root, child], roots: vec![0], ..Scene::default() }
+}
+
+/// Every face of every placed mesh as world positions, normals and UVs per corner, in order.
+fn faces(scene: &Scene) -> Vec<Face> {
+    let mut out = Vec::new();
+    for (m, world) in scene.instances(&Limits::default()).unwrap() {
+        let mesh = &scene.meshes[m];
+        for part in &mesh.parts {
+            let material = part.material.map(|i| scene.materials[i].name.clone());
+            for f in part.faces() {
+                let corners = f
+                    .iter()
+                    .map(|c| {
+                        (
+                            transform_point(&world, mesh.positions[c.position as usize]),
+                            mesh.normals[c.normal as usize],
+                            mesh.uv_sets[0][c.uv as usize],
+                        )
+                    })
+                    .collect();
+                out.push((material.clone(), corners));
+            }
+        }
+    }
+    out
+}
+
+fn close(a: &[Face], b: &[Face]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((ma, ca), (mb, cb))| {
+            ma == mb
+                && ca.len() == cb.len()
+                && ca.iter().zip(cb).all(|(x, y)| {
+                    x.0.iter().zip(y.0).all(|(p, q)| (p - q).abs() < 1e-5)
+                        && x.1.iter().zip(y.1).all(|(p, q)| (p - q).abs() < 1e-6)
+                        && x.2.iter().zip(y.2).all(|(p, q)| (p - q).abs() < 1e-6)
+                })
+        })
+}
+
+#[test]
+fn a_written_scene_reads_back_with_its_faces_materials_normals_and_uvs() {
+    let scene = written_scene();
+    let bytes = write(&scene, &Limits::default()).unwrap();
+    let back = read(&bytes, &Limits::default()).unwrap();
+    back.validate().unwrap();
+    assert!(close(&faces(&back), &faces(&scene)), "{:?}\nvs\n{:?}", faces(&back), faces(&scene));
+    assert_eq!(back.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["red", "blue"]);
+    // The node names stay (a slash, Alembic's path separator, becomes an underscore).
+    let names: Vec<&str> = back.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(names.contains(&"rig_top") && names.contains(&"plate"), "{names:?}");
+    assert_eq!(timeline(&bytes, &Limits::default()).unwrap(), Timeline { samples: 1, times: vec![0.0] });
+}
+
+#[test]
+fn an_animated_scene_reads_back_at_every_sample() {
+    let scene = written_scene();
+    let moved = |dx: f64| scene.meshes[0].positions.iter().map(|p| [p[0] + dx, p[1], p[2]]).collect::<Vec<_>>();
+    let lift = |y: f64| {
+        let mut m = scene.nodes[0].transform;
+        m[13] = y;
+        m
+    };
+    let animated = Animated {
+        times: vec![0.0, 0.5, 1.25],
+        transforms: vec![(0, vec![lift(0.0), lift(1.0), lift(2.0)])],
+        positions: vec![(0, vec![moved(0.0), moved(1.0), moved(3.0)])],
+    };
+    let bytes = write_animated(&scene, &animated, &Limits::default()).unwrap();
+    assert_eq!(timeline(&bytes, &Limits::default()).unwrap(), Timeline { samples: 3, times: vec![0.0, 0.5, 1.25] });
+    for (i, (dx, y)) in [(0.0, 0.0), (1.0, 1.0), (3.0, 2.0)].into_iter().enumerate() {
+        let back = read_at(&bytes, &Limits::default(), i).unwrap();
+        let (m, world) = back.instances(&Limits::default()).unwrap()[0];
+        let p0 = transform_point(&world, back.meshes[m].positions[0]);
+        // The child's scale of 2 and offset (1, 2, 3) apply to the moved point, then the lift.
+        assert_eq!(p0, [1.0 + 2.0 * dx, 2.0 + y, 3.0], "sample {i}");
+    }
+    // Past the last sample, the last one.
+    assert_eq!(read_at(&bytes, &Limits::default(), 99).unwrap(), read_at(&bytes, &Limits::default(), 2).unwrap());
+    hammer(&bytes, &|b| read_at(b, &Limits::default(), 1));
+}
+
+#[test]
+fn the_writer_refuses_what_it_cannot_write_and_stays_in_its_limits() {
+    let scene = written_scene();
+    let limits = Limits::default();
+    let times = |t: Vec<f64>| Animated { times: t, ..Animated::default() };
+    for bad in [times(vec![0.0, 0.0]), times(vec![1.0, f64::NAN]), Animated { transforms: vec![(0, vec![IDENTITY])], ..Animated::default() }] {
+        assert!(matches!(write_animated(&scene, &bad, &limits), Err(Error::Malformed(_))), "{bad:?}");
+    }
+    let short = Animated { times: vec![0.0, 1.0], positions: vec![(0, vec![scene.meshes[0].positions.clone()])], ..Animated::default() };
+    assert!(write_animated(&scene, &short, &limits).is_err());
+    let missing = Animated { times: vec![0.0], transforms: vec![(7, vec![IDENTITY])], ..Animated::default() };
+    assert!(write_animated(&scene, &missing, &limits).is_err());
+    // Output size and hierarchy are bounded: a node that is its own child stops at the limits.
+    assert!(matches!(write(&scene, &Limits { max_data_bytes: 256, ..limits.clone() }), Err(Error::TooLarge(_))));
+    let mut looped = scene.clone();
+    looped.nodes[1].children.push(1);
+    assert!(matches!(write(&looped, &limits), Err(Error::TooLarge(_))));
+    // Siblings get names of their own.
+    let mut twins = Scene::from_meshes(vec![tri_mesh(), tri_mesh(), tri_mesh()], Vec::new());
+    for (n, name) in twins.nodes.iter_mut().zip(["a", "a", "a_2"]) {
+        n.name = name.into();
+    }
+    let back = read(&write(&twins, &limits).unwrap(), &limits).unwrap();
+    let mut names: Vec<String> = back.roots.iter().map(|r| back.nodes[*r].name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["a", "a_2", "a_2_2"]);
 }

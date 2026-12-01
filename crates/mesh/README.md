@@ -12,7 +12,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
 | `fbx` | FBX 6.x and 7.x, binary and ASCII | yes | no | `miniz_oxide` |
 | `dae` | COLLADA (`.dae`), scenes, transforms, cameras | yes | no | `craft-xml` |
-| `abc` | Alembic (`.abc`), Ogawa container | yes | no | none |
+| `abc` | Alembic (`.abc`), Ogawa container, every sample | yes | yes | none |
 
 USD is not here yet.
 

@@ -1,8 +1,14 @@
-//! Alembic (`.abc`), read: the Ogawa container, `AbcGeom_Xform` hierarchy (matrix, translate,
-//! rotate, scale ops; `.inherits`), `AbcGeom_PolyMesh` at its first sample (positions `P`,
-//! polygons `.faceIndices` / `.faceCounts` turned counter-clockwise from Alembic's clockwise
-//! winding, normals `N` and UVs `uv` at any geometry scope, indexed or not), and
-//! `AbcGeom_FaceSet` children as materials.
+//! Alembic (`.abc`), read and written: the Ogawa container, `AbcGeom_Xform` hierarchy (matrix,
+//! translate, rotate, scale ops; `.inherits`), `AbcGeom_PolyMesh` (positions `P`, polygons
+//! `.faceIndices` / `.faceCounts` turned counter-clockwise from Alembic's clockwise winding,
+//! normals `N` and UVs `uv` at any geometry scope, indexed or not), and `AbcGeom_FaceSet`
+//! children as materials.
+//!
+//! Properties may hold many samples. [`read`] takes the first; [`read_at`] takes any one, a
+//! property with fewer samples giving its last, and [`timeline`] says how many there are and the
+//! time of each, from the archive's time samplings. [`write`] writes a scene, and
+//! [`write_animated`] one whose node transforms and mesh positions change over time (the writer's
+//! module docs).
 //!
 //! UVs are flipped to top-left origin (`1.0 - v`), matching the rest of this crate. HDF5-based
 //! Alembic files are refused with [`Error::Unsupported`].
@@ -18,16 +24,59 @@ const DATA_BIT: u64 = 1 << 63;
 const KEY_BYTES: usize = 16;
 const OBJECT_HASH_BYTES: usize = 32;
 const MAX_INDEXED_META: usize = 255;
+/// A time per cycle at or above this marks an acyclic time sampling (one listed time per
+/// sample); Alembic writes the largest double divided by 32.
+const ACYCLIC: f64 = f64::MAX / 64.0;
 
-/// Read an Alembic (`.abc` Ogawa) file into a [`Scene`].
+mod write;
+pub use write::{Animated, write, write_animated};
+
+/// Read an Alembic (`.abc` Ogawa) file into a [`Scene`], at its first sample.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
+    read_at(bytes, limits, 0)
+}
+
+/// Read an Alembic file at sample `sample` (0 is the first). A property with fewer samples
+/// gives its last one, so a still mesh under a moving transform stays where it is.
+pub fn read_at(bytes: &[u8], limits: &Limits, sample: usize) -> Result<Scene> {
+    Ok(walk(bytes, limits, sample)?.scene)
+}
+
+/// How many samples an Alembic file holds and when they are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timeline {
+    /// Samples of the property read that has the most (1 for a still file).
+    pub samples: usize,
+    /// The time of each sample in seconds, from that property's time sampling.
+    pub times: Vec<f64>,
+}
+
+/// The samples of the transforms, points and faces [`read_at`] reads, and their times.
+pub fn timeline(bytes: &[u8], limits: &Limits) -> Result<Timeline> {
+    let mut w = walk(bytes, limits, 0)?;
+    let samples = w.o.most_samples.max(1);
+    w.o.charge(samples.saturating_mul(8))?;
+    let sampling = w.o.samplings.get(w.o.most_sampling).cloned().unwrap_or_default();
+    Ok(Timeline { samples, times: (0..samples).map(|i| sampling.time(i)).collect() })
+}
+
+fn walk<'a>(bytes: &'a [u8], limits: &'a Limits, sample: usize) -> Result<Walk<'a>> {
     if bytes.starts_with(HDF5_MAGIC) {
         return Err(Error::Unsupported("HDF5-based Alembic (re-export the file as Alembic Ogawa, the default since Alembic 1.5)".into()));
     }
     if !bytes.starts_with(OGAWA_MAGIC) || bytes.len() < 16 {
         return Err(malformed(KIND, "not an Alembic Ogawa file"));
     }
-    let mut o = Ogawa { b: bytes, budget: limits.max_data_bytes, max_budget: limits.max_data_bytes, indexed_meta: vec![String::new()] };
+    let mut o = Ogawa {
+        b: bytes,
+        budget: limits.max_data_bytes,
+        max_budget: limits.max_data_bytes,
+        indexed_meta: vec![String::new()],
+        sample,
+        samplings: Vec::new(),
+        most_samples: 0,
+        most_sampling: 0,
+    };
     let root_ref = o.u64_at(8)?;
     let root = o.group(root_ref)?;
     let is_data = |i: usize| root.get(i).is_some_and(|r| r & DATA_BIT != 0);
@@ -36,10 +85,60 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
     }
     let block = o.data(root[5])?;
     read_indexed_meta(block, &mut o.indexed_meta)?;
+    let block = o.data(root[4])?;
+    o.charge(block.len())?;
+    o.samplings = read_time_samplings(block)?;
 
     let mut walk = Walk { o, limits, scene: Scene::default(), materials: HashMap::new(), visits: 0, triangles: 0, parts: 0 };
     walk.object(root[2], None, "", 0)?;
-    Ok(walk.scene)
+    Ok(walk)
+}
+
+/// When the samples of a property are: `times` within each cycle of `per_cycle` seconds, or
+/// (acyclic) one listed time per sample.
+#[derive(Clone, Debug)]
+struct TimeSampling {
+    per_cycle: f64,
+    times: Vec<f64>,
+}
+
+impl Default for TimeSampling {
+    /// The identity sampling: sample `i` at `i` seconds.
+    fn default() -> Self {
+        TimeSampling { per_cycle: 1.0, times: vec![0.0] }
+    }
+}
+
+impl TimeSampling {
+    fn time(&self, i: usize) -> f64 {
+        let n = self.times.len();
+        let Some(last) = self.times.last() else { return i as f64 };
+        if !self.per_cycle.is_finite() || self.per_cycle >= ACYCLIC {
+            return self.times.get(i).copied().unwrap_or(*last);
+        }
+        self.times.get(i % n).copied().unwrap_or(0.0) + (i / n) as f64 * self.per_cycle
+    }
+}
+
+/// The archive's time samplings: per sampling, its most samples (`u32`), time per cycle (`f64`),
+/// count of times (`u32`) and the times (`f64` each).
+fn read_time_samplings(block: &[u8]) -> Result<Vec<TimeSampling>> {
+    let mut c = Cursor { b: block, pos: 0 };
+    let mut out = Vec::new();
+    while c.pos < block.len() {
+        let _most = c.u32()?;
+        let per_cycle = c.f64()?;
+        let n = c.u32()? as usize;
+        if n > (block.len() - c.pos) / 8 {
+            return Err(malformed(KIND, format!("a time sampling claims {n} times")));
+        }
+        let times = (0..n).map(|_| c.f64()).collect::<Result<Vec<f64>>>()?;
+        if times.iter().any(|t| !t.is_finite()) {
+            return Err(malformed(KIND, "a time sampling has a time that is not a number"));
+        }
+        out.push(TimeSampling { per_cycle, times });
+    }
+    Ok(out)
 }
 
 struct Ogawa<'a> {
@@ -47,6 +146,12 @@ struct Ogawa<'a> {
     budget: usize,
     max_budget: usize,
     indexed_meta: Vec<String>,
+    /// The sample [`Ogawa::values`] reads.
+    sample: usize,
+    samplings: Vec<TimeSampling>,
+    /// The most samples a property read has, and its time sampling.
+    most_samples: usize,
+    most_sampling: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,6 +168,27 @@ struct Prop {
     pod: u32,
     extent: usize,
     group: u64,
+    /// Samples of a scalar or array property, the first and last that differ from the one
+    /// before (the others are not stored), and its time sampling.
+    samples: usize,
+    changed: (usize, usize),
+    sampling: usize,
+}
+
+impl Prop {
+    /// Which stored sample holds sample `sample`: samples before the first change repeat the
+    /// first, samples after the last change repeat the last.
+    fn stored(&self, sample: usize) -> usize {
+        let s = sample.min(self.samples.saturating_sub(1));
+        let (first, last) = self.changed;
+        if first == 0 || s < first {
+            0
+        } else if s > last {
+            last.saturating_sub(first).saturating_add(1)
+        } else {
+            s - first + 1
+        }
+    }
 }
 
 fn meta_get<'m>(meta: &'m str, key: &str) -> Option<&'m str> {
@@ -100,6 +226,13 @@ impl<'a> Cursor<'a> {
             2 => self.u32()? as usize,
             _ => return Err(malformed(KIND, format!("bad size hint {hint}"))),
         })
+    }
+
+    fn f64(&mut self) -> Result<f64> {
+        let s = self.take(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(s);
+        Ok(f64::from_le_bytes(a))
     }
 
     fn string(&mut self, n: usize) -> Result<String> {
@@ -192,14 +325,15 @@ impl<'a> Ogawa<'a> {
                 _ => PropKind::Array,
             };
             let (pod, extent) = ((info & 0xf0) >> 4, ((info & 0xff000) >> 12) as usize);
+            let (mut samples, mut changed, mut sampling) = (0, (1, 0), 0);
             if kind != PropKind::Compound {
-                let _samples = c.hinted(hint)?;
+                samples = c.hinted(hint)?;
+                changed = (1, samples.saturating_sub(1));
                 if info & 0x200 != 0 {
-                    c.hinted(hint)?;
-                    c.hinted(hint)?;
+                    changed = (c.hinted(hint)?, c.hinted(hint)?);
                 }
                 if info & 0x100 != 0 {
-                    c.hinted(hint)?;
+                    sampling = c.hinted(hint)?;
                 }
             }
             let name_len = c.hinted(hint)?;
@@ -212,14 +346,26 @@ impl<'a> Ogawa<'a> {
                 self.meta_at(meta_index)
             };
             let group = children.get(out.len()).copied().ok_or_else(|| malformed(KIND, format!("property \"{name}\" has no group")))?;
-            out.push(Prop { name, meta, kind, pod, extent, group });
+            out.push(Prop { name, meta, kind, pod, extent, group, samples, changed, sampling });
         }
         Ok(out)
     }
 
+    /// The values of `property` at the sample being read.
     fn values(&mut self, property: &Prop) -> Result<Vec<f64>> {
+        if property.samples > self.most_samples {
+            (self.most_samples, self.most_sampling) = (property.samples, property.sampling);
+        }
         let samples = self.group(property.group)?;
-        let Some(&first) = samples.first() else { return Ok(Vec::new()) };
+        if samples.is_empty() {
+            return Ok(Vec::new());
+        }
+        // An array sample is stored as its data and its dimensions, a scalar one as its data.
+        let stride = if property.kind == PropKind::Array { 2 } else { 1 };
+        let at = property.stored(self.sample).saturating_mul(stride);
+        let Some(&first) = samples.get(at) else {
+            return Err(malformed(KIND, format!("\"{}\" does not store sample {}", property.name, self.sample)));
+        };
 
         let raw = self.data(first)?;
         let raw = if raw.is_empty() {
