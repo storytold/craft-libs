@@ -49,7 +49,7 @@ enum Members<'a> {
 ///
 /// - **Zoom:** Zoom In and Zoom Out as icon segments over the tool's direction, the Zoom field, then Resize Windows to
 ///   Fit and Scrubby Zoom, then 100%, Fit Screen and Fill Screen.
-/// - **Rotate View:** the Angle field, then Reset View.
+/// - **Rotate View:** the Angle field and its read-only dial, then Reset View.
 /// - **Hand:** Scroll All Windows, then 100%, Fit Screen and Fill Screen.
 ///
 /// The fields edit the bound view: Zoom is the canvas view's zoom field (percent, the document's range widened to the
@@ -122,6 +122,12 @@ impl<'a> NavigateBar<'a> {
                         };
                         events = write(&mut view, cx, field.edit.events.clone().map(at));
                     }
+                    // Pointer behavior is unmeasured, so this dial reports the view as a read-only indicator.
+                    crate::value_drag::AngleDial::new(Bind::given(current.rotation))
+                        .orientation(crate::value_drag::AngleOrientation::ClockwiseFromDown)
+                        .label(words.navigate_rotation_dial.clone())
+                        .read_only(true)
+                        .show(ui);
                 }
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
             }),

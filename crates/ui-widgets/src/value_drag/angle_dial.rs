@@ -46,6 +46,8 @@ pub enum AngleOrientation {
     CounterClockwise,
     /// 0 at 12 o'clock, clockwise.
     Clockwise,
+    /// 0 at 6 o'clock, clockwise.
+    ClockwiseFromDown,
 }
 
 impl AngleOrientation {
@@ -55,6 +57,7 @@ impl AngleOrientation {
         match self {
             AngleOrientation::CounterClockwise => Vec2::new(cos as f32, -sin as f32),
             AngleOrientation::Clockwise => Vec2::new(sin as f32, -cos as f32),
+            AngleOrientation::ClockwiseFromDown => Vec2::new(-sin as f32, cos as f32),
         }
     }
 
@@ -64,6 +67,7 @@ impl AngleOrientation {
         match self {
             AngleOrientation::CounterClockwise => up.atan2(across).to_degrees(),
             AngleOrientation::Clockwise => across.atan2(up).to_degrees(),
+            AngleOrientation::ClockwiseFromDown => (-across).atan2(-up).to_degrees(),
         }
     }
 }
