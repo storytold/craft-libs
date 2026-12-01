@@ -245,7 +245,8 @@ pub struct ColorPanelState {
     pub hide_options: bool,
     /// The FillStroke layout shows the Recent Colors slot.
     pub recent_colors: bool,
-    /// The R, G and B rows count percents, 0 to 100, in place of 0 to 255.
+    /// The R, G and B rows count percents, 0 to 100, in place of 0 to 255; Web Color's rows keep 0 to 255. A double
+    /// click on a units cell ([`ColorPanel::rgb_units_cell`]) switches it.
     pub rgb_percent: bool,
 }
 
@@ -416,6 +417,8 @@ struct Kept {
     dragging: bool,
     /// The host's complete colour before a model gesture, independent of the panel's transform.
     opening: Option<(GestureId, PanelTarget, PickedColor)>,
+    /// Both colors, complete, before a gesture of the ramp, a hex field or the readout.
+    colors_opening: Option<(GestureId, [PickedColor; 2])>,
     /// The ramp gesture in progress picks for the colour not edited.
     other: bool,
 }
@@ -446,6 +449,7 @@ pub struct ColorPanel<'a> {
     cmyk: Option<&'a CmykConverter>,
     rgb: Option<&'a dyn ColorModel>,
     dynamic: bool,
+    rgb_units: bool,
     layout: ColorPanelLayout,
     wells: Option<([PairWell; 2], Bind<'a, Well>)>,
     buttons: Option<[Label; 2]>,
@@ -490,6 +494,7 @@ impl<'a> ColorPanel<'a> {
             cmyk: None,
             rgb: None,
             dynamic: true,
+            rgb_units: false,
             layout: ColorPanelLayout::default(),
             wells: None,
             buttons: None,
@@ -520,6 +525,14 @@ impl<'a> ColorPanel<'a> {
     /// colours with the other channels as they are. Off, the tracks keep the colours they had when a drag began.
     pub fn dynamic_tracks(mut self, on: bool) -> Self {
         self.dynamic = on;
+        self
+    }
+
+    /// A units cell right of each R, G and B field (not Web Color's): a double click on it switches
+    /// [`ColorPanelState::rgb_percent`]. The cell has no keyboard stop, so a host that turns it on offers the same
+    /// switch as a command that writes `rgb_percent`. Off by default.
+    pub fn rgb_units_cell(mut self, on: bool) -> Self {
+        self.rgb_units = on;
         self
     }
 
@@ -589,8 +602,23 @@ impl<'a> ColorPanel<'a> {
 
     /// Shows the panel and returns this pass's edits and requests.
     pub fn show(self, ui: &mut Ui) -> ColorPanelOutput {
-        let ColorPanel { state, colors, cmyk, rgb, dynamic, layout, wells, buttons, edited, shown: rows, recent, recent_models, recent_setup, gamut } =
-            self;
+        let ColorPanel {
+            state,
+            colors,
+            cmyk,
+            rgb,
+            dynamic,
+            rgb_units,
+            layout,
+            wells,
+            buttons,
+            edited,
+            shown: rows,
+            recent,
+            recent_models,
+            recent_setup,
+            gamut,
+        } = self;
         let env = Env::of(ui);
         let (words, dialog) = (env.words::<ColorPanelWords>(), env.words::<ColorPickerDialogWords>());
         let mut held = Held::new(state);
@@ -622,6 +650,7 @@ impl<'a> ColorPanel<'a> {
                 rgb,
                 gamut: &gamut,
                 dynamic,
+                rgb_units,
                 words: &words,
                 dialog: &dialog,
                 inputs: Inputs {
@@ -922,6 +951,8 @@ struct Body<'a> {
     rgb: &'a dyn ColorModel,
     gamut: &'a Gamut<'a>,
     dynamic: bool,
+    /// The R, G and B rows have units cells ([`ColorPanel::rgb_units_cell`]).
+    rgb_units: bool,
     words: &'a ColorPanelWords,
     dialog: &'a ColorPickerDialogWords,
     /// The state as this pass leaves it.
@@ -946,6 +977,42 @@ impl Body<'_> {
     /// The host's colour with its model values, when it gave one.
     fn picked(&self) -> Option<&PickedColor> {
         self.inputs.edited.and_then(Option::as_ref)
+    }
+
+    /// The complete color of `target`: the host's `edited` color with its model values for the edited well, else
+    /// the well's color.
+    fn complete(&self, target: PanelTarget) -> PickedColor {
+        match self.picked() {
+            Some(picked) if target == self.target => *picked,
+            _ => PickedColor { color: self.colors[target.index()], model: None },
+        }
+    }
+
+    /// Pushes `event` for `target` with the complete color it started from as its `before`: the color when its
+    /// gesture began, kept through the host's live updates, or the current color for a `Set`.
+    fn push_from_complete(&mut self, target: PanelTarget, mut event: EditEvent<PickedColor>) {
+        if let EditEvent::Begin { id, .. } = &event {
+            self.kept.colors_opening = Some((*id, [self.complete(PanelTarget::Foreground), self.complete(PanelTarget::Background)]));
+        }
+        let opening = self.kept.colors_opening.filter(|(id, _)| Some(*id) == event.id()).map(|(_, colors)| colors[target.index()]);
+        match &mut event {
+            EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Mixed::Same(picked);
+                }
+            }
+            EditEvent::Cancel { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Some(Mixed::Same(picked));
+                }
+            }
+            EditEvent::Set { before, .. } => *before = Mixed::Same(self.complete(target)),
+            _ => {}
+        }
+        if matches!(event.phase(), Some(GesturePhase::Commit | GesturePhase::Cancel) | None) {
+            self.kept.colors_opening = None;
+        }
+        self.push(target, event);
     }
 
     /// Whether the rows edit anything: the host gave no `edited(None)`.
@@ -1061,7 +1128,7 @@ impl Body<'_> {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
                     let name = self.words.title.as_str();
-                    self.push(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
+                    self.push_from_complete(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
                 }
             }
         });
@@ -1173,15 +1240,18 @@ impl Body<'_> {
             self.kept.tracks.retain(|(id, target, _)| (*id, *target) != slot);
             self.kept.tracks.push((slot.0, slot.1, current));
         }
+        // The R, G and B rows are not Web Color's. The units are read once, so a double click on one units cell
+        // switches all three rows together, from the next pass.
+        let rgb = !web && model.id() == self.rgb.id();
+        let rgb_percent = self.now.rgb_percent;
         for (i, ch) in model.channels().iter().enumerate() {
             let mut rule = ChannelRule::of(ch);
             if web {
                 rule.step = WEB_STEP;
             }
-            // The R, G and B rows count percents of the channel's range; an edit goes back through `scale`.
-            // PLAN: a double click on the units cell flips `rgb_percent` while the rows are enabled; `ChannelRow`
-            // (color-w2) reports no signal for its units cell, so the panel cannot read it.
-            let percent = self.now.rgb_percent && model.id() == self.rgb.id();
+            // With `rgb_percent` the R, G and B rows count percents of the channel's range; an edit goes back through
+            // `scale`.
+            let percent = rgb && rgb_percent;
             let scale = if percent { 100.0 / *rule.range.end() } else { 1.0 };
             let unit = if percent { ChannelUnit::Percent } else { ChannelUnit::of(ch.unit) };
             if percent {
@@ -1197,8 +1267,17 @@ impl Body<'_> {
             // The field shows the channel's places, as Photoshop's; the edits start from the unrounded values.
             let places = 10f64.powi(i32::from(rule.decimals));
             let shown = (f64::from(current.values[i]) * scale * places).round() / places;
-            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track).show(ui);
-            for event in row.into_iter().flat_map(|row| row.events) {
+            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track);
+            let edit = if rgb && self.rgb_units {
+                let row = row.show_with_units(ui);
+                if row.units_double_clicked {
+                    self.now.rgb_percent = !rgb_percent;
+                }
+                row.edit
+            } else {
+                row.show(ui)
+            };
+            for event in edit.into_iter().flat_map(|row| row.events) {
                 self.channel_event(model, current, i, event.map(|x| x / scale));
             }
         }
@@ -1230,7 +1309,7 @@ impl Body<'_> {
         let color = self.color();
         let edit = ColorReadout::new(self.words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui);
         for event in edit.events {
-            self.push(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
         }
     }
 
@@ -1268,7 +1347,7 @@ impl Body<'_> {
             }
             let target = if self.kept.other { self.target.other() } else { self.target };
             let alpha = self.colors[target.index()].a;
-            self.push(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
+            self.push_from_complete(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
         }
     }
 

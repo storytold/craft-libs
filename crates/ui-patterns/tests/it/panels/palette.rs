@@ -3,9 +3,10 @@
 //! remembers what it ran.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CommandSet, Overlay, Role, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::overlay::layer_room;
+use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
-use craft_ui::patterns::panels::{CommandPalette, PaletteFace};
+use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
@@ -48,6 +49,17 @@ struct Rig {
 /// A palette open over `entries`, inside a modal dialog when `in_dialog`, with `beneath` shown before it in the same
 /// window. `recents` binds the palette's recent commands to the rig when given; else the palette keeps them.
 fn rig(entries: Vec<HelpEntry>, recents: Option<Vec<CommandRef>>, in_dialog: bool, beneath: impl Fn(&mut Ui) + 'static) -> Rig {
+    rig_least(entries, recents, in_dialog, None, beneath)
+}
+
+/// [`rig`], with the palette's least width `least` when given.
+fn rig_least(
+    entries: Vec<HelpEntry>,
+    recents: Option<Vec<CommandRef>>,
+    in_dialog: bool,
+    least: Option<LeastWidth>,
+    beneath: impl Fn(&mut Ui) + 'static,
+) -> Rig {
     let open = Rc::new(Cell::new(true));
     let picked = Rc::new(RefCell::new(None::<CommandRef>));
     let refused = Rc::new(RefCell::new(None::<CommandRef>));
@@ -62,6 +74,10 @@ fn rig(entries: Vec<HelpEntry>, recents: Option<Vec<CommandRef>>, in_dialog: boo
             let view = env.view();
             let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
             let palette = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open));
+            let palette = match least {
+                Some(least) => palette.least_width(least),
+                None => palette,
+            };
             let output = if bound {
                 let mut recents = shown_held.borrow().clone();
                 let output = palette.recents(Bind::bound(&mut recents)).show(ui);
@@ -110,6 +126,19 @@ fn rows(fixture: &Fixture) -> Vec<(String, bool)> {
 
 fn disabled(fixture: &Fixture, label: &str) -> bool {
     rows(fixture).into_iter().find(|(name, _)| name.starts_with(label)).unwrap_or_else(|| panic!("no row {label}")).1
+}
+
+/// What the dialog face laid out, for a failing assertion: the box's width and those of the rows' list, the field and
+/// the rows, so a box wider than everything it holds reads apart from a field left at its measure.
+fn laid_out(fixture: &Fixture) -> String {
+    let wide = |role: Role| fixture.by_role(role).iter().map(|node| format!("{:.1}", node.rect.width())).collect::<Vec<_>>().join(", ");
+    format!(
+        "the box {:.1} wide, its rows' list [{}] wide, the field [{}] wide, the rows [{}] wide",
+        fixture.by_role(Role::DIALOG).first().map_or(0.0, |node| node.rect.width()),
+        wide(Role::LIST_BOX),
+        wide(Role::TEXT_INPUT),
+        wide(Role::LIST_BOX_OPTION)
+    )
 }
 
 #[trial]
@@ -220,6 +249,204 @@ fn trial_entries() -> Vec<HelpEntry> {
 
 fn find_template() -> WordTemplate {
     WordTemplate::new("Find “{text}” in the document")
+}
+
+struct BoundRig {
+    fixture: Fixture,
+    open: Rc<Cell<bool>>,
+    state: Rc<RefCell<PaletteState>>,
+    picked: Rc<RefCell<Option<CommandRef>>>,
+    refused: Rc<RefCell<Option<CommandRef>>>,
+    handed: Rc<RefCell<Option<String>>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+/// Host writes and field/list edits share the same binding in the real palette fixture.
+fn bound_rig(face: PaletteFace, fallback: bool) -> BoundRig {
+    let open = Rc::new(Cell::new(true));
+    let state = Rc::new(RefCell::new(PaletteState::default()));
+    let picked = Rc::new(RefCell::new(None));
+    let refused = Rc::new(RefCell::new(None));
+    let handed = Rc::new(RefCell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_open, shown_state, shown_picked, shown_refused, shown_handed, shown_rerun) =
+        (open.clone(), state.clone(), picked.clone(), refused.clone(), handed.clone(), rerun.clone());
+    let entries = vec![
+        HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+        HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+        HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+    ];
+    let fixture = Fixture::new(move |ui| {
+        let mut is_open = shown_open.get();
+        let mut state = shown_state.borrow().clone();
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        let mut palette = CommandPalette::new("Commands", &entries, &index, Bind::bound(&mut is_open))
+            .face(face)
+            .state(Bind::bound(&mut state))
+            .suggested((Label::from("Suggested"), vec![TrialCommand::Crop.into(), TrialCommand::Flip.into()]));
+        if fallback {
+            palette = palette.fallback(find_template());
+        }
+        let out = palette.show(ui);
+        *shown_state.borrow_mut() = state;
+        shown_open.set(is_open);
+        if out.picked.is_some() {
+            *shown_picked.borrow_mut() = out.picked;
+        }
+        if out.refused.is_some() {
+            *shown_refused.borrow_mut() = out.refused;
+        }
+        if out.fallback.is_some() {
+            *shown_handed.borrow_mut() = out.fallback;
+        }
+        if shown_rerun.replace(false) {
+            ui.ctx().request_discard("check the palette in a second pass of this frame");
+        }
+    });
+    BoundRig { fixture, open, state, picked, refused, handed, rerun }
+}
+
+#[trial]
+fn bound_host_indices_count_disabled_entries_and_fallback_but_skip_headings_and_dividers() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, true);
+        rig.fixture.command_state(TrialCommand::Flip, CommandState::new().enabled(false));
+        // [Heading, Crop, Flip(disabled)] maps host ordinals 0 and 1 to Crop and Flip, whose entry indices are 2 and 1.
+        rig.state.borrow_mut().selected = Some(1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.refused.borrow(), Some(TrialCommand::Flip.into()));
+        assert!(rig.picked.borrow().is_none());
+        assert!(rig.open.get());
+
+        // [Rotate, Flip(disabled), Crop, Divider, Fallback] maps 0..=3 to the navigable rows.
+        let query = "Action".to_owned();
+        rig.state.borrow_mut().query = query.clone();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        let listed = rig.fixture.by_role(Role::LIST_BOX_OPTION);
+        assert_eq!(rig.state.borrow().selected, listed.len().checked_sub(1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.handed.borrow(), Some(query));
+        assert!(rig.picked.borrow().is_none());
+        assert!(!rig.open.get());
+
+        rig.open.set(true);
+        rig.state.borrow_mut().selected = None;
+        rig.fixture.settle();
+        assert_eq!(rig.state.borrow().selected, Some(0));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
+}
+
+#[trial]
+fn bound_query_and_selection_edits_apply_once_across_two_passes_and_survive_reopening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let first = rig.state.borrow().selected.expect("the first suggested command");
+        rig.rerun.set(true);
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(first + 1));
+
+        rig.rerun.set(true);
+        let typed = "Action".to_owned();
+        rig.fixture.type_text(&typed).settle();
+        assert_eq!(rig.state.borrow().query, typed);
+        assert_eq!(rig.state.borrow().selected, Some(first));
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let retained = rig.state.borrow().clone();
+        rig.open.set(false);
+        rig.fixture.settle();
+        rig.open.set(true);
+        rig.fixture.settle();
+        assert_eq!(*rig.state.borrow(), retained);
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn a_bound_empty_result_has_no_selection_and_a_new_host_query_normalizes_it() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.state.borrow_mut().query = "no matching operation".into();
+        rig.state.borrow_mut().selected = Some(usize::MAX);
+        rig.fixture.settle();
+        assert!(rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_none());
+        rig.state.borrow_mut().query.clear();
+        rig.fixture.settle();
+        assert!(!rig.fixture.by_role(Role::LIST_BOX_OPTION).is_empty());
+        assert!(rig.state.borrow().selected.is_some());
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Crop.into()));
+    }
+}
+
+#[trial]
+fn changing_the_bound_host_ordinal_without_a_query_edit_moves_the_enter_target() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let mut rig = bound_rig(face, false);
+        rig.fixture.settle();
+        let before = rig.state.borrow().selected.expect("a suggested row");
+        rig.state.borrow_mut().selected = Some(before + 1);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+
+        *rig.picked.borrow_mut() = None;
+        rig.open.set(true);
+        rig.fixture.settle();
+        rig.state.borrow_mut().selected = Some(before);
+        rig.fixture.settle();
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(rig.state.borrow().selected, Some(before + 1));
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*rig.picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_keep_the_active_match_when_only_surrounding_query_whitespace_changes() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let entries = vec![
+            HelpEntry::new(TrialCommand::Rotate, "Action Alpha"),
+            HelpEntry::new(TrialCommand::Flip, "Action Bravo"),
+            HelpEntry::new(TrialCommand::Crop, "Action Gamma"),
+        ];
+        let (mut fixture, _, picked, _) = faced(face, entries, None, None, true);
+        fixture.settle();
+        fixture.type_text("Action").settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let before = names(&fixture);
+        fixture.type_text(" ").settle();
+        assert_eq!(names(&fixture), before);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Flip.into()));
+    }
+}
+
+#[trial]
+fn unbound_faces_reset_the_query_and_selected_row_on_an_ordinary_opening() {
+    for face in [PaletteFace::Dialog, PaletteFace::InPlace] {
+        let (mut fixture, open, picked, _) = faced(face, trial_entries(), None, None, true);
+        fixture.settle();
+        let all = names(&fixture);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.type_text("Crop").settle();
+        assert!(names(&fixture).len() < all.len());
+        open.set(false);
+        fixture.settle();
+        open.set(true);
+        fixture.settle();
+        assert_eq!(names(&fixture), all);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*picked.borrow(), Some(TrialCommand::Rotate.into()));
+    }
 }
 
 #[trial]
@@ -528,4 +755,106 @@ fn enter_on_a_disabled_first_match_runs_nothing() {
     assert_eq!(*refused.borrow(), Some(CommandRef::from(EditCommands::Undo)), "the output names the refused command");
     assert!(open.get(), "the palette stays open");
     assert!(take_output(fixture.ctx()).fired.is_empty(), "nothing ran");
+}
+
+/// The dialog face is a steady, readable width: over short labels it opens at least the palette's least width, typing a
+/// query that drops the widest rows leaves its width as it was, and in a narrow window it keeps to its share of it,
+/// where a least width wider than that share gives way to it. The search field and the rows span the box's inner
+/// width at either width. Guards against a box as wide as its widest row, which opened narrow and jumped as the results
+/// changed, and against a field and rows left at the widest row's width, in the start half of the wider box.
+#[trial]
+fn the_dialog_face_keeps_a_readable_width_while_the_query_changes_its_rows() {
+    let entries = || vec![entry("cut", "Cut"), entry("copy", "Copy"), entry("paste", "Paste"), entry("pasteInside", "Paste Inside")];
+    // A rig whose palette has the least width `role` (the default when `None`), and that width in its tokens.
+    let rigged = |role: Option<LeastWidth>| {
+        let least = Rc::new(Cell::new(0.0_f32));
+        let read = least.clone();
+        let points = move |ui: &mut Ui| {
+            read.set(role.unwrap_or(LeastWidth::Palette).points(craft_ui::runtime::env::Env::of(ui).tokens.tokens()));
+        };
+        (rig_least(entries(), None, false, role, points), least)
+    };
+    let (mut rig, least) = rigged(None);
+    let width = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect.width();
+    // The field and every row run from the box's start, less its padding, to its end, less the same padding.
+    let spans = |fixture: &Fixture, when: &str| {
+        let frame = fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect;
+        let field = fixture.by_role(Role::TEXT_INPUT).first().expect("the search field shows").rect;
+        let pad = field.left() - frame.left();
+        assert!(pad >= 0.0 && pad < frame.width() / 10.0, "{when}: the field starts inside the box's padding: {field:?} in {frame:?}");
+        assert!(
+            (frame.right() - field.right() - pad).abs() <= 1.0,
+            "{when}: the field spans the box's inner width: {field:?} in {frame:?}; {}",
+            laid_out(fixture)
+        );
+        let listed = fixture.by_role(Role::LIST_BOX_OPTION);
+        assert!(!listed.is_empty(), "{when}: the box lists rows");
+        for row in listed {
+            let row = row.rect;
+            assert!(
+                (row.left() - field.left()).abs() <= 1.0 && (row.right() - field.right()).abs() <= 1.0,
+                "{when}: a row spans the box's inner width, as the field does: {row:?} under {field:?} in {frame:?}; {}",
+                laid_out(fixture)
+            );
+        }
+    };
+    rig.fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let opened = width(&rig.fixture);
+    assert!(opened >= least.get(), "short labels open the box at its least width: {opened} against {}", least.get());
+    spans(&rig.fixture, "opened");
+
+    rig.fixture.type_text("cut").settle();
+    assert_eq!(names(&rig.fixture).len(), 1, "the query lists one short row: {:?}", names(&rig.fixture));
+    let typed = width(&rig.fixture);
+    assert!((typed - opened).abs() <= 0.5, "the box keeps its width as the rows change: {typed} against {opened}");
+    spans(&rig.fixture, "typed");
+
+    // The box's share is of the window, and a fixture's window is never narrower than 800 points, whatever the room
+    // (`Frames::screen`): the share is read from the window the layer shows in, not from the room.
+    let narrow = Vec2::new(400.0, 900.0);
+    rig.fixture.room(narrow).settle();
+    let window = rig.fixture.ctx().content_rect().width();
+    let kept = width(&rig.fixture);
+    assert!(kept <= window * 0.6 + 0.5, "a narrow window keeps the box to its share: {kept} in {window}");
+
+    // That share is wider than the palette's least width, which the box keeps there; a least width wider than the
+    // share gives way to it.
+    let (mut wide, least) = rigged(Some(LeastWidth::WideDialog));
+    wide.fixture.room(narrow).settle();
+    let window = wide.fixture.ctx().content_rect().width();
+    assert!(least.get() > window * 0.6, "the wide least width {} is wider than the share of {window}", least.get());
+    let kept = width(&wide.fixture);
+    assert!(kept <= window * 0.6 + 0.5, "a least width wider than the share gives way to it: {kept} in {window}");
+}
+
+/// The dialog face's top edge and its field hold still while a query changes how many rows it lists: the box is
+/// centered across the window with its top 15% of the window's height down, and only its bottom edge moves. Guards
+/// against a box centered on both axes, whose field jumped up and down with each query.
+#[trial]
+fn the_dialog_face_keeps_its_top_and_field_in_place_while_the_query_changes_its_rows() {
+    let entries = ["Cut", "Copy", "Paste", "Paste Inside", "Delete", "Duplicate", "Group", "Ungroup", "Lock", "Unlock", "Hide", "Show"]
+        .iter()
+        .map(|label| entry(&label.to_lowercase().replace(' ', ""), label))
+        .collect();
+    let (mut fixture, _open, _picked) = palette(entries, false);
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let placed = |fixture: &Fixture| {
+        let frame = fixture.by_role(Role::DIALOG).first().expect("the palette's box shows").rect;
+        let field = fixture.by_role(Role::TEXT_INPUT).first().expect("the search field shows").rect;
+        (frame, field)
+    };
+    let (opened, opened_field) = placed(&fixture);
+    let window = layer_room(fixture.ctx());
+    assert!((opened.center().x - window.center().x).abs() <= 1.0, "the box is centered across the window: {opened:?} in {window:?}");
+    assert!(
+        (opened.top() - (window.top() + window.height() * 0.15)).abs() <= 1.0,
+        "the box's top is 15% of the window's height down: {opened:?} in {window:?}"
+    );
+
+    fixture.type_text("cut").settle();
+    assert_eq!(names(&fixture).len(), 1, "the query lists one row: {:?}", names(&fixture));
+    let (typed, typed_field) = placed(&fixture);
+    assert!(typed.height() < opened.height() - 1.0, "one row makes a shorter box: {typed:?} against {opened:?}");
+    assert!((typed.top() - opened.top()).abs() <= 0.5, "the box's top stays put: {typed:?} against {opened:?}");
+    assert!((typed_field.top() - opened_field.top()).abs() <= 0.5, "the field stays put: {typed_field:?} against {opened_field:?}");
 }
