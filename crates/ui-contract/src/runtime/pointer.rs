@@ -1717,6 +1717,11 @@ pub fn held_press_in(ctx: &Context, owner: Id) -> Option<HeldPress> {
     Some(HeldPress { part, origin })
 }
 
+/// Where the press of the held button went down, whatever it went down on; `None` while no button is held.
+pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_origin.filter(|_| memory.held))
+}
+
 /// The part of `owner` holding a press in this viewport, in the pass that ends the press and in none after it.
 ///
 /// The press is one that was open when the pass began, so a child still declares its part after an enclosing arena

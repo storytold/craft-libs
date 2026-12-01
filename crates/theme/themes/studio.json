@@ -81,7 +81,8 @@
         "button_radius": 4.0
       },
       "light": {
-        "accent.soft": "#e8e5fa"
+        "accent.soft": "#e8e5fa",
+        "overlay.guide": "#3da5ff"
       },
       "dark": {
         "accent.soft": "#202b40",
@@ -92,6 +93,7 @@
         "line.control_edge": "#505050",
         "line.divider": "#303030",
         "line.focus": "#5794ec",
+        "overlay.guide": "#3da5ff",
         "state.hover": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",

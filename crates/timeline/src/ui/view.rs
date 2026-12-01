@@ -470,8 +470,10 @@ impl<'a> TimelineView<'a> {
     }
 
     /// A view that fills its room with no sunken time area and no bar, for lanes that stand on the surface of the rows
-    /// beside them and show a view their host fits (an inspector's keyframe lanes over one clip).
-    pub(super) fn plain(mut self) -> Self {
+    /// beside them and show a view their host fits (an inspector's keyframe lanes over one clip), or one lane as tall as
+    /// the area it is given (a monitor's waveform over its picture area).
+    #[must_use]
+    pub fn plain(mut self) -> Self {
         self.chrome = Chrome::Strip;
         self
     }

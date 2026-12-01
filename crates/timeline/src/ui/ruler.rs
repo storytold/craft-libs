@@ -568,17 +568,27 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead: a line across the ruler under a head at its top.
-fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick) {
+/// The playhead: a line across the ruler under a head at its top. A [`RulerLook::Monitor`] ruler's head is a pentagon,
+/// square above its point, so it reads on the short strip; the other looks' is a triangle.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, look: RulerLook, axis: &TimeAxis, shown: Tick) {
     let (style, rect) = (cx.style, cx.rect);
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
     draw.stroke(&PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
-    let half = style.head_side / 2.0;
-    draw.fill(
-        &PaintShape::Polygon(vec![Pos2::new(x - half, rect.top()), Pos2::new(x + half, rect.top()), Pos2::new(x, rect.top() + style.head_side)]),
-        style.head,
-    );
+    let (half, top, side) = (style.head_side / 2.0, rect.top(), style.head_side);
+    let head = if look == RulerLook::Monitor {
+        let shoulder = top + side * 0.55;
+        vec![
+            Pos2::new(x - half, top),
+            Pos2::new(x + half, top),
+            Pos2::new(x + half, shoulder),
+            Pos2::new(x, top + side),
+            Pos2::new(x - half, shoulder),
+        ]
+    } else {
+        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x, top + side)]
+    };
+    draw.fill(&PaintShape::Polygon(head), style.head);
 }
 
 /// A curly brace over `band`'s height with its waist on `x`, its arms reaching `depth` toward `inward` (1 is right).
@@ -872,7 +882,7 @@ impl Component for TimelineRuler<'_> {
 
         if self.look == RulerLook::Monitor {
             self.paint_monitor(ui, cx, &axis);
-            paint_head(ui, cx, &axis, shown);
+            paint_head(ui, cx, self.look, &axis, shown);
             return;
         }
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
@@ -937,7 +947,7 @@ impl Component for TimelineRuler<'_> {
             draw.galley(at, &layout);
         }
 
-        paint_head(ui, cx, &axis, shown);
+        paint_head(ui, cx, self.look, &axis, shown);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
