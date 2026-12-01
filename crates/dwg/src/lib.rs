@@ -988,8 +988,10 @@ mod native {
     /// The ASCII DXF with its `$ACADVER` set to `kept` when that is newer than the version it
     /// declares, or `None` to read it as it is (binary, no `$ACADVER`, or non-ASCII text without a
     /// `$DWGCODEPAGE` to decode it by). From AutoCAD 2007 (AC1021) a DXF is UTF-8, so other bytes
-    /// are first decoded with the code page the DXF declares; `\U+XXXX` escapes read the same in
-    /// every version, and CADCraft's R2000 DXF is ASCII with such escapes.
+    /// are first decoded with the code page the DXF declares. An older DXF escapes the characters
+    /// its code page lacks (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes),
+    /// and acadrust (0.6.9) reads them as text in a UTF-8 DXF, so they are decoded too
+    /// ([`decode_escapes`]).
     pub(super) fn declare_version(dxf: &[u8], kept: acadrust::DxfVersion) -> Option<Vec<u8>> {
         if dxf.starts_with(b"AutoCAD Binary DXF") {
             return None;
@@ -1016,6 +1018,7 @@ mod native {
                 None => std::borrow::Cow::Borrowed(std::str::from_utf8(dxf).ok()?.as_bytes()),
             }
         };
+        let text = if declared < acadrust::DxfVersion::AC1021 && kept >= acadrust::DxfVersion::AC1021 { decode_escapes(text)? } else { text };
         let (at, value) = header_value(&text, b"$ACADVER")?;
         let code = kept.to_string();
         let mut out = Vec::with_capacity(text.len().saturating_add(code.len()));
@@ -1023,6 +1026,31 @@ mod native {
         out.extend_from_slice(code.as_bytes());
         out.extend_from_slice(text.get(at.checked_add(value.len())?..)?);
         Some(out)
+    }
+
+    /// UTF-8 DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as
+    /// acadrust's reader decodes them in a DXF before 2007; `None` when `text` isn't UTF-8. A line
+    /// whose escapes stand for a line break keeps them, so no value is cut in two.
+    fn decode_escapes(text: std::borrow::Cow<'_, [u8]>) -> Option<std::borrow::Cow<'_, [u8]>> {
+        use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
+        let s = std::str::from_utf8(&text).ok()?;
+        if !has_legacy_escape(s) {
+            return Some(text);
+        }
+        let mut out = String::with_capacity(s.len());
+        for line in s.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\r', '\n']);
+            if has_legacy_escape(body) {
+                let decoded = decode_legacy_escapes(body);
+                if !decoded.contains(['\r', '\n']) {
+                    out.push_str(&decoded);
+                    out.push_str(line.get(body.len()..).unwrap_or_default());
+                    continue;
+                }
+            }
+            out.push_str(line);
+        }
+        Some(std::borrow::Cow::Owned(out.into_bytes()))
     }
 
     /// The format (group 4) of each FIELD record in an ASCII DXF, by handle. acadrust 0.6.6 reads
@@ -1294,9 +1322,10 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
-        let (classes, source, legacy) = guarded(AssertUnwindSafe(|| {
+        let (classes, source, legacy, numbers) = guarded(AssertUnwindSafe(|| {
             let legacy = if legacy { legacy_field_formats(&data) } else { Vec::new() };
-            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy)
+            let numbers = super::proxy_transport::file_class_numbers(&data);
+            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
@@ -1313,6 +1342,7 @@ mod native {
         // The fix-ups run on the third-party reader's document, so a panic in one is an error, not a crash.
         let unwritten = guarded(AssertUnwindSafe(|| {
             super::fail_in_test("convert");
+            super::proxy_transport::keep_file_class_numbers(&mut doc, &numbers);
             // From 2013 the DWG takes the source classes as they are, duplicates and metadata
             // included; otherwise (before 2013, a binary DXF, classes that can't be written back)
             // proxies are matched to classes by name or left out.
@@ -1368,20 +1398,18 @@ mod native {
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
     /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
     /// read there without it, so newer output is left as it was, and a dictionary the drawing
-    /// does have keeps its own entries and values.
+    /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
+    /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
-        use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
+        use acadrust::objects::ObjectType;
         if doc.version >= acadrust::DxfVersion::AC1032 {
             return;
         }
-        let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
+        if let Some(handle) = root.get(VARIABLE_DICTIONARY)
+            && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
+        {
+            return;
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -1395,21 +1423,9 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
+        // Makes the dictionary when there is none and adds each variable to it.
         for (name, value) in variables {
-            let handle = doc.allocate_handle();
-            let mut variable = DictionaryVariable::new(name, &value);
-            variable.handle = handle;
-            variable.owner_handle = dictionary_handle;
-            dictionary.add_entry(name, handle);
-            doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
-        }
-        doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
-            root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
+            doc.set_drawing_variable(name, &value);
         }
     }
 
@@ -1974,6 +1990,7 @@ mod tests {
                 is_scale_independent: false,
                 is_snappable: false,
                 root_component: root,
+                undecoded_fields: None,
                 properties: vec![],
             },
         );
@@ -2023,13 +2040,28 @@ mod tests {
         dxf
     }
 
-    /// The kept version replaces only the `$ACADVER` value; everything else stays byte for byte.
+    /// The kept version replaces the `$ACADVER` value. Declared as 2007 or later, the code-page
+    /// escapes the older DXF wrote are decoded, as acadrust reads them as text in a UTF-8 DXF;
+    /// declared as an older version, everything else stays byte for byte. Escapes that stand for a
+    /// line break stay, so the value isn't cut in two.
     #[cfg(not(no_dwg_bridge))]
     #[test]
-    fn declare_version_changes_only_acadver() {
-        let dxf = r2000(b"A\\U+00E7\\U+00E3o");
-        let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    fn declare_version_changes_acadver_and_decodes_escapes_for_utf8_versions() {
+        let dxf = r2000(b"A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1");
+        let out = String::from_utf8(native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap()).unwrap();
+        let want = String::from_utf8(dxf.clone()).unwrap().replacen("AC1015", "AC1032", 1);
+        let want = want.replacen(
+            "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1",
+            &acadrust::io::dxf::code_page::decode_legacy_escapes("A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1"),
+            1,
+        );
+        assert!(want.contains("\r\nAção 😀 "), "{want}");
+        assert_eq!(out, want);
+        let legacy = native::declare_version(&dxf, acadrust::DxfVersion::AC1018).unwrap();
+        assert_eq!(String::from_utf8(legacy).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1018", 1));
+        let broken = r2000(b"one\\U+000Atwo \\U+00E7");
+        let out = String::from_utf8(native::declare_version(&broken, acadrust::DxfVersion::AC1032).unwrap()).unwrap();
+        assert!(out.contains("\r\none\\U+000Atwo \\U+00E7\r\n"), "{out}");
     }
 
     /// A kept version not newer than the declared one, a binary DXF and a DXF without `$ACADVER`
@@ -2112,8 +2144,8 @@ mod tests {
     /// AutoCAD's DWG scale action (BLOCKSCALEACTION) ends with a byte after its three
     /// connections that DXF doesn't carry. acadrust 0.6.4 neither read nor wrote it, so AutoCAD
     /// read past the object and refused every DWG CADCraft wrote with a dynamic block that scales
-    /// ("Error Decrypting Data"); 0.6.5 added it and 0.6.6, which this uses, still keeps it (0.6.6 also
-    /// fixes multi-layout DWGs, #1463). The byte reaches the DWG, and a scale action
+    /// ("Error Decrypting Data"); 0.6.5 added it, and 0.6.9, which this uses, still keeps it
+    /// (multi-layout DWGs were fixed in 0.6.6, #1463). The byte reaches the DWG, and a scale action
     /// from DXF is written whole, with the byte AutoCAD writes (0).
     #[cfg(not(no_dwg_bridge))]
     #[test]
@@ -2174,6 +2206,63 @@ mod tests {
         }
         let (_, unwritten) = dxf_to_dwg_noted(dxf(line).as_bytes(), "AC1032").unwrap();
         assert!(unwritten.is_empty(), "{unwritten:?}");
+    }
+
+    /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
+    /// included, and a proxy whose number names no class of the DXF, or that has no handle to
+    /// find its number by, is left out and counted. The DXF reader renumbers proxies by class name
+    /// (acadrust 0.6.8 on); the bridge maps the file's own numbers. An application's 91 before the
+    /// proxy's own groups is not its class number.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_keep_the_classes_the_dxf_numbers_them_by() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (cpp, entity) in [("First", 1), ("Second", 1), ("Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\nCUSTOM\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (handle, class) in [("5\n20\n", 501), ("5\n21\n102\n{APP\n91\n7\n102\n}\n", 500), ("5\n22\n", 537), ("", 500)] {
+            dxf.push_str(&format!(
+                "0\nACAD_PROXY_ENTITY\n{handle}100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n{class}\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n"
+            ));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n502\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), "AC1032").unwrap();
+        assert_eq!(unwritten, [("ACAD_PROXY_ENTITY".to_string(), 2)].into_iter().collect::<Unwritten>());
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| format!("{} {}", c.dxf_name, c.cpp_class_name));
+        let mut classes: Vec<(u64, Option<String>)> = back
+            .entities()
+            .filter_map(|e| match e {
+                acadrust::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some((x.common.handle.value(), class(p.class_id))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        classes.extend(back.objects.iter().filter_map(|(h, o)| match o {
+            acadrust::objects::ObjectType::ProxyObject(p) => Some((h.value(), class(p.class_id))),
+            _ => None,
+        }));
+        classes.sort();
+        let want = [(0x20, "CUSTOM Second"), (0x21, "CUSTOM First"), (0x30, "CUSTOM Object")].map(|(h, c)| (h, Some(c.to_string())));
+        assert_eq!(classes, want);
+    }
+
+    /// A DWG before 2018 gets the drawing variables dictionary with the drawing's own `$DIMASSOC`
+    /// and `$HIDETEXT`: acadrust (0.6.9) starts every document with an empty one, which counts as
+    /// none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_older_dwg_gets_the_drawing_variables() {
+        let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$DIMASSOC\n70\n1\n9\n$HIDETEXT\n70\n0\n0\nENDSEC\n0\nEOF\n";
+        let dwg = dxf_to_dwg_as(dxf.as_bytes(), "AC1018").unwrap();
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.drawing_variable("DIMASSOC"), Some("1"));
+        assert_eq!(back.drawing_variable("HIDETEXT"), Some("0"));
+        assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
     }
 
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to
