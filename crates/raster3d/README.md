@@ -222,7 +222,11 @@ The renderer comes from EffectCraft's `crates/render/src/three_d/adv.rs` (`resol
 `2f16feb12f`. `tests/it/differential.rs` runs a copy of EffectCraft's code with the alpha-mask
 change of storytold/effectcraft#4075 applied on the scenes in that module, and for those scenes
 every shadow texel, raster pixel, depth, resolved pixel and encoded pixel matches EffectCraft's bit
-for bit. Each test prints the FNV-1a hashes of both sides' outputs. Other valid scenes can differ
+for bit, except colors lit by a spot light: the cone test normalizes the spot axis, so where its
+`f32` length is not exactly 1 a spot-lit channel can differ by about 1e-6. In that module's lit
+scenes, 17 to 155 raster pixels differ at 1× supersampling and 268 at 2×, by at most 1.32e-6,
+and the tests allow 2e-6. Each test prints the
+FNV-1a hashes of both sides' outputs. Other valid scenes can differ
 through the changes listed below, for example where triangles leave the guard band or reach the
 far plane, where depth-range crossings lie within 1/4096 of an edge from its inside corner, where
 texture coordinates times the texture's width or height reach 2^23 in magnitude, where normals'
@@ -338,7 +342,8 @@ Changes from those files:
 - A parallel or spot light's direction, and the environment light's direction when it is not
   zero, must be unit length within 0.001. EffectCraft shaded with the direction as given and
   normalized it for the shadow map, so a direction of another length scaled the light and changed
-  a spot light's cone without changing its shadow.
+  a spot light's cone without changing its shadow. The cone test here uses the spot axis
+  normalized, as the shadow map does.
 - A triangle on the far end of the depth range (normalized device z of 0) is drawn. EffectCraft
   read a depth of 0 as an empty pixel and dropped it.
 - `try_render` returns an error for a shadow mark that names a map that does not exist.
