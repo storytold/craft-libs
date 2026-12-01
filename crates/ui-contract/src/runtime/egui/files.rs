@@ -133,9 +133,15 @@ fn read_later(ctx: &Context, viewport: ViewportId, files: Vec<DroppedFileHandle>
     for file in files {
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let bytes = file.bytes_async().await.ok();
             let name = name_of(file.path());
-            post(&ctx, viewport, bytes.map(|bytes| OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }));
+            let file = match file.bytes_async().await {
+                Ok(bytes) => Some(OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }),
+                Err(error) => {
+                    log::warn!("couldn't read dropped file {name}: {error}");
+                    None
+                }
+            };
+            post(&ctx, viewport, file);
         });
     }
 }
