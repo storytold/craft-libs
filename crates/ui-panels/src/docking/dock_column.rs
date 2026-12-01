@@ -41,7 +41,7 @@ const EDGE: PartKey = PartKey::new("edge");
 
 /// Where a column's bar is. A dock column and a floating window are both one column; the window's title row is the
 /// bar of the column it holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ColumnBar {
     /// The column shows its own bar (the double arrow and the band that moves the column and opens its menu), the
@@ -404,7 +404,7 @@ fn body_plan<P>(
     let open = (0..group_sizes.len()).filter(|at| !group_sizes[*at].minimized).collect();
     let mut plan = Plan { bar, body, groups, heights, mins: group_sizes.iter().map(|size| size.min).collect(), open };
     for (key, index, divider) in plan.dividers(body, sizes.reach) {
-        if let Some(Drag::To(coord)) = drags(key, &divider) {
+        if let Some(coord) = drags(key, &divider).and_then(Drag::coord) {
             plan.move_divider(index, coord - divider.at);
         }
     }
@@ -524,7 +524,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
-            if let Some(Drag::To(coord)) = divider::pointer(cx, EDGE, 0, &edge) {
+            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.step, sizes.jump) {

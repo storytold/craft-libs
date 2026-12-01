@@ -58,6 +58,7 @@ fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {
         CursorIcon::ResizeNwSe => E::ResizeNwSe,
         CursorIcon::ResizeVertical => E::ResizeVertical,
         CursorIcon::ResizeColumn => E::ResizeColumn,
+        CursorIcon::ResizeRow => E::ResizeRow,
         CursorIcon::ResizeEast => E::ResizeEast,
         CursorIcon::ResizeSouthEast => E::ResizeSouthEast,
         CursorIcon::ResizeSouth => E::ResizeSouth,

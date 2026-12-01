@@ -2,7 +2,7 @@
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh, WarpSplit};
+use craft_imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpFieldValues, WarpFields, WarpGrid, WarpMesh, WarpSplit, WarpStyleEntry};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -323,22 +323,29 @@ type HandleCase = ((f64, f64), (f32, f32), [f64; 7], &'static str);
 
 #[trial]
 fn cylinder_handles_drag_their_values_and_keep_them_sound() {
-    // RECT is 180 wide: the half axis is 90, the centre 190. Depths 0.5, wrap 0.85 (its handle 0.15 of the half axis out).
-    let start = [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.85];
+    // RECT is 180 wide: the half axis is 90, the centre 190. Depths 0.5, wrap 0.9 (its handle 0.1 of the half axis out).
+    let start = [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.9];
     let (top_right, bottom_left, bend, bottom, wrap, surface) =
-        ((280.0, 80.0), (100.0, 200.0), (190.0, 125.0), (190.0, 245.0), (203.5, 185.0), (130.0, 160.0));
+        ((280.0, 80.0), (100.0, 200.0), (190.0, 125.0), (190.0, 245.0), (199.0, 185.0), (130.0, 160.0));
+    // A corner keeps the arcs' depth in document units: 45 units deep over a half axis of 75 is 0.6, over 85 it is 45 / 85.
+    let narrower = 45.0 / 85.0;
     // (handle's place, the drag in document units, the values after)
     let cases: [HandleCase; 10] = [
-        (top_right, (-30.0, 15.0), [100.0, 200.0, 250.0, 95.0, 0.5, 0.5, 0.85], "the top right corner takes its silhouette and its edge"),
-        (bottom_left, (10.0, -20.0), [110.0, 180.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the bottom left corner takes its silhouette and its edge"),
-        (bend, (0.0, 9.0), [100.0, 200.0, 280.0, 80.0, 0.6, 0.6, 0.85], "Bend moves both depths by the drag over the half axis"),
-        (bend, (0.0, 150.0), [100.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.85], "a depth stays within the half axis"),
-        (bottom, (0.0, 30.0), [100.0, 230.0, 280.0, 80.0, 0.5, 0.5, 0.85], "Bottom moves the lower edge"),
-        (bottom, (0.0, -150.0), [100.0, 81.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the lower edge stops 1 short of the top"),
-        (wrap, (9.0, 0.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.75], "Wrap follows the pointer along the axis"),
-        (surface, (15.0, 5.0), [115.0, 205.0, 295.0, 85.0, 0.5, 0.5, 0.85], "the surface moves all four edges"),
-        (top_right, (-190.0, 0.0), [100.0, 200.0, 101.0, 80.0, 0.5, 0.5, 0.85], "the right silhouette stops 1 short of the left"),
-        (bottom_left, (190.0, 0.0), [279.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the left silhouette stops 1 short of the right"),
+        (top_right, (-30.0, 15.0), [100.0, 200.0, 250.0, 95.0, 0.6, 0.6, 0.9], "the top right corner takes its silhouette and its edge"),
+        (
+            bottom_left,
+            (10.0, -20.0),
+            [110.0, 180.0, 280.0, 80.0, narrower, narrower, 0.9],
+            "the bottom left corner takes its silhouette and its edge",
+        ),
+        (bend, (0.0, 9.0), [100.0, 200.0, 280.0, 80.0, 0.6, 0.6, 0.9], "Bend moves both depths by the drag over the half axis"),
+        (bend, (0.0, 150.0), [100.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.9], "a depth stays within the half axis"),
+        (bottom, (0.0, 30.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5 + 30.0 / 90.0, 0.9], "Bottom moves the lower arc's depth alone"),
+        (bottom, (0.0, -150.0), [100.0, 200.0, 280.0, 80.0, 0.5, -1.0, 0.9], "the lower arc's depth stays within the half axis"),
+        (wrap, (9.0, 0.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.8], "Wrap follows the pointer along the axis"),
+        (surface, (15.0, 5.0), [115.0, 205.0, 295.0, 85.0, 0.5, 0.5, 0.9], "the surface moves all four edges"),
+        (top_right, (-190.0, 0.0), [100.0, 200.0, 101.0, 80.0, 1.0, 1.0, 0.9], "the right silhouette stops 1 short of the left"),
+        (bottom_left, (190.0, 0.0), [279.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.9], "the left silhouette stops 1 short of the right"),
     ];
     for (at, (dx, dy), want, what) in cases {
         let mut h = cylinder_harness();
@@ -379,8 +386,37 @@ fn cylinder_handles_drag_their_values_and_keep_them_sound() {
     let at = h.screen(top_right.0, top_right.1);
     h.fixture.click_at(at);
     h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
-    near(h.values(), [100.0, 200.0, 281.0, 80.0, 0.5, 0.5, 0.85], "an arrow");
+    near(h.values(), [100.0, 200.0, 281.0, 80.0, 45.0 / 90.5, 45.0 / 90.5, 0.9], "an arrow");
     h.fixture.key(egui::Key::ArrowRight, Modifiers::SHIFT);
-    near(h.values(), [100.0, 200.0, 291.0, 80.0, 0.5, 0.5, 0.85], "Shift and an arrow");
+    near(h.values(), [100.0, 200.0, 291.0, 80.0, 45.0 / 95.5, 45.0 / 95.5, 0.9], "Shift and an arrow");
     assert_eq!(h.count(Seen::Set), 2);
+}
+
+/// Over a type layer the Warp group shows no Split tools, greys Grid, and lists a style marked
+/// greyed over type (Custom) disabled, with the styles not offered over type (None) left out
+/// (PhotoCraft #12499).
+#[trial]
+fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
+    let styles = vec![
+        WarpStyleEntry::new("none", "None").over_type(false),
+        WarpStyleEntry::new("arc", "Arc").preset(true),
+        WarpStyleEntry::new("custom", "Custom").greyed_over_type(true),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WarpFields::new(&styles, WarpFieldValues::new("arc")).on_type().show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Split Warp Crosswise").is_none(), "no Split tools over type");
+    let grid = fixture.by_label("Grid").expect("the Grid select is shown");
+    assert!(fixture.tree().is_disabled_key(grid.node), "Grid is greyed over type");
+    let warp = fixture.by_label("Warp").expect("the style select");
+    fixture.click(&warp);
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = |name: &str| tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(name)).collect::<Vec<_>>();
+    let custom = named("Custom");
+    assert!(!custom.is_empty(), "Custom is listed over type");
+    assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
+    assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
+    assert!(named("None").is_empty(), "None is not offered over type");
 }

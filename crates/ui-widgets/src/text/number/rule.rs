@@ -82,6 +82,17 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     (value * scale).round() / scale
 }
 
+/// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is
+/// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2. Only a few units of
+/// the last place count as "already there", so a fraction just past the precision is still cut at many decimals.
+fn truncate_to(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
+    let scaled = value * scale;
+    let nearest = scaled.round();
+    let cut = if (scaled - nearest).abs() <= 16.0 * f64::EPSILON * nearest.abs().max(1.0) { nearest } else { scaled.trunc() };
+    cut / scale
+}
+
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
 /// decimals show that share (`fine_shows`), both together one.
 pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
@@ -107,7 +118,11 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    /// A typed number is cut toward zero to `decimals` instead of rounded.
+    pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
+    /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
+    pub(super) whole_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -125,7 +140,9 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            truncate: self.truncate,
             decimals: self.decimals,
+            whole_only: self.whole_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -137,7 +154,30 @@ impl<V> Clone for Ruled<V> {
 }
 
 impl<V: NumberValue> Ruled<V> {
+    /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
+    /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
+    /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
+    /// width they take in the face it paints.
+    pub(super) fn samples(&self, current: &V) -> impl Iterator<Item = String> {
+        let samples: Vec<String> = if current.named().is_none() && self.rule.low.is_finite() && self.rule.high.is_finite() {
+            // A field that rounds what it commits shows no more places than that.
+            let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
+            let (low, high) = (self.rule.low, self.rule.high);
+            let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
+            let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
+            let written = |number: f64| self.written(codec.format(&Some(number)));
+            [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
+        } else {
+            vec![self.format(current)]
+        };
+        samples.into_iter()
+    }
+
     fn held(&self, number: f64) -> f64 {
+        let number = match self.decimals {
+            Some(decimals) if self.truncate => truncate_to(number, decimals),
+            _ => number,
+        };
         let snapped = if self.snap { self.rule.snap(number) } else { number };
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
@@ -188,8 +228,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.parse_tagged(text, start).map(|(value, _)| value)
     }
 
-    /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range;
-    /// snapping and rounding are not holding. A name or a blank gives the default note.
+    /// The inner codec's note, with `held` set to the number read (in shown units) when it lies outside the range, or
+    /// has a fraction in a field that takes whole numbers only; snapping and other rounding are not holding. A name or
+    /// a blank gives the default note.
     fn parse_tagged(&self, text: &str, start: &V) -> Result<(V, ParseNote), NotAValue> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
@@ -203,7 +244,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
-                note.held = (number < self.rule.low || number > self.rule.high).then_some(number);
+                let fraction = self.whole_only && number.fract() != 0.0;
+                note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
                 Ok((V::of_number(self.held(number) / self.scale), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
@@ -211,7 +253,14 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
-        !self.snap && !self.mixed && is_plain(self.unwritten(text)) && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(_)))
+        let text = self.unwritten(text);
+        // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
+        // negative number's `-` is; on a plain field a leading `+` stays the relative input `is_plain` refuses.
+        let plain = match text.trim_start().strip_prefix('+') {
+            Some(rest) if self.inner.writes_sign() => rest,
+            _ => text,
+        };
+        !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {
@@ -230,14 +279,6 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
-        match current.named() {
-            Some(_) => Cow::Owned(self.format(current)),
-            // A field that rounds what it commits shows no more places than that.
-            None if self.rule.low.is_finite() && self.rule.high.is_finite() => {
-                let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-                Cow::Owned(self.written(codec.widest(&(self.rule.low..=self.rule.high))))
-            }
-            None => Cow::Owned(self.format(current)),
-        }
+        Cow::Owned(self.samples(current).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }
