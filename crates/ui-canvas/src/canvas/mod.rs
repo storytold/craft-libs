@@ -467,6 +467,15 @@ impl<'a> Canvas<'a> {
         self.target(cx)
     }
 
+    /// Page keys and wheel scrolling opt into the bars' Overscroll-on range at their input steps.
+    fn limit_scroll(&self, view: &mut CanvasView) {
+        if self.navigation.overscroll
+            && let Some(document) = self.document_size()
+        {
+            CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, document));
+        }
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease.
@@ -530,6 +539,7 @@ impl<'a> Canvas<'a> {
             let step = cx.ease_wheel(line_pan);
             if step != Vec2::ZERO {
                 pan(&mut view, step);
+                self.limit_scroll(&mut view);
                 jumped = true;
             }
             if step != Vec2::ZERO || line_pan != Vec2::ZERO {
@@ -540,6 +550,7 @@ impl<'a> Canvas<'a> {
         let glide = if halt { Vec2::ZERO } else { motion.glide.step(now) };
         if glide != Vec2::ZERO {
             pan(&mut view, glide);
+            self.limit_scroll(&mut view);
             jumped = true;
         }
         if motion.glide.gliding() {
@@ -592,6 +603,9 @@ impl<'a> Canvas<'a> {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
                 jumped |= key.apply(&mut view, document);
+                if matches!(key, PageKey::Scroll(_)) {
+                    self.limit_scroll(&mut view);
+                }
             }
         }
         // A pan or a scroll takes over from an ease, here or in a tool.
@@ -694,6 +708,9 @@ impl<'a> Canvas<'a> {
             view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
             read.jumped = true;
             read.zoomed = true;
+        }
+        if read.jumped && !read.zoomed {
+            self.limit_scroll(view);
         }
         motion.glide.read(wheel, now, !read.zoomed && self.navigation.touchpad_glide);
         read
