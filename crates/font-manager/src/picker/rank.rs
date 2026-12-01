@@ -134,6 +134,13 @@ struct Reads {
     waker: Waker,
 }
 
+impl Drop for Reads {
+    /// Clears the repaint, so a lane the old jobs provider never runs does not keep the context through the queue's wake.
+    fn drop(&mut self) {
+        *lock(&self.waker) = None;
+    }
+}
+
 /// What a face's tables say about its family, as the class filter and similar fonts read them.
 #[derive(Clone, Debug)]
 pub(super) struct Traits {
@@ -170,6 +177,23 @@ pub struct FamilyInfos {
     samples: Mutex<HashMap<(String, String), String>>,
     fallback_jobs: Arc<dyn craft_host::Jobs>,
     reads: Mutex<Option<Reads>>,
+    /// The ranked candidates of the last lists and what they were ranked for, which passes reuse while only the reads
+    /// and filters change. It holds [`RANKINGS_HELD`] entries, so the closed field's stops and the open list each keep one.
+    ranked: Mutex<Vec<(RankKey, Vec<FamilyRow>)>>,
+}
+
+/// How many rankings [`FamilyInfos`] keeps.
+const RANKINGS_HELD: usize = 2;
+
+/// What the ranked candidates depend on: the catalog, the query, the name language and the stars and served families.
+#[derive(PartialEq)]
+struct RankKey {
+    catalog: usize,
+    query: String,
+    language: String,
+    english: bool,
+    favorites: Vec<String>,
+    served: Vec<String>,
 }
 
 impl FamilyInfos {
@@ -203,7 +227,65 @@ impl FamilyInfos {
             samples: Mutex::new(HashMap::new()),
             fallback_jobs: craft_host::default_jobs(),
             reads: Mutex::new(None),
+            ranked: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The candidates for `listing`, the best match first and ties in the interface language's order, and whether this
+    /// call ranked them; a call for the same catalog, query, names and stars reuses the last ranking.
+    fn ranked(&self, catalog: &Arc<Catalog>, listing: &Listing<'_>, language: &Language<'_>, english: bool) -> (Vec<FamilyRow>, bool) {
+        let settings = listing.settings;
+        let key = RankKey {
+            catalog: Arc::as_ptr(catalog) as usize,
+            query: listing.query.to_owned(),
+            language: listing.language.to_owned(),
+            english,
+            favorites: settings.map(|s| s.favorites.clone()).unwrap_or_default(),
+            served: listing.served.to_vec(),
+        };
+        let mut cache = lock(&self.ranked);
+        if let Some((_, rows)) = cache.iter().find(|(held, _)| *held == key) {
+            return (rows.clone(), false);
+        }
+        let matcher = Matcher::new(language.folder, listing.query);
+        let mut ranked: Vec<(Rank, FamilyRow)> = catalog
+            .families()
+            .iter()
+            .filter(|family| !is_private_family(family))
+            .filter_map(|family| {
+                let info = self.families.get(family)?;
+                let shown = shown_name(info, family, listing.language, english);
+                let names = [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
+                let rank = names.filter_map(|name| matcher.score(name)).map(|m| m.rank).min()?;
+                let row = FamilyRow {
+                    family: family.clone(),
+                    starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
+                    class: self.traits(family).and_then(|t| t.class),
+                    format: Some(info.format),
+                    styles: info.styles,
+                    recent: false,
+                    shown,
+                };
+                Some((rank, row))
+            })
+            .collect();
+        for name in listing.served {
+            if self.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
+                continue;
+            }
+            if let Some(found) = matcher.score(name) {
+                let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
+                let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
+                ranked.push((found.rank, row));
+            }
+        }
+        ranked.sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| language.collator.compare(&a.shown, &b.shown)));
+        let rows: Vec<FamilyRow> = ranked.into_iter().map(|(_, row)| row).collect();
+        if cache.len() >= RANKINGS_HELD {
+            cache.remove(0);
+        }
+        cache.push((key, rows.clone()));
+        (rows, true)
     }
 
     fn collect_reads(&self, cx: &Cx<'_, FontPicker<'_>>) {
@@ -799,12 +881,31 @@ pub(super) fn list(
     language: &Language<'_>,
     narrowed: bool,
 ) -> (Vec<FamilyRow>, bool) {
-    list_with_read(catalog, infos, listing, language, narrowed, &|family, kind| {
+    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, narrowed, &|family, kind| {
         Some(match kind {
             ReadKind::Shape => FontRead::Shape(infos.shape(catalog, family)),
             ReadKind::Scripts => FontRead::Scripts(infos.scripts(catalog, family)),
         })
-    })
+    });
+    (rows, comparable)
+}
+
+/// How many times the picker ranked its candidates on `ctx`, for regression trials.
+#[cfg(feature = "screen-testing")]
+#[derive(Clone, Copy, Default)]
+struct Rankings(u64);
+
+/// How many times a [`FontPicker`]'s open list ranked its candidates on `ctx`.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn rankings(ctx: &egui::Context) -> u64 {
+    craft_ui::runtime::memory::with_session::<Rankings, _>(ctx, rankings_id(), |count| count.0)
+}
+
+/// Where the ranking count lives in the context's memory.
+#[cfg(feature = "screen-testing")]
+fn rankings_id() -> egui::Id {
+    craft_ui::runtime::memory::global("font_picker_rankings", ())
 }
 
 pub(super) fn ui_list(
@@ -816,11 +917,15 @@ pub(super) fn ui_list(
 ) -> (Vec<FamilyRow>, bool, bool) {
     infos.collect_reads(cx);
     let pending = Cell::new(false);
-    let (rows, comparable) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+    let (rows, comparable, _ranked_now) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
         let read = infos.queued_read(catalog, family, kind);
         pending.set(pending.get() || read.is_none());
         read
     });
+    #[cfg(feature = "screen-testing")]
+    if _ranked_now {
+        craft_ui::runtime::memory::with_session::<Rankings, _>(&cx.response.ctx, rankings_id(), |count| count.0 += 1);
+    }
     infos.advance_reads(cx, pending.get());
     (rows, comparable, pending.get())
 }
@@ -841,7 +946,7 @@ pub(super) fn closed_list(
         *lock(&reads.waker) = None;
     }
     let pending = Cell::new(false);
-    let (rows, comparable) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
+    let (rows, comparable, _) = list_with_read(catalog, infos, listing, language, true, &|family, kind| {
         let read = infos.cached_read(family, kind);
         pending.set(pending.get() || read.is_none());
         read
@@ -856,45 +961,13 @@ fn list_with_read(
     language: &Language<'_>,
     narrowed: bool,
     read: &impl Fn(&str, ReadKind) -> Option<FontRead>,
-) -> (Vec<FamilyRow>, bool) {
+) -> (Vec<FamilyRow>, bool, bool) {
     let default_filters = FontFilters::default();
     let filters = if narrowed { listing.filters } else { &default_filters };
     let settings = listing.settings;
     let english = settings.is_some_and(|s| s.names_in_english);
     let matcher = Matcher::new(language.folder, listing.query);
-    let mut ranked: Vec<(Rank, FamilyRow)> = catalog
-        .families()
-        .iter()
-        .filter(|family| !is_private_family(family))
-        .filter_map(|family| {
-            let info = infos.families.get(family)?;
-            let shown = shown_name(info, family, listing.language, english);
-            let names = [family.as_str(), shown.as_str()].into_iter().chain(info.localized.iter().map(|n| n.name.as_str()));
-            let rank = names.filter_map(|name| matcher.score(name)).map(|m| m.rank).min()?;
-            let row = FamilyRow {
-                family: family.clone(),
-                starred: settings.is_some_and(|s| s.favorites.iter().any(|f| f == family)),
-                class: infos.traits(family).and_then(|t| t.class),
-                format: Some(info.format),
-                styles: info.styles,
-                recent: false,
-                shown,
-            };
-            Some((rank, row))
-        })
-        .collect();
-    for name in listing.served {
-        if infos.families.contains_key(name) || ranked.iter().any(|(_, r)| r.family == *name) {
-            continue;
-        }
-        if let Some(found) = matcher.score(name) {
-            let starred = settings.is_some_and(|s| s.favorites.iter().any(|f| f == name));
-            let row = FamilyRow { family: name.clone(), shown: name.clone(), starred, class: None, format: None, styles: 0, recent: false };
-            ranked.push((found.rank, row));
-        }
-    }
-    ranked.sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| language.collator.compare(&a.shown, &b.shown)));
-    let mut rows: Vec<FamilyRow> = ranked.into_iter().map(|(_, row)| row).collect();
+    let (mut rows, ranked_now) = infos.ranked(catalog, listing, language, english);
     if filters.favorites {
         rows.retain(|r| r.starred);
     }
@@ -956,7 +1029,7 @@ fn list_with_read(
             .collect();
         rows.splice(0..0, recent);
     }
-    (rows, comparable)
+    (rows, comparable, ranked_now)
 }
 
 /// The host rows the list shows for `query`, as (group, row) in group order: every row for an empty query, else the
@@ -973,4 +1046,38 @@ pub(super) fn host_rows(groups: &[HostFontGroup<'_>], query: &str, folder: &Fold
         .filter(|(_, _, row)| listed(row))
         .map(|(group, at, _)| (group, at))
         .collect()
+}
+
+/// Builds reads whose repaint holds a stand-in for the context, submits a read that `jobs` keeps unrun, and drops the
+/// reads as a jobs-provider replacement does. Returns the stand-in's strong count before and after the drop.
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub fn replaced_reads_hold(jobs: &Arc<craft_host::ManualJobs>) -> (usize, usize) {
+    let context = Arc::new(());
+    let waker: Waker = Arc::new(Mutex::new(None));
+    let calls = Arc::clone(&waker);
+    let wake = Wake::new(move || {
+        let wake = lock(&calls).take();
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    let shared: Arc<dyn craft_host::Jobs> = jobs.clone();
+    let reads = Reads {
+        jobs: Arc::clone(&shared),
+        queue: JobQueue::new(shared, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
+        waiting: HashSet::new(),
+        needed: HashSet::new(),
+        inline_frame: None,
+        listed_frame: None,
+        waker,
+    };
+    let held = Arc::clone(&context);
+    *lock(&reads.waker) = Some(Box::new(move || {
+        let _ = &held;
+    }));
+    reads.queue.submit(("Book".to_owned(), ReadKind::Shape), Priority::BACKGROUND, |_| ReadKind::Shape.empty());
+    let before = Arc::strong_count(&context);
+    drop(reads);
+    (before, Arc::strong_count(&context))
 }

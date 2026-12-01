@@ -37,6 +37,9 @@ use crate::missing::{DocumentFont, FontStatus, MissingFontsWords, document_fonts
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
+#[doc(hidden)]
+#[cfg(feature = "screen-testing")]
+pub use rank::{rankings, replaced_reads_hold};
 
 craft_ui::words! {
     /// The picker's words, English by default.
@@ -1216,11 +1219,16 @@ impl<'a> FontPicker<'a> {
                     continue;
                 }
                 let open = cx.in_wheel_run();
-                let applied = self.apply_stop(cx, all, start, last.take());
+                let pending = last.take();
+                let applied = self.apply_stop(cx, all, start, pending);
                 let committed = applied || open;
                 start = current;
                 cx.wheel_run(WheelPhase::End, None);
                 if committed && !inputs.as_slice().is_empty() {
+                    // The next pass replays from the family this end committed: the pending stop when this pass applied
+                    // one, else the open run's proposal. A host that clears its host row for that family keeps them.
+                    deferred_origin(cx, self.current_host.as_ref(), all, pending);
+                    cx.memory::<Typing>().steps_origin_family = true;
                     defer_inputs(cx, inputs.collect());
                     return;
                 }

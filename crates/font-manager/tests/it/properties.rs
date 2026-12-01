@@ -555,6 +555,17 @@ fn a_keyboard_preview_ends_when_its_family_leaves_the_list() {
     assert_eq!(*preview.borrow(), None, "Book left the list, so its preview ends");
 }
 
+/// Reads replaced with the jobs provider release the context their repaint holds, though the old provider keeps a lane
+/// it never runs.
+#[trial]
+fn replaced_reads_release_the_repaint_an_unrun_lane_holds() {
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let (before, after) = craft_font_manager::picker::replaced_reads_hold(&jobs);
+    assert!(jobs.waiting() > 0, "the old provider holds the lane unrun");
+    assert_eq!(before, 2, "the repaint holds the context");
+    assert_eq!(after, 1, "the replaced reads released the context");
+}
+
 #[trial]
 fn outline_properties_follow_replacement_host_jobs() {
     let first = Arc::new(craft_host::ManualJobs::new());
@@ -621,6 +632,53 @@ fn closed_field_wheel_waits_for_outline_properties() {
     jobs.run_all();
     fx.settle();
     assert_eq!(family.borrow().as_str(), "Poster", "the deferred wheel uses the complete filtered order");
+}
+
+/// A wheel notch, its explicit end and an arrow queued while outline reads load: the end commits the notch's family and
+/// the arrow waits for the next pass. A host that replaces the family before that pass drops the arrow.
+#[trial]
+fn closed_field_drops_an_arrow_after_a_wheel_end_when_the_host_replaces_the_family() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let (mut fx, family, jobs) = closed_property_field_from(&["Book", "Middle", "Poster"]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(-1.0)]);
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(family.borrow().as_str(), "Book", "the inputs wait for the outline reads");
+    jobs.run_all();
+    fx.frame(Vec::new());
+    assert_eq!(family.borrow().as_str(), "Middle", "the wheel's end commits its family and the arrow waits");
+    *family.borrow_mut() = "Book".to_owned();
+    fx.settle();
+    assert_eq!(family.borrow().as_str(), "Book", "the waiting arrow does not step from the host's replacement family");
+}
+
+/// The open list ranks its candidates once while outline reads finish; each finished read filters the same order.
+#[trial]
+fn finished_outline_reads_reuse_the_ranked_candidates() {
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster"), face("Title")]);
+    let mut family = "Title".to_owned();
+    let mut filters = FontFilters::default();
+    filters.properties.height = Some(Grade::Medium);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.settle();
+    assert!(jobs.waiting() > 0, "the open list waits on outline reads");
+    let before = craft_font_manager::picker::rankings(fx.ctx());
+    for _ in 0..4 {
+        jobs.run_all();
+        fx.settle();
+    }
+    assert!(listed(&fx, "Book"), "the finished reads list the matching families");
+    assert_eq!(craft_font_manager::picker::rankings(fx.ctx()), before, "finished reads do not rank the candidates again");
 }
 
 /// Two wheel gestures queued while outline reads are pending stay two edits: the second gesture's start commits the
@@ -974,7 +1032,8 @@ fn outline_reads_with_set(set_on: bool) -> usize {
     let jobs = Arc::new(craft_host::ManualJobs::new());
     let catalog = catalog_of(&[face("Book"), Face { style: "Black", weight: 900, ..face("Poster") }]);
     let members = vec!["book".to_owned()];
-    let mut family = "Book".to_owned();
+    // The field shows another family, so only Book's result row can paint its name.
+    let mut family = "Poster".to_owned();
     let mut filters = FontFilters::default();
     filters.properties.height = Some(Grade::Medium);
     if set_on {
