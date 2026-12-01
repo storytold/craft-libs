@@ -1976,6 +1976,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window);
+                let shown = match scene.config.rail_active_look {
+                    Some(look) => shown.active_look(look),
+                    None => shown,
+                };
                 let shown = match card {
                     Some(place) => shown.card(place),
                     None => shown,
