@@ -754,6 +754,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         false
     }
 
+    /// The room before the header label of `column`, past its usual inset, at the reading start edge: a column whose
+    /// rows lead with a column of their own (a table's label chips) indents its header past it.
+    fn header_lead(&self, _column: &ColumnKey, _style: &Self::Style) -> f32 {
+        0.0
+    }
+
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index
     /// among the declared columns, so a move or a hide keeps it). Called only for a column `hosts_header` answers
     /// `true` for.

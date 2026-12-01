@@ -151,6 +151,7 @@ where
         .rename(true)
         .deletable(true)
         .striped(true)
+        .label_chip_column(NAME)
         .rows_stamp(stamp)
         .empty(empty)
         .reorder(ReorderRule::new().into_groups())

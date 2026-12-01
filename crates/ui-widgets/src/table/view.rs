@@ -29,6 +29,8 @@ pub struct TableStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
+    chip_column: f32,
 }
 
 /// A table: one Tab stop, a header row over the columns, the selection rules of the collection contract, type-ahead on
@@ -89,6 +91,10 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Rows first in the header menu, before Columns and Reset Columns and a divider; each runs its command.
     #[prop]
     header_commands: Vec<crate::runtime::commands::CommandRef>,
+    /// A leading label column in this column, the rows' label column: every row's label chip stands at the cell's
+    /// start, before the tree indent, rows without a chip keep its room, and the column's header indents past it.
+    #[prop]
+    label_chip_column: Option<ColumnKey>,
     /// Scale factor for row thumbnails.
     #[prop(quantity = "scale factor")]
     thumb_zoom: f32,
@@ -117,6 +123,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
             header_fields: Vec::new(),
             header_commands: Vec::new(),
             thumb_zoom: 1.0,
+            label_chip_column: None,
         }
         .label(label)
     }
@@ -151,7 +158,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     type Output = CollectionResponse<K, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: TableStyleKey<K>) -> TableStyle {
-        TableStyle { metrics: Metrics::default(), focus: cx.focus_look() }
+        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), chip_column: crate::list::chip_column_width(cx) }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -254,7 +261,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        row.rows(self.items.row_height).thumb_scale(self.thumb_zoom)
+        let row = row.rows(self.items.row_height).thumb_scale(self.thumb_zoom);
+        if self.label_chip_column.is_some() { row.chip_column() } else { row }
+    }
+
+    fn header_lead(&self, column: &ColumnKey, style: &TableStyle) -> f32 {
+        if self.label_chip_column.as_ref() == Some(column) { style.chip_column } else { 0.0 }
     }
 
     fn rename_draft(&self, key: &K) -> Option<String> {

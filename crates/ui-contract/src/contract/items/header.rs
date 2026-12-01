@@ -945,6 +945,7 @@ impl Header {
                 .resizable
                 .then(|| HeaderEdge { state: cx.core.part_state(GRIP.at(cell.hash)), keyed: self.memory.resizing.as_ref() == Some(&spec.key) });
             let mut label = HeaderText::new(Label::from(text), self.inset, sort).id(sub(id, ("header_text", cell.hash)));
+            label.lead = comp.header_lead(&spec.key, cx.style).max(0.0);
             label.edge = edge;
             label.align = spec.align;
             label.remove = cell.remove.zip(spec.remove.as_ref()).map(|(rect, remove)| RemoveMark { rect, enabled: remove.enabled });
@@ -1123,6 +1124,8 @@ struct HeaderText<'a> {
     #[common]
     common: Common,
     inset: f32,
+    /// The room before the label past `inset`, at the reading start edge (`Collection::header_lead`).
+    lead: f32,
     /// Whether the column is the sorted one, and if so whether it sorts descending.
     sort: Option<bool>,
     /// The column's resize grip, for a resizable column.
@@ -1146,7 +1149,8 @@ impl HeaderText<'static> {
 
 impl HeaderText<'_> {
     fn new(text: Label, inset: f32, sort: Option<bool>) -> Self {
-        HeaderText { common: Common::new(), inset, sort, edge: None, node: false, align: ColumnAlign::Start, field: None, remove: None }.label(text)
+        HeaderText { common: Common::new(), inset, lead: 0.0, sort, edge: None, node: false, align: ColumnAlign::Start, field: None, remove: None }
+            .label(text)
     }
 
     /// The label on one line, cut with an ellipsis when its column is narrower than the text.
@@ -1212,7 +1216,7 @@ impl Component for HeaderText<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let line = cx.layout(&self.run(cx.resolved.label)).size();
         let mark = if self.sort.is_some() { cx.style.mark + cx.style.gap } else { 0.0 };
-        Vec2::new(line.x + mark + 2.0 * self.inset, line.y)
+        Vec2::new(self.lead + line.x + mark + 2.0 * self.inset, line.y)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1223,7 +1227,9 @@ impl Component for HeaderText<'_> {
             field(ui);
             return;
         }
-        let inner = Flow::new(Flow::new(cx.rect, rtl).inset(Insets::horizontal(self.inset)), rtl);
+        let padded = Flow::new(cx.rect, rtl).inset(Insets::horizontal(self.inset));
+        let lead = self.lead.min(padded.width());
+        let inner = Flow::new(Flow::new(padded, rtl).span(lead, padded.width() - lead), rtl);
         let ink = if self.sort.is_some() { cx.style.sorted } else { cx.style.ink };
         let run = self.run(cx.core.resolved.label).color(ink);
         // The mark follows the label's end; a label too long for the cell is cut to leave the mark its room. An

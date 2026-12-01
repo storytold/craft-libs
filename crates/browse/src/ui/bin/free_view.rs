@@ -43,6 +43,7 @@ where
         open_how,
         payload,
         grid,
+        card_size,
         placement,
         prefix,
         item_key,
@@ -92,6 +93,7 @@ where
         .empty(empty);
     let bin = if let Some(step) = snap { bin.snap(step) } else { bin };
     let bin = if let Some(step) = grid { bin.grid(step) } else { bin };
+    let bin = if let Some(side) = card_size { bin.card_size(side) } else { bin };
     let bin = if let Some(payload) = payload { bin.carry(payload) } else { bin };
     let bin = if let Some(key) = reveal { bin.reveal(key) } else { bin };
     let bin = if let Some(key) = super::key(prefix, "freeform") { bin.automation_key(key) } else { bin };

@@ -49,6 +49,7 @@ struct Scene {
     phases: RefCell<Vec<GesturePhase>>,
     moves: RefCell<Vec<(usize, Vec2)>>,
     placement: FreePlacement,
+    card_size: Option<f32>,
 }
 
 impl Scene {
@@ -75,6 +76,9 @@ fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
             .placement(scene.placement)
             .selection(Bind::bound(&mut *selection))
             .drop_into(|key| *key == 1);
+        if let Some(side) = scene.card_size {
+            bin = bin.card_size(side);
+        }
         if let Some(live) = scene.moving.borrow().clone() {
             bin = bin.moving(live);
         }
@@ -202,4 +206,25 @@ fn an_unplaced_card_skips_the_cells_of_placed_cards() {
     assert!(!placed.rect(1).intersects(placed.rect(0)), "the next card does not cover the placed one");
     assert_eq!(placed.rect(1), flowing.rect(1), "it takes the second cell of the flow");
     assert_eq!(placed.rect(2), flowing.rect(2), "the third card follows it");
+}
+
+/// The bin's card size sets every card's picture side, the same for every card, and the flow spaces the cards by it.
+#[trial]
+fn the_card_size_sizes_every_card_of_the_bin() {
+    let shown = |card_size: f32| {
+        let scene = Scene { card_size: Some(card_size), ..Scene::default() };
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| show_bin(ui, 3, &scene, bin_region());
+        frames.idle(4, &mut show);
+        [scene.rect(0), scene.rect(1), scene.rect(2)]
+    };
+    let small = shown(80.0);
+    let large = shown(160.0);
+    for cards in [small, large] {
+        assert!(cards.iter().all(|card| (card.size() - cards[0].size()).length() < 0.5), "one size for the bin: {cards:?}");
+    }
+    // The picture grows by the size step at the bin's zoom; what the tile adds around it stays.
+    let grown = large[0].width() - small[0].width();
+    assert!((grown - 80.0 * ZOOM).abs() < 1.0, "{grown}");
+    assert!(large[1].min.x - large[0].min.x > small[1].min.x - small[0].min.x, "the flow makes room for the larger cards");
 }

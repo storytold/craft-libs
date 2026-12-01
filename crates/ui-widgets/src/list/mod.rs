@@ -19,7 +19,7 @@ mod words;
 pub use events::{EventLevel, EventList, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
 pub use predicate::{DropTest, RowTest, RowText};
-pub(crate) use row::RowThumb;
+pub(crate) use row::{RowThumb, chip_column_width};
 pub use row::{
     CellStatus, ChosenOption, CommandHighlight, HueTarget, LabelUnderline, LeadColumn, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk,
     RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets,
