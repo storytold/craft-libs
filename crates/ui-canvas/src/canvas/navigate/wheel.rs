@@ -209,17 +209,25 @@ impl WheelNavigation {
     }
 
     /// Applies `action` to `view` with the pointer at `pointer`, for a document of `size`: a factor zoom anchors at
-    /// [`zoom::wheel_anchor`], a ladder step at the pointer, both clamped to the ladder; a pan moves the view. At a
-    /// zoom limit the view stays put. With Overscroll off the canvas clamps the result to the document. Returns
-    /// whether the view changed.
-    pub fn apply(view: &mut CanvasView, action: WheelAction, pointer: Pos2, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) -> bool {
+    /// [`zoom::wheel_anchor`] (at the pointer with `at_pointer`, [`NavigationOptions::wheel_zoom_at_pointer`]), a
+    /// ladder step at the pointer, both clamped to the ladder; a pan moves the view. At a zoom limit the view stays
+    /// put. With Overscroll off the canvas clamps the result to the document. Returns whether the view changed.
+    pub fn apply(
+        view: &mut CanvasView,
+        action: WheelAction,
+        pointer: Pos2,
+        size: Size,
+        at_pointer: bool,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
         let before = *view;
         match action {
             WheelAction::Zoom(factor) => {
                 let current = zoom::device(view, pixels_per_point);
                 let next = scheme.clamp(current * factor, size);
                 if factor.is_finite() && factor > 0.0 && (next / current - 1.0).abs() > 1e-12 {
-                    let at = zoom::wheel_anchor(view, pointer, size);
+                    let at = Self::zoom_anchor(view, action, pointer, size, at_pointer).unwrap_or(pointer);
                     zoom::about(view, at, next, false, pixels_per_point);
                 }
             }
@@ -237,9 +245,10 @@ impl WheelNavigation {
     }
 
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
-    /// a document of `size`; `None` for a pan.
-    pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size) -> Option<Pos2> {
+    /// a document of `size`, with `at_pointer` as in [`apply`](Self::apply); `None` for a pan.
+    pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, at_pointer: bool) -> Option<Pos2> {
         match action {
+            WheelAction::Zoom(_) if at_pointer => Some(pointer),
             WheelAction::Zoom(_) => Some(zoom::wheel_anchor(view, pointer, size)),
             WheelAction::SnapZoom(_) => Some(pointer),
             WheelAction::Pan(_) => None,

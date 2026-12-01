@@ -347,6 +347,32 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
 }
 
 #[trial]
+fn wheel_zoom_at_pointer_keeps_the_pasteboard_point_under_the_pointer() {
+    for at_pointer in [false, true] {
+        let mut options = NavigationOptions::default();
+        options.overscroll = true;
+        options.wheel_zoom_at_pointer = at_pointer;
+        let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+        // The middle of the canvas over the pasteboard, 500 points left of the document.
+        let mut out = view.get();
+        out.center = Point::new(-500.0, 2000.0);
+        view.set(out);
+        let pointer = out.rect.center();
+        let under = out.to_doc(pointer);
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+        let zoomed = view.get();
+        assert!((zoomed.zoom / out.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "Alt + a line zooms a notch");
+        let kept = zoomed.to_doc(pointer);
+        let moved = (kept.x - under.x).abs().max((kept.y - under.y).abs());
+        if at_pointer {
+            assert!(moved < 1e-6, "the point under the pointer stays: {under:?} -> {kept:?}");
+        } else {
+            assert!(moved > 1.0, "off, the zoom keeps the document's nearest point instead: {under:?} -> {kept:?}");
+        }
+    }
+}
+
+#[trial]
 fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_scheme() {
     const LINE: f32 = 40.0;
     for scheme in [WheelScheme::Scroll, WheelScheme::Zoom, WheelScheme::Acrobat] {

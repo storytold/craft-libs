@@ -456,7 +456,7 @@ impl Component for Navigator<'_> {
             let action = cx.memory::<WheelNavigation>().read(&wheel, line, os, &options);
             if let Some(action @ (WheelAction::Zoom(_) | WheelAction::SnapZoom(_))) = action {
                 let before = next;
-                WheelNavigation::apply(&mut next, action, before.rect.center(), document, ppp, &scheme);
+                WheelNavigation::apply(&mut next, action, before.rect.center(), document, options.wheel_zoom_at_pointer, ppp, &scheme);
                 next.center = before.center;
                 zoomed |= next.zoom != before.zoom;
             }

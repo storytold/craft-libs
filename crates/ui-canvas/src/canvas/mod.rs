@@ -518,7 +518,7 @@ impl<'a> Canvas<'a> {
             halt |= read.zoomed;
             zoomed |= read.zoomed;
         }
-        let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, size, pixels_per_point, &scheme, now);
+        let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, (size, self.navigation.wheel_zoom_at_pointer), pixels_per_point, &scheme, now);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
         halt |= paid.zoomed;
@@ -678,9 +678,10 @@ impl<'a> Canvas<'a> {
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
-                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
+                    let at_pointer = self.navigation.wheel_zoom_at_pointer;
+                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, at_pointer), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
-                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme);
+                    read.jumped |= WheelNavigation::apply(view, action, at, size, at_pointer, pixels_per_point, &scheme);
                     if view.zoom != zoom {
                         read.zoom_anchor = anchor;
                     }
@@ -1188,20 +1189,21 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
 
 /// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`,
 /// and asks for the next pass while more is owed: whether it zoomed, whether the view moved and the point the zoom kept
-/// still.
+/// still. `document` is the document's size and [`NavigationOptions::wheel_zoom_at_pointer`].
 fn pay_wheel_zoom(
     ctx: &Context,
     motion: &mut ViewMotion,
     view: &mut CanvasView,
-    size: Size,
+    document: (Size, bool),
     pixels_per_point: f32,
     scheme: &ZoomScheme,
     now: f64,
 ) -> WheelRead {
+    let (size, at_pointer) = document;
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
-        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme);
+        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, at_pointer), view.zoom);
+        let jumped = WheelNavigation::apply(view, action, at, size, at_pointer, pixels_per_point, scheme);
         WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
     });
     if motion.wheel_zoom.owes() {

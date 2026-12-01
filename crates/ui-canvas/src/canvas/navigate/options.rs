@@ -41,6 +41,9 @@ pub struct NavigationOptions {
     /// A wheel zoom (a zoom-modifier wheel notch, not a pinch or a trackpad's small steps) eases to its factor over the
     /// passes after the notch, as egui eases a wheel, instead of zooming at once. Off.
     pub eased_wheel_zoom: bool,
+    /// A wheel or pinch zoom keeps the point under the pointer still wherever the pointer is, over the pasteboard too,
+    /// instead of the document's nearest point (`craft_behavior::canvas::zoom::wheel_anchor`). Off.
+    pub wheel_zoom_at_pointer: bool,
     /// A touchpad's scroll glides on after the fingers lift. Off.
     pub touchpad_glide: bool,
     /// What the middle button does over the canvas background. `Pan`.
@@ -104,6 +107,7 @@ impl Default for NavigationOptions {
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,
             eased_wheel_zoom: false,
+            wheel_zoom_at_pointer: false,
             touchpad_glide: false,
             middle_button: craft_behavior::MiddleButton::default(),
             invert_middle: false,
