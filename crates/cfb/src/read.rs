@@ -178,11 +178,16 @@ impl<'a> CompoundFile<'a> {
         }
         if root_start <= MAXREGSECT && root_size > 0 {
             // A mini stream that is damaged or shorter than the root entry says does not stop the
-            // file from opening: only reads that need the missing part fail.
+            // file from opening: only reads that need the missing part fail. Keep whatever prefix
+            // of it is still readable (bytes before the damage) so streams that lie in that prefix
+            // stay readable.
             let size = root_size.min(data.len() as u64) as usize;
             match cf.read_chain(root_start, Some(size)) {
                 Ok(m) => cf.mini_stream = m,
-                Err(e) => cf.mini_error = Some(e),
+                Err(e) => {
+                    cf.mini_stream = cf.read_mini_stream_prefix(root_start, size);
+                    cf.mini_error = Some(e);
+                }
             }
         }
         cf.build_tree()?;
@@ -305,12 +310,51 @@ impl<'a> CompoundFile<'a> {
         Ok(out)
     }
 
+    /// Whatever prefix of the root mini stream's regular-sector chain is still readable: sectors
+    /// up to, but not including, the first repeated, out-of-range or missing sector. The bytes of
+    /// a mini stream that is damaged before its end.
+    fn read_mini_stream_prefix(&self, start: u32, size: usize) -> Vec<u8> {
+        if size == 0 {
+            return Vec::new();
+        }
+        let size = size.min(self.data.len());
+        let want = size.div_ceil(self.sector_size);
+        let mut ids = Vec::new();
+        let mut visited = Vec::new();
+        let mut s = start;
+        while ids.len() < want {
+            if s > MAXREGSECT {
+                break;
+            }
+            if visited.contains(&s) {
+                break;
+            }
+            visited.push(s);
+            ids.push(s);
+            match self.fat.get(s as usize) {
+                Some(&n) => s = n,
+                None => break,
+            }
+        }
+        let mut out = Vec::new();
+        for &sec in ids.iter() {
+            match self.sector_tail(sec) {
+                Ok(b) if !b.is_empty() => {
+                    out.extend_from_slice(b);
+                    if b.len() < self.sector_size {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        out.truncate(size);
+        out
+    }
+
     /// The `size` bytes of a stream held in the mini stream. As in [`Self::read_chain`], the mini
     /// stream may end inside the chain's last mini sector.
     fn read_mini_chain(&self, start: u32, size: usize) -> Result<Vec<u8>> {
-        if let Some(e) = &self.mini_error {
-            return Err(e.clone());
-        }
         // `size` is at most the file length (the caller checks), which bounds the walk.
         let want = size.div_ceil(MINI_SECTOR_SIZE);
         let mut ids = Vec::new();
@@ -331,8 +375,16 @@ impl<'a> CompoundFile<'a> {
                 .ok()
                 .and_then(|i| span(i, 0, MINI_SECTOR_SIZE))
                 .and_then(|(start, end)| self.mini_stream.get(start..end.min(self.mini_stream.len())))
-                .filter(|b| !b.is_empty())
-                .ok_or_else(|| invalid("mini sector outside the mini stream"))?;
+                .filter(|b| !b.is_empty());
+            let b = match b {
+                Some(b) => b,
+                None => {
+                    if let Some(e) = &self.mini_error {
+                        return Err(e.clone());
+                    }
+                    return Err(invalid("mini sector outside the mini stream"));
+                }
+            };
             if b.len() < MINI_SECTOR_SIZE && i + 1 != ids.len() {
                 return Err(invalid("mini sector is cut short inside a chain (the file may be truncated)"));
             }

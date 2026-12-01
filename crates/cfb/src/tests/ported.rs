@@ -594,3 +594,39 @@ fn strict_root_validation_rejects_a_loop_beyond_declared_mini_stream() {
     let cf = CompoundFile::open(&file).unwrap();
     assert!(cf.validate_root_chain().is_err());
 }
+
+#[test]
+fn a_looped_root_chain_keeps_the_mini_streams_before_the_damage() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    // Mutate the mini-stream's regular sector chain so that it loops, while letting the root
+    // entry's size cover the loop: a truncated copy of the scout's recipe, in Rust.
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_sector = u32_at(&file, 76) as usize;
+    let mut fat = vec![0u32; 128];
+    for (i, slot) in fat.iter_mut().enumerate() {
+        *slot = u32_at(&file, ss + fat_sector * ss + 4 * i);
+    }
+    let first_dir = u32_at(&file, 48) as usize;
+    let root_off = ss + first_dir * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = fat[s as usize];
+    }
+    assert!(chain.len() >= 2, "need a multi-sector mini stream");
+    // Loop the last sector back into the middle.
+    fat[chain[chain.len() - 1] as usize] = chain[chain.len() / 2];
+    put_u32(&mut file, ss + fat_sector * ss + 4 * chain[chain.len() - 1] as usize, chain[chain.len() / 2]);
+    // Root size now spans the loop.
+    let old_size = u32_at(&file, root_off + 120);
+    put_u32(&mut file, root_off + 120, old_size + 4 * 512);
+    let cf = CompoundFile::open(&file).unwrap();
+    // "a" fits entirely in the readable prefix.
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    // "b" needs mini sectors beyond the damage.
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+}
