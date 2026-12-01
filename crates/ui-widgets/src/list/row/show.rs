@@ -109,6 +109,7 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
+            part_disabled: cx.color(text.disabled),
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
             detail: TextLook::new(

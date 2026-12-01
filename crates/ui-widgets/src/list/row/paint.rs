@@ -4,7 +4,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, RowRun};
 use crate::buttons::IconButton;
 use crate::choice::Checkbox;
@@ -70,7 +70,8 @@ impl ListRow<'_> {
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
-                            ui.draw().text(*slot, &trailing_run(text, true));
+                            let run = if *enabled { trailing_run(text, true) } else { disabled_run(text).color(cx.style.part_disabled) };
+                            ui.draw().text(*slot, &run);
                         }
                     }
                 }
