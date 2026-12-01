@@ -1,7 +1,7 @@
 //! Stories of `ThumbRow`: a levels row with split black and white thumbs, a wrapping hue row, and a hue range bar
 //! ordered round from its first thumb.
 
-use super::{Anchor, Order, SpanEnd, SpanInk, Thumb, ThumbRow, ThumbSpan};
+use super::{Anchor, Order, SpanEnd, SpanFace, SpanInk, Thumb, ThumbRow, ThumbSpan};
 use crate::contract::{Bind, Props as _, Show as _, Validity};
 use crate::display::Progress;
 use crate::runtime::env::Message;
@@ -33,6 +33,32 @@ fn thumb_row_crossovers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .thumbs(thumbs)
         .value_texts(["200 Hz".into(), "1000 Hz".into(), "5000 Hz".into()])
         .spans(&spans)
+        .label("Crossovers")
+        .show(ui)
+        .into()
+}
+
+/// The same crossovers as blocks two controls tall, each thumb a line across them with its value beside it at the top:
+/// a multiband effect's bands.
+#[story(ThumbRow<'static, 4>, covers = [], drive = Drive::Drag(Grip::new(Thumb::PART)))]
+fn thumb_row_crossover_blocks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let thumbs = [
+        Thumb::new("Low").order(Order::between(None, Some(1), 0.0)),
+        Thumb::new("Mid").order(Order::between(Some(0), Some(2), 0.0)),
+        Thumb::new("High").order(Order::between(Some(1), None, 0.0)),
+    ];
+    let spans = [
+        ThumbSpan::between(SpanEnd::Start, SpanEnd::Thumb(0), SpanInk::Series(0)).caption("Band 1".into()),
+        ThumbSpan::new(0, 1, SpanInk::Series(1)).caption("Band 2".into()),
+        ThumbSpan::new(1, 2, SpanInk::Series(2)).caption("Band 3".into()),
+        ThumbSpan::between(SpanEnd::Thumb(2), SpanEnd::End, SpanInk::Series(3)).caption("Band 4".into()),
+    ];
+    ThumbRow::new(data.bind("crossovers", Mixed::each([120.0, 2000.0, 10000.0])), 20.0..=20000.0)
+        .scale(SliderScale::Log)
+        .thumbs(thumbs)
+        .value_texts(["120 Hz".into(), "2000 Hz".into(), "10000 Hz".into()])
+        .spans(&spans)
+        .span_face(SpanFace::Blocks)
         .label("Crossovers")
         .show(ui)
         .into()

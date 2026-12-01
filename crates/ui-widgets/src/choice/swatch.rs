@@ -32,6 +32,18 @@ const SPECTRUM_STEPS: usize = 18;
 /// The clear colour: an empty well shows only the checkerboard behind it.
 const CLEAR: Srgba = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
+/// How square colour wells meet their background. Round and hexagonal swatches retain their own shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwatchCorners {
+    /// Use the theme's small control radius.
+    #[default]
+    Themed,
+    /// Keep the entire square colour sample visible at small sizes.
+    Square,
+}
+
 /// The sizes of a swatch at a control size: what a composition that lays out wells reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -48,7 +60,11 @@ impl SwatchMetrics {
     /// The metrics at the control size of `cx`.
     pub fn of(cx: &StyleCx<'_>) -> SwatchMetrics {
         let tokens = cx.tokens;
-        SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius: UiTokens::corner(tokens.shape.radius.sm) }
+        let radius = match cx.env::<SwatchCorners>() {
+            SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
+            SwatchCorners::Square => CornerRadius::ZERO,
+        };
+        SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius }
     }
 }
 

@@ -5,9 +5,10 @@ use super::{Field, FieldGroup};
 use crate::buttons::Link;
 use crate::choice::Swatch;
 use crate::contract::{
-    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
+    CaptionInk, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _,
     ShowContainer as _, SideLabel, Validity,
 };
+use crate::display::Text;
 use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
 use crate::runtime::env::{Message, with_env};
@@ -245,6 +246,25 @@ fn field_glyph_captions_with_colons(ui: &mut Ui, data: &mut StoryData) -> StoryO
                 }
                 Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(100.0))).show(ui));
                 Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
+            })
+        },
+    )
+    .into()
+}
+
+/// A page's property list under `LabelGap::Section`: the values stand in their own column, a section gap past the
+/// widest name, so a value never reads as part of its name.
+#[story(FieldGroup, covers = [], drive = Drive::Never)]
+fn field_property_list_gap(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LabelGap::Section);
+        },
+        |ui| {
+            FieldGroup::new("Properties").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Hidden slides").value("0").show(ui, |ui, _| Text::new("0").show(ui));
+                Field::new("Title").show(ui, |ui, _| TextField::new("Title", data.bind("title", String::new())).placeholder("Add a title").show(ui));
             })
         },
     )

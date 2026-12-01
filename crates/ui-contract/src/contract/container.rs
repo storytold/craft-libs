@@ -192,6 +192,13 @@ pub enum Sizing {
     /// and the leaves in a row fit down to their least. A row does not hand it the room its other children leave.
     /// Down the height it is `Fill`.
     RoleWidth(LeastWidth),
+    /// At most the width the role names in the theme, and the available height: a strip in a row of strips that share
+    /// a short room (a clip mixer's strips). Where its row has room it is the role's width, as `RoleWidth`; in a row too
+    /// short for every child at its width, the row's shrink step narrows it toward its content's least; in a row too
+    /// short even at every child's least, the row overflows at their widths, as any shrinking row does
+    /// (`layout::shrink_widths`), and a body around it scrolls. It never takes more than the role's width, whatever
+    /// room a row leaves over. Down the height it is `Fill`.
+    RoleWidthAtMost(LeastWidth),
 }
 
 impl Sizing {
@@ -205,22 +212,27 @@ impl Sizing {
         matches!(self, Sizing::Fill | Sizing::FillWidth)
     }
 
-    /// Whether the height is the available height: `Fill`, `FillHeight` and `RoleWidth`.
+    /// Whether the height is the available height: `Fill`, `FillHeight`, `RoleWidth` and `RoleWidthAtMost`.
     pub const fn fills_height(self) -> bool {
-        matches!(self, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_))
+        matches!(self, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_))
     }
 
-    /// The role that names the width, for `RoleWidth`.
+    /// The role that names the width, exact (`RoleWidth`) or at most (`RoleWidthAtMost`).
     pub const fn role_width(self) -> Option<LeastWidth> {
         match self {
-            Sizing::RoleWidth(role) => Some(role),
-            _ => None,
+            Sizing::RoleWidth(role) | Sizing::RoleWidthAtMost(role) => Some(role),
+            Sizing::Fill | Sizing::FillWidth | Sizing::Content | Sizing::FillHeight => None,
         }
+    }
+
+    /// Whether the role's width is the most a row's shrink step narrows it from (`RoleWidthAtMost`), not exact.
+    pub const fn role_width_narrows(self) -> bool {
+        matches!(self, Sizing::RoleWidthAtMost(_))
     }
 }
 
 /// A size role that sets the least width of a container's content or of a button, or a container's exact width
-/// (`Sizing::RoleWidth`).
+/// (`Sizing::RoleWidth`) or its most (`Sizing::RoleWidthAtMost`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LeastWidth {
@@ -423,6 +435,10 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
+    /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
+    /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
+    pub os_title: bool,
 }
 
 impl HeaderRegion {
@@ -438,7 +454,14 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            os_title: false,
         }
+    }
+
+    /// Whether the OS title bar stands for the header (see [`HeaderRegion::os_title`]).
+    pub const fn os_title(mut self, on: bool) -> Self {
+        self.os_title = on;
+        self
     }
 
     /// The surface of a band behind the header.

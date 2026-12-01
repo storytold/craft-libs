@@ -28,8 +28,10 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>
                 let response = ChannelStrip::new("A", "Audio channel for dialogue and narration")
                     .kind(StripKind::Clip)
                     .switches(|ui, _| {
+                        // A clip strip is at most a strip wide (`Sizing::RoleWidthAtMost`): two switches, as a clip's
+                        // Mute and Solo, leave its content's least under that width.
                         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                            for label in ["M", "S", "R"] {
+                            for label in ["M", "S"] {
                                 Button::new(label).show(ui);
                             }
                         });
@@ -59,7 +61,7 @@ fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
     assert!(narrow.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "strips do not overlap: {narrow:?}");
     assert!(narrow[7].right() <= room, "eight strips fit before scrolling: {narrow:?}");
     drop(narrow);
-    let switches: Vec<_> = ["M", "S", "R"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
+    let switches: Vec<_> = ["M", "S"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
     assert!(
         switches.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().intersects(pair[1].y_range())),
         "the switches remain side by side: {switches:?}"
@@ -189,4 +191,32 @@ fn a_strip_drops_its_fader_region_when_it_has_no_room_for_a_usable_fader() {
     let short = fader_visibility(35.0);
     assert!(tall.0 && tall.1, "the tall strip shows the fader and value");
     assert!(!short.0 && short.1, "the short strip keeps the value but drops the fader");
+}
+
+/// The tops of a strip's mode and pan regions, as a strip of `kind` draws them.
+fn mode_and_pan_tops(kind: StripKind) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        ChannelStrip::new("A1", "Audio")
+            .kind(kind)
+            .pan(|ui, _| {
+                Text::new("Pan").show(ui);
+            })
+            .mode(|ui, _| {
+                Text::new("Mode").show(ui);
+            })
+            .show(ui);
+    });
+    fixture.room(Vec2::new(180.0, 300.0)).settle();
+    let top = |label: &str| fixture.by_label(label).expect("the region shows").rect.min.y;
+    (top("Mode"), top("Pan"))
+}
+
+/// A clip's strip heads with its automation mode over its pan, as the Clip Mixer draws it; a track's strip keeps its
+/// mode under its pan.
+#[trial]
+fn a_clip_strip_heads_with_its_mode_and_a_track_strip_keeps_it_under_its_pan() {
+    let (mode, pan) = mode_and_pan_tops(StripKind::Clip);
+    assert!(mode < pan, "a clip strip's mode is over its pan: {mode} against {pan}");
+    let (mode, pan) = mode_and_pan_tops(StripKind::Track);
+    assert!(pan < mode, "a track strip's mode is under its pan: {mode} against {pan}");
 }

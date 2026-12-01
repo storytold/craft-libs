@@ -470,7 +470,12 @@ impl TipStyle {
         let draw = crate::primitives::Draw::new(
             ui.ui.painter(),
             ui.record,
-            crate::primitives::DrawEnv { tokens: &ui.env.tokens, direction: ui.env.direction, ink },
+            crate::primitives::DrawEnv {
+                tokens: &ui.env.tokens,
+                direction: ui.env.direction,
+                ink,
+                mark: ui.env.get::<crate::primitives::FlagMark>(),
+            },
         )
         .text_direction(ui.env.text_direction)
         .data(ui.data);

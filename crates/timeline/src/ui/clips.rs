@@ -353,6 +353,10 @@ pub struct ClipLook {
     hatch: StyleColor,
     /// The clip's name; the disabled state is a disabled clip's.
     name: Stateful<StyleColor>,
+    /// The body of a clip in a [`ClipFill::Neutral`] lane.
+    neutral: StyleColor,
+    /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
+    neutral_name: Stateful<StyleColor>,
     /// The hit sizes of the edges.
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
@@ -408,6 +412,12 @@ impl ClipLook {
                 let on_strong = cx.color(tokens.color.text.on_strong);
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(on_strong).off(States::new(on_strong, on_strong, on_strong, disabled))
+            },
+            neutral: cx.color(tokens.color.surface.raised),
+            neutral_name: {
+                let normal = cx.color(tokens.color.text.normal);
+                let disabled = cx.color(tokens.color.text.disabled);
+                Stateful::new(normal).off(States::new(normal, normal, normal, disabled))
             },
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
@@ -569,6 +579,18 @@ impl Default for Pressed {
     }
 }
 
+/// What fills the clips of a [`ClipLane`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ClipFill {
+    /// Each clip in its colour label, as a track row shows it.
+    #[default]
+    Label,
+    /// Every clip on the raised surface with its name in the normal text colour: a lane that stands for where a clip
+    /// sits rather than which clip it is (an inspector's lane header, a transition's mini timeline).
+    Neutral,
+}
+
 /// The clips of one track row.
 ///
 /// - Draws each [`ClipInfo`] as a block: label colour, name, a selected outline, dimmed when disabled; the app paints
@@ -621,6 +643,9 @@ pub struct ClipLane<'a> {
     /// The track's colour label: it tints the lane.
     #[prop(optional)]
     track_label: Option<MarkerColor>,
+    /// What fills a clip's body: its label colour, or one neutral surface.
+    #[prop]
+    fill: ClipFill,
     /// Paints a clip's content into its body.
     #[prop]
     content: Option<ClipContent<'a>>,
@@ -675,6 +700,7 @@ impl<'a> ClipLane<'a> {
             locked: false,
             selection: &[],
             track_label: None,
+            fill: ClipFill::Label,
             content: None,
             edit_points: &[],
             gap: None,
@@ -1206,7 +1232,14 @@ impl<'a> ClipLane<'a> {
     /// the edge under the pointer.
     pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let palette = label_palette(&cx.env);
-        let fill_of = |clip: &ClipInfo<'_>| DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]);
+        let fill_of = |clip: &ClipInfo<'_>| match self.fill {
+            ClipFill::Label => DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]),
+            ClipFill::Neutral => DataColor::new(look.neutral.egui()),
+        };
+        let name_look = match self.fill {
+            ClipFill::Label => &look.name,
+            ClipFill::Neutral => &look.neutral_name,
+        };
         let geometry = self.geometry(axis, lane, look);
         if let Some(label) = self.track_label {
             let tint = palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH);
@@ -1237,7 +1270,7 @@ impl<'a> ClipLane<'a> {
                 draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
             }
             for (clip, body, face) in &faces {
-                let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
+                let name_color = cx.resolve_part(CLIP.at(clip.id.0), name_look);
                 // The name stands in the clip's name band, from the part of the clip in view.
                 let band = face.name_band;
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));

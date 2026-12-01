@@ -127,7 +127,8 @@ impl Outcome for MetadataTableOutput {
 /// typed text, and a check column marks the keys the app shows as columns. The search field drives the rows: ArrowDown moves
 /// the lead to the first row and Enter activates it, while focus stays in the field. The name column is as wide as its
 /// widest name, at most a third of the table; the values take the rest and wrap. A table whose fields all have empty
-/// values (a field picker) shows the names alone, the column as wide as the widest name.
+/// values (a field picker) shows the names alone, the column as wide as the widest name. With the check column each
+/// field is a row to pick from, an item row high (`size.row.item`); without it each row is a text line.
 ///
 /// ```ignore
 /// let out = MetadataTable::new("All metadata", &groups).filter(Bind::bound(&mut dialog.search)).show(ui);
@@ -297,11 +298,14 @@ impl<'a> MetadataTable<'a> {
                 Some(most) => table.max_rows(most),
                 None => table,
             };
+            // A check column makes each field a row to pick from, an item row; a listing of values is read, a text row
+            // apiece.
+            let (size, row_height) = if checks { (ControlSize::Md, RowHeight::Control) } else { (ControlSize::Sm, RowHeight::Text) };
             let table = table
                 .id(rows)
                 .select(SelectMode::Single)
-                .size(ControlSize::Sm)
-                .row_height(RowHeight::Text)
+                .size(size)
+                .row_height(row_height)
                 .striped(true)
                 .header(false)
                 .rows_stamp(query_stamp(query.as_str()))

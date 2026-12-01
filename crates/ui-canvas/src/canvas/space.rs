@@ -222,6 +222,16 @@ impl CanvasSpace {
         }
     }
 
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
     /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
     pub fn zoom_scheme(&self) -> ZoomScheme {
         self.zoom_scheme
@@ -472,10 +482,9 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
 /// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
     let part = part.into();
-    if let Some(at) = cx.part_if_declared(part).and_then(|result| context_click(&result.press)) {
-        return Some(at);
-    }
-    cx.part_context_menu(part).map(|(at, _)| at)
+    // `part_context_menu` runs in every pass: it declares the menu the canvas answers, so the part offers it.
+    let asked = cx.part_context_menu(part).map(|(at, _)| at);
+    cx.part_if_declared(part).and_then(|result| context_click(&result.press)).or(asked)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that

@@ -52,8 +52,8 @@ pub mod waveform;
 
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
 pub use clips::{
-    ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool,
-    eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
+    ClipContent, ClipFace, ClipFill, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode,
+    TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
@@ -93,12 +93,13 @@ pub use timecode::{
     TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
-    TransitionEdit, TransitionEnds, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents, TransitionSpans,
+    TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,
+    TransitionSpans,
 };
 pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook};
-pub use view::{PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+pub use view::{Overlay, PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

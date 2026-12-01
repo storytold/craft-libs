@@ -1515,7 +1515,8 @@ fn underlined_panel_tabs_short_of_room_elide_and_shrink_the_shown_tab() {
         });
         fixture.room(egui::Vec2::new(220.0, 120.0)).settle();
         let shown = tab_rect(fixture.tree(), LONG[1]);
-        let elided = fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.job.text.ends_with('\u{2026}')));
+        let elided =
+            fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.job.text.ends_with('\u{2026}')));
         (shown, elided)
     };
     let (plain_shown, plain_elided) = frame(PanelTabLook::Plain);

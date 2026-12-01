@@ -366,9 +366,9 @@ impl StackDialog for MarkerDialog {
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
             .ok_key("apply")
             .outer_gesture(true)
-            .extra_buttons(
-                extras.iter().map(|(_, label, part, enabled)| FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled)),
-            )
+            .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
+                FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled).stays_open(true)
+            }))
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side));
         if let Some(key) = &self.automation_key {
             dialog = dialog.automation_key(Arc::clone(key));

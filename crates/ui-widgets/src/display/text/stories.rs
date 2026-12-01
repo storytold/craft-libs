@@ -81,6 +81,27 @@ fn text_styled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// Flagged interface spans under the inherited wave mark, including a non-ASCII prefix.
+#[story(Text, covers = [], drive = Drive::Never)]
+fn flagged_wave(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |env| {
+            env.values.set(crate::primitives::FlagMark::Wave);
+        },
+        |ui| {
+            Text::styled(vec![
+                Span::new("Résumé: "),
+                Span::new("mispelled").flag(Tone::Bad),
+                Span::new(" and "),
+                Span::new("clumsy").flag(Tone::Info),
+            ])
+            .show(ui)
+            .into()
+        },
+    )
+}
+
 /// One line each, cut at the end, the middle and the start, a path that drops leading folders, and a right-to-left
 /// name that keeps its logical start.
 #[story(Text, covers = [], drive = Drive::Never)]

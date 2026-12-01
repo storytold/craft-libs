@@ -327,7 +327,15 @@ impl Component for Slider<'_> {
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
-        let knob = track::knob(cx);
+        // Over a picture the thumb is a small dot in the scrim's ink, so the picture reads round it.
+        let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
+            (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
+        } else if key.thumb == SliderThumb::Cap {
+            let cap = if key.axis == Axis::X { Vec2::new(control.icon, cx.glyph()) } else { Vec2::new(cx.glyph(), control.icon) };
+            (track::knob(cx), cap)
+        } else {
+            (track::knob(cx), track::knob_size(cx))
+        };
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
         SliderStyle {
@@ -341,11 +349,7 @@ impl Component for Slider<'_> {
             space: MarkSpace::new(cx),
             knob,
             ring: ThumbRing::new(cx),
-            thumb: if key.thumb == SliderThumb::Cap {
-                if key.axis == Axis::X { Vec2::new(control.icon, cx.glyph()) } else { Vec2::new(cx.glyph(), control.icon) }
-            } else {
-                track::knob_size(cx)
-            },
+            thumb,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),

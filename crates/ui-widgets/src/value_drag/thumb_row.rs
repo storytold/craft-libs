@@ -66,6 +66,8 @@ pub struct ThumbRowStyle {
     span_muted: StyleColor,
     /// The thickness of a span.
     span: f32,
+    /// The height of [`SpanFace::Blocks`].
+    block: f32,
     #[style(text)]
     caption: TextLook,
     series: [DataColor; 8],
@@ -147,6 +149,18 @@ pub struct ThumbSpan {
     pub ink: SpanInk,
     /// A caption centred in the span, dropped when it does not fit.
     pub caption: Option<Label>,
+}
+
+/// How a row with spans draws them and its thumbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpanFace {
+    /// A thin band under the thumbs' tips, the thumbs triangles: a hue range.
+    #[default]
+    Strip,
+    /// Blocks two controls tall that the thumbs split, each thumb a line across them with its value text at the top
+    /// beside it: the bands of a multiband effect between its crossovers.
+    Blocks,
 }
 
 /// An end of a [`ThumbSpan`]: a thumb, or an end of the row.
@@ -921,6 +935,9 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Bands along the row between thumbs, under their tips; none by default.
     #[prop]
     spans: &'a [ThumbSpan],
+    /// How the spans and thumbs draw: a strip under triangles (the default) or blocks split by lines.
+    #[prop]
+    span_face: SpanFace,
     /// The row's track mapping (`Log` for frequencies); steps stay linear. A wrapping row uses `Linear`.
     #[prop]
     scale: SliderScale,
@@ -968,6 +985,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             neighbours: Neighbours::Stop,
             off_thumbs: OffThumbs::Jump,
             spans: &[],
+            span_face: SpanFace::Strip,
             scale: SliderScale::Linear,
             value_texts: None,
             track_face: None,
@@ -1020,6 +1038,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             span_faint: cx.color(colors.text.faint),
             span_muted: cx.color(colors.text.muted),
             span: cx.tokens.size.ramp.groove,
+            block: control.height * 2.0,
             caption: track::mark_text(cx),
             series: colors.data.series.map(|color| DataColor::new(egui::Color32::from(craft_theme::Srgba::from(color.faded(Opacity::SPAN))))),
             caption_gap: cx.tokens.space.gap.tight,
@@ -1037,7 +1056,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
             })
             .fold(0.0_f32, f32::max);
-        Vec2::new(cx.style.length, cx.icon().max(caption_height) + groove)
+        let height = cx.icon().max(caption_height);
+        let height = if self.span_face == SpanFace::Blocks { height.max(cx.style.block) } else { height };
+        Vec2::new(cx.style.length, height + groove)
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -1077,7 +1098,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         cx.part(ROW, rect).sense(Sense::CLICK | Sense::DRAG).value_part().pointer_only("the arrow keys step the focused thumb");
         for i in 0..N {
             let (left, right) = span(xs[i], size.x, halves[i], cx.flow.is_rtl());
-            let thumb = Rect::from_min_size(pos2(left, top), Vec2::new(right - left, size.y));
+            // A blocks thumb is its split line, the row's height tall.
+            let height = if self.span_face == SpanFace::Blocks { (rect.bottom() - top).max(size.y) } else { size.y };
+            let thumb = Rect::from_min_size(pos2(left, top), Vec2::new(right - left, height));
             let part = cx
                 .part(Thumb::PART.at(i as u64), thumb)
                 .sense(Sense::DRAG)
@@ -1261,6 +1284,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 draw.layout(&TextRun::new(text.as_str()).role(style.caption.role), f32::INFINITY).size().y
             })
             .fold(style.span, f32::max);
+        let blocks = self.span_face == SpanFace::Blocks;
+        let span_height = if blocks { (thumbs.bottom() - top).max(span_height) } else { span_height };
         for span in self.spans {
             for (left, right) in layout.span_xs(&shown, span) {
                 let rect = Rect::from_x_y_ranges(left..=right, top..=top + span_height);
@@ -1289,9 +1314,18 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             if halves[i].is_none() && rules.partner(i).is_some_and(|j| j < i) {
                 continue;
             }
-            let points = triangle(pos2(xs[i], top), size, halves[i], cx.flow.is_rtl());
             let part = Thumb::PART.at(i as u64);
             let state = cx.core.part_state_lit(part, track::lit(running, hovered, i));
+            if blocks {
+                let line = PaintShape::Path(vec![pos2(xs[i], top), pos2(xs[i], thumbs.bottom())]);
+                let width = if matches!(state.state, craft_theme::State::Hover | craft_theme::State::Pressed) { StrokeWidth::Thick } else { StrokeWidth::Medium };
+                match rules.thumbs[i].face {
+                    Some(face) => draw.stroke(&line, width, face),
+                    None => draw.stroke(&line, width, state.resolve(&style.face)),
+                }
+                continue;
+            }
+            let points = triangle(pos2(xs[i], top), size, halves[i], cx.flow.is_rtl());
             style.ring.paint_pointer(&draw, &points, state.resolve(&style.ring.color));
             let shape = PaintShape::Polygon(points);
             match rules.thumbs[i].face {
@@ -1305,8 +1339,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 let text = cx.env.resolve(&texts[i]);
                 let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
                 let size = draw.layout(&run, f32::INFINITY).size();
-                let after = xs[i] + style.thumb.x / 2.0 + style.caption_gap;
-                let x = if after + size.x <= cx.rect.right() { after } else { xs[i] - style.thumb.x / 2.0 - style.caption_gap - size.x };
+                // beside a blocks thumb's line, beside a triangle's edge otherwise
+                let half = if blocks { 0.0 } else { style.thumb.x / 2.0 };
+                let after = xs[i] + half + style.caption_gap;
+                let x = if after + size.x <= cx.rect.right() { after } else { xs[i] - half - style.caption_gap - size.x };
                 let x = x.clamp(cx.rect.left(), (cx.rect.right() - size.x).max(cx.rect.left()));
                 draw.text(Rect::from_min_size(pos2(x, top), size), &run);
             }

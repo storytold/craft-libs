@@ -133,6 +133,86 @@ fn a_role_width_stack_keeps_the_roles_width_whatever_its_content_and_room() {
     assert!((narrow.width() - short.width()).abs() < 0.5, "a narrower row keeps the strip's width: {narrow:?} against {short:?}");
 }
 
+/// The rects of four `Sizing::RoleWidthAtMost` strips, each holding the same short word, side by side in a row `width` wide,
+/// and of the row.
+fn at_most_strips(width: f32) -> ([Rect; 4], Rect) {
+    let seen = Rc::new(Cell::new(([Rect::NOTHING; 4], Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rects = [(); 4].map(|()| Cell::new(Rect::NOTHING));
+        let row = Row::new().fill().show(ui, |ui, _| {
+            for rect in &rects {
+                let strip = Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Strip));
+                rect.set(strip.show(ui, |ui, _| Text::new("M").show(ui)).output.rect);
+            }
+        });
+        if !ui.is_sizing_pass() {
+            out.set((rects.each_ref().map(Cell::get), row.output.rect));
+        }
+    });
+    fixture.room(Vec2::new(width, 400.0)).settle();
+    seen.get()
+}
+
+/// `Sizing::RoleWidthAtMost` in a row with room to spare: each strip is the role's width, as `RoleWidth`, and takes
+/// none of the room left over.
+#[trial]
+fn a_role_width_at_most_stack_takes_the_roles_width_where_its_row_has_room() {
+    let ([exact, ..], _) = shown_role_width_strip();
+    let (strips, row) = at_most_strips(1600.0);
+    let dump = format!("{strips:?} in {row:?} against {exact:?}");
+    assert!(strips.iter().all(|strip| *strip != Rect::NOTHING), "every strip showed: {dump}");
+    assert!(strips.iter().all(|strip| (strip.width() - exact.width()).abs() < 0.5), "each strip is the role's width: {dump}");
+    let used: f32 = strips.iter().map(Rect::width).sum();
+    assert!(used < row.width() / 2.0, "the strips leave the row's spare room unused: {dump}");
+    assert!(strips.iter().all(|strip| strip.height() > 300.0), "each strip is as tall as the row: {dump}");
+}
+
+/// `Sizing::RoleWidthAtMost` in a row too short for every strip at the role's width: the strips narrow together to
+/// fit it, each still wider than its word.
+#[trial]
+fn a_role_width_at_most_stack_narrows_to_fit_a_short_row() {
+    let (wide, _) = at_most_strips(1600.0);
+    let room = wide[0].width() * 3.0;
+    let (strips, row) = at_most_strips(room);
+    let dump = format!("{strips:?} in {row:?}, wide {:?}", wide[0]);
+    assert!(strips.iter().all(|strip| strip.width() < wide[0].width() - 1.0), "every strip narrowed: {dump}");
+    assert!(strips.iter().all(|strip| (strip.width() - strips[0].width()).abs() < 0.5), "the strips narrowed together: {dump}");
+    assert!(strips[3].right() <= row.right() + 0.5, "the last strip ends inside the row: {dump}");
+}
+
+/// `Sizing::RoleWidthAtMost` in a row too short even for every strip at its least: no strip is cut below what it
+/// takes in a row it just fits, never past the role's width, and the strips run past the row's room (a body around it
+/// scrolls), by the row's shrink rule (`shrink_widths`).
+#[trial]
+fn a_role_width_at_most_stack_overflows_a_row_too_short_for_it() {
+    let (wide, _) = at_most_strips(1600.0);
+    let (narrowed, _) = at_most_strips(wide[0].width() * 3.0);
+    let (strips, row) = at_most_strips(24.0);
+    let dump = format!("{strips:?} in {row:?}, narrowed {:?}, wide {:?}", narrowed[0], wide[0]);
+    assert!(strips.iter().all(|strip| strip.width() >= narrowed[0].width() - 0.5), "no strip is cut below a fitting row's: {dump}");
+    assert!(strips.iter().all(|strip| strip.width() <= wide[0].width() + 0.5), "no strip passes the role's width: {dump}");
+    assert!(strips[3].right() > row.left() + 24.0 + 1.0, "the strips run past the row's room: {dump}");
+}
+
+/// The rects of a `Sizing::RoleWidth` strip and its one short child in a wide row: the role's exact width.
+fn shown_role_width_strip() -> ([Rect; 2], Rect) {
+    let seen = Rc::new(Cell::new(([Rect::NOTHING; 2], Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (strip, child) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let row = Row::new().fill().show(ui, |ui, _| {
+            let shown = Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Strip)).show(ui, |ui, _| child.set(Text::new("M").show(ui).rect));
+            strip.set(shown.output.rect);
+        });
+        if !ui.is_sizing_pass() {
+            out.set(([strip.get(), child.get()], row.output.rect));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 400.0)).settle();
+    seen.get()
+}
+
 /// A page's padding stands its content off the edges by two and a half roomy pads: a File page's margin.
 #[trial]
 fn a_pages_padding_is_two_and_a_half_roomy_pads() {

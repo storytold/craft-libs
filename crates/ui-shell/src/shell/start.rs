@@ -5,7 +5,7 @@
 pub(crate) mod stories;
 
 use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
-use super::recent_list::{RecentList, recent_body};
+use super::recent_list::{RecentList, RecentRemove, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
 use crate::buttons::{Button, ControlPlace, Link};
@@ -29,7 +29,7 @@ use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
-use crate::tile_grid::{CaptionPlace, CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
@@ -582,6 +582,8 @@ pub(super) struct Page<'p> {
     pub(super) open_label: Option<&'p Label>,
     /// PdfCraft's section look (`StartScreen::heading_sections`).
     pub(super) heading_sections: bool,
+    /// When a recent row shows its remove button.
+    pub(super) remove: RecentRemove,
 }
 
 impl<'p> Page<'p> {
@@ -646,7 +648,7 @@ impl<'p> Page<'p> {
             .aspect(f32::from(self.picture.0) / f32::from(self.picture.1));
         let grid = match self.card_zoom {
             Some(zoom) => grid.zoom(GridZoom::Fixed(f64::from(zoom))),
-            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).fill_row(),
+            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).column_rule(ColumnRule::FillRow),
         };
         grid.sizing(Sizing::FillWidth).natural_height(true)
     }
@@ -760,6 +762,7 @@ impl StartScreen<'_> {
             new_label: new_label.as_ref(),
             open_label: open_label.as_ref(),
             heading_sections,
+            remove: RecentRemove::Revealed,
             actions: &actions,
         };
         let view = RefCell::new(view);

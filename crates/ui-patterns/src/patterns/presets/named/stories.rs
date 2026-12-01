@@ -1,6 +1,7 @@
 //! Stories of `NamedPresetRow`.
 
 use super::{NameCheck, NamedPresetRow, NamedPresetStyle, PresetError};
+use crate::contract::FieldLayout;
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{PickerField, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState};
 use crate::primitives::FacePaint;
@@ -94,6 +95,22 @@ fn named_preset_row_icons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let picker = PresetPicker::new("Preset", preset_at.bind(preset), &rows, preset_at.bind(state)).field(PickerField::Name);
     NamedPresetRow::new("Preset", picker)
         .style(NamedPresetStyle::Icons)
+        .suggest_name("Preset 7")
+        .check_name(NameCheck::new(TRACE, taken))
+        .built_in(|key| *key == 1)
+        .show(ui)
+        .into()
+}
+
+/// The sound preset row with its label above it, so the picker and its icon buttons share one line in a narrow panel.
+#[story(NamedPresetRow<'static, u32>, covers = [], drive = Drive::Never)]
+fn named_preset_row_label_above(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(trace_rows));
+    let ((preset, state), preset_at) = data.value_at("preset", (Some(2_u32), PresetState::<u32>::new()));
+    let picker = PresetPicker::new("Preset", preset_at.bind(preset), &rows, preset_at.bind(state)).field(PickerField::Name);
+    NamedPresetRow::new("Preset", picker)
+        .style(NamedPresetStyle::Icons)
+        .layout(FieldLayout::Above)
         .suggest_name("Preset 7")
         .check_name(NameCheck::new(TRACE, taken))
         .built_in(|key| *key == 1)

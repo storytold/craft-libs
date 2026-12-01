@@ -53,12 +53,27 @@ pub enum FieldLook {
     /// The field's own fill and edge, and the faint placeholder.
     #[default]
     Normal,
-    /// A field without a surface until it is edited.
-    Inline,
     /// A field in a bar (a title bar's search box): [`StyleCx::quiet_field`](crate::style::StyleCx::quiet_field)'s
     /// fill and edge, and the muted placeholder, which reads on the window background (`surface.background`) where
     /// the faint one does not.
     Quiet,
+    /// A field set in running text (an outline's titles and paragraphs): [`StyleCx::inline_field`](crate::style::StyleCx::inline_field)'s
+    /// look, no fill or edge at rest, and the muted placeholder, which reads on the surface under it.
+    Inline,
+}
+
+/// What an [`Inline`](FieldLook::Inline) field shows under the pointer before it takes focus. An app sets it once at its
+/// root (`RootEnv::values`); the default is `Fill`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum InlineHover {
+    /// The hover fill under the pointer.
+    #[default]
+    Fill,
+    /// No fill until the field takes focus, so it stays text under the pointer; its own ink, cursor and drag still
+    /// answer the pointer. FilmCraft's hot numbers.
+    Plain,
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
@@ -89,6 +104,8 @@ pub enum SurfaceKind {
     Dialog,
     /// Floating windows and panels.
     Floating,
+    /// A square-edged tool palette with a short shadow.
+    ToolPalette,
     /// The scrim behind a modal layer.
     Scrim,
     /// An outlined box without fill.
@@ -99,7 +116,7 @@ pub enum SurfaceKind {
 
 impl SurfaceKind {
     /// Every kind, in the order the gallery shows them.
-    pub const ALL: [SurfaceKind; 15] = [
+    pub const ALL: [SurfaceKind; 16] = [
         SurfaceKind::Background,
         SurfaceKind::Canvas,
         SurfaceKind::Chrome,
@@ -112,6 +129,7 @@ impl SurfaceKind {
         SurfaceKind::Popup,
         SurfaceKind::Dialog,
         SurfaceKind::Floating,
+        SurfaceKind::ToolPalette,
         SurfaceKind::Scrim,
         SurfaceKind::Frame,
         SurfaceKind::Brand,

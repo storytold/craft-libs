@@ -53,15 +53,18 @@ pub struct FooterBar {
     #[container]
     props: ContainerProps,
     content: Content,
-    /// A bar of panel actions: it draws the rule that separates a panel's footer from its body.
+    /// The bar draws the rule that separates a panel's footer from its body: a bar of panel actions, or a body bar
+    /// whose edge is [`FooterEdge::Ruled`].
     #[style_key]
-    actions: bool,
+    ruled: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
     /// default button (the first enabled `Accept` one) like a click on it.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
     column: bool,
+    /// The members stay on one line and do not continue on a new one when they do not fit.
+    one_line: bool,
     /// How many of the first actions sit at the start edge; the rest sit at the end edge.
     start: usize,
     /// The `armed_after` seconds of the buttons that have one.
@@ -618,7 +621,7 @@ impl FooterButton {
     }
 
     /// Whether a click on the button closes its dialog.
-    pub(crate) fn closes(&self) -> bool {
+    pub fn closes(&self) -> bool {
         self.role == DialogRole::Cancel || !self.stays_open
     }
 
@@ -676,6 +679,19 @@ struct Arming {
     dialog: Option<Id>,
 }
 
+/// What stands between a body footer and the panel body above it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FooterEdge {
+    /// Nothing: the footer's content follows the body.
+    #[default]
+    Open,
+    /// A divider rule along the footer's top edge, with the control padding above and under the content, as a bar of
+    /// panel actions has: a panel whose footer holds settings that apply to the whole panel (a clip's volume under
+    /// its sections).
+    Ruled,
+}
+
 #[derive(Default)]
 enum Content {
     #[default]
@@ -710,14 +726,31 @@ impl FooterBar {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::FillWidth).layout(BodyLayout::row().align(RowAlign::End)),
             content: Content::Body,
-            actions: false,
+            ruled: false,
             enter: false,
             column: false,
+            one_line: false,
             start: 0,
             arms: Vec::new(),
             armed_for: 0.0,
             owner_key: None,
         }
+    }
+
+    /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
+    /// buttons standing in a row in a short window, which measures the row at its one-line width to decide whether the
+    /// row fits beside the body.
+    #[must_use]
+    pub(crate) fn one_line(mut self) -> Self {
+        self.one_line = true;
+        self
+    }
+
+    /// What separates the bar from the body above it. A bar of panel actions is always ruled.
+    #[must_use]
+    pub fn edge(mut self, edge: FooterEdge) -> Self {
+        self.ruled = self.ruled || edge == FooterEdge::Ruled;
+        self
     }
 
     /// The members stand in a column at the top of the bar, each as wide as the widest: the buttons of a dialog whose
@@ -737,7 +770,7 @@ impl FooterBar {
     pub fn actions(actions: impl IntoIterator<Item = FooterAction>) -> Self {
         let body = FooterBar::body();
         let props = body.props.child_glyphs(GlyphRole::Tool);
-        FooterBar { content: Content::Actions(actions.into_iter().collect()), actions: true, props, ..body }
+        FooterBar { content: Content::Actions(actions.into_iter().collect()), ruled: true, props, ..body }
     }
 
     /// The first `count` actions sit at the start edge in the given order and the rest from the end edge as
@@ -778,7 +811,7 @@ impl FooterBar {
         let owner_key = self.owner_key.clone();
         let (enter, column, start) = (self.enter, self.column, self.start);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
-        if !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
+        if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
             // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
             // leading controls when every action is in the start group. A bar whose start group leaves an end group
             // places that group by its probes.
@@ -812,7 +845,7 @@ impl FooterBar {
                     // beside them. The actions take their ids from the bar, so they keep them when the end group wraps.
                     let base = Some(bar.id);
                     if let Some(leading) = leading.as_mut() {
-                        let ran = leading(ui, bar);
+                        let ran = run_leading(ui, bar, end, leading);
                         if matches!(end, EndGroup::Show { .. }) {
                             led = Some(ran);
                         }
@@ -840,6 +873,7 @@ impl FooterBar {
                 let default_at = buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for));
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
+                let buttons_id = bar.resolved.id;
                 // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
                 // measure the line, so no chord is held or taken.
                 let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
@@ -856,10 +890,12 @@ impl FooterBar {
                             },
                         };
                         let live = button.live(armed_for);
-                        let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
-                        if let Some(key) = button.key.as_deref() {
-                            widget = widget.id_salt(key);
-                        }
+                        // A keyed button keeps its id when the buttons beside it change.
+                        let id = match button.key.as_deref() {
+                            Some(key) => buttons_id.with(("button", key)),
+                            None => buttons_id.with(("button", at)),
+                        };
+                        let mut widget = Button::new(button.label.clone()).id(id).variant(variant).enabled(live).least_width(least);
                         if let Some(key) = child_key(owner_key.as_deref(), button.key.as_deref()) {
                             widget = widget.automation_key(key);
                         }
@@ -907,7 +943,7 @@ impl FooterBar {
                     // the end edge and continue on a new line when they do not fit beside the leading controls at their
                     // least. The buttons take their ids from the bar, so they keep them when they wrap.
                     let base = Some(bar.id);
-                    let ran = leading(ui, bar);
+                    let ran = run_leading(ui, bar, end, leading);
                     let probe = !matches!(end, EndGroup::Show { .. });
                     if !probe {
                         led = Some(ran);
@@ -971,9 +1007,10 @@ impl FooterBar {
             common: self.common.clone(),
             props: self.props.clone(),
             content: Content::Body,
-            actions: self.actions,
+            ruled: self.ruled,
             enter: false,
             column: self.column,
+            one_line: self.one_line,
             start: self.start,
             arms: Vec::new(),
             armed_for: self.armed_for,
@@ -984,8 +1021,10 @@ impl FooterBar {
         // the body, in this pass or a later one, brings back the answer it found.
         let wraps_id = placement_id.with("wraps");
         let ran_past = Cell::new(None);
+        // The leading controls read the memory of the body of the bar shown under `owner`.
+        let state = crate::runtime::memory::sub(owner, "body");
         probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-            body(ui, bar, EndGroup::Probe(&ran_past));
+            body(ui, bar, EndGroup::Probe(&ran_past, state));
             hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
         let ctx = ui.ctx();
@@ -995,7 +1034,7 @@ impl FooterBar {
             let ran_past = Cell::new(None);
             probe = probe.id(id.with("wrapped"));
             probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
-                body(ui, bar, EndGroup::WrappedProbe(&ran_past));
+                body(ui, bar, EndGroup::WrappedProbe(&ran_past, state));
                 hand_forward(ui.ctx(), below_id, ran_past.get());
             });
             ran_past.get().or_else(|| found(ctx, below_id)).unwrap_or(false)
@@ -1025,8 +1064,9 @@ impl FooterBar {
 enum EndGroup<'a> {
     /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
     /// bar's line in the run is set here; a later run of the measure sets it again.
-    Probe(&'a Cell<Option<bool>>),
-    WrappedProbe(&'a Cell<Option<bool>>),
+    /// The id is the body id of the bar shown next, whose memory the leading controls read (`run_leading`).
+    Probe(&'a Cell<Option<bool>>, Id),
+    WrappedProbe(&'a Cell<Option<bool>>, Id),
     /// The bar shown: the group continues on a new line when `wraps`.
     Show {
         wraps: bool,
@@ -1071,12 +1111,25 @@ fn member_id(base: Id, at: usize) -> Id {
     base.with(("footer.member", at))
 }
 
+/// Runs a bar's `leading` controls with its body context. In a probe, the context reads the memory of the bar shown
+/// next, so the controls show the state they show in its real run, while the probe keeps its own id, layout records
+/// and member ids. The probe is a measuring run, so its stage writes nothing back.
+fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading: &mut impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> R {
+    let (EndGroup::Probe(_, state) | EndGroup::WrappedProbe(_, state)) = end else {
+        return leading(ui, bar);
+    };
+    let own = bar.read_memory_of(Some(state));
+    let ran = leading(ui, bar);
+    bar.read_memory_of(own);
+    ran
+}
+
 /// Shows the end group of a bar with leading controls, `body`, in a row that fills the rest of the bar's line and sits
 /// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
 /// is on one line, measured, with nothing shown.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: impl FnMut(&mut Ui)) {
     match end {
-        EndGroup::Probe(ran_past) => {
+        EndGroup::Probe(ran_past, _) => {
             let room = ui.max_rect();
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
@@ -1088,7 +1141,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
                 ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
             }
         }
-        EndGroup::WrappedProbe(ran_past) => {
+        EndGroup::WrappedProbe(ran_past, _) => {
             let room = ui.max_rect();
             Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
                 body(ui);
@@ -1154,7 +1207,7 @@ impl Component for FooterBar {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: FooterBarStyleKey) -> FooterBarStyle {
-        if key.actions {
+        if key.ruled {
             FooterBarStyle { metrics: Metrics::new().padding(Insets::vertical(cx.tokens.space.pad.control)), rule: true }
         } else {
             FooterBarStyle::default()

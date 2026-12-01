@@ -106,6 +106,33 @@ fn document(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas_view(ui, view, None, |ui, at, _| gradient(ui, at, checker))
 }
 
+/// A document preview with a scoped overlay, whose label follows the enclosing surface's ink in every theme.
+#[story(RasterDisplay<'static>, covers = [], drive = Drive::Never)]
+fn scoped_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    use crate::canvas::canvas_space;
+    use crate::contract::ShowContainer as _;
+    use crate::layout_components::Stack;
+    use crate::primitives::TextRun;
+    use crate::style::SurfaceKind;
+
+    on_canvas_view(
+        ui,
+        |room, ppp| story_view(room, ppp, CENTER, 100.0),
+        None,
+        |ui, at, _| {
+            let output = gradient(ui, at, Some(Checker::new()));
+            Stack::new().surface(SurfaceKind::Brand).show_at(ui, at, |ui, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    space.paint_overlay(ui, |draw, _| {
+                        draw.text(at, &TextRun::new("Preview"));
+                    });
+                }
+            });
+            output
+        },
+    )
+}
+
 #[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
 fn magnified(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let view = view_values(data, MAGNIFIED * 100.0, 0.0);

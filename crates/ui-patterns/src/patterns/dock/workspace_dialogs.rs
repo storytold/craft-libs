@@ -13,7 +13,8 @@ use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::form_dialogs::list_manager::DELETE as LIST_DELETE;
 use crate::patterns::form_dialogs::{
-    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerWords,
+    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout,
+    ListManagerWords,
 };
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
@@ -613,6 +614,14 @@ impl<P: Clone> HostedEditWorkspaces<P> {
         self
     }
 
+    /// Arranges the dialog as `layout` ([`ListManagerLayout::Stacked`]: the list first, the name box with Rename
+    /// under it, Delete and Close in the foot).
+    #[must_use]
+    pub fn layout(mut self, layout: ListManagerLayout) -> Self {
+        self.list = self.list.layout(layout);
+        self
+    }
+
     /// The action the user ran since the last call, once.
     pub fn take_action(&mut self) -> Option<EditWorkspacesAction> {
         self.list.take_choice().and_then(action_of)
@@ -646,7 +655,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({ "name": self.list.name() }))
+        Some(serde_json::json!({ "name": self.list.name_text() }))
     }
 
     /// `name` puts a workspace of the set, by name or id, in the name box, which picks its row.

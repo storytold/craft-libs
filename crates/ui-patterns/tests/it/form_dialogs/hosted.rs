@@ -22,6 +22,48 @@ use std::rc::Rc;
 
 const PICTURE: PixelSize = PixelSize::new(1600, 900);
 
+/// Successful held acceptance withdraws the pending answer and leaves the form ready for another insertion.
+#[trial]
+fn an_accept_that_stays_open_keeps_its_values_and_takes_the_next_ok() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("held acceptance applies each pass's input once");
+        }
+    });
+    let id = host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "insert", DialogFields::new(), |fields| {
+            ParamDialog::new("insert", "Insert", vec![Param::new("wide", "Wide", ParamKind::bool(false))]).values(Bind::bound(fields))
+        })
+        .accept_stays_open(),
+    );
+    fixture.settle();
+    let wide = fixture.by_label("Wide").expect("the value row");
+    fixture.click(&wide).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let first = host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").take_ok().expect("first OK filed");
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_ok(Ok(()));
+    fixture.settle();
+    assert!(host.borrow().is_open::<HostedParamDialog>());
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields(), &first.fields);
+    let ok = fixture.by_label("OK").expect("OK stays available");
+    assert!(!fixture.tree().is_disabled_key(ok.node));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let second = host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").take_ok().expect("second OK filed");
+    assert_eq!(second.fields, first.fields);
+    let reason = craft_ui::runtime::env::Label::from("Choose another symbol");
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_ok(Err(reason.clone()));
+    fixture.settle();
+    assert_eq!(host.borrow().held_state(id), Some(HeldOk::Refused(reason.clone())));
+    assert!(fixture.by_label(reason.as_str()).is_some(), "refusals still appear under the rows");
+    let cancel = fixture.by_label("Cancel").expect("Cancel");
+    fixture.click(&cancel).settle();
+    assert!(matches!(host.borrow_mut().take_by_id::<HostedParamDialog>(id), Some(DialogResult::Cancel)));
+    assert!(host.borrow().is_empty());
+}
+
 fn about() -> HostedAbout {
     let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0").links([AboutLink::new("Website", "https://example.org")]);
     HostedAbout::new(info, Credits::new(Vec::new(), Vec::new(), 0))

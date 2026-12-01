@@ -156,6 +156,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && !header_held
             && let Some(row) = lead_at
         {
+            // A disabled lead does not run, as a press on it does not: the collection is not activated, so the popup or
+            // menu it is in stays open.
+            if !self.source.enabled(row) {
+                cx.core.activation = None;
+            }
             self.activate_lead(comp, props, row);
         }
     }
@@ -280,11 +285,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.key_reorder(comp, cx, props, at, mv);
         }
-        if props.rename
+        if let Some(at) = lead_at
+            && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
-            && let Some(at) = lead_at
-            && !self.source.section_stop(at)
-            && comp.can_rename(&self.source.key(at))
         {
             self.begin_rename(comp, cx, at);
         }

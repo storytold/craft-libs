@@ -20,7 +20,7 @@ pub use hex::{HexCodec, HexField};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
     NamedOr, NumberField, NumberFit, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle, NumberValue,
-    RangeAlert, StepArrows, UnitPlacement,
+    PresetClick, RangeAlert, StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
@@ -32,7 +32,7 @@ use crate::contract::Bind;
 use crate::primitives::TextKey;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
-use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
+use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
 
 pub use craft_ui_contract::style::FieldLook;
@@ -68,7 +68,7 @@ impl FieldStyle {
         let metrics = Metrics::new()
             .padding(Insets::horizontal(control.pad_x))
             .gap(control.gap)
-            .min_size(Vec2::new(cx.tokens.size.length.short, control.height))
+            .min_size(Vec2::new(cx.tokens.size.length.short, crate::buttons::row_height(cx, control.height)))
             .ideal_width(control.field)
             // Where a row shrinks it, a field narrows to its padding and one glyph; what it shows there (an
             // ellipsis, its adornments) its content measure adds.
@@ -79,25 +79,12 @@ impl FieldStyle {
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
     }
 
-    /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus (and while disabled) and brings them back
-    /// while the field has focus; `Framed` returns `self`. It sets no sizing.
+    /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
+    /// [`InlineHover`](crate::style::InlineHover)); the other looks return `self`. It sets no sizing.
     #[must_use]
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
         if look == FieldLook::Inline {
-            let clear = cx.color(Rgba::TRANSPARENT);
-            let fill = &mut self.surface.fill;
-            fill.when.push((Flags::FOCUSED.into(), fill.off.rest));
-            // A disabled field cannot be edited, so it has no surface either.
-            fill.off.rest = clear;
-            fill.off.hover = clear;
-            fill.off.pressed = clear;
-            fill.off.disabled = clear;
-            if let Some(border) = &mut self.surface.border {
-                border.off.rest = clear;
-                border.off.hover = clear;
-                border.off.pressed = clear;
-                border.off.disabled = clear;
-            }
+            self.surface = cx.inline_field();
         }
         self
     }

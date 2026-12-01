@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use craft_behavior::Axis;
 use craft_ui::contract::{Bind, EditResponse, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
+use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{FieldLook, NumberField};
@@ -123,15 +124,7 @@ pub struct PanKnob<'a> {
 impl<'a> PanKnob<'a> {
     /// A knob named `label` editing `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>) -> Self {
-        Self {
-            label: label.into(),
-            value,
-            key: None,
-            value_key: None,
-            range: -100.0..=100.0,
-            captions: ("L".into(), "R".into()),
-            value_field: true,
-        }
+        Self { label: label.into(), value, key: None, value_key: None, range: -100.0..=100.0, captions: ("L".into(), "R".into()), value_field: true }
     }
 
     /// Names the dial for automation.
@@ -153,8 +146,9 @@ impl<'a> PanKnob<'a> {
         let shown = value.value().copied();
         let env = Env::of(ui);
         let word = shown.map(|value| env.format().number(value, 0));
+        // The knob and its value stand centred over each other, as a strip's pan readout sits under its knob.
         let stack = Stack::new().show(ui, |ui, _| {
-            let row = Row::new().ltr_axis().show(ui, |ui, _| {
+            let row = Row::new().ltr_axis().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                 Text::new(self.captions.0.clone()).show(ui);
                 let mut dial = AngleDial::new(value.reborrowed().reset(0.0))
                     .label(self.label.clone())
@@ -172,22 +166,29 @@ impl<'a> PanKnob<'a> {
                 edit
             });
             let typed = if self.value_field {
-                let field = NumberField::new(self.label.clone(), Bind::given(shown));
-                let field = match &self.value_key {
-                    Some(key) => field.automation_key(key.clone()),
-                    None => field,
-                };
-                field
-                    .range(self.range.clone())
-                    .look(FieldLook::Inline)
-                    .step(1.0)
-                    .commit_decimals(0)
-                    .max_decimals(0)
-                    .show(ui)
-                    .edit
-                    .events
-                    .committed()
-                    .copied()
+                Row::new()
+                    .fill_width()
+                    .align(RowAlign::Center)
+                    .show(ui, |ui, _| {
+                        let field = NumberField::new(self.label.clone(), Bind::given(shown));
+                        let field = match &self.value_key {
+                            Some(key) => field.automation_key(key.clone()),
+                            None => field,
+                        };
+                        field
+                            .range(self.range.clone())
+                            .look(FieldLook::Inline)
+                            .step(1.0)
+                            .commit_decimals(0)
+                            .max_decimals(0)
+                            .show(ui)
+                            .edit
+                            .events
+                            .committed()
+                            .copied()
+                            .flatten()
+                    })
+                    .inner
                     .flatten()
             } else {
                 None

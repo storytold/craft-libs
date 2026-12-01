@@ -12,10 +12,10 @@ pub use crate::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
 pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag};
 pub use craft_behavior::{DragModifier, DragModifiers};
 pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerStyle, PointPickerWords, SamePoint};
-pub use range_slider::{RangeSlider, RangeSliderStyle};
+pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};
 pub use slider::{Slider, SliderStyle, SliderThumb, TrackPress};
 pub use thumb_row::{
-    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
+    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanFace, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
     ThumbRowStyle, ThumbSpan,
 };
 pub use track::{SliderScale, TrackFace};

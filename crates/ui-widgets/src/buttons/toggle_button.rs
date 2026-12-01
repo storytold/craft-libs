@@ -3,13 +3,13 @@
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use super::{SwitchMeaning, SwitchTones};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, Pointer as _, Props, Role,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, Pointer as _, Props, Role,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Variant};
@@ -141,7 +141,7 @@ impl Component for ToggleButton<'_> {
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
     type Style = ToggleButtonStyle;
-    type Output = EditResponse<bool>;
+    type Output = ToggleButtonOutput;
 
     fn shows_label(&self) -> bool {
         !self.icon_only
@@ -150,11 +150,19 @@ impl Component for ToggleButton<'_> {
     fn style(cx: &StyleCx<'_>, key: ToggleButtonStyleKey) -> ToggleButtonStyle {
         // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
-        // the on plate while on.
-        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`).
-        let cx = &if key.icon_only { cx.with_variant(Variant::GHOST) } else { super::placed(cx) };
+        // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
+        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
+        // labelled one is then a small filled tile at rest.
         let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
-        let (off, on) = (cx.variant_look(), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
+        let tile = tone.is_some() && !key.icon_only;
+        let cx = &if key.icon_only {
+            super::over_picture(&cx.with_variant(Variant::GHOST))
+        } else if tile {
+            cx.with_variant(super::FILLED)
+        } else {
+            super::placed(cx)
+        };
+        let (off, on) = (face::arranged_look(cx, key.arrangement), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
             // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
@@ -164,6 +172,9 @@ impl Component for ToggleButton<'_> {
             };
             icon = face.glyph;
             (face.surface, face.metrics)
+        } else if tile {
+            icon.color = icon.color.on(on.text.off);
+            (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))
         } else {
             icon.color = icon.color.on(on.text.off);
             (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
@@ -215,7 +226,48 @@ impl Component for ToggleButton<'_> {
         face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, on), cx.content_rect);
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
-        cx.edit_response()
+    fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
+        let clicks = super::ButtonOutput::of(&cx, cx.activation().is_some()).clicks;
+        ToggleButtonOutput { edit: cx.edit_response(), clicks }
+    }
+}
+
+/// The toggle's edit and the press count of the click that activated it this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ToggleButtonOutput {
+    /// The toggle's edit response.
+    pub edit: EditResponse<bool>,
+    /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise. Each pass
+    /// reports only its own input.
+    pub clicks: u32,
+}
+
+impl std::ops::Deref for ToggleButtonOutput {
+    type Target = EditResponse<bool>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.edit
+    }
+}
+
+impl Outcome for ToggleButtonOutput {
+    type Value = bool;
+
+    fn response(&self) -> &egui::Response {
+        self.edit.response()
+    }
+
+    fn unshown(response: egui::Response) -> Option<Self> {
+        EditResponse::unshown(response).map(|edit| Self { edit, clicks: 0 })
+    }
+
+    fn value_text(&self) -> Option<&str> {
+        self.edit.value_text()
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        self.edit.story_facts()
     }
 }

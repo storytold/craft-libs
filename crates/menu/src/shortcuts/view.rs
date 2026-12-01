@@ -31,7 +31,7 @@ use egui::Ui;
 use crate::shortcuts::rows::AreaId;
 use crate::shortcuts::state::{DialogState, Env};
 use crate::shortcuts::words::around_chord;
-use crate::shortcuts::{Layout, keyboard, review, sets};
+use crate::shortcuts::{KeyboardPlace, Layout, keyboard, review, sets};
 
 /// The table's share of the width beside the detail pane.
 const TABLE_SHARE: f32 = 0.62;
@@ -65,11 +65,11 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         return;
     }
     sets::show(ui, env, state);
-    let browsing = state.review.is_none();
-    Stack::new().enabled(browsing).show(ui, |ui, cx| header::show(ui, cx, now, env, state));
-    if !browsing {
+    if state.review.is_some() {
+        // The review takes the header's room too: a short window keeps the review's buttons in view.
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
     } else {
+        Stack::new().show(ui, |ui, cx| header::show(ui, cx, now, env, state));
         let idle = state.prompt.is_none();
         Stack::new().fill().enabled(idle).show(ui, |ui, cx| middle(ui, cx, now, env, state));
     }
@@ -78,13 +78,19 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     state.reveal = false;
 }
 
-/// The table beside the detail pane, with the keyboard pane under both while it is on.
+/// The table beside the detail pane, with the keyboard pane under both, or over them with
+/// [`KeyboardPlace::Above`], while it is on.
 fn middle(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+    let keys = env.options.keyboard && !state.keyboard.hidden;
+    let above = env.options.keyboard_place == KeyboardPlace::Above;
+    if keys && above {
+        keyboard::show(ui, cx, env, state);
+    }
     Grid::new(&PANES).fill().show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, _| table::show(ui, now, env, state));
         Stack::new().fill().show(ui, |ui, cx| detail::show(ui, cx, now, env, state));
     });
-    if env.options.keyboard && !state.keyboard.hidden {
+    if keys && !above {
         keyboard::show(ui, cx, env, state);
     }
 }

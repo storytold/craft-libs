@@ -30,7 +30,11 @@ kind = "fill"
 base = true
 drawing_stroke_width = 16.0
 stroke_drawings = [
-    "adjustment-layer", "ambience", "automate", "bandage-sparkle", "brush-replace", "clip-below",
+    "adjustment-layer", "adjustment-black-white", "adjustment-brightness-contrast", "adjustment-channel-mixer",
+    "adjustment-color-balance", "adjustment-color-lookup", "adjustment-curves", "adjustment-exposure",
+    "adjustment-gradient-map", "adjustment-hue-saturation", "adjustment-invert", "adjustment-levels",
+    "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
+    "adjustment-vibrance", "ambience", "automate", "bandage-sparkle", "brush-replace", "clip-below",
     "clip-release", "convert-point", "crop-overlay-diagonal", "crop-overlay-golden-ratio",
     "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle",
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
@@ -39,7 +43,7 @@ stroke_drawings = [
     "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
     "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
-    "key-hold", "key-linear", "key-linear-filled", "keyframe-auto-bezier", "keyframe-bezier",
+    "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
     "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop",
     "mark-in", "mark-out", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
@@ -774,6 +778,86 @@ directional = false
 phosphor = "adjustment-layer"  # drawn in Phosphor's style: a half-filled ring, after PhotoCraft's
 carbon = "contrast"
 tabler = "contrast-2"
+
+[[icon]]
+name = "adjustment_black_white"
+directional = false
+phosphor = "adjustment-black-white"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_brightness_contrast"
+directional = false
+phosphor = "adjustment-brightness-contrast"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_channel_mixer"
+directional = false
+phosphor = "adjustment-channel-mixer"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_color_balance"
+directional = false
+phosphor = "adjustment-color-balance"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_color_lookup"
+directional = false
+phosphor = "adjustment-color-lookup"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_curves"
+directional = false
+phosphor = "adjustment-curves"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_exposure"
+directional = false
+phosphor = "adjustment-exposure"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_gradient_map"
+directional = false
+phosphor = "adjustment-gradient-map"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_hue_saturation"
+directional = false
+phosphor = "adjustment-hue-saturation"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_invert"
+directional = false
+phosphor = "adjustment-invert"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_levels"
+directional = false
+phosphor = "adjustment-levels"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_photo_filter"
+directional = false
+phosphor = "adjustment-photo-filter"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_posterize"
+directional = false
+phosphor = "adjustment-posterize"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_selective_color"
+directional = false
+phosphor = "adjustment-selective-color"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_threshold"
+directional = false
+phosphor = "adjustment-threshold"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
+
+[[icon]]
+name = "adjustment_vibrance"
+directional = false
+phosphor = "adjustment-vibrance"  # drawn in Phosphor's style: the adjustment's own glyph, no match in any set
 
 [[icon]]
 name = "align_center"
@@ -2350,6 +2434,16 @@ phosphor = "key-linear"
 name = "key_linear_filled"
 directional = false
 phosphor = "key-linear-filled"
+
+[[icon]]
+name = "key_previous"
+directional = false
+phosphor = "key-previous"
+
+[[icon]]
+name = "key_next"
+directional = false
+phosphor = "key-next"
 
 [[icon]]
 name = "key_hold"
