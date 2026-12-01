@@ -34,9 +34,18 @@ pub(super) struct ShownRow {
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
     Bool(bool),
-    Choice { value: String, options: Vec<Entry<String>>, unit: Option<UnitKind> },
+    Choice {
+        value: String,
+        options: Vec<Entry<String>>,
+        unit: Option<UnitKind>,
+    },
     Color(Rgba),
-    Int { value: i64, range: RangeInclusive<i64>, unit: Option<UnitKind>, unit_text: Option<Label> },
+    Int {
+        value: i64,
+        range: RangeInclusive<i64>,
+        unit: Option<UnitKind>,
+        unit_text: Option<Label>,
+    },
     Float {
         value: f64,
         range: RangeInclusive<f64>,
@@ -46,8 +55,15 @@ pub(super) enum Kind {
         unit_text: Option<Label>,
         unit_choice: Option<ShownUnits>,
     },
-    Length { value: f64, range: RangeInclusive<f64>, lengths: LengthUnits },
-    Text { value: String, placeholder: Option<Label> },
+    Length {
+        value: f64,
+        range: RangeInclusive<f64>,
+        lengths: LengthUnits,
+    },
+    Text {
+        value: String,
+        placeholder: Option<Label>,
+    },
     Custom,
     CustomRows,
 }
