@@ -10,9 +10,9 @@ use crate::time::Tick;
 /// The most pixels one [`Bitmap`] holds (4096 × 4096): larger pictures are refused.
 pub const MAX_BITMAP_PIXELS: usize = 4096 * 4096;
 
-/// The most pixels a reader decodes into one track, all bitmaps together; it stops there with a
-/// warning.
-pub const MAX_TRACK_PIXELS: usize = 1 << 28;
+/// The most pixels a reader puts in one track's cues, all bitmaps together (about a gigabyte of
+/// palette indices); it stops there with a warning.
+pub const MAX_TRACK_PIXELS: usize = 1 << 30;
 
 /// A colour with straight (not premultiplied) alpha; alpha 0 is transparent, 255 opaque.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

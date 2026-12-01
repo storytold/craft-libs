@@ -182,8 +182,8 @@ reader's warnings) of `BitmapCue`s in time order. A cue shows from `start` until
 when the stream does not say: only the last cue of a stream can lack one), may be `forced`
 (shown with subtitles off), and holds one or more `Bitmap`s: an indexed picture at `x`, `y` on
 the frame with its own palette of straight-alpha `Rgba` colours. A reader refuses a picture over
-`MAX_BITMAP_PIXELS` (4096 × 4096) and stops decoding a track at `MAX_TRACK_PIXELS` (2^28)
-pixels, with a warning.
+`MAX_BITMAP_PIXELS` (4096 × 4096) and stops decoding a track when its cues hold
+`MAX_TRACK_PIXELS` (2^30) pixels, with a warning.
 
 ### DVD subtitles (VobSub)
 
