@@ -17,6 +17,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.22.4'
+        - 'storytold/craft-common-actions@be5bc5fc0f00cc0e20023f0d64f077de13e9da32'
     '.github/workflows/cms.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
@@ -120,6 +121,11 @@ workflows:
         - 'step-security/harden-runner@v2.22.4'
         - 'storytold/craft-common-actions@0bef64f155fcea81edbd9542381777358bfbdcf4'
 dependencies:
+    'actions/cache@caa296126883cff596d87d8935842f9db880ef25':
+        ref: 'v5.1.0'
+        commit: 'sha1-caa296126883cff596d87d8935842f9db880ef25'
+        owner_id: 44036562
+        repo_id: 215566462
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
         commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
@@ -165,3 +171,10 @@ dependencies:
         commit: 'sha1-0bef64f155fcea81edbd9542381777358bfbdcf4'
         owner_id: 76897702
         repo_id: 1414429108
+    'storytold/craft-common-actions@be5bc5fc0f00cc0e20023f0d64f077de13e9da32':
+        ref: 'main'
+        commit: 'sha1-be5bc5fc0f00cc0e20023f0d64f077de13e9da32'
+        owner_id: 76897702
+        repo_id: 1414429108
+        uses:
+            - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'
