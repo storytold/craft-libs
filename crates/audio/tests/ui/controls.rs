@@ -16,10 +16,41 @@ fn fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+fn fader_with_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
+        .marks(MARKS.to_vec())
+        .thin_marks(THIN.to_vec())
+        .floor_text("-∞".into())
+        .unit("dB".into())
+        .show(ui)
+        .into()
+}
+
 fn labels(height: f32) -> Vec<Rect> {
-    let mut fixture = Fixture::story(&Story::new("fader", fader));
+    labels_of(Story::new("fader", fader), height)
+}
+
+fn labels_of(story: Story, height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&story);
     fixture.room(Vec2::new(300.0, height)).settle();
     fixture.texts().iter().filter(|text| text.text == "-∞" || text.text.parse::<i32>().is_ok()).map(|text| text.rect).collect()
+}
+
+/// The unit caption over the scale leaves the scale as wide as without it, and the scale takes only the height under
+/// the caption: no label is cut, dropped or pushed out of the room.
+#[trial]
+fn a_fader_unit_caption_keeps_the_scale_whole() {
+    let plain = labels(400.0);
+    let captioned = labels_of(Story::new("fader unit", fader_with_unit), 400.0);
+    assert_eq!(captioned.len(), plain.len(), "the captioned fader shows the same labels");
+    for (with, without) in captioned.iter().zip(&plain) {
+        assert!(with.width() >= without.width() - 0.5, "a label is narrowed by the caption: {with:?} against {without:?}");
+    }
+    for height in [130.0, 400.0] {
+        for label in labels_of(Story::new("fader unit", fader_with_unit), height) {
+            assert!(label.max.y <= height + 0.5, "a label stands below the {height} room: the slider took the caption's height too: {label:?}");
+        }
+    }
 }
 
 #[trial]
@@ -34,6 +65,21 @@ fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
             }
         }
     }
+}
+
+/// Where only some labels collide, the fader drops just those: it keeps the thin list and the other labels that still
+/// fit, as production's scale showed its full list on a tall fader with one tight pair.
+#[trial]
+fn a_fader_thinned_by_overlap_keeps_the_thin_list_and_every_label_that_fits() {
+    let all = labels(900.0).len();
+    let partly = (120..=600).step_by(20).map(|height| labels(height as f32).len()).find(|count| *count < all);
+    assert!(partly.is_some(), "some height in the sweep is too short for every label");
+    assert!(
+        (120..=600).step_by(20).any(|height| (THIN.len() + 1..all).contains(&labels(height as f32).len())),
+        "some height keeps more labels than the thin list without keeping them all"
+    );
+    let short = labels(180.0);
+    assert!(short.len() >= THIN.len(), "the thin list's labels are kept first");
 }
 
 /// Center and LFE keep their bound values and report the committed edits.

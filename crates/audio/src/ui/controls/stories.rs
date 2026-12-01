@@ -36,6 +36,17 @@ fn fader_floor(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     fader_at(ui, data, -96.0)
 }
 
+#[story(Fader<'static>, covers = [], drive = Drive::Never)]
+fn fader_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
+        .marks(MARKS.to_vec())
+        .thin_marks(THIN.to_vec())
+        .floor_text("-∞".into())
+        .unit("dB".into())
+        .show(ui)
+        .into()
+}
+
 #[story(PanKnob<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
 fn pan_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PanKnob::new("Pan", data.bind("pan", 0.0)).show(ui).edit.into()

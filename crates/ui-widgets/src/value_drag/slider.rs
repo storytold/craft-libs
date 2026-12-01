@@ -113,7 +113,8 @@ pub struct Slider<'a> {
     thumb: SliderThumb,
     marks: Marks,
     fallback_marks: Option<Marks>,
-    use_fallback: bool,
+    /// The marks shown when the full set's labels overlap: the last `parts`' thinning.
+    thinned: Option<Marks>,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
     /// moves along the track and ignores it. A custom stepper also overrides it.
@@ -202,7 +203,7 @@ impl<'a> Slider<'a> {
             thumb: SliderThumb::Round,
             marks: Marks::default(),
             fallback_marks: None,
-            use_fallback: false,
+            thinned: None,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             key_policy: None,
@@ -255,7 +256,8 @@ impl<'a> Slider<'a> {
         self
     }
 
-    /// A second labelled mark set used when the full set's labels overlap in the slider's room.
+    /// The marks kept first when the full set's labels overlap in the slider's room: the slider then shows these and
+    /// every other mark whose label fits beside the ones already kept.
     pub fn fallback_marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         let mut fallback = Marks::default();
         fallback.set_labelled(marks);
@@ -264,7 +266,7 @@ impl<'a> Slider<'a> {
     }
 
     fn active_marks(&self) -> &Marks {
-        if self.use_fallback { self.fallback_marks.as_ref().unwrap_or(&self.marks) } else { &self.marks }
+        self.thinned.as_ref().unwrap_or(&self.marks)
     }
 
     /// The kept part of the range, `kept`: a trimmed clip's In and Out on a seek track. Each end is a
@@ -379,10 +381,14 @@ impl Component for Slider<'_> {
         if let Some(fallback) = &mut self.fallback_marks {
             fallback.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
         }
-        self.use_fallback = false;
+        self.thinned = None;
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
-        self.use_fallback = self.fallback_marks.is_some() && self.marks.overlaps(&scale, along, rect);
+        if let Some(first) = &self.fallback_marks
+            && self.marks.overlaps(&scale, along, rect)
+        {
+            self.thinned = Some(self.marks.thinned(first, &scale, along, rect));
+        }
         let along = self.along(rect, cx.style, cx.flow);
         let value = cx.value().copied().unwrap_or_else(|| scale.place(f64::NAN));
         let thumb = along.thumb_rect(scale.position(value));
