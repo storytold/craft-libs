@@ -306,7 +306,8 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
 
 /// Markdown text of a document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    // Boxes are asked for so that a task list's check boxes arrive as controls.
+    let flow = model::from_doc_with(doc, model::FlowOpts { boxes: true, ..Default::default() });
     let mut out: Vec<String> = Vec::new();
     write_blocks(&flow.blocks, &mut out);
     let mut s = out.join("\n");
@@ -368,9 +369,20 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                 continue;
             }
             FBlock::Para(p) => {
-                let body = inlines_md(&p.inlines);
                 // A further paragraph of an item still open: its level.
                 let in_item = model::continues_list(blocks, i).map(usize::from).filter(|lv| prev_list && *lv <= prev_level);
+                // A list item that starts with a check box is a task: `[ ]` or `[x]`.
+                let task = match (p.list, p.inlines.split_first()) {
+                    (Some(_), Some((Inline::Control { control, .. }, rest))) => match control.kind {
+                        craft_wordmodel::ControlKind::CheckBox { checked, .. } => Some((checked, rest)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let body = match task {
+                    Some((checked, rest)) => format!("[{}]{}", if checked { 'x' } else { ' ' }, inlines_md(rest)),
+                    None => inlines_md(&p.inlines),
+                };
                 match p.list {
                     Some(li) => {
                         let lv = li.level.min(8) as usize;

@@ -4,6 +4,54 @@ fn inl(s: &str) -> Vec<Inline> {
     parse_inlines(s, &Fmt::default(), 0, &Refs::new())
 }
 
+/// The first inline of each paragraph: `Some(checked)` for a check box.
+fn boxes(md: &str) -> Vec<Option<bool>> {
+    parse(md)
+        .blocks
+        .iter()
+        .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+        .map(|p| match p.inlines.first() {
+            Some(Inline::Control { control, .. }) => match control.kind {
+                craft_wordmodel::ControlKind::CheckBox { checked, .. } => Some(checked),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Task lists: a list item that starts with `[ ]` or `[x]` and a space begins with a check box
+/// (ticked for `x`), at any nesting level, and its text is kept.
+#[test]
+fn task_list_items_start_with_a_check_box() {
+    assert_eq!(boxes("- [ ] todo\n- [x] done\n- [X] done too\n- plain\n"), vec![Some(false), Some(true), Some(true), None]);
+    assert_eq!(boxes("1. [x] numbered\n"), vec![Some(true)]);
+    assert_eq!(boxes("- plain\n  - [ ] nested\n"), vec![None, Some(false)]);
+    let flow = parse("- [x] done\n");
+    let FBlock::Para(p) = &flow.blocks[0] else { panic!("expected a paragraph") };
+    assert_eq!(p.text().trim(), "\u{2612} done");
+}
+
+/// A bracket pair is a check box only at the start of a list item, and only with a space inside
+/// and a space after it.
+#[test]
+fn brackets_elsewhere_are_not_check_boxes() {
+    for md in
+        ["[ ] not in a list\n", "- [] empty\n", "- [y] other\n", "- [ ]no space\n", "- [  ] two spaces\n", "- text [ ] later\n", "> [ ] quoted\n"]
+    {
+        assert_eq!(boxes(md), vec![None], "{md:?}");
+    }
+}
+
+/// Export writes a ticked or empty box back as `[x]` or `[ ]`, so a task list reads again as one.
+#[test]
+fn task_lists_round_trip() {
+    let md = "- [ ] todo\n- [x] done\n- plain\n";
+    let again = export(&import(md));
+    assert_eq!(boxes(&again), vec![Some(false), Some(true), None], "{again:?}");
+    assert_eq!(again.trim_end(), md.trim_end());
+}
+
 fn spans(s: &str) -> Vec<(String, bool, bool)> {
     inl(s).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { Some((t, f.bold, f.italic)) } else { None }).collect()
 }
