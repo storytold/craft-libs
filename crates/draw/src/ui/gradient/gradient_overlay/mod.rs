@@ -69,8 +69,6 @@ pub struct GradientOverlayStyle {
     line: StyleColor,
     /// The outline beside the line and the style shape, and round the diamonds.
     halo: StyleColor,
-    /// The selected diamond's fill.
-    selected: StyleColor,
     /// Length of a dash of the mirrored style shape.
     dash: f32,
     /// Length of the gap between dashes of the mirrored style shape.
@@ -282,7 +280,6 @@ impl Component for GradientOverlay<'_> {
             marker: cx.marker(),
             line: cx.color(overlay.handle_fill),
             halo: cx.color(overlay.halo),
-            selected: cx.color(overlay.handle_stroke),
             dash: stroke.dash,
             gap: stroke.dash_gap,
             diamond_radius: size.handle.sm,
@@ -371,6 +368,17 @@ impl GradientOverlay<'_> {
         let marked =
             |key, part: LinePart| cx.part(key).press.phase.is_drag() || (cx.is_focused() && cx.active_part().and_then(line_part) == Some(part));
         let selected = self.report.selected;
+        let start_location = if self.reverse { 1.0 } else { 0.0 };
+        let ends = [(start, start_location, marked(START, LinePart::Start)), (end, 1.0 - start_location, marked(END, LinePart::End))];
+        let visible = |i: usize| !(self.report.torn && cx.part(STOP.at(i as u64)).press.phase.is_drag());
+        // These looks are paint-only. The arena uses the original marker metrics for hit zones.
+        let mut rest = style.marker;
+        rest.ring_width = 1.0;
+        rest.halo_width = 0.0;
+        let mut picked = style.marker;
+        picked.ring_width = 2.0;
+        picked.halo_width = 2.0;
+        picked.halo = picked.selected;
         let draw = ui.draw();
         draw.clipped(cx.rect, |draw| {
             let outlined = |shape: &PaintShape| {
@@ -394,22 +402,17 @@ impl GradientOverlay<'_> {
                     let at = at_screen(start, end, t, self.reverse);
                     let r = style.diamond_radius;
                     let diamond = PaintShape::Polygon(vec![at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0), at - vec2(0.0, r)]);
-                    let fill = if selected == Some(StopRef::Midpoint(StopRow::Color, i)) {
-                        style.selected
-                    } else if cx.part_if_declared(MIDPOINT.at(i as u64)).is_some() {
-                        cx.resolve_part(MIDPOINT.at(i as u64), &style.handle.fill)
-                    } else {
-                        cx.resolve(&style.handle.fill)
-                    };
-                    draw.fill(&diamond, fill);
+                    draw.fill(&diamond, style.line);
                     draw.stroke(&diamond, StrokeWidth::Thin, style.halo);
                 }
             }
-            for (at, key, part) in [(start, START, LinePart::Start), (end, END, LinePart::End)] {
-                draw.marker(&style.marker, &Marker::hollow(at).size(MarkerSize::Large).selected(marked(key, part)));
+            for (at, location, focused) in ends {
+                if !value.stops.color.iter().enumerate().any(|(i, stop)| stop.location == location && visible(i)) {
+                    draw.marker(&style.marker, &Marker::hollow(at).size(MarkerSize::Large).selected(focused));
+                }
             }
             for (i, stop) in value.stops.color.iter().enumerate() {
-                if self.report.torn && cx.part(STOP.at(i as u64)).press.phase.is_drag() {
+                if !visible(i) {
                     continue;
                 }
                 let at = at_screen(start, end, stop.location, self.reverse);
@@ -418,7 +421,9 @@ impl GradientOverlay<'_> {
                     StopRows::Combined => color,
                     _ => Color32::from_rgb(color.r(), color.g(), color.b()),
                 };
-                draw.marker(&style.marker, &Marker::filled(at, color).selected(selected == Some(StopRef::Color(i))));
+                let focused_end = ends.iter().any(|&(_, location, focused)| stop.location == location && focused);
+                let (radius, look) = if selected == Some(StopRef::Color(i)) || focused_end { (7.5, &picked) } else { (4.5, &rest) };
+                draw.marker(look, &Marker::filled(at, color).radius(radius));
             }
         });
     }
