@@ -1,3 +1,4 @@
+use super::autolink;
 use super::blocks::{MAX_NEST, Refs, ref_label};
 use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
 
@@ -365,6 +366,18 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                     _ => i += 1,
                 }
             }
+            b'w' | b'h' | b'f' | b'W' | b'H' | b'F' | b'@' if base.link.is_none() => match autolink::find(s, i, text_start) {
+                Some(found) => {
+                    i = found.start;
+                    flush!();
+                    let mut f = base.clone();
+                    f.link = (found.dest.len() <= model::MAX_LINK).then(|| Arc::from(found.dest.as_str()));
+                    push_text(&mut nodes, s.get(found.start..found.end).unwrap_or(""), &f);
+                    i = found.end;
+                    text_start = i;
+                }
+                None => i += 1,
+            },
             b'<' => {
                 if let Some((end, parsed)) = angle_inlines(s, i, base) {
                     flush!();

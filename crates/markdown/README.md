@@ -9,6 +9,10 @@ from the [craft-flow](../flow/README.md) model and a craft-wordmodel `Document`.
   definitions; inlines by the CommonMark delimiter algorithm: emphasis and strong, `~~strike~~`,
   code spans, inline, reference and autolinks, images (`data:` URIs become pictures, others their
   alt text), backslash escapes, character references, HTML comments, `<br>` and `<a id>` anchors.
+- Extended autolinks (GitHub's): `www.` and `http://`, `https://` and `ftp://` addresses and
+  email addresses in running text become links (`www.` gets `http://`, an email `mailto:`).
+  Trailing punctuation, an unmatched `)` and a trailing character reference stay outside; text in
+  a link, a code span or an `<...>` autolink is not linked again.
 - Write (`export`): the same constructs; pictures become `![alt](name)`.
 
 ```rust
