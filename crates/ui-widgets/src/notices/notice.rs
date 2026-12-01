@@ -157,8 +157,10 @@ pub struct NoticeStyle {
     /// How far a byline beside a brand title sits above the title's bottom edge.
     byline_lift: f32,
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
-    /// actions (at least the gap before the actions).
+    /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves.
     stack: f32,
+    /// Above a centered notice's actions, below its message.
+    lead: f32,
     /// The message's role and colour.
     #[style(text)]
     message: TextLook,
@@ -483,7 +485,10 @@ impl<'a> Notice<'a> {
         } else {
             let parts = [icon, title.map(|size| size.y), Some(message.y), (!actions.is_empty()).then_some(actions_height)];
             let shown: Vec<f32> = parts.into_iter().flatten().chain(self.content_sizes.iter().map(|size| size.y)).collect();
-            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gap * shown.len().saturating_sub(1) as f32)
+            // The message is always shown, so the actions never come first: the gap above them is the lead.
+            let (step, lead) = column_gaps(cx.style, gap);
+            let gaps = step * shown.len().saturating_sub(1) as f32 + if actions.is_empty() { 0.0 } else { lead - step };
+            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gaps)
         };
         let lines = line_sizes.iter().map(|size| size.y).collect();
         Plan {
@@ -581,9 +586,10 @@ impl Component for Notice<'_> {
                 TextLook::new(TypeRole::Body, stateful(muted)),
                 SurfaceLook::new(Stateful::new(cx.color(Rgba::TRANSPARENT))),
                 Insets::horizontal(control.pad_x),
-                0.0,
+                cx.tokens.space.gap.stack,
             ),
         };
+        let lead = if key.layout == NoticeLayout::Centred { cx.tokens.space.gap.section } else { 0.0 };
         let bar_ink = if key.layout == NoticeLayout::Bar { Some(message.color.clone()) } else { None };
         let brand = TextLook::new(TypeRole::Display, bar_ink.clone().unwrap_or_else(|| stateful(normal)));
         let byline = TextLook::new(TypeRole::Label, bar_ink.clone().unwrap_or_else(|| stateful(faint)));
@@ -598,6 +604,7 @@ impl Component for Notice<'_> {
             byline,
             byline_lift: cx.tokens.space.gap.stack,
             stack,
+            lead,
             message,
             detail,
             line,
@@ -708,15 +715,22 @@ impl Component for Notice<'_> {
                 place_action_rows(&plan, rect, y + stack.max(gap), rtl, gap, &mut placed.actions);
             }
         } else {
+            let (step, lead) = column_gaps(cx.style, gap);
             let mut y = rect.top() + ((rect.height() - plan.height) / 2.0).max(0.0);
-            let mut put = |size: Vec2| {
+            let mut started = false;
+            // `before` is the gap above the part; the first part shown has none.
+            let mut put = |size: Vec2, before: f32| {
+                if started {
+                    y += before;
+                }
+                started = true;
                 let size = Vec2::new(size.x.min(rect.width()), size.y);
                 let band = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), size.y));
-                y += size.y + gap;
+                y += size.y;
                 Flow::new(band, rtl).align(size, Align::Center, Align::Min)
             };
-            placed.icon = plan.icon.map(|side| put(Vec2::splat(side)));
-            placed.title = plan.title.map(&mut put);
+            placed.icon = plan.icon.map(|side| put(Vec2::splat(side), step));
+            placed.title = plan.title.map(|size| put(size, step));
             if let (Some(block), Some((name, byline, beside))) = (placed.title, plan.brand) {
                 let (title, rest) = Flow::new(block, rtl).take_start(name.x.min(block.width()));
                 if beside {
@@ -737,20 +751,20 @@ impl Component for Notice<'_> {
                     placed.byline = Some(band(block.top() + name.y + gap, byline));
                 }
             }
-            placed.message = Some(put(plan.message));
+            placed.message = Some(put(plan.message, step));
             if plan.stacked {
-                placed.actions = plan.actions.iter().map(|size| put(*size)).collect();
+                placed.actions = plan.actions.iter().enumerate().map(|(at, size)| put(*size, if at == 0 { lead } else { gap })).collect();
             } else if !plan.actions.is_empty() {
                 let total = plan.actions.iter().map(|size| size.x).sum::<f32>() + gap * (plan.actions.len() - 1) as f32;
                 let height = plan.actions.iter().map(|size| size.y).fold(0.0, f32::max);
-                let mut line = Flow::new(put(Vec2::new(total, height)), rtl);
+                let mut line = Flow::new(put(Vec2::new(total, height), lead), rtl);
                 for size in &plan.actions {
                     let (slot, rest) = line.take_start(size.x);
                     placed.actions.push(Rect::from_min_size(slot.min, *size));
                     line = rest.take_start(gap).1;
                 }
             }
-            placed.content = self.content_sizes.iter().map(|size| put(*size)).collect();
+            placed.content = self.content_sizes.iter().map(|size| put(*size, step)).collect();
         }
         if self.layout == NoticeLayout::Centred
             && let Some(title) = placed.title
@@ -895,6 +909,13 @@ impl Component for Notice<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> NoticeOutput {
         NoticeOutput { response: cx.response.clone(), action: self.taken, dismissed: self.dismissed }
     }
+}
+
+/// A centered notice's gaps: between its icon, title, message and hosted leaves, and above its actions. Neither is
+/// narrower than the gap between neighboring actions.
+fn column_gaps(style: &NoticeStyle, gap: f32) -> (f32, f32) {
+    let step = style.stack.max(gap);
+    (step, style.lead.max(step))
 }
 
 /// Packs `actions` into rows at most `width` wide with `gap` between neighbours, keeping at least one action on every
