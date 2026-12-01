@@ -309,6 +309,8 @@ struct Settled {
     easing: bool,
     /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
     zoomed: bool,
+    /// Reset Rotation was requested, including when the view was already upright.
+    rotation_reset: bool,
     /// The keys the canvas leaves to its body.
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
@@ -418,7 +420,7 @@ impl<'a> Canvas<'a> {
 
     /// Publishes the view commands' state for this canvas and applies the ones the app queued, then the ones routed to
     /// it, in order, to `view`: the view they ask for, and how the pass moves to it.
-    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool)> {
+    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool, bool)> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
         let scheme = cx.env.get::<ZoomScheme>();
@@ -429,9 +431,11 @@ impl<'a> Canvas<'a> {
         }
         let (view, document) = target?;
         let (mut next, mut zoomed, mut placed) = (view, false, false);
+        let mut rotation_reset = false;
         let queued = if measure::active(&cx.core.ctx) { &[][..] } else { self.queued };
         for request in queued {
             let command = request.command();
+            rotation_reset |= command == ViewCommands::ResetRotation;
             let changed = command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme);
             match request {
                 ViewRequest::Command(_) => zoomed |= changed && command.zooms(),
@@ -439,6 +443,7 @@ impl<'a> Canvas<'a> {
             }
         }
         while let Some((command, _)) = cx.take_command::<ViewCommands>() {
+            rotation_reset |= command == ViewCommands::ResetRotation;
             zoomed |= command.apply(&mut next, &document, self.layer_bounds, pixels_per_point, &scheme) && command.zooms();
         }
         let motion = if placed {
@@ -448,7 +453,7 @@ impl<'a> Canvas<'a> {
         } else {
             CommandMotion::Keep
         };
-        (next != view || zoomed).then_some((next, motion, zoomed))
+        (next != view || zoomed || rotation_reset).then_some((next, motion, zoomed, rotation_reset))
     }
 
     /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
@@ -604,15 +609,19 @@ impl<'a> Canvas<'a> {
             steer = Some(Steer::Stop);
         }
         let before = view;
-        if let Some((next, motion, command_zoomed)) = self.view_commands(cx, Some(view)) {
+        let mut rotation_reset = false;
+        if let Some((next, motion, command_zoomed, reset)) = self.view_commands(cx, Some(view)) {
+            rotation_reset = reset;
             zoomed |= command_zoomed;
             // A view command's zoom keeps its own point (the centre), not the wheel's.
             if next.zoom != view.zoom {
                 zoom_anchor = None;
             }
+            // A reset at zero still notifies Rotate View, without stopping another tool's view motion.
+            let command_changed = next != view || command_zoomed;
             view = next;
-            halt = true;
-            stop_zoom_ease = true;
+            halt |= command_changed;
+            stop_zoom_ease |= command_changed;
             match motion {
                 CommandMotion::Ease if self.navigation.animated_zoom => {
                     // A zoom that keeps the centre eases about it; one that moves the centre (Fit on Screen) eases
@@ -653,7 +662,7 @@ impl<'a> Canvas<'a> {
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
         let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
-        Settled { target, shown, easing, zoomed, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
+        Settled { target, shown, easing, zoomed, rotation_reset, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -807,6 +816,7 @@ impl<'a> Canvas<'a> {
         }
         let space = space
             .with_keys(keys)
+            .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
             .with_document(self.document_size())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
