@@ -192,6 +192,40 @@ fn a_framed_gallery_paints_sunken_well_and_stepper_track() {
     assert!(stepper_track.is_some(), "a panel fill covers the stepper track column {column:?}: {seen:?}");
 }
 
+/// The pointer resting on a tile fills it and shows the item's name, which an uncaptioned gallery does not paint.
+#[trial]
+fn a_tile_under_the_pointer_fills_and_names_its_item() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer::moved;
+
+    fn fills_over(shapes: &[egui::Shape], tile: Rect) -> usize {
+        shapes
+            .iter()
+            .map(|shape| match shape {
+                egui::Shape::Vec(inner) => fills_over(inner, tile),
+                egui::Shape::Rect(rect) => {
+                    usize::from(rect.fill.a() > 0 && rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect))
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
+    let mut fixture = Fixture::new(|ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items: Vec<GalleryItem<'_, usize>> =
+            (0..10).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+        let _ = Gallery::new("Styles", &items, None).tiles(6, 3).show(ui);
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Tile 1").expect("the second tile shows").rect;
+    let at_rest = fills_over(&fixture.frame_shapes(), tile);
+    fixture.frame(vec![moved(tile.center())]).advance(DELAY).settle();
+    assert!(fills_over(&fixture.frame_shapes(), tile) > at_rest, "the tile under the pointer is filled");
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
+}
+
 /// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
 /// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
 /// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.
@@ -262,4 +296,27 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         let shapes = seen(&mut fixture);
         assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the focused current tile keeps its fill");
     }
+}
+
+/// How many shapes a gallery of one rendered tile of a transparent image paints, as built or with `checker(false)`.
+fn shapes_of_rendered(opt_out: bool) -> usize {
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    let mut fixture = Fixture::new(move |ui| {
+        let options = ThumbnailOptions::new().jobs(std::sync::Arc::new(craft_host::InlineJobs));
+        let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "gallery_checker_test", options);
+        let source = FakeThumbSource::<u64>::new();
+        // The default case sets nothing, so a default that turned the grid off fails here.
+        let face = GalleryFace::rendered(1, &thumbnails, &source);
+        let face = if opt_out { face.checker(false) } else { face };
+        let items = [GalleryItem { key: 0_usize, label: Label::from("Mask"), face }];
+        Gallery::new("Symbols", &items, None).tiles(1, 1).show(ui);
+    });
+    fixture.settle();
+    fixture.frame_shapes().len()
+}
+
+#[trial]
+fn a_rendered_gallery_tile_paints_a_checker_unless_it_opts_out() {
+    let (with, without) = (shapes_of_rendered(false), shapes_of_rendered(true));
+    assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
 }

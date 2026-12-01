@@ -119,6 +119,18 @@ pub enum Name {
     Decorative,
 }
 
+impl Name {
+    /// The text the name gives itself: a `Text`'s, or a `Joined`'s texts joined with a comma. `None` for a name taken
+    /// from a label or another node, and for no name.
+    pub(crate) fn own_text(&self) -> Option<String> {
+        match self {
+            Name::Text(text) => Some(text.clone()),
+            Name::Joined(parts) => Some(parts.join(", ")),
+            Name::FromLabel | Name::LabelledBy(_) | Name::Decorative => None,
+        }
+    }
+}
+
 /// A numeric value.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -293,6 +305,7 @@ pub struct Access {
     pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
     pub(crate) level: Option<usize>,
@@ -360,6 +373,12 @@ impl Access {
     /// The numeric value of a value component; a step also declares increment and decrement.
     pub fn numeric(&mut self, numeric: Numeric) -> &mut Self {
         self.numeric = Some(numeric);
+        self
+    }
+
+    /// Offers the available Increment and Decrement actions for a numeric value with no fixed step size.
+    pub fn variable_steps(&mut self, increment: bool, decrement: bool) -> &mut Self {
+        self.variable_steps = Some((increment, decrement));
         self
     }
 
@@ -512,14 +531,16 @@ pub(crate) struct RunFacts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SubNode {
+    /// Whether this part's action is available. The owner's disabled state still takes precedence.
+    pub enabled: bool,
     /// How the sub-node is named.
     pub name: Name,
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. The requests reach the component as they do for its own node: a focusable
-    /// part gets the arrow `take_move` on its active part and `take_set_value_at(part)`; a part with no focus stop gets
-    /// `take_access` requests that name the part.
+    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
+    /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,
     /// A plain text value, for a sub-node that has one and no number.
     pub(crate) value: Option<String>,
@@ -558,6 +579,7 @@ impl SubNode {
     #[doc(hidden)]
     pub fn new(part: PartRef, role: Role) -> Self {
         SubNode {
+            enabled: true,
             name: Name::FromLabel,
             description: None,
             numeric: None,

@@ -10,7 +10,7 @@ use craft_ui::layout::{BodyLayout, RowAlign};
 use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::testing::layout::{Block, body};
-use craft_ui::testing::{Fixture, Frames, is_measuring, trial};
+use craft_ui::testing::{Fixture, Frames, audit_replays, is_measuring, trial};
 use craft_ui_test_kit::contract::{Panel, PlainStyle, Probe, Seen};
 use egui::{Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -542,28 +542,201 @@ fn short(_: &mut Short, ui: &mut Ui) -> Rect {
     Block::new(Vec2::new(40.0, 10.0)).show(ui).rect
 }
 
-/// A memoized view in a row sits on the row's line, as the one-line child beside it does, also while it replays. Its
-/// content starts a layout room of its own, which left it at the row's top (a menu bar beside an app icon,
-/// storytold/photocraft#16113).
+/// A row of a tall block and the memoized short view beside it: the block's rect and the view's.
+fn row_of_short(ui: &mut Ui) -> (Rect, Rect) {
+    let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    Panel::new().layout(BodyLayout::row()).id_salt("row").show(ui, |ui, _| {
+        let tall = Block::new(Vec2::new(20.0, 30.0)).show(ui).rect;
+        let view = MemoView::new("short", Short {}, short).show(ui);
+        rects.set((tall, view.unwrap_or(Rect::NOTHING)));
+    });
+    rects.get()
+}
+
+/// A memoized view that holds the row.
+#[derive(MemoProps)]
+struct HeldRow {}
+
+fn held_row(_: &mut HeldRow, ui: &mut Ui) {
+    row_of_short(ui);
+}
+
+/// A memoized view in a row sits on the row's line, as the one-line child beside it does, from the first pass that
+/// shows it and while it replays. Its content starts a layout room of its own, which left it at the row's top (a menu
+/// bar beside an app icon, storytold/photocraft#16113); in its first pass it has no real run yet, so it sits by the
+/// extent the row's measuring run found in that pass. A view around the row keeps that first run, and replays it.
 #[trial]
 fn a_memoized_view_sits_on_the_rows_line() {
-    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let shown = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
-        Panel::new().layout(BodyLayout::row()).id_salt("row").show(ui, |ui, _| {
-            let tall = Block::new(Vec2::new(20.0, 30.0)).show(ui).rect;
-            let view = MemoView::new("short", Short {}, short).show(ui);
+        let rects = row_of_short(ui);
+        if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+            shown.borrow_mut().push(rects);
+        }
+    });
+    fixture.room(Vec2::splat(400.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+    let seen = seen.borrow();
+    assert!(seen.len() > 1, "the row showed in several passes: {seen:?}");
+    for (pass, (tall, view)) in seen.iter().enumerate() {
+        assert!(view.height() > 0.0, "pass {pass}: the view showed: {view:?}");
+        assert!((view.center().y - tall.center().y).abs() < SLACK, "pass {pass}: the view {view:?} is off the line of {tall:?}");
+    }
+    // Held in a view of its own, the row's first run is what that view replays: the replay audit finds it the same as a
+    // run.
+    let mut fixture = Fixture::new(|ui| {
+        MemoView::new("held row", HeldRow {}, held_row).show(ui);
+    });
+    audit_replays(fixture.ctx(), true);
+    fixture.room(Vec2::splat(400.0)).settle();
+    for _ in 0..3 {
+        fixture.settle();
+    }
+}
+
+/// A wrapping `SpaceBetween` row whose children fit on one line spreads them over its room: the first starts at the
+/// row's start, the last ends at its end, and the short child sits at the middle of the tall one's line. Too narrow
+/// for one line, it wraps the last child onto a second line from the row's start. The children keep their ids when
+/// the row starts wrapping.
+#[trial]
+fn a_wrapping_space_between_row_spreads_children_that_fit_one_line() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let row = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, shown_row) = (Rc::clone(&seen), Rc::clone(&row));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        let panel = Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            for (i, (seen, size)) in shown.iter().zip([ITEM, Vec2::new(40.0, 30.0)]).enumerate() {
+                Probe::new(seen).size(size).id_salt(i).show(ui);
+            }
+        });
+        shown_row.set(panel.output.rect);
+    });
+    let mut ids = Vec::new();
+    for (width, fits) in [(300.0, true), (70.0, false)] {
+        fixture.room(Vec2::new(width, 400.0)).settle();
+        ids.push(seen.each_ref().map(|seen| seen.borrow().id));
+        let rects = || seen.each_ref().map(|seen| seen.borrow().rect);
+        let ([first, last], row) = (rects(), row.get());
+        let dump = format!("width {width}: row {row:?}, first {first:?}, last {last:?}");
+        assert!((first.min.x - row.min.x).abs() < SLACK, "the first child starts at the row's start: {dump}");
+        if fits {
+            assert!((last.max.x - row.max.x).abs() < SLACK, "the last child ends at the row's end: {dump}");
+            assert!((first.center().y - last.center().y).abs() < SLACK, "the children share one line: {dump}");
+        } else {
+            assert!(last.top() >= first.bottom() - SLACK, "the last child wraps onto a second line: {dump}");
+            assert!((last.min.x - row.min.x).abs() < SLACK, "the second line starts at the row's start: {dump}");
+        }
+        let settled = rects();
+        fixture.idle(3);
+        assert_eq!(rects(), settled, "width {width}: the frames that reuse the measurement place the children alike");
+    }
+    assert_eq!(ids[0], ids[1], "the children keep their ids when the row starts wrapping");
+}
+
+/// A wrapping `SpaceBetween` row whose children fit one line but whose direct egui allocation after them wraps onto a
+/// second line wraps: the allocation stays inside the row instead of running past its end.
+#[trial]
+fn a_spread_wrapping_row_wraps_a_direct_allocation_that_takes_a_second_line() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let rects = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let (shown, shown_rects) = (Rc::clone(&seen), Rc::clone(&rects));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        let direct = Cell::new(Rect::NOTHING);
+        let panel = Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            for (i, seen) in shown.iter().enumerate() {
+                Probe::new(seen).size(Vec2::new(20.0, 10.0)).id_salt(i).show(ui);
+            }
+            direct.set(ui.allocate_exact_size(Vec2::new(60.0, 10.0), egui::Sense::hover()).0);
+        });
+        shown_rects.set((panel.output.rect, direct.get()));
+    });
+    fixture.room(Vec2::new(100.0, 400.0)).settle();
+    let (row, direct) = rects.get();
+    let first = seen[0].borrow().rect;
+    let dump = format!("row {row:?}, first {first:?}, direct {direct:?}");
+    assert!(direct.max.x <= row.max.x + SLACK, "the direct allocation ends inside the row: {dump}");
+    assert!(direct.top() >= first.bottom() - SLACK, "the direct allocation wraps onto a second line: {dump}");
+}
+
+/// A wrapping `SpaceBetween` row whose one line holds a direct egui allocation before its children places them in
+/// sequence: no child covers the allocation.
+#[trial]
+fn a_wrapping_space_between_row_keeps_its_children_clear_of_a_direct_allocation() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let direct = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, shown_direct) = (Rc::clone(&seen), Rc::clone(&direct));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            shown_direct.set(ui.allocate_exact_size(Vec2::new(20.0, 10.0), egui::Sense::hover()).0);
+            for (i, seen) in shown.iter().enumerate() {
+                Probe::new(seen).size(Vec2::new(20.0, 10.0)).id_salt(i).show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(100.0, 400.0)).settle();
+    let direct = direct.get();
+    for (i, seen) in seen.iter().enumerate() {
+        let child = seen.borrow().rect;
+        let dump = format!("direct {direct:?}, child {i} {child:?}");
+        assert!(!child.shrink(SLACK).intersects(direct), "the child is clear of the direct allocation: {dump}");
+    }
+}
+
+/// A wrapping `SpaceBetween` row that spreads children of different heights on one line, in an unwrapped row beside a
+/// taller block, reports the line its children sit on as its first line: its children sit on the outer row's line.
+#[trial]
+fn a_spread_wrapping_row_reports_its_spread_line_as_its_first_line() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).id_salt("outer").show(ui, |ui, _| {
+            let tall = Block::new(Vec2::new(20.0, 50.0)).show(ui).rect;
+            let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+            let inner = Panel::new().layout(layout).id_salt("inner").show(ui, |ui, _| {
+                let short = Block::new(ITEM).show(ui).rect;
+                let big = Block::new(Vec2::new(40.0, 30.0)).show(ui).rect;
+                (short, big)
+            });
             if !is_measuring(ui.ctx()) {
-                shown.set((tall, view.unwrap_or(Rect::NOTHING)));
+                let (short, big) = inner.inner.unwrap_or((Rect::NOTHING, Rect::NOTHING));
+                shown.set((tall, short, big));
             }
         });
     });
     fixture.room(Vec2::splat(400.0)).settle();
-    for frame in 0..3 {
-        let (tall, view) = seen.get();
-        assert!(view.height() > 0.0, "frame {frame}: the view showed: {view:?}");
-        assert!((view.center().y - tall.center().y).abs() < SLACK, "frame {frame}: the view {view:?} is off the line of {tall:?}");
-        fixture.settle();
+    let (tall, short, big) = seen.get();
+    let dump = format!("tall {tall:?}, short {short:?}, big {big:?}");
+    assert!(short.height() > 0.0 && big.height() > 0.0, "the inner row showed its blocks: {dump}");
+    assert!((short.center().y - big.center().y).abs() < SLACK, "the inner row's blocks share one line: {dump}");
+    assert!((short.center().y - tall.center().y).abs() < SLACK, "the inner row's line is the outer row's line: {dump}");
+}
+
+/// An unwrapped row in a row sits on the outer row's line by its own line, whatever its alignment: a row that places
+/// its block from its start, at its end, centred or spread reports its line as its first line alike.
+#[trial]
+fn an_unwrapped_row_sits_on_the_outer_line_by_its_line_in_every_alignment() {
+    for align in [RowAlign::Start, RowAlign::SpaceBetween, RowAlign::Center, RowAlign::End] {
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let shown = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().layout(BodyLayout::row()).id_salt("outer").show(ui, |ui, _| {
+                let tall = Block::new(Vec2::new(20.0, 30.0)).show(ui).rect;
+                let short = Panel::new().layout(BodyLayout::row().align(align)).id_salt("inner").show(ui, |ui, _| Block::new(ITEM).show(ui).rect);
+                if !is_measuring(ui.ctx()) {
+                    shown.set((tall, short.inner.unwrap_or(Rect::NOTHING)));
+                }
+            });
+        });
+        fixture.room(Vec2::splat(400.0)).settle();
+        let (tall, short) = seen.get();
+        assert!(short.height() > 0.0, "{align:?}: the inner row showed its block: {short:?}");
+        assert!((short.center().y - tall.center().y).abs() < SLACK, "{align:?}: the inner row's block {short:?} is off the line of {tall:?}");
     }
 }
 
@@ -614,5 +787,31 @@ fn a_labelled_container_narrower_than_its_padding_places_its_footer() {
             vec![narrow.inner.output.rect]
         });
         assert!(rects[0].min.is_finite() && rects[0].max.is_finite(), "{direction:?}: the container shows at {:?}", rects[0]);
+    }
+}
+
+/// A content-sized Row holding a leaf 8 wide and 0 tall after a 40-wide one is as wide as the same Row with that leaf
+/// 1 tall, and a content-sized Stack holding a leaf 0 wide and 8 tall below a 10-tall one is as tall as the same Stack
+/// with that leaf 1 wide: the leaf's other side and the gap before it both count.
+#[trial]
+fn a_leaf_that_measures_zero_on_one_side_keeps_its_other_side_in_the_body() {
+    let measured = |layout: &BodyLayout, edge: Vec2| {
+        lay_out(None, |ui| {
+            let (first, last) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+            let panel = Panel::new().layout(layout.clone()).sizing(Sizing::Content).id_salt("body").show(ui, |ui, _| {
+                Probe::new(&first).size(ITEM).id_salt("first").show(ui);
+                Probe::new(&last).size(edge).id_salt("edge").show(ui);
+            });
+            vec![panel.output.rect]
+        })
+        .1[0]
+    };
+    for (layout, edge, along) in [(BodyLayout::row(), Vec2::new(8.0, 0.0), 0), (BodyLayout::stack(), Vec2::new(0.0, 8.0), 1)] {
+        let (zero, shown) = (measured(&layout, edge), measured(&layout, edge.max(Vec2::splat(1.0))));
+        assert!(shown.size()[along] > ITEM[along] + edge[along], "{layout:?}: the body with a shown leaf counts a gap: {shown:?}");
+        assert!(
+            (zero.size()[along] - shown.size()[along]).abs() < SLACK,
+            "{layout:?}: the body takes the {edge:?} leaf's extent and the gap before it, as for a shown leaf {shown:?}: {zero:?}"
+        );
     }
 }
