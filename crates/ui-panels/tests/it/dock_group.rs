@@ -346,6 +346,39 @@ fn an_end_placed_header_takes_its_share_only_when_the_tabs_need_the_room() {
     }
 }
 
+// With `HeaderShare::Always` (`HeaderPlace::end_capped`) the end items are held to their share even where the few tabs
+// leave the room, so wide items are cut to their share and the tabs keep the rest of the line.
+#[trial]
+fn a_capped_end_placed_header_keeps_to_its_share_with_few_tabs() {
+    use craft_ui::docking::HeaderPlace;
+    let (width, share, own) = (400.0, 0.2, 200.0);
+    let item = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&item);
+    let panels = tabs_of(&[1, 2], &["Layers", "Pages"]);
+    let mut fixture = Fixture::new(move |ui| {
+        let seen = Rc::clone(&seen);
+        let group =
+            DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(HeaderPlace::end_capped(share));
+        let group = group.extra(move |ui, _| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(own), 12.0), egui::Sense::hover());
+            seen.set(rect);
+        });
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)), |_, _| ());
+    });
+    fixture.settle();
+    let item = item.get();
+    let tabs: Vec<Rect> = ["Layers", "Pages"].iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+    let Some(menu) = fixture.by_label("Panel Menu").map(|menu| menu.rect) else { panic!("the panel menu button shows") };
+    assert_eq!(tabs.len(), 2, "both tabs show");
+    assert!(item.width() > 0.0, "the end items show: {item:?}");
+    assert!(item.width() < own, "the capped end item {item:?} is cut below its own {own}-point width");
+    assert!(item.width() <= share * width + 0.5, "the capped end item {item:?} takes at most {share} of the {width}-point line");
+    for tab in &tabs {
+        assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
+    }
+    assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
+}
+
 // `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
 // window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
 // the point); outside both, none.
