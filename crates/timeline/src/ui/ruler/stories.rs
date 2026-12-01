@@ -7,7 +7,7 @@ use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::DragEvent;
-use crate::ui::markers::{MarkerNames, MarkerPlacement, MarkerStrip, show_ruler_with_markers};
+use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, show_ruler_with_markers};
 use crate::ui::view::TimelineView;
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
@@ -168,7 +168,14 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
         Stack::new()
             .show(ui, |ui, _| {
                 if with_markers {
-                    MarkerStrip::new("Markers", &markers).show(ui);
+                    // A press on a marker, its flag or its end, seeks to its start, as a host does.
+                    for edit in MarkerStrip::new("Markers", &markers).show(ui).edits {
+                        if let MarkerEdit::Pressed(id) = edit
+                            && let Some(marker) = markers.iter().find(|marker| marker.id == id)
+                        {
+                            *playhead = marker.start;
+                        }
+                    }
                 }
                 let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
                     .look(RulerLook::Monitor)

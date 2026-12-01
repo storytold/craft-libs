@@ -585,10 +585,14 @@ fn a_secondary_press_reports_its_marker_on_each_held_pass() {
 }
 
 /// Under `MarkerPlacement::InRuler` the flags stand in the ruler: a flag's hit area reaches over the work-area bar's top
-/// edge, and a double click where they overlap opens the marker and leaves the work area alone, as production's did.
+/// edge, and a double click where they overlap opens the marker and leaves the work area alone, as production's did; on
+/// a range marker's end, which is the marker's as its flag is, too.
 #[trial]
 fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
-    let markers = vec![Marker { id: MarkerId(7), start: secs(5.0), name: "Review".into(), ..Marker::default() }];
+    let markers = vec![
+        Marker { id: MarkerId(7), start: secs(5.0), name: "Review".into(), ..Marker::default() },
+        Marker { id: MarkerId(8), start: secs(3.0), duration: secs(4.0), name: "Swell".into(), ..Marker::default() },
+    ];
     let edits = Rc::new(RefCell::new(Vec::new()));
     let work = Rc::new(RefCell::new(Vec::new()));
     let (kept, seen) = (edits.clone(), work.clone());
@@ -618,6 +622,7 @@ fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
     let tree = fixture.tree();
     let flag = tree.bounds_of(tree.find_key("markers.marker.7")[0]).expect("the flag's bounds");
     let bar = tree.bounds_of(tree.find_key("ruler.workBar")[0]).expect("the bar's bounds");
+    let end = tree.bounds_of(tree.find_key("markers.markerEnd.8")[0]).expect("the end's bounds");
     let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
     assert!(ruler.contains_rect(flag), "the flag stands in the ruler: {flag:?} in {ruler:?}");
     assert!(flag.intersects(bar), "the flag's hit area reaches over the bar: {flag:?} and {bar:?}");
@@ -627,6 +632,17 @@ fn in_the_ruler_a_marker_over_the_work_area_bar_takes_the_double_click() {
     fixture.click_at(at);
     assert!(edits.borrow().contains(&MarkerEdit::Open(MarkerId(7))), "the double click opens the marker: {:?}", edits.borrow());
     assert!(work.borrow().is_empty(), "the bar under it takes nothing: {:?}", work.borrow());
+
+    let at = pos2(end.center().x, end.bottom() - 0.5);
+    assert!(bar.contains(at), "the end's point is over the bar too");
+    edits.borrow_mut().clear();
+    fixture.advance(1.0);
+    fixture.click_at(at);
+    fixture.click_at(at);
+    let seen = edits.borrow().clone();
+    assert!(seen.contains(&MarkerEdit::Pressed(MarkerId(8))), "a press on the end seeks to its marker: {seen:?}");
+    assert!(seen.contains(&MarkerEdit::Open(MarkerId(8))), "the double click on the end opens its marker: {seen:?}");
+    assert!(work.borrow().is_empty(), "the bar under the end takes nothing: {:?}", work.borrow());
 }
 
 impl Strip {
