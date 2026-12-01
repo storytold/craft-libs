@@ -89,8 +89,12 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
             })
         };
         let at = |p: Point| q[0] + u * p.x as f32 + v * p.y as f32;
+        // One physical pixel at any zoom and display scale; a level or upright line sits on a pixel's centre, so it
+        // covers that pixel in full instead of two at half strength.
+        let pixel = draw.width(StrokeWidth::Hairline);
         for polyline in lines {
-            draw.stroke(&PaintShape::Path(polyline.into_iter().map(at).collect()), StrokeWidth::Thin, style.guide);
+            let points = snap_straight(polyline.into_iter().map(at).collect(), pixel);
+            draw.stroke(&PaintShape::Path(points), StrokeWidth::Hairline, style.guide);
         }
     }
     let l = style.arm.min(lu / 3.0).min(lv / 3.0);
@@ -136,6 +140,25 @@ fn paint_frame(draw: &Draw<'_>, cx: &Cx<'_, CropOverlay<'_>>, scene: &Scene<'_, 
             draw.stroke(&PaintShape::Polygon(ring), StrokeWidth::Medium, style.focus);
         }
     }
+}
+
+/// `points` with a level or upright two-point line moved across itself onto the centre of the physical pixels `pixel`
+/// points wide; any other line unchanged.
+fn snap_straight(mut points: Vec<Pos2>, pixel: f32) -> Vec<Pos2> {
+    if !(pixel.is_finite() && pixel > 0.0) {
+        return points;
+    }
+    let centre = |v: f32| ((v / pixel).floor() + 0.5) * pixel;
+    if let [a, b] = points.as_mut_slice() {
+        if (a.y - b.y).abs() < 1e-3 {
+            let y = centre(a.y);
+            (a.y, b.y) = (y, y);
+        } else if (a.x - b.x).abs() < 1e-3 {
+            let x = centre(a.x);
+            (a.x, b.x) = (x, x);
+        }
+    }
+    points
 }
 
 /// The part of the control's rect `clip` inside the frame `q` (screen corners clockwise from the top left of the

@@ -66,10 +66,9 @@ pub struct CropStyle {
     straighten: StyleColor,
     /// Under the line, the brackets and the Straighten line.
     halo: StyleColor,
-    /// The composition guide lines.
+    /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
     guide: StyleColor,
-    /// The theme's canvas colour: the guide fades toward it, and the shield matches it on a canvas whose pasteboard
-    /// takes the theme's colour.
+    /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
     invalid: StyleColor,
@@ -89,8 +88,10 @@ pub struct CropStyle {
 const GRID_MAX: usize = 96;
 /// The share of a side an edge bar covers at most: a quarter.
 const BAR_SHARE: f32 = 4.0;
-/// How far the guide lines fade towards the canvas colour.
-const GUIDE_FADE: f32 = 0.55;
+/// How far the guide lines dim from the handle white toward the halo's ink: a light grey that stays clear on a mid-grey
+/// image and still shows on white (the reference application's guides read 244 over grey 128, 204 over black, 235
+/// over white).
+const GUIDE_DIM: f32 = 0.07;
 
 /// What the overlay reports beyond the edit.
 #[derive(Clone, Debug, Default)]
@@ -602,14 +603,14 @@ impl Component for CropOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: CropOverlayStyleKey) -> CropStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
-        let (canvas, line) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill));
+        let (canvas, line, halo) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill), cx.color(overlay.halo));
         let reach = tokens.size.hit.target;
         CropStyle {
             metrics: Metrics::new().min_size(Vec2::splat(reach)),
             line,
             straighten: cx.color(overlay.stroke),
-            halo: cx.color(overlay.halo),
-            guide: craft_theme::Mix::mix(line, canvas, GUIDE_FADE),
+            halo,
+            guide: craft_theme::Mix::mix(line, StyleColor(halo.0.to_opaque()), GUIDE_DIM),
             canvas,
             invalid: cx.tone(craft_theme::variant::Tone::Bad),
             focus: cx.color(tokens.color.line.focus),
