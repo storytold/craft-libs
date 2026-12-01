@@ -608,9 +608,10 @@ impl Component for PaintChip<'_> {
                 (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
             }
             PaintChipSize::Swatch => {
-                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more.
+                // The cell is `rail.button` less one tight gap, and the row between the chips takes two more. At least
+                // one point, as a theme's tight gap can reach a third of a small rail button.
                 let gap = cx.tokens.space.gap.tight;
-                let side = (cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON;
+                let side = ((cx.tokens.size.rail.button - (SWATCHES_PER_RAIL_BUTTON * gap)) / SWATCHES_PER_RAIL_BUTTON).max(1.0);
                 let well = egui::Vec2::splat(side);
                 (well, well)
             }
