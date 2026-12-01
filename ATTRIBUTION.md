@@ -209,3 +209,7 @@ adapting code from [PiJellyPin's MaterialCraft](https://github.com/PiJellyPin/Ma
 `NOTICE` for the original attribution. This extraction retains vangel76's subsequent evaluator and GPU work.
 The format reference and tests are from the same TextureCraft source. The tests' numerical rule tables document
 their provenance in their headers.
+
+## Vietnamese and Windows-1258 NFC composition
+
+`crates/codepage/src/vietnamese_nfc.rs` implements zero-dependency canonical composition for Vietnamese and Windows-1258 combining sequences in original code, described from Microsoft code page 1258 (`CP1258.TXT`), Unicode UAX #15, and TCVN 6909:2001. No third-party implementation source is copied.
