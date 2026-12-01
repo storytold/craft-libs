@@ -55,6 +55,11 @@ impl PreferencesDraft for Model {
 
 /// A classic window over a fresh model, opened on `page`, with the state it binds.
 fn classic(page: &str) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesState>>) {
+    laid_out(page, PreferencesLayout::Classic)
+}
+
+/// A window laid out as `layout` over a fresh model, opened on `page`, with the state it binds.
+fn laid_out(page: &str, layout: PreferencesLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesState>>) {
     let model = Rc::new(RefCell::new(Model::default()));
     let state = Rc::new(RefCell::new(PreferencesState::default()));
     state.borrow_mut().selected = page.to_string();
@@ -62,7 +67,7 @@ fn classic(page: &str) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesSt
     let mut fixture = Fixture::new(move |ui| {
         let mut state = bound.borrow_mut();
         let _ = PreferencesWindow::new(Bind::bound(&mut *state))
-            .layout(PreferencesLayout::Classic)
+            .layout(layout)
             .page_steps()
             .automation_key("prefs")
             .embedded()
@@ -127,4 +132,25 @@ fn ok_applies_and_cancel_drops_the_draft() {
     press(&mut fixture, "Snap");
     press(&mut fixture, "OK");
     assert!(model.borrow().saved, "OK applies the edit");
+}
+
+/// The footer variant puts its buttons across the foot under the page, Reset… at the start before Cancel and OK, with
+/// no search field and no Apply; its keyed Reset… resets the shown page.
+#[trial]
+fn the_footer_variant_leads_the_foot_with_reset_which_resets_the_page() {
+    let (mut fixture, model, _) = laid_out("general", PreferencesLayout::ClassicFooter);
+    press(&mut fixture, "Snap");
+    assert!(model.borrow().draft, "the row edits the draft");
+    assert!(fixture.by_label("Apply").is_none(), "no Apply");
+    assert!(fixture.by_label("Search settings").is_none(), "no search field");
+    let row = fixture.by_label("Snap").expect("the row").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    let cancel = fixture.by_label("Cancel").expect("Cancel").rect;
+    let keyed = fixture.tree().find_key("prefs.reset");
+    let [node] = keyed.as_slice() else { panic!("prefs.reset names one node, not {}", keyed.len()) };
+    let reset = fixture.target(*node).expect("Reset… is on screen");
+    assert!(ok.top() > row.bottom() && reset.rect.top() > row.bottom(), "the buttons stand under the page");
+    assert!(reset.rect.right() < cancel.left() && cancel.right() <= ok.left(), "Reset…, then Cancel, then OK along the foot");
+    fixture.click(&reset).settle();
+    assert!(!model.borrow().draft, "Reset… resets the shown page in the draft");
 }

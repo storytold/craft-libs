@@ -37,7 +37,15 @@ pub(super) enum Kind {
     Choice { value: String, options: Vec<Entry<String>>, unit: Option<UnitKind> },
     Color(Rgba),
     Int { value: i64, range: RangeInclusive<i64>, unit: Option<UnitKind>, unit_text: Option<Label> },
-    Float { value: f64, range: RangeInclusive<f64>, decimals: u8, step: Option<f64>, unit: Option<UnitKind>, unit_text: Option<Label> },
+    Float {
+        value: f64,
+        range: RangeInclusive<f64>,
+        decimals: u8,
+        step: Option<f64>,
+        unit: Option<UnitKind>,
+        unit_text: Option<Label>,
+        unit_choice: Option<ShownUnits>,
+    },
     Length { value: f64, range: RangeInclusive<f64>, lengths: LengthUnits },
     Text { value: String, placeholder: Option<Label> },
     Custom,
@@ -48,28 +56,23 @@ impl ShownRow {
     pub fn of(row: &RowSpec<'_>) -> Self {
         let kind = match &row.kind {
             RowKind::Bool(value) => Kind::Bool(*value),
-            RowKind::Choice { value, options, unit } => Kind::Choice {
-                unit: *unit,
-                value: (*value).to_owned(),
-                options: options
-                    .iter()
-                    .map(|option| match option.value() {
-                        Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-                        None => Entry::separator(),
-                    })
-                    .collect(),
-            },
+            RowKind::Choice { value, options, unit } => Kind::Choice { unit: *unit, value: (*value).to_owned(), options: owned_options(options) },
             RowKind::Color(color) => Kind::Color(*color),
             RowKind::Int { value, range, unit, unit_text } => {
                 Kind::Int { value: *value, range: range.clone(), unit: *unit, unit_text: unit_text.map(|text| Label::from(text.to_owned())) }
             }
-            RowKind::Float { value, range, decimals, unit, unit_text } => Kind::Float {
+            RowKind::Float { value, range, decimals, unit, unit_text, unit_choice } => Kind::Float {
                 value: *value,
                 range: range.clone(),
                 decimals: *decimals,
                 step: row.step,
                 unit: *unit,
                 unit_text: unit_text.map(|text| Label::from(text.to_owned())),
+                unit_choice: unit_choice.as_ref().map(|choice| ShownUnits {
+                    key: choice.key.to_owned(),
+                    value: choice.value.to_owned(),
+                    options: owned_options(&choice.options),
+                }),
             },
             RowKind::Length { value, range, lengths } => Kind::Length { value: *value, range: range.clone(), lengths: *lengths },
             RowKind::Text(text) => Kind::Text { value: (*text).to_owned(), placeholder: row.placeholder.map(|text| Label::from(text.to_owned())) },
@@ -85,6 +88,25 @@ impl ShownRow {
             kind,
         }
     }
+}
+
+/// A number row's unit drop-down ([`RowKind::unit_choice`]), copied from the host's model.
+#[derive(Clone, Debug)]
+pub(super) struct ShownUnits {
+    pub key: String,
+    pub value: String,
+    pub options: Vec<Entry<String>>,
+}
+
+/// `options` with owned ids.
+fn owned_options(options: &[Entry<&str>]) -> Vec<Entry<String>> {
+    options
+        .iter()
+        .map(|option| match option.value() {
+            Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
+            None => Entry::separator(),
+        })
+        .collect()
 }
 
 /// What a pass of rows asks of the host: the values the rows edited, in order, and the colour row whose swatch was
@@ -214,15 +236,31 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             });
             record(next.map(|v| PrefValue::Int(v.round() as i64)));
         }
-        Kind::Float { value, range, decimals, step, unit, unit_text } => {
+        Kind::Float { value, range, decimals, step, unit, unit_text, unit_choice } => {
             let mut next = None;
+            let mut next_unit = None;
             control(ui, row, cards, |ui| {
-                let shown = number(units, label, *value, *unit, unit_text.as_ref(), usize::from(*decimals))
-                    .range(range.clone())
-                    .step(step.unwrap_or_else(|| step_for(range, *decimals)));
-                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
+                let (unit, unit_text) = if unit_choice.is_some() { (None, None) } else { (*unit, unit_text.as_ref()) };
+                let shown = || {
+                    number(units, label, *value, unit, unit_text, usize::from(*decimals))
+                        .range(range.clone())
+                        .step(step.unwrap_or_else(|| step_for(range, *decimals)))
+                };
+                let Some(choice) = unit_choice else {
+                    next = keyed(shown(), control_key).show(ui).edit.events.landed().cloned().flatten();
+                    return;
+                };
+                Row::new().show(ui, |ui, _| {
+                    next = keyed(shown(), control_key).show(ui).edit.events.landed().cloned().flatten();
+                    let unit_key = owner.map(|owner| crate::runtime::access::part_key(owner, &choice.key));
+                    let select = Select::new(label.clone(), Bind::given(choice.value.clone()), &choice.options).id_salt("unit");
+                    next_unit = keyed(select, unit_key.as_deref()).show(ui).events.landed().cloned();
+                });
             });
             record(next.map(PrefValue::Float));
+            if let (Some(choice), Some(unit)) = (unit_choice, next_unit) {
+                out.edits.push((choice.key.clone(), PrefValue::Choice(unit)));
+            }
         }
         Kind::Length { value, range, lengths } => {
             let mut next = None;

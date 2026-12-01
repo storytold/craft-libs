@@ -188,6 +188,26 @@ impl<'a> RowSpec<'a> {
     }
 }
 
+/// The units a number row's value is in, chosen from a drop-down after its field ([`RowKind::unit_choice`]): a
+/// setting of its own, edited under `key` as a [`PrefValue::Choice`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct UnitChoice<'a> {
+    /// The setting's key.
+    pub key: &'a str,
+    /// The id of the chosen unit.
+    pub value: &'a str,
+    /// The units, labelled in the host's language; each entry's value is the unit's id.
+    pub options: Vec<Entry<&'a str>>,
+}
+
+impl<'a> UnitChoice<'a> {
+    /// The units `options` of the setting `key`, with `value` chosen.
+    pub fn new(key: &'a str, value: &'a str, options: Vec<Entry<&'a str>>) -> Self {
+        UnitChoice { key, value, options }
+    }
+}
+
 /// What a row edits, with its value.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -233,6 +253,9 @@ pub enum RowKind<'a> {
         unit: Option<UnitKind>,
         /// A translated unit after the number, for quantities with no `UnitKind`; `counting` wins when both are set.
         unit_text: Option<&'a str>,
+        /// A drop-down of the units the number is in, after the field on its line; it wins over `unit` and
+        /// `unit_text`.
+        unit_choice: Option<UnitChoice<'a>>,
     },
     /// A length: stored in `lengths.stored` and shown in `lengths.shown`; typed text accepts any length spelling.
     #[non_exhaustive]
@@ -267,7 +290,7 @@ impl<'a> RowKind<'a> {
 
     /// A number field limited to `range`, showing `decimals` decimal places.
     pub fn float(value: f64, range: RangeInclusive<f64>, decimals: u8) -> Self {
-        RowKind::Float { value, range, decimals, unit: None, unit_text: None }
+        RowKind::Float { value, range, decimals, unit: None, unit_text: None, unit_choice: None }
     }
 
     /// A length field limited to `range` in the stored unit, shown in the shown unit of `lengths`.
@@ -281,6 +304,16 @@ impl<'a> RowKind<'a> {
     pub fn unit_text(mut self, text: &'a str) -> Self {
         if let RowKind::Int { unit_text, .. } | RowKind::Float { unit_text, .. } = &mut self {
             *unit_text = Some(text);
+        }
+        self
+    }
+
+    /// A drop-down of units after a number field, on the field's line: the unit the number is in, kept as a setting of
+    /// its own; other kinds ignore it.
+    #[must_use]
+    pub fn unit_choice(mut self, choice: UnitChoice<'a>) -> Self {
+        if let RowKind::Float { unit_choice, .. } = &mut self {
+            *unit_choice = Some(choice);
         }
         self
     }

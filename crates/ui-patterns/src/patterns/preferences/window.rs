@@ -38,12 +38,18 @@ const CARDS_SIZE: Vec2 = vec2(640.0, 720.0);
 const CARDS_MIN_SIZE: Vec2 = vec2(420.0, 320.0);
 /// The size a [`PreferencesLayout::Classic`] window opens at: a desktop preferences dialog's.
 const CLASSIC_SIZE: Vec2 = vec2(1030.0, 660.0);
+/// The size a [`PreferencesLayout::ClassicFooter`] window opens at: with no button column beside the page, it needs
+/// less width than [`CLASSIC_SIZE`].
+const CLASSIC_FOOTER_SIZE: Vec2 = vec2(900.0, 690.0);
 
 /// The footer buttons' key parts: each button's identity for `on_pick`, and its automation key under the window's.
 const OK_PART: &str = "ok";
 const CANCEL_PART: &str = "cancel";
 const APPLY_PART: &str = "apply";
 const HELP_PART: &str = "help";
+/// The footer's Reset… key part under the window's key ([`PreferencesLayout::ClassicFooter`]): the page's Reset
+/// Section's own key.
+const RESET_PART: &str = "reset";
 /// The page steps' key parts under the window's key, and their ids in the footer.
 const PREV_PART: &str = "prev";
 const NEXT_PART: &str = "next";
@@ -92,7 +98,8 @@ pub struct PreferencesState {
 ///   nothing. The buttons are keyed `ok`, `cancel`, `apply` and `help` under the window's key.
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
-///   opens narrower, as it needs no room for a page list.
+///   opens narrower, as it needs no room for a page list. [`PreferencesLayout::ClassicFooter`] has no search field
+///   and no Apply, and leads the footer with Help and Reset…, which resets the shown page in the draft.
 /// - **Live mode.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
 ///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
 /// - **Page steps.** [`page_steps`](PreferencesWindow::page_steps) adds Previous and Next to the footer. They pick the
@@ -160,6 +167,8 @@ struct Session<'h, 'b, H: ?Sized> {
     /// The listed pages before and after the shown one, which Previous and Next pick.
     steps: (Option<String>, Option<String>),
     applied: bool,
+    /// The footer's Reset… was pressed in this pass: the shown page resets once the body has drawn.
+    reset: bool,
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
@@ -248,12 +257,18 @@ impl<'a> PreferencesWindow<'a> {
         if !can_ok {
             ok = ok.disabled_reason(words.cannot_ok.clone());
         }
-        let classic = layout == PreferencesLayout::Classic;
-        let mut buttons: Vec<FooterButton> =
-            help.as_ref().map(|_| FooterButton::new(words.help.clone(), DialogRole::Other).stays_open(true).key(HELP_PART)).into_iter().collect();
+        let side = layout == PreferencesLayout::Classic;
+        // ClassicFooter leads its footer with Help and Reset… as the footer's own controls.
+        let foot_leads = layout == PreferencesLayout::ClassicFooter;
+        let mut buttons: Vec<FooterButton> = help
+            .as_ref()
+            .filter(|_| !foot_leads)
+            .map(|_| FooterButton::new(words.help.clone(), DialogRole::Other).stays_open(true).key(HELP_PART))
+            .into_iter()
+            .collect();
         buttons.push(ok);
         if mode == PreferencesMode::Staged {
-            if !classic {
+            if !side && !foot_leads {
                 buttons.push(FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true).key(APPLY_PART));
             }
             buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).key(CANCEL_PART));
@@ -263,6 +278,7 @@ impl<'a> PreferencesWindow<'a> {
             PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
             PreferencesLayout::Cards => (CARDS_SIZE, CARDS_MIN_SIZE),
             PreferencesLayout::Classic => (CLASSIC_SIZE, MIN_SIZE),
+            PreferencesLayout::ClassicFooter => (CLASSIC_FOOTER_SIZE, MIN_SIZE),
         };
         let size = asked.filter(|asked| asked.is_finite()).unwrap_or(size);
         let mut open = true;
@@ -277,6 +293,7 @@ impl<'a> PreferencesWindow<'a> {
             page: None,
             steps: (None, None),
             applied: false,
+            reset: false,
         });
         let mut dialog = Dialog::new(title.clone())
             .collection_body()
@@ -296,7 +313,7 @@ impl<'a> PreferencesWindow<'a> {
                 _ => {}
             })
             .close_guard(|button, cx| mode == PreferencesMode::Live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
-        if classic {
+        if side {
             dialog = dialog.button_place(ButtonPlace::Side);
         }
         if !embedded {
@@ -310,6 +327,33 @@ impl<'a> PreferencesWindow<'a> {
         }
         let shown = dialog
             .footer(|ui, cx| {
+                if foot_leads {
+                    let (mut help_pressed, mut reset_pressed) = (false, false);
+                    Row::new().show(ui, |ui, _| {
+                        fn keyed<'b>(button: Button<'b>, key: Option<&str>, part: &str) -> Button<'b> {
+                            match key {
+                                Some(key) => button.automation_key(part_key(key, part)),
+                                None => button,
+                            }
+                        }
+                        let key = automation_key.as_deref();
+                        if help.is_some() {
+                            help_pressed = clicked(&keyed(Button::new(words.help.clone()).id_salt(HELP_PART), key, HELP_PART).show(ui));
+                        }
+                        let reset = Button::new(words.reset_page.clone()).enabled(!nested).id_salt(RESET_PART);
+                        reset_pressed = clicked(&keyed(reset, key, RESET_PART).show(ui));
+                    });
+                    // The footer is measured in a sizing pass before it is shown; only the shown pass acts.
+                    if !ui.is_sizing_pass() {
+                        if let Some(url) = help.as_deref().filter(|_| help_pressed) {
+                            cx.dialog().open_url(url, true);
+                        }
+                        if reset_pressed {
+                            session.borrow_mut().reset = true;
+                            request_repaint(ui.ctx());
+                        }
+                    }
+                }
                 if page_steps {
                     let (before, after) = session.borrow().steps.clone();
                     let mut picked = None;
@@ -364,7 +408,10 @@ impl<'a> PreferencesWindow<'a> {
                 session.commit(cx);
             });
 
-        let Session { host, page, applied, .. } = session.into_inner();
+        let Session { host, page, applied, reset, .. } = session.into_inner();
+        if let Some(page) = page.as_deref().filter(|_| reset) {
+            host.reset_page(page);
+        }
         let DialogOutput { response, closed, .. } = shown.output;
         let mut result = PreferencesOutput::new(response);
         result.page = page;

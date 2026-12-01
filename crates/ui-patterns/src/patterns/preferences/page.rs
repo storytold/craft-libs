@@ -43,6 +43,17 @@ pub enum PreferencesLayout {
     /// OK and Cancel in a column at the end edge, and its page steps
     /// ([`PreferencesWindow::page_steps`](super::PreferencesWindow::page_steps)) in the footer: PhotoCraft's preferences.
     Classic,
+    /// [`Classic`](Self::Classic)'s framed page list and group boxes with the buttons across the foot and no search
+    /// field: the window leads its footer with Help and Reset… (the shown page's Reset Section, keyed `<key>.reset`)
+    /// and ends it with Cancel and OK, with no Apply: FilmCraft's preferences.
+    ClassicFooter,
+}
+
+impl PreferencesLayout {
+    /// Whether the page list stands in a frame and each titled group is a framed group box.
+    fn framed(self) -> bool {
+        matches!(self, PreferencesLayout::Classic | PreferencesLayout::ClassicFooter)
+    }
 }
 
 /// A preferences page that applies each value at once, with search and Reset Section. [`PreferencesWindow`] shows its
@@ -142,7 +153,7 @@ impl<'a> PreferencesPage<'a> {
             let mut out = BodyOut::default();
             let listed: Vec<String>;
             let page = match layout {
-                PreferencesLayout::Paged | PreferencesLayout::Classic => {
+                PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter => {
                     let snap = snapshot(&*host, &matcher, &work.selected);
                     show_body(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
@@ -311,17 +322,19 @@ fn show_body<H: PreferencesModel + ?Sized>(
 ) {
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
-    TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
-        .placeholder(words.search_placeholder.clone())
-        .drives(list_id)
-        .show(ui);
+    if look.layout != PreferencesLayout::ClassicFooter {
+        TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
+            .placeholder(words.search_placeholder.clone())
+            .drives(list_id)
+            .show(ui);
+    }
     let Some(page) = &snap.shown else {
         Notice::new(Tone::Info, words.no_matches.clone()).layout(NoticeLayout::Centred).show(ui);
         return;
     };
     let source = Pages(&snap.list);
     let mut sections = SectionList::new(words.pages_label.clone(), &source, page.id.clone()).id(list_id).body_label(page.title.clone());
-    if look.layout == PreferencesLayout::Classic {
+    if look.layout.framed() {
         sections = sections.framed();
     }
     let picked = sections.show(
@@ -341,7 +354,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
 /// The page's title, groups, footnote and Reset Section.
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, layout, key } = *look;
-    let classic = layout == PreferencesLayout::Classic;
+    let classic = layout.framed();
     if !classic {
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
     }
@@ -375,7 +388,11 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     if let Some(note) = &page.footnote {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone(), key.map(|key| format!("{key}.reset")))
+    // ClassicFooter's window carries the page's reset in its footer.
+    if layout != PreferencesLayout::ClassicFooter
+        && !searching
+        && (page.custom || !page.groups.is_empty())
+        && reset_button(ui, words.reset_section.clone(), key.map(|key| format!("{key}.reset")))
     {
         out.reset = Some(page.id.clone());
     }

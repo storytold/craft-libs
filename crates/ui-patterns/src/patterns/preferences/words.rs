@@ -19,6 +19,7 @@ craft_ui::words! {
         previous: "preferences.previous" = "Previous";
         next: "preferences.next" = "Next";
         reset_section: "preferences.resetSection" = "Reset Section";
+        reset_page: "preferences.resetPage" = "Reset…";
         hex_label: "preferences.hexLabel" = "Hex color";
         default_hint: "preferences.defaultHint" = "Default";
         cannot_ok: "preferences.cannotOk" = "These settings can't be applied yet.";
