@@ -1,7 +1,7 @@
 //! A picture in a dialog sized from its content needs no width of its own: the dialog does not follow the window,
 //! and the picture spans the width a wider sibling sets.
 
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -55,11 +55,14 @@ fn a_document_thumbnail_override_is_scoped_and_window_bounded() {
         fixture.room(room).settle();
         fixture.by_label("Page preview").expect("the preview").rect
     }
-    let normal = vec2(1000.0, 800.0);
+    let normal = vec2(1200.0, 1000.0);
     let original = pane(normal, None);
-    let larger = pane(normal, Some(142.5));
+    let larger = pane(normal, Some(300.0));
     assert!(larger.width() > original.width(), "only the opted-in thumbnail grows: {original:?} {larger:?}");
     assert!((larger.height() / larger.width() - 4.0 / 3.0).abs() < 0.01);
-    let short = pane(vec2(500.0, 240.0), Some(142.5));
-    assert!(short.height() <= 240.0 * 0.35 + 1.0, "short windows bound the thumbnail: {short:?}");
+    // Fixture::room keeps its actual screen at least 800×600. Request a thumbnail taller than
+    // 35% of that real viewport, rather than treating a smaller layout room as the window.
+    let short = pane(vec2(800.0, 600.0), Some(300.0));
+    assert!(short.height() <= 600.0 * 0.35 + 1.0, "short windows bound the thumbnail: {short:?}");
+    assert!(short.height() < larger.height(), "the smaller viewport actually constrained it");
 }
