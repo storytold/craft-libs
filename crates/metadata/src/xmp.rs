@@ -1310,9 +1310,12 @@ pub fn write_xmp_with_document_properties(meta: &Metadata, with: &XmpWrite, docu
     x.push_str(" <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
     x.push_str("  <rdf:Description rdf:about=\"\"");
     // Reuse a declared namespace when the caller supplies its exact prefix and URI.
-    // The otherwise unused CRS declaration holds one namespace not already declared.
+    // An occupied prefix with a different URI gets a fresh name for the one extra namespace.
     let declared = |prefix| NAMESPACES.iter().find(|&&(p, _)| p == prefix && !matches!(p, "crs" | "xmpNote")).copied();
-    let own = with.namespace.map(|n| (n.prefix, n.uri)).filter(|&(p, u)| declared(p).is_none_or(|(_, known)| known == u));
+    let own = with.namespace.map(|n| {
+        let prefix = if declared(n.prefix).is_some_and(|(_, uri)| uri != n.uri) { "xmpExtra" } else { n.prefix };
+        (prefix, n.uri)
+    });
     let extra = own.filter(|&(p, _)| declared(p).is_none());
     for (p, u) in NAMESPACES.iter().skip(2).filter_map(|&ns| match ns.0 {
         "crs" => extra,

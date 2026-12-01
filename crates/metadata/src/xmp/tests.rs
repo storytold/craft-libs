@@ -44,6 +44,29 @@ fn document_properties_and_existing_photoshop_namespace_round_trip() {
 }
 
 #[test]
+fn a_conflicting_prefix_preserves_standard_and_caller_properties() {
+    let meta = Metadata { rating: Some(4), ..Default::default() };
+    let with = XmpWrite {
+        namespace: Some(XmpNamespace { prefix: "xmp", uri: LC.uri }),
+        properties: &[("flag", "pick & keep"), ("CreateDate", "custom")],
+        ..Default::default()
+    };
+    let date = "2026-12-01T05:00:00-08:00";
+    let document = XmpDocumentProperties { created_at: Some(date), ..Default::default() };
+    let legacy = write_xmp_with(&meta, &with);
+    let typed = write_xmp_with_document_properties(&meta, &with, document);
+    for xml in [&legacy, &typed] {
+        assert_eq!(xml.matches("xmlns:xmp=").count(), 1);
+        let parsed = parse_xmp(xml).expect("the caller namespace and standard XMP both round trip");
+        assert_eq!(parsed.metadata.rating, Some(4));
+        assert_eq!(parsed.properties["lc:flag"], ["pick & keep"]);
+        assert_eq!(parsed.properties["lc:CreateDate"], ["custom"]);
+    }
+    assert!(!parse_xmp(&legacy).unwrap().properties.contains_key("xmp:CreateDate"));
+    assert_eq!(parse_xmp(&typed).unwrap().properties["xmp:CreateDate"], [date]);
+}
+
+#[test]
 fn supplied_document_properties_win_over_caller_properties_by_namespace_uri() {
     let meta = Metadata::default();
     let document = XmpDocumentProperties {
