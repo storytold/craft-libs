@@ -478,7 +478,8 @@ impl Bvh {
         let p_products =
             DVec3::new((d.y * e2.z).abs() + (d.z * e2.y).abs(), (d.z * e2.x).abs() + (d.x * e2.z).abs(), (d.x * e2.y).abs() + (d.y * e2.x).abs());
         let products = e1.abs().dot(p_products);
-        if det == 0.0 || det.abs() <= 8.0 * f64::EPSILON * products {
+        let det_error = (8.0 * f64::EPSILON * products).next_up();
+        if det == 0.0 || det.abs() <= det_error {
             return Self::hit_tri_exact([a, b, c], o, d);
         }
         let s = o - a;
@@ -507,13 +508,18 @@ impl Bvh {
         // A distance numerator within its rounding bound of zero may be exactly zero, a ray that
         // starts on the plane, so the exact path decides it.
         let numerator = e2.dot(q);
-        if numerator.abs() <= 16.0 * f64::EPSILON * e2.abs().dot(q_products) + SUBNORMAL_SLACK {
+        let n_error = ((16.0 * f64::EPSILON * e2.abs().dot(q_products)).next_up() + SUBNORMAL_SLACK).next_up();
+        if numerator.abs() <= n_error {
             return Self::hit_tri_exact([a, b, c], o, d);
         }
         let inv = 1.0 / det;
         let (tt, u, v) = (numerator * inv, un * inv, vn * inv);
         let distance = tt as f32;
-        let t_err = (distance.next_up() - distance).max(distance - distance.next_down());
+        let residual = tt.mul_add(-det, numerator).abs().next_up();
+        let denominator = (det.abs() - det_error).next_down();
+        let error = ((n_error + (tt.abs() * det_error).next_up()).next_up() + residual).next_up();
+        let rounding = (tt - f64::from(distance)).abs().next_up();
+        let t_err = upper_f32(((error / denominator).next_up() + rounding).next_up());
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32, t_err))
     }
 
@@ -3108,6 +3114,19 @@ mod tests {
         assert!(bvh.occluded(o, d, 0.6));
         // `nearest` reports the distance itself.
         assert_eq!(bvh.nearest(o, 10.0, &|_| true).map(|h| h.t), Some(1.0));
+    }
+
+    #[test]
+    fn ray_distance_cancellation_respects_the_cutoff() {
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 1.0)]);
+        let o = Vec3::new(0.5, 2.0_f32.powi(-40) + 2.0_f32.powi(-60), 0.5);
+        let d = Vec3::new(0.0, 0.0, 2.0_f32.powi(-40));
+        let cutoff = 1.0 + 2.0_f32.powi(-21);
+        assert!(bvh.closest(o, d, cutoff).is_none());
+        assert!(!bvh.occluded(o, d, cutoff));
+        let cutoff = 1.0 + 2.0_f32.powi(-19);
+        assert_eq!(bvh.closest(o, d, cutoff).map(|hit| hit.t), Some(1.0 + 2.0_f32.powi(-20)));
+        assert!(bvh.occluded(o, d, cutoff));
     }
 
     #[test]
