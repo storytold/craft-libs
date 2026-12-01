@@ -12,7 +12,7 @@ use craft_ui::docking::{
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -376,6 +376,36 @@ fn rail_footer_stays_clear_of_icons_on_either_dock_side() {
     }
 }
 
+#[trial]
+fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
+    let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Sides);
+    let opened = Rc::new(Cell::new(Some(10)));
+    let held = Rc::clone(&opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = held.get();
+        let out = DockArea::new("Flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default())
+            .flyout(Bind::bound(&mut panel))
+            .show(ui);
+        held.set(panel);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    let tab = fixture
+        .by_role(Role::TAB)
+        .into_iter()
+        .find(|tab| craft_ui::testing::access::name(fixture.tree(), tab.node) == Some("Beta"))
+        .expect("the neighboring tab is visible")
+        .rect;
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(opened.get(), Some(11));
+    assert!(fixture.by_label("Beta body").is_some());
+}
+
 /// With the rail mode, a click on an icon expands its column with that panel in front, and the icons stay beside
 /// it, between the panel and the window edge; a click on another icon switches the panel, and a click on the icon of
 /// the panel in front collapses the column again.
@@ -421,6 +451,56 @@ fn rail_icons_stay_beside_the_expanded_column_and_the_open_panels_icon_collapses
     fixture.click(&alpha).settle();
     assert!(iconic(), "the icon of the panel in front collapses the column");
     assert!(!shown(&fixture, "Alpha body"), "and its panel no longer shows");
+}
+
+/// An icon dragged out of a docked column collapsed to icons and released outside the dock area: from a column that
+/// keeps other panels it floats expanded, its title row's middle at the pointer and no edge kept; from a column of its
+/// own panel alone it floats collapsed at the edge nearer its strip.
+#[trial]
+fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_whole_column() {
+    for groups in [vec![Group::new(vec![10], 0), Group::new(vec![11], 0)], vec![Group::new(vec![10], 0)]] {
+        let whole = groups.len() == 1;
+        let side = Column::new(groups).with_iconic(true);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (held, specs) = (Rc::clone(&workspace), Tracked::new(Sides));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = Arc::clone(&held.borrow());
+            let out = DockArea::new("Icon drag dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default()).show(ui);
+            for action in out.actions {
+                drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+            }
+            *held.borrow_mut() = workspace;
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+        let tree = fixture.tree();
+        let alpha = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|button| craft_ui::testing::access::name(tree, button.node) == Some("Alpha"))
+            .expect("the column shows the Alpha icon")
+            .rect;
+        // Released over the canvas with the key that floats.
+        let outside = Pos2::new(300.0, 250.0);
+        fixture.frame(vec![pointer::moved(alpha.center())]).frame(vec![pointer::press(alpha.center())]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(alpha.center() + (outside - alpha.center()) * (step as f32 / 4.0))]);
+        }
+        fixture.hold(Modifiers::COMMAND);
+        fixture.frame(vec![pointer::moved(outside)]).frame(vec![pointer::release(outside)]);
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+        let layout = workspace.borrow().layout().clone();
+        let window = layout.floating.iter().find(|window| window.contains(&10)).unwrap_or_else(|| panic!("Alpha floats: {layout:?}"));
+        assert_eq!(window.column.iconic, whole, "whole column {whole}: {window:?}");
+        if whole {
+            assert!(window.edge.is_some(), "the collapsed window keeps to an edge: {window:?}");
+        } else {
+            assert_eq!(window.edge, None, "the expanded window keeps no edge: {window:?}");
+            assert!((window.rect.center().x - outside.x).abs() <= 1.0, "its title row's middle is at the pointer: {window:?}, {outside:?}");
+            assert!(end_columns(&layout)[0].iconic, "the column it left stays collapsed");
+        }
+    }
 }
 
 /// How tall the flyout of [`UnderWindow`]'s Alpha group measures.

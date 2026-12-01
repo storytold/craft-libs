@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, NoValue, Outcome, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
@@ -25,6 +25,7 @@ use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, Prese
 
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::overlay::CloseReason;
+use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
 
 use craft_theme::Srgba;
@@ -88,6 +89,8 @@ craft_ui::words! {
         /// The Color Profile entry of [`NewDocumentDialog::unmanaged_profile`]: no profile is embedded.
         dont_color_manage: "newDocument.dontColorManage" = "Don't Color Manage";
         background: "newDocument.background" = "Background Contents";
+        /// The disclosure under Background Contents that holds Color Profile and Pixel Aspect Ratio.
+        advanced_options: "newDocument.advancedOptions" = "Advanced Options";
         white: "newDocument.white" = "White";
         black: "newDocument.black" = "Black";
         background_color: "newDocument.backgroundColor" = "Background Color";
@@ -111,7 +114,7 @@ craft_ui::words! {
         depth_1: "newDocument.depth1" = "1 bit";
         depth_8: "newDocument.depth8" = "8 bit";
         depth_16: "newDocument.depth16" = "16 bit";
-        depth_32: "newDocument.depth32" = "32 bit (float)";
+        depth_32: "newDocument.depth32" = "32 bit";
         orientation: "newDocument.orientation" = "Orientation";
         pixel_aspect: "newDocument.pixelAspect" = "Pixel Aspect Ratio";
         square_pixels: "newDocument.pixelAspectSquare" = "Square Pixels";
@@ -334,8 +337,17 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
     }
 }
 
-/// Leave most of the dialog to the presets and keep the details column at a consistent share of the width.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
+/// The presets take the width the details column leaves; the details keep their width as the dialog resizes.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
+
+/// The width of the details column, in points.
+const DETAILS_WIDTH: f32 = 310.0;
+
+/// The size the dialog opens at until the user resizes it, in points: 3:2.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+
+/// The least size the user can resize the dialog to, in points.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -386,11 +398,12 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     let mut right = Right::default();
     cards::tabs(ui, &session, &read, &mut left);
     Divider::horizontal().show(ui);
-    Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
-        Stack::new().fill().show(ui, |ui, _| {
+    Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+        // The cards scroll in a sunken pane, so the part that scrolls reads apart from the details beside it.
+        Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
             cards::show(ui, &session, values, &read, &mut left);
         });
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             details::show(ui, &mut session, values, &read, &mut answers, &mut right);
         });
     });
@@ -468,9 +481,10 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
 /// - Details: Name with the Save Document Preset icon, Width and Height with their units, Orientation, Artboards,
-///   Resolution, Color Mode, Depth, Color Profile, Pixel Aspect Ratio (the built-in ratios, then the app's
-///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)) and Background Contents. Bitmap takes only 1
-///   bit and offers no Transparent background ([`DocumentOptions::fitted`]).
+///   Resolution, Color Mode, Depth, Background Contents, then an Advanced Options disclosure (open by default)
+///   holding Color Profile and Pixel Aspect Ratio (the built-in ratios, then the app's
+///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)). Bitmap takes only 1 bit and offers no
+///   Transparent background ([`DocumentOptions::fitted`]).
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
@@ -690,9 +704,13 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         if let Some(opening) = opening {
             dialog = dialog.opening(opening);
         }
-        if let Some(key) = remember {
-            dialog = dialog.shaped(move |dialog| dialog.remember(key));
-        }
+        dialog = dialog.shaped(move |dialog| {
+            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            match remember {
+                Some(key) => dialog.remember(key),
+                None => dialog,
+            }
+        });
         let shown = dialog.show(ui, |ui, form, values| body(ui, form, values, &shared));
         let events = events.into_inner();
         if !events.is_empty()

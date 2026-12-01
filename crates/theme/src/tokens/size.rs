@@ -212,6 +212,8 @@ pub struct Insets {
     pub page_margin: f32,
     /// The gap between pages and rows of pages.
     pub page_gap: f32,
+    /// The room a canvas's Fit on Screen leaves around the document at each side.
+    pub fit: f32,
 }
 
 /// One length per control size, in logical pixels: control heights, field widths.

@@ -4,10 +4,12 @@
 //! the app runs itself), and a picture in the leading icon's place.
 
 use craft_behavior::{IconId, PartKey};
+use craft_host::target::Os;
 use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
-    Arrangement, Button, ButtonChord, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
+    SplitMenuEnablement, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -155,6 +157,45 @@ enum Kind {
     Button,
     Toggle,
     Split,
+}
+
+/// A pointer's second click carries its press count, while a key counts once and a pass without input counts none.
+#[trial]
+fn a_double_click_on_a_toggle_button_reports_two_clicks_and_a_key_one() {
+    let mut frames = Frames::new();
+    let mut on = false;
+    let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(120.0, 30.0));
+    let mut frame = |events: Vec<Event>| {
+        let seen = RefCell::new(Vec::new());
+        frames.frame(events, |ui| {
+            let out = ToggleButton::new("Bold", Bind::bound(&mut on)).show_at(ui, rect);
+            seen.borrow_mut().push(out.clicks);
+            if ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("the trial checks activation in a second pass");
+            }
+        });
+        seen.into_inner()
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let at = rect.center();
+    frame(vec![moved(at)]);
+    frame(vec![press(at)]);
+    let first = frame(vec![release(at)]);
+    frame(vec![press(at)]);
+    let second = frame(vec![release(at)]);
+    assert_eq!(first[0], 1, "the first release is one click: {first:?}");
+    assert_eq!(second[0], 2, "the next release carries the double click: {second:?}");
+    assert_eq!(first[1], 0, "a second pass has no activation input: {first:?}");
+    assert_eq!(second[1], 0, "a second pass does not replay the double click: {second:?}");
+
+    frame(vec![key_press(Key::Tab, Modifiers::NONE)]);
+    let key = frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+    assert_eq!(key[0], first[0], "Space reports a single activation: {key:?}");
+    assert_eq!(key[1], 0, "the key is applied only in its input pass: {key:?}");
+    let idle = frame(vec![]);
+    assert!(idle.iter().all(|&clicks| clicks == 0), "a pass without activation reports no click: {idle:?}");
 }
 
 /// One stacked control of `kind` with `label` at `size`, shown alone: its rect and the rects of the label lines it
@@ -500,6 +541,29 @@ fn seen(type_name: &str, name: &str, show: impl Fn(&mut Ui) + 'static) -> (Optio
     (style.looks.surface.clone(), fixture.by_label(name).expect("the control").rect.width())
 }
 
+/// A stacked push or split button is a tile: where a one-line button of the same variant is a capsule, the stacked
+/// face's corners stay tighter, so its round ends never cut into the icon and label lines between them.
+#[trial]
+fn a_stacked_buttons_corners_stay_tighter_than_a_capsules() {
+    let corner = |look: Option<craft_ui::style::SurfaceLook>| f32::from(look.expect("the button has a surface").radius.nw);
+    let button = std::any::type_name::<Button<'static>>();
+    let (inline, _) = seen(button, "Create Handouts", |ui| {
+        let _ = Button::new("Create Handouts").icon(IconId::new("copy")).show(ui);
+    });
+    let (tile, _) = seen(button, "Create Handouts", |ui| {
+        let _ = Button::new("Create Handouts").icon(IconId::new("copy")).arrangement(Arrangement::Stacked).show(ui);
+    });
+    assert!(corner(tile) < corner(inline), "a stacked button's corners are tighter than the capsule's");
+    let split = std::any::type_name::<SplitButton<'static, usize>>();
+    let (inline, _) = seen(split, "Paste", |ui| {
+        let _ = SplitButton::new("Paste", &[Entry::new(1_usize, "Keep text only")]).show(ui);
+    });
+    let (tile, _) = seen(split, "Paste", |ui| {
+        let _ = SplitButton::new("Paste", &[Entry::new(1_usize, "Keep text only")]).arrangement(Arrangement::Stacked).show(ui);
+    });
+    assert!(corner(tile) < corner(inline), "a stacked split button's corners are tighter than the capsule's");
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(
@@ -509,6 +573,33 @@ fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
         },
         show,
     );
+}
+
+/// A stacked button or toggle takes the control corners: the capsule an inline button may take, stretched over an
+/// icon and two label lines, drew a pressed ribbon pen as an oval.
+#[trial]
+fn a_stacked_buttons_surface_keeps_control_corners_and_never_turns_oval() {
+    let corner = |type_name: &'static str, stacked: bool| {
+        let arrangement = if stacked { Arrangement::Stacked } else { Arrangement::Inline };
+        let mut fixture = Fixture::new(move |ui| {
+            in_ribbon(ui, |ui| {
+                let mut on = true;
+                let _ = ToggleButton::new("Red Pen", Bind::bound(&mut on)).icon(IconId::new("copy")).arrangement(arrangement).show(ui);
+                let _ = Button::new("Pictures").icon(IconId::new("copy")).arrangement(arrangement).show(ui);
+            });
+        });
+        fixture.settle();
+        let style = fixture.styles_of(type_name).into_iter().next().expect("the control resolved its style");
+        let surface = style.looks.surface.clone().expect("the control has a surface");
+        let label = if type_name.contains("Toggle") { "Red Pen" } else { "Pictures" };
+        (f32::from(surface.radius.nw), fixture.by_label(label).expect("the control").rect)
+    };
+    for type_name in [std::any::type_name::<ToggleButton<'static>>(), std::any::type_name::<Button<'static>>()] {
+        let (radius, rect) = corner(type_name, true);
+        assert!(radius < rect.height() / 4.0, "{type_name}: a stacked face's corners stay small against its height {rect:?}: {radius}");
+        let (inline, _) = corner(type_name, false);
+        assert!(radius <= inline, "{type_name}: a stacked face is never rounder than an inline one: {radius} against {inline}");
+    }
 }
 
 /// In a ribbon a push or split button that asks for no variant is flat at rest: it draws the ghost surface, and its
@@ -874,10 +965,18 @@ fn a_side_menus_row_shows_the_standard_icon() {
 }
 
 /// An icon-only button in a side menu (WordCraft's Back arrow on the File rail) reads in the menu's ink, as a `Button`
-/// row's icon does, not in the dark ghost ink that vanished on the brand surface; elsewhere it keeps its own ink.
+/// row's icon does, not in the dark ghost ink that vanished on the brand surface; elsewhere it keeps its own ink. A side
+/// menu reads in the ink of the surface it stands on: on a chrome rail (DeckCraft's File rail) that ink still reads
+/// as text on the chrome.
 #[trial]
 fn a_side_menus_icon_button_reads_in_the_menus_ink() {
-    let rest = |side: bool, icon_only: bool| {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, text_contrast_min};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::style::tokens;
+
+    // The button's rest icon ink in `mode`, inside a side menu when `side`, the menu standing on `surface` when given.
+    let rest = |surface: Option<SurfaceKind>, side: bool, icon_only: bool, mode: Mode| {
         let mut fixture = Fixture::new(move |ui| {
             let show = |ui: &mut Ui| {
                 if icon_only {
@@ -886,25 +985,40 @@ fn a_side_menus_icon_button_reads_in_the_menus_ink() {
                     let _ = Button::new("Print").icon(IconId::new("print")).variant(Variant::GHOST).show(ui);
                 }
             };
+            let stand = |ui: &mut Ui| match surface {
+                Some(kind) => {
+                    let _ = Stack::new().surface(kind).show(ui, |ui, _| show(ui));
+                }
+                None => show(ui),
+            };
             if side {
                 with_env(
                     ui,
                     |overrides| {
                         overrides.values.set(ControlPlace::SideMenu);
                     },
-                    show,
+                    stand,
                 );
             } else {
-                show(ui);
+                stand(ui);
             }
         });
-        fixture.settle();
+        fixture.theme(mode, Contrast::Standard).settle();
         let kind = if icon_only { std::any::type_name::<IconButton<'static>>() } else { std::any::type_name::<Button<'static>>() };
         let style = fixture.styles_of(kind).into_iter().next().expect("the button resolved its style");
         style.looks.icons.first().expect("the button has an icon look").color.off.rest.egui()
     };
-    assert_eq!(rest(true, true), rest(true, false), "the icon button takes the ink of the menu's rows");
-    assert_ne!(rest(true, true), rest(false, true), "outside a side menu it keeps its own ink");
+    let brand = Some(SurfaceKind::Brand);
+    assert_eq!(rest(brand, true, true, Mode::Light), rest(brand, true, false, Mode::Light), "the icon button takes the ink of the menu's rows");
+    assert_ne!(rest(brand, true, true, Mode::Light), rest(None, false, true, Mode::Light), "outside a side menu it keeps its own ink");
+
+    let chrome = Some(SurfaceKind::Chrome);
+    for mode in [Mode::Light, Mode::Dark] {
+        let ink = rest(chrome, true, true, mode);
+        assert_eq!(ink, rest(chrome, true, false, mode), "on a chrome rail the icon button takes the ink of the menu's rows in {mode:?}");
+        let ratio = contrast_ratio(Rgba(ink.to_array()), tokens(mode, Contrast::Standard).color.surface.chrome);
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "a side menu on chrome reads at {ratio:.2} in {mode:?}");
+    }
 }
 
 /// The command the arrow trial's split button is bound to.
@@ -914,6 +1028,128 @@ fn a_side_menus_icon_button_reads_in_the_menus_ink() {
 enum SplitCommand {
     #[command(label = "Trace")]
     Trace,
+    #[command(label = "Alternative")]
+    Alternative,
+}
+
+/// Independently available menus must not inherit a disabled main command, enable that action, or escape a disabled
+/// parent. Body menus declare availability and keep each row's own command eligibility.
+#[trial]
+fn an_independent_split_menu_keeps_its_actions_reachable_without_enabling_the_main_command() {
+    for body in [false, true] {
+        let state = Rc::new(Cell::new((false, true, true, true)));
+        let settings = Rc::clone(&state);
+        let actions = Rc::new(Cell::new((0, 0)));
+        let fired = Rc::clone(&actions);
+        let mut fixture = Fixture::new(move |ui| {
+            let (main, menu, parent, independent) = settings.get();
+            craft_ui::layout_components::Stack::new().enabled(parent).command_scope(SplitCommand::SCOPE).show(ui, |ui, scope| {
+                while let Some((command, _)) = scope.take_command::<SplitCommand>() {
+                    let (main, alternate) = fired.get();
+                    fired.set(match command {
+                        SplitCommand::Trace => (main + 1, alternate),
+                        SplitCommand::Alternative => (main, alternate + 1),
+                    });
+                }
+                scope.publish(SplitCommand::Trace, CommandState::new().enabled(main));
+                scope.publish(SplitCommand::Alternative, CommandState::new().enabled(menu));
+                let entries = [Entry::new(0u8, "Unavailable").enabled(false), Entry::new(1, "Alternative").enabled(menu)];
+                let menu = if body {
+                    SplitMenu::Body(Box::new(|ui, _| {
+                        MenuItem::command(SplitCommand::Trace).show(ui);
+                        MenuItem::command(SplitCommand::Alternative).show(ui);
+                    }))
+                } else {
+                    SplitMenu::Entries(&entries)
+                };
+                let out = SplitButton::command(SplitCommand::Trace, menu)
+                    .menu_enablement(if independent { SplitMenuEnablement::Independent } else { SplitMenuEnablement::FollowCommand })
+                    .body_menu_available(settings.get().1)
+                    .icon(IconId::new("copy"))
+                    .arrangement(if body { Arrangement::Stacked } else { Arrangement::Inline })
+                    .arrow_label("Trace options")
+                    .show(ui);
+                if out.chosen.is_some() {
+                    let (main, alternate) = fired.get();
+                    fired.set((main, alternate + 1));
+                }
+                assert!(!out.activated || main, "an unavailable main command never reports activation");
+            });
+        });
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the menu part");
+        let main = fixture.by_label("Trace").expect("the split").rect;
+        let main_at = if body { pos2(main.center().x, (main.top() + arrow.rect.top()) / 2.0) } else { main.left_center() + vec2(2.0, 0.0) };
+        fixture.click_at(main_at).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(actions.get().0, 0, "neither pointer nor keyboard enables the main command");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "Down reaches the independent menu");
+        // The body's unavailable row shares the split's own name, so it is looked up among the menu's rows.
+        let disabled = if body {
+            fixture.by_role(Role::MENU_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Trace"))
+        } else {
+            fixture.by_label("Unavailable")
+        };
+        let disabled = disabled.expect("the unavailable row");
+        assert!(fixture.tree().is_disabled_key(disabled.node), "each menu row retains its own eligibility");
+        let alternate = fixture.by_label("Alternative").expect("the available alternative");
+        fixture.click(&alternate).settle();
+        assert!(actions.get().1 > 0, "the available alternative runs");
+        assert_eq!(actions.get().0, 0, "choosing an alternative never runs the main command");
+        let before = actions.get();
+
+        state.set((true, false, true, true));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the unavailable menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "an unavailable menu reports disabled even with an enabled main");
+        fixture.click(&arrow).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "an unavailable menu stays closed");
+        assert_eq!(actions.get(), before, "the unavailable arrow cannot run the main action");
+
+        state.set((false, true, false, true));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the disabled parent's menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "parent disabling reaches the independent menu");
+        fixture.click(&arrow).key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "a disabled parent prevents opening");
+
+        state.set((false, true, true, false));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the default menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "the default policy still follows the main command");
+        fixture.click(&arrow).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "the default policy stays unchanged");
+    }
+}
+
+/// The names of the buttons `fixture` shows, in tree order.
+fn button_names(fixture: &Fixture) -> Vec<String> {
+    fixture.by_role(Role::BUTTON).into_iter().filter_map(|target| fixture.tree().name_of(target.node).map(str::to_owned)).collect()
+}
+
+/// A split button's arrow part without its own label is named after the main part's label, so the two parts never
+/// share one name and a lookup by name finds each of them.
+#[trial]
+fn a_split_buttons_arrow_is_named_after_its_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let entries = [Entry::new(0u8, "Keep Text Only")];
+        let _ = SplitButton::new("Paste", &entries).show(ui);
+    });
+    fixture.settle();
+    let names = button_names(&fixture);
+    assert_eq!(names.iter().filter(|name| *name == "Paste").count(), 1, "one part is the label: {names:?}");
+    assert!(names.iter().any(|name| name.starts_with("Paste") && name != "Paste"), "the arrow is named after the label: {names:?}");
+}
+
+/// A stacked label's own line break ("Effect\nOptions") shows two lines and is read as one: the name has no break.
+#[trial]
+fn a_stacked_labels_line_break_reads_as_a_space() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Button::new("Effect\nOptions").arrangement(Arrangement::Stacked).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(button_names(&fixture), ["Effect Options"]);
 }
 
 /// A click on a split button's arrow opens its menu and never runs the action, read from the output or bound as a
@@ -961,6 +1197,52 @@ fn a_split_buttons_arrow_never_runs_its_action() {
     let main = fixture.by_label("Trace").expect("the split button");
     fixture.click_at(Pos2::new(main.rect.left() + 4.0, main.rect.center().y)).settle();
     assert_eq!(fired.get(), 1, "the main part fires it");
+}
+
+/// A stacked split routes its icon to the action and both label lines and the chevron to its menu.
+#[trial]
+fn a_stacked_splits_icon_runs_its_action_and_its_label_and_chevron_open_the_menu() {
+    let ran = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ran);
+    let label = "Page\nNumber";
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Page number options")];
+        if SplitButton::new(label, &entries)
+            .icon(IconId::new("copy"))
+            .arrangement(Arrangement::Stacked)
+            .arrow_label("Number options")
+            .show(ui)
+            .activated
+        {
+            count.set(count.get() + 1);
+        }
+    });
+    fixture.settle();
+    let main = fixture.by_label("Page Number").expect("the stacked split").rect;
+    let arrow = fixture.by_label("Number options").expect("the menu part").rect;
+    let lines: Vec<_> = fixture.texts().iter().filter(|run| label.lines().any(|line| line == run.text.as_str())).map(|run| run.rect).collect();
+    let first = lines.first().expect("the first label line");
+    let last = lines.last().expect("the last label line");
+    assert!(last.top() > first.top(), "the label has two separate lines");
+    let icon = pos2(main.center().x, (main.top() + first.top()) / 2.0);
+    let chevron = fixture
+        .shape_bounds()
+        .iter()
+        .find(|shape| {
+            arrow.contains_rect(**shape) && shape.left() > last.right() && shape.center().y >= last.top() && shape.center().y <= last.bottom()
+        })
+        .expect("the chevron is painted after the last label line")
+        .center();
+    fixture.click_at(icon).settle();
+    assert!(ran.get() > 0, "a click on the icon runs the action");
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the icon does not open the menu");
+    let after_icon = ran.get();
+    for at in [first.center(), last.center(), chevron] {
+        fixture.click_at(at).settle();
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "each label line and the chevron open the menu");
+        assert_eq!(ran.get(), after_icon, "the menu part never runs the action");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 /// A split button's body that closes itself (a colour palette's swatch pick) closes the split's menu layer: before,
@@ -1201,6 +1483,26 @@ fn a_command_button_shows_its_chord_until_the_room_is_short() {
     let (plain_chord, _) = command_shown("trial.plain", ButtonChord::Trailing, 400.0);
     let (plain_hidden, _) = command_shown("trial.plain", ButtonChord::Hidden, 400.0);
     assert_eq!(plain_chord, plain_hidden, "a command with no chord shows none");
+}
+
+/// The command-search opener's chord part is named by the chord spoken, the name its `Kbd` face gives itself, not by
+/// the command's label.
+#[trial]
+fn a_command_search_chord_part_is_named_by_its_chord_spoken() {
+    // Not a Ctrl+Alt+F-key: Linux reserves those for its virtual consoles, so the keymap would drop the default and the
+    // opener would show no chord.
+    let find = CommandDef::new(CommandRef::new("demo.find"), "Find", Scope::app())
+        .with_default(Binding::parse("Cmd+Alt+K").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![find], 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(|ui| {
+        CommandSearch::new(CommandRef::new("demo.find"), "Search commands").show(ui);
+    });
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let opener = fixture.by_label("Search commands").expect("the opener is named by its placeholder");
+    let chord = fixture.by_label("Ctrl+Alt+K").expect("a node is named by the opener's chord spoken");
+    assert!(opener.rect.contains(chord.rect.center()), "the chord's node is the opener's chord part: {:?} in {:?}", chord.rect, opener.rect);
+    assert!(fixture.by_label("Find").is_none(), "no node is named by the command's label");
 }
 
 /// A toggle button says whether it is pressed both ways: on is pressed and off is not pressed, bound to a value or
