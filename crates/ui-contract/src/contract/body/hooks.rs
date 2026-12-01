@@ -608,9 +608,6 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             if plan.real {
                 crate::runtime::focus::end_body(&plan.ctx, plan.id);
             }
-            if plan.real && props.end.is_some() {
-                self.end_step(comp, ui, cx, &mut plan);
-            }
         } else {
             // A collapsed body keeps its last full size in layout memory, so opening it again places by that size
             // and asks for no discard pass.
@@ -620,6 +617,12 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             }
         }
         self.close_label(&mut plan);
+        // The real run shows the end region after the body, in reading order, and outside the label scope, as the
+        // measuring run does: its controls (a row's keyframe buttons) are not the labelled control, so they report no
+        // narrowest width to the label and the kept transcript matches the real run.
+        if plan.real && plan.is_open && props.end.is_some() {
+            self.end_step(comp, ui, cx, &mut plan);
+        }
         // B4 footer: under the control column of a label-scoped container, which starts where the label step put
         // the control.
         if props.footer.is_some() {

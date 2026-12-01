@@ -199,6 +199,38 @@ fn animation_toggle_exposes_its_automation_key() {
     assert_eq!(fixture.tree().find_key("animation").len(), 1);
 }
 
+/// An inspector's rows, each a field with its keyframe navigator pinned to the row's end (`Field::trailing`), lay out
+/// once: a frame after they settled runs one pass, so a playing inspector is not laid out twice per frame.
+#[trial]
+fn fields_with_trailing_navigators_settle_to_one_pass() {
+    use craft_ui::form::{Field, FieldGroup};
+    use craft_ui::layout_components::{Row, Stack};
+    use craft_ui::text::{FieldLook, NumberField, NumberFit};
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().scroll(craft_ui::contract::Scroll::vertical()).show(ui, |ui, _| {
+            FieldGroup::new("Properties").labels(craft_ui::contract::LabelScheme::Inspector).show(ui, |ui, _| {
+                for (label, animated) in [("Position", true), ("Scale", false), ("Opacity", true)] {
+                    Field::new(label)
+                        .trailing(move |ui, _| {
+                            let _ = craft_timeline::ui::KeyframeNavigator::new(label, true, false, false).animated(animated).show(ui);
+                        })
+                        .show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                let mut value = Some(12.0);
+                                NumberField::new(label, Bind::bound(&mut value)).look(FieldLook::Inline).fit(NumberFit::Value).show(ui);
+                            });
+                        });
+                }
+            });
+        });
+    });
+    fixture.settle();
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(fixture.passes(), 1, "a settled inspector lays its rows out in one pass");
+    }
+}
+
 #[trial]
 fn two_navigators_name_their_buttons_by_their_property() {
     let mut fixture = Fixture::new(|ui| {
