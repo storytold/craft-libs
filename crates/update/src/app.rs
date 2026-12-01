@@ -3,7 +3,8 @@
 /// A Craft App, as its releases and installers know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct App {
-    /// Machine name: repo, binary, package and asset stem (`photocraft`).
+    /// Machine name: repo, package and asset stem (`photocraft`), and the program's name unless
+    /// [`program`](Self::program) says otherwise.
     pub id: &'static str,
     /// Display name (`PhotoCraft`).
     pub name: &'static str,
@@ -25,6 +26,9 @@ pub struct App {
     pub developer: &'static str,
     /// Existing package identity when it differs from the suite's `ai.storyteller.<id>` convention.
     pub bundle_id_override: Option<&'static str>,
+    /// The program's file name (without `.exe`) when it differs from `id`, such as an app whose
+    /// releases are `aischatcraft-<version>-…` but whose program is `aiscraft`. `None`: `id`.
+    pub program: Option<&'static str>,
 }
 
 /// The developer of every app in the storytold organisation.
@@ -44,6 +48,7 @@ impl App {
             accent: None,
             developer: DEVELOPER,
             bundle_id_override: None,
+            program: None,
         }
     }
 
@@ -72,6 +77,23 @@ impl App {
         std::iter::once(self.id).chain(self.former_ids.iter().copied())
     }
 
+    /// The program's file name, without `.exe`: [`program`](Self::program) when set, else `id`.
+    pub fn program(&self) -> &'static str {
+        self.program.unwrap_or(self.id)
+    }
+
+    /// File names (without `.exe`) this app's program may have, current first: the program name,
+    /// then each asset stem, since a program named after a former id is still this app's.
+    pub fn programs(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.program.into_iter().chain(self.stems())
+    }
+
+    /// Whether `name` (a file name without `.exe`) is one of [`programs`](Self::programs),
+    /// ignoring ASCII case as Windows does.
+    pub fn is_program_name(&self, name: &str) -> bool {
+        self.programs().any(|program| program.eq_ignore_ascii_case(name))
+    }
+
     /// Display names this app's installers may have registered, current first.
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         std::iter::once(self.name).chain(self.former_names.iter().copied())
@@ -94,5 +116,25 @@ pub(crate) mod tests {
         assert_eq!(app.bundle_id(), "ai.artcraft.app");
         assert_eq!(app.stems().collect::<Vec<_>>(), ["artcraft"]);
         assert_eq!(App::new("photocraft", "PhotoCraft", "Photos", "storytold/photocraft").bundle_id(), "ai.storyteller.photocraft");
+    }
+
+    /// An app whose program is not named after its release assets.
+    pub(crate) const RENAMED_PROGRAM: App = App {
+        program: Some("acmecraft"),
+        former_ids: &["acmeoldcraft"],
+        ..App::new("acmechatcraft", "ACME Chat", "Chat", "storytold/acmechatcraft")
+    };
+
+    #[trial]
+    fn a_program_named_apart_from_its_assets_is_still_the_apps_program() {
+        let app = RENAMED_PROGRAM;
+        assert_eq!(app.program(), "acmecraft");
+        assert_eq!(app.stems().collect::<Vec<_>>(), ["acmechatcraft", "acmeoldcraft"]);
+        for name in ["acmecraft", "AcmeCraft", "acmechatcraft", "acmeoldcraft"] {
+            assert!(app.is_program_name(name), "{name}");
+        }
+        for name in ["acmecraft-cli", "photocraft", ""] {
+            assert!(!app.is_program_name(name), "{name}");
+        }
     }
 }

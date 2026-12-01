@@ -83,7 +83,7 @@ pub fn unpack(app: &App, file: &Path, staging: &Path) -> Result<PathBuf, String>
         return Err("archive exceeds maximum size".into());
     }
     let top = single_top_folder(staging)?;
-    if top.join("bin").join(app.id).is_file() {
+    if top.join("bin").join(app.program()).is_file() {
         return Ok(top);
     }
     // Flat layout: put each file where /usr/local keeps it.
@@ -99,8 +99,8 @@ pub fn unpack(app: &App, file: &Path, staging: &Path) -> Result<PathBuf, String>
     std::fs::create_dir_all(&tree).map_err(|e| e.to_string())?;
     let id = app.bundle_id();
     for (from, to) in [
-        (top.join(app.id), tree.join("bin").join(app.id)),
-        (top.join(format!("{}-cli", app.id)), tree.join("bin").join(format!("{}-cli", app.id))),
+        (top.join(app.program()), tree.join("bin").join(app.program())),
+        (top.join(format!("{}-cli", app.program())), tree.join("bin").join(format!("{}-cli", app.program()))),
         (top.join(format!("{id}.desktop")), tree.join("share/applications").join(format!("{id}.desktop"))),
         (top.join(format!("{id}.png")), tree.join("share/pixmaps").join(format!("{id}.png"))),
     ] {
@@ -121,7 +121,7 @@ pub fn unpack(app: &App, file: &Path, staging: &Path) -> Result<PathBuf, String>
             std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
         }
     }
-    if !tree.join("bin").join(app.id).is_file() {
+    if !tree.join("bin").join(app.program()).is_file() {
         return Err("the download doesn't contain the app".into());
     }
     Ok(tree)
