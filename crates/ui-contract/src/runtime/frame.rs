@@ -901,6 +901,10 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // H5: install the root `Env` and the theme styles' direction from `FrameInput.root`.
     let env = Env::from_root(&ctx, &input.root, input.host, scale::pixels_per_point(&ctx));
     style::set_theme_direction(&ctx, ui, env.direction.is_rtl());
+    let surface = &env.tokens.color.surface;
+    let egui_color = |c: craft_theme::Rgba| egui::Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
+    let fills = style::ThemeFills { panel: egui_color(surface.panel), window: egui_color(surface.raised), field: egui_color(surface.sunken) };
+    style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
     Env::set_root(&ctx, viewport, env.clone());
     drop(Env::install_for(ui, env));
     // H7: focus moves and the press classification, then the pass's intents, then the wheel split.

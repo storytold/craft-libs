@@ -224,6 +224,17 @@ pub struct DocumentTabsOutput<D> {
 
 type Area<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
+/// Which of a strip's closable tabs show their close button, and where ([`DocumentTabs::closes`]). Either way every
+/// closable tab closes by the Close command and a middle click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabCloses {
+    /// Every closable tab, on the platform's side of its title ([`close_side`](super::close_side)).
+    #[default]
+    Platform,
+    /// The shown tab only, before its title at the reading start: FilmCraft's sequence tabs.
+    ShownBeforeTitle,
+}
+
 /// The tab strip of one document group. Give the strips of all groups the same `accepts` rule (the default takes
 /// every group) and a tab dropped from one reaches the other as `DroppedInto`.
 #[must_use = "show the tabs with `show`"]
@@ -242,6 +253,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
     sizing: Option<Sizing>,
+    closes: TabCloses,
 }
 
 impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> DocumentTabs<'a, D> {
@@ -260,7 +272,14 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             leading: None,
             trailing: None,
             sizing: None,
+            closes: TabCloses::Platform,
         }
+    }
+
+    /// Which closable tabs show their close button, and where.
+    pub fn closes(mut self, closes: TabCloses) -> Self {
+        self.closes = closes;
+        self
     }
 
     /// Sizes the strip: [`Sizing::Content`] takes its tabs' width, so a host row aligned to its end sets the tabs
@@ -341,6 +360,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             wheel_selects,
             key: strip_key,
             sizing,
+            closes,
         } = self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
@@ -392,7 +412,12 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 let Some((index, document)) = tabs.iter().enumerate().find(|(_, tab)| &tab.id == key) else {
                     return Tab::new(Label::default()).closable(false);
                 };
-                let mut tab = Tab::new(document.label.clone()).closable(document.closable);
+                let mut tab = Tab::new(document.label.clone());
+                tab = match closes {
+                    TabCloses::Platform => tab.closable(document.closable),
+                    // The tab's button shows on the shown tab only; the strip's `can_close` keeps the others closable.
+                    TabCloses::ShownBeforeTitle => tab.closable(document.closable && selected.as_ref() == Some(key)).close_before_title(),
+                };
                 // A tab's own key is whole; a tab without one is named by its place under the strip's key.
                 let tab_key =
                     document.key.clone().or_else(|| strip_key.as_deref().map(|strip| crate::runtime::access::part_key(strip, &index.to_string())));

@@ -678,12 +678,9 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
     let legend_below = env.options.keyboard_place == KeyboardPlace::Above;
     // The legend: each word on the solid fill its keys take.
     let legend = |ui: &mut Ui| {
-        for (tone, word) in [
-            (Tone::Accent, &words.application),
-            (Tone::Warn, &words.panel_or_context),
-            (Tone::Bad, &words.both),
-            (Tone::Info, &words.modifier_on),
-        ] {
+        for (tone, word) in
+            [(Tone::Accent, &words.application), (Tone::Warn, &words.panel_or_context), (Tone::Bad, &words.both), (Tone::Info, &words.modifier_on)]
+        {
             Badge::new(word.clone()).variant(Variant::look(Emphasis::Solid, tone)).id_salt(("shortcuts.legend", word.as_str())).show(ui);
         }
     };
