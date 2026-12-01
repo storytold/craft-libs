@@ -181,6 +181,7 @@ enum Lane {
 /// the end items.
 #[derive(Clone, Debug)]
 struct Fitting {
+    first: usize,
     selected: usize,
     mode: FitMode,
     /// The contextual tabs, by position; empty when the strip has no `roles`.
@@ -307,7 +308,22 @@ impl StripLayout {
             .collect();
         let selected = lane.iter().position(|place| matches!(*place, Lane::Tab(at) if at == *selected)).unwrap_or(usize::MAX);
         let minimum = min.iter().copied().fold(0.0, f32::max);
-        let fit = mode.fit(&padded, selected, &held, (*width - ends_room).max(0.0) + tab_gap, minimum + tab_gap, *height);
+        let available = (*width - ends_room).max(0.0) + tab_gap;
+        let mut fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height);
+        if fitting.first > 0 && !fit.overflow.is_empty() && ghosts.is_empty() {
+            // Reserve the existing overflow button, including at the far end where only earlier tabs are hidden.
+            let room = available - fit.overflow_width;
+            let mut start = padded.len() - 1;
+            let mut used = padded[start].min(minimum + tab_gap);
+            while start > 0 && used + padded[start - 1].min(minimum + tab_gap) <= room {
+                start -= 1;
+                used += padded[start].min(minimum + tab_gap);
+            }
+            let start = fitting.first.min(start);
+            let visible = mode.fit(&padded[start..], 0, &[], room, minimum + tab_gap, 0.0);
+            fit.shown = visible.shown.into_iter().map(|(index, width)| (start + index, width)).collect();
+            fit.overflow = (0..start).chain(visible.overflow.into_iter().map(|index| start + index)).collect();
+        }
         *shown = vec![false; count];
         *left = vec![*width; count];
         *wide = vec![0.0; count];
@@ -517,6 +533,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// Ctrl or Cmd held.
     #[prop(flag)]
     wheel_selects: bool,
+    /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
+    #[prop]
+    wheel_browse: Option<egui::Id>,
     /// Which tabs may be dragged.
     #[prop(func = "Fn(&K) -> bool")]
     can_drag: Option<RowTest<'a, K>>,
@@ -580,6 +599,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             shown: None,
             tear_off: false,
             wheel_selects: false,
+            wheel_browse: None,
             can_drag: None,
             can_close: None,
             roles: None,
@@ -613,6 +633,42 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     pub fn takes_drop(mut self, kind: DropKind<'a, K>) -> Self {
         self.drops.push(kind);
         self
+    }
+
+    fn browse(&self, cx: &mut Cx<'_, Self>, id: egui::Id) {
+        let report = self.report();
+        let ctx = cx.core.ctx.clone();
+        let (shown, mut first, mut carry) = ctx.data(|d| d.get_temp::<(Option<K>, usize, f32)>(id)).unwrap_or_default();
+        if self.shown != shown || report.hidden.is_empty() {
+            first = 0;
+            carry = 0.0;
+        } else if first > 0 {
+            first = report.placed.first().map_or(0, |row| row.0);
+        }
+        if !report.hidden.is_empty()
+            && let Some(wheel) = cx.take_wheel().filter(|w| !w.mods.ctrl && !w.mods.cmd)
+        {
+            // A native horizontal gesture follows the physical strip; a vertical wheel follows reading order.
+            let delta = if wheel.scroll.x != 0.0 { if cx.flow.is_rtl() { wheel.scroll.x } else { -wheel.scroll.x } } else { -wheel.scroll.y };
+            let notch = self.items.wheel_notch(cx.style.line).points(cx.rect.height());
+            if delta.is_finite() && notch > 0.0 {
+                if carry * delta < 0.0 {
+                    carry = 0.0;
+                }
+                carry += delta / notch;
+                let steps = carry.trunc() as isize;
+                carry -= steps as f32;
+                if steps != 0 {
+                    let last = self.texts.borrow().len().saturating_sub(1);
+                    let can_advance = first == 0 || report.hidden.iter().any(|&i| i > report.placed.last().map_or(0, |p| p.0));
+                    if steps < 0 || can_advance {
+                        first = first.saturating_add_signed(steps).min(last);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(id, (self.shown.clone(), first, carry)));
     }
 
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:
@@ -786,7 +842,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
 
     fn sense(&self) -> Sense {
         let mut sense = <<Self as Meta>::Shape as ShowShape>::DEFAULT_SENSE;
-        if self.wheel_selects {
+        if self.wheel_browse.is_some() {
+            sense |= Sense::WHEEL_X | Sense::WHEEL_Y;
+        } else if self.wheel_selects {
             sense |= Sense::WHEEL_Y;
         }
         // A middle click on a tab closes it where the kind closes on one: the collection reports it on the tab.
@@ -864,7 +922,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             }
         }
         self.track_leaving(cx);
-        self.wheel_step(cx);
+        if let Some(id) = self.wheel_browse {
+            self.browse(cx, id);
+        } else {
+            self.wheel_step(cx);
+        }
         if !self.tear_off {
             return;
         }
@@ -1004,7 +1066,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         // Each end item is measured in this pass, with its label and icon only.
         let ends = self.trailing.iter().map(|end| end.fit_item(cx)).collect();
         let look = cx.env::<super::DocumentTabLook>();
-        let fitting = Fitting { selected, mode: self.kind.fit_mode_in(look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
+        let first = self
+            .wheel_browse
+            .and_then(|id| cx.frame_ctx().data(|d| d.get_temp::<(Option<K>, usize, f32)>(id)))
+            .filter(|(shown, _, _)| shown == &self.shown)
+            .map_or(0, |(_, first, _)| first);
+        let fitting = Fitting { first, selected, mode: self.kind.fit_mode_in(look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
         // Shrinking document tabs stand apart by the inline gap; the other kinds and looks touch.
         let tab_gap = if self.kind.shrinks_in(look) { cx.tokens.space.gap.inline } else { 0.0 };
         StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), tab_gap, fitting, self.report.clone(), cx.frame_ctx().clone())
