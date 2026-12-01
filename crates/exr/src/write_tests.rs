@@ -3,7 +3,10 @@ use std::io::{self, Cursor, Seek, SeekFrom, Write};
 
 use crate::decode::{self, Compression, Error, Limits, MAX_HEADER_ATTRIBUTES, SampleType, Samples, Window, f16};
 use crate::seek::{Index, Request, read_planes};
-use crate::write::{Channel, Metadata, Part, RowSamples, TilePart, TileWriter, write_scanlines, write_scanlines_with_metadata, write_tiles};
+use crate::write::{
+    Channel, Metadata, Part, RowSamples, TilePart, TileWriter, write_scanlines, write_scanlines_with_metadata, write_scanlines_with_workers,
+    write_tiles, write_tiles_with_workers,
+};
 
 const WINDOW: Window = Window { x: -3, y: -5, width: 64, height: 35 };
 const HALF: Channel<'_> = Channel { name: "R", sample: SampleType::F16 };
@@ -313,6 +316,50 @@ fn single_part_lossless_round_trips_all_sample_types() {
         assert_eq!(decoded.channel("Z").unwrap().samples, Samples::F32(whole_plane(WINDOW, depth_value)));
         assert_eq!(decoded.channel("R").unwrap().samples, Samples::F16(whole_plane(WINDOW, |row, x| half_value(row, 1, x))));
         assert_eq!(decoded.channel("ID").unwrap().samples, Samples::U32(whole_plane(WINDOW, id_value)));
+    }
+}
+
+#[test]
+fn parallel_compression_writes_the_serial_bytes() {
+    // Blocks large enough to be compressed on several threads: at least three per compressor, and
+    // more than the writer keeps in flight for ZIP1.
+    for compression in [
+        Compression::Rle,
+        Compression::Zip1,
+        Compression::Zip16,
+        Compression::Piz,
+        Compression::Pxr24,
+        Compression::B44,
+        Compression::B44a,
+        Compression::Dwaa,
+        Compression::Dwab,
+    ] {
+        let rows = decode::to_exr_compression(compression).scan_lines_per_block().max(32) as u32;
+        let window = Window { width: 2048, height: 3 * rows + 4, ..WINDOW };
+        let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression };
+        let write = |workers| {
+            let mut out = Cursor::new(Vec::new());
+            write_scanlines_with_workers(&mut out, window, &[part], &Metadata::default(), workers, sample_row).unwrap();
+            out.into_inner()
+        };
+        assert!(write(1) == write(3), "{compression:?}");
+    }
+}
+
+#[test]
+fn parallel_tile_compression_writes_the_serial_bytes() {
+    // Four tiles of 40 KiB, one clipped at the right edge.
+    let window = Window { width: 197, height: 64, ..WINDOW };
+    for compression in [Compression::Zip16, Compression::Piz] {
+        let part = Part { name: None, data_window: window, channels: &[FLOAT, HALF, UINT], compression };
+        let tiled = TilePart { part, tile_width: 64, tile_height: 64 };
+        let write = |workers| {
+            let mut out = Cursor::new(Vec::new());
+            write_tiles_with_workers(&mut out, window, &[tiled], &Metadata::default(), workers, |_, tile, writer| fill_tile(tiled, tile, writer))
+                .unwrap();
+            out.into_inner()
+        };
+        assert!(write(1) == write(3), "{compression:?}");
     }
 }
 
