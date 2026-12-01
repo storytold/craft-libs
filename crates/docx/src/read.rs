@@ -256,6 +256,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     if let Some(p) = part(rt::NUMBERING) {
         lenient("numbering", r.read_numbering(&p));
     }
+    r.resolve_style_list_levels();
     // Without a stated mode (or settings at all) Word lays a document out as Word 2007 did.
     // Retain `compat_mode` as `None` when omitted from the source file to preserve XML fidelity on save (#3308).
     r.doc.settings.compat_mode = None;

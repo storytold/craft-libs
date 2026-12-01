@@ -333,6 +333,34 @@ impl Reader<'_> {
         t
     }
 
+    /// Give styles whose list names no level theirs (`props::unset_level`), now that the lists are
+    /// read.
+    pub(super) fn resolve_style_list_levels(&mut self) {
+        let numbering = &self.doc.numbering;
+        let sheet = &self.doc.styles;
+        let level = |n: Option<craft_wordmodel::props::NumRef>, style: &str| {
+            n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, style))
+        };
+        let own: Vec<Option<u8>> = sheet.styles.iter().map(|s| level(s.para.numbering, &s.id)).collect();
+        let old: Vec<Option<u8>> = sheet.styles.iter().map(|s| level(s.para_change.as_ref().and_then(|c| c.old.numbering), &s.id)).collect();
+        let default = level(sheet.default_para.numbering, "");
+        if own.iter().chain(&old).chain([&default]).all(Option::is_none) {
+            return;
+        }
+        let sheet = Arc::make_mut(&mut self.doc.styles);
+        for ((s, own), old) in sheet.styles.iter_mut().zip(own).zip(old) {
+            if let (Some(n), Some(level)) = (&mut s.para.numbering, own) {
+                n.level = level;
+            }
+            if let (Some(n), Some(level)) = (s.para_change.as_mut().and_then(|c| c.old.numbering.as_mut()), old) {
+                n.level = level;
+            }
+        }
+        if let (Some(n), Some(level)) = (&mut sheet.default_para.numbering, default) {
+            n.level = level;
+        }
+    }
+
     pub(super) fn read_numbering(&mut self, path: &str) -> Result<(), DocxError> {
         let Some(root) = self.xml(path)? else { return Ok(()) };
         let mut abstracts = Vec::new();
