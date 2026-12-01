@@ -73,6 +73,47 @@ impl DetailPlan {
         None
     }
 
+    /// The source regions visible in any copy of a periodic document. A view that crosses a seam
+    /// sees two disjoint intervals along that axis, never their (potentially whole-document) hull.
+    pub(super) fn periodic(view: &CanvasView, bounds: PixelRect, base: u32, side: u32, pixels_per_point: f32) -> Vec<DetailPlan> {
+        let seen = view.visible();
+        let device_zoom = view.zoom.max(view.zoom_x()) * f64::from(pixels_per_point);
+        let x = periodic_spans(seen.x0, seen.x1, bounds.width());
+        let y = periodic_spans(seen.y0, seen.y1, bounds.height());
+        let mut plans = Vec::new();
+        for (x0, x1) in x {
+            for &(y0, y1) in &y {
+                if let Some(plan) = Self::over(bounds, base, side, device_zoom, PixelRect::new(x0, y0, x1, y1))
+                    && !plans.contains(&plan)
+                {
+                    plans.push(plan);
+                }
+            }
+        }
+        // The complete set of stripes/corners uses no more texels than the previous single
+        // detail texture. The base and all detail textures then fit the same store budget.
+        let budget = u64::from(side) * u64::from(side);
+        while plans
+            .iter()
+            .map(|plan| {
+                let [w, h] = texel_extent(plan.region, plan.factor);
+                w as u64 * h as u64
+            })
+            .sum::<u64>()
+            > budget
+        {
+            for plan in &mut plans {
+                plan.factor = plan.factor.saturating_mul(2);
+            }
+            plans.retain(|plan| plan.factor < base);
+        }
+        plans.sort_by_key(|plan| (plan.factor, plan.region.x0, plan.region.y0, plan.region.x1, plan.region.y1));
+        plans.dedup();
+        // Snapping can make plans overlap; a finer plan over a coarser one keeps the finest available pixels.
+        plans.sort_by_key(|plan| std::cmp::Reverse(plan.factor));
+        plans
+    }
+
     /// The plan for `view` over a base texture of `bounds`: the pixels of it the view shows, and the device zoom of
     /// its finer axis at `pixels_per_point`.
     pub fn in_view(view: &CanvasView, bounds: PixelRect, side: u32, pixels_per_point: f32) -> Option<DetailPlan> {
@@ -84,6 +125,23 @@ impl DetailPlan {
         let device_zoom = view.zoom.max(view.zoom_x()) * f64::from(pixels_per_point);
         Self::over(bounds, base, side, device_zoom, visible_pixels(view, bounds))
     }
+}
+
+/// At most two source intervals after folding the visible span into one period. Round and pad before
+/// folding, so filtering at a periodic edge also requests pixels from the other edge.
+fn periodic_spans(lo: f64, hi: f64, period: i32) -> Vec<(i32, i32)> {
+    if period <= 0 || !lo.is_finite() || !hi.is_finite() || hi <= lo {
+        return Vec::new();
+    }
+    let (lo, hi) = (lo.floor() - f64::from(FILTER_MARGIN), hi.ceil() + f64::from(FILTER_MARGIN));
+    let length = hi - lo;
+    let n = f64::from(period);
+    if length >= n {
+        return vec![(0, period)];
+    }
+    let start = lo.rem_euclid(n);
+    let end = start + length;
+    if end <= n { vec![(start.floor() as i32, end.ceil() as i32)] } else { vec![(start.floor() as i32, period), (0, (end - n).ceil() as i32)] }
 }
 
 /// The document pixels `view` shows (its bounding box when turned), rounded outward with a margin for filtering and
