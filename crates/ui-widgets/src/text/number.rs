@@ -21,8 +21,8 @@ use crate::runtime::frame;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
 use craft_behavior::{
-    Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense, ValueDrag,
-    decimals_for_step, wheel_step,
+    Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense,
+    ValueDrag, decimals_for_step, wheel_step,
 };
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -57,7 +57,7 @@ pub enum UnitPlacement {
     After,
 }
 
-/// Whether a number field shows step arrows.
+/// Where a number field shows its step arrows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StepArrows {
@@ -67,6 +67,20 @@ pub enum StepArrows {
     /// Up and down halves at the start edge. A press steps once as ArrowUp or ArrowDown, one edit step each; a held
     /// press repeats after the hold delay at the hold interval; disabled or read-only arrows take no press.
     Leading,
+    /// Up and down halves at the end edge, flush with the box after the unit and chevrons. Press, repeat and disabled
+    /// behaviour are the same as for [`Leading`](Self::Leading); the end edge mirrors with the reading direction.
+    Trailing,
+}
+
+/// What a click on the text of a number field with presets does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresetClick {
+    /// Places the caret, as in any text field; the chevron and Alt+Down open the list.
+    #[default]
+    Caret,
+    /// A click while the list is closed opens it and selects the number, so typing replaces it: a font size box.
+    OpensList,
 }
 
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
@@ -97,6 +111,9 @@ pub enum NumberPrecision {
     /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
     /// positions and sizes.
     Measured,
+    /// A percentage reads whole ("60%"), and a number of any other unit kind to at most two decimals, without
+    /// trailing zeros ("1.39 in", "0.75 pt"): a presentation app's sizes and line widths.
+    Hundredths,
 }
 
 /// The placeholder of a mixed field.
@@ -182,7 +199,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the unit is drawn inside the field or left to the host to draw after it.
     #[prop]
     unit_placement: UnitPlacement,
-    /// Up and down step halves at the start edge: a press steps once, a held press repeats; no Tab stop.
+    /// Up and down step halves at the chosen edge: a press steps once, a held press repeats; no Tab stop.
     #[prop]
     step_arrows: StepArrows,
     #[style_key]
@@ -190,6 +207,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
+    #[prop]
+    preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
@@ -204,10 +224,20 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
     round_trip_f32: bool,
+    /// A typed value is cut toward zero to the commit decimals instead of rounded: with `commit_decimals(0)`, 2.5 is 2
+    /// and -2.5 is -2. The range alert still reports the number as typed.
+    #[prop(flag)]
+    truncate_typed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
+    /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
+    /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
+    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// field, so an enclosing dialog's default button waits until the host has shown its alert.
+    #[prop]
+    whole_only: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -226,6 +256,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
+    /// A positive value is written with its `+` and a value that rounds to zero unsigned (`NumberCodec::explicit_plus`),
+    /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
+    #[prop(flag)]
+    explicit_plus: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
     /// place of the name's label; the presets row keeps the label.
     #[prop(quantity = "field value")]
@@ -252,7 +286,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     picked: Option<NumberPick>,
     /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
     leading: Vec<Adornment>,
-    /// The unit and the chevrons after the text, measured in measure and parts for paint.
+    /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
     trailing: Vec<Adornment>,
     /// Width of the current value in this pass, including its caret.
     value_width: f32,
@@ -312,15 +346,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
             presets: None,
+            preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
             round_trip_f32: false,
+            truncate_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
             commit_decimals: None,
+            whole_only: false,
             fixed_decimals: None,
+            explicit_plus: false,
             name_number: None,
             max_decimals: None,
             lengths: None,
@@ -516,18 +554,23 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
     }
 
+    /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
+    fn commit_places(&self) -> Option<usize> {
+        if self.whole_only { Some(0) } else { self.commit_decimals }
+    }
+
     /// Whether the field counts percent: it shows its sign right after the number.
     fn is_percent(&self) -> bool {
         self.codec.is_none() && self.unit_kind == Some(UnitKind::Percent)
     }
 
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
-    /// ("100.0%"), none at the measured precision ("100%") or for a field whose committed values carry none
-    /// (`commit_decimals(0)`).
+    /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
+    /// none (`commit_decimals(0)`).
     fn percent_decimals(&self) -> Option<usize> {
         (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
-            NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
-            NumberPrecision::Measured => 0,
+            NumberPrecision::Standard => self.commit_places().unwrap_or(1).min(1),
+            NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
         })
     }
 
@@ -539,17 +582,20 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The field's codec: the one set, else the env's locale and the spellings of the unit kind (a length field
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
-        self.codec
-            .clone()
-            .unwrap_or_else(|| {
-                let reader = match self.lengths {
-                    Some(lengths) => units.length_reader(lengths),
-                    None => units.reader(self.unit_kind),
-                };
-                let codec = NumberCodec::new(reader, self.decimals());
-                if self.fixed_decimals.is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
-            })
-            .round_trip_f32(self.round_trip_f32)
+        let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        if self.explicit_plus { codec.explicit_plus() } else { codec }
+    }
+
+    /// [`number_codec`](Self::number_codec) before the field's sign rule.
+    fn own_codec(&self, units: &Units) -> NumberCodec {
+        self.codec.clone().unwrap_or_else(|| {
+            let reader = match self.lengths {
+                Some(lengths) => units.length_reader(lengths),
+                None => units.reader(self.unit_kind),
+            };
+            let codec = NumberCodec::new(reader, self.decimals());
+            if self.fixed_decimals.is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+        })
     }
 
     /// The decimals the field shows: its codec's, fixed or maximum precision, a percent field's own, else its unit
@@ -566,6 +612,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 (NumberPrecision::Measured, Some(_)) => {
                     0..=if matches!(kind, UnitKind::Points | UnitKind::Pixels | UnitKind::Picas | UnitKind::Q | UnitKind::Ha) { 3 } else { 4 }
                 }
+                (NumberPrecision::Hundredths, _) => 0..=2,
                 _ => kind.decimals(),
             },
             (None, None, None, None) => 0..=DEFAULT_DECIMALS,
@@ -595,7 +642,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             snap: self.snap_typed && !self.round_trip_f32,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
-            decimals: self.commit_decimals.filter(|_| !self.round_trip_f32),
+            truncate: self.truncate_typed,
+            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            whole_only: self.whole_only,
             mixed,
             positive_only: self.positive_only,
             names,
@@ -619,7 +668,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The unit, measured, then the chevrons: what sits after the text. The unit stands apart at the end of the value
     /// area, so units line up in a column of fields and the number centres in the room before its unit. A
-    /// content-sized field's unit is as wide as the widest of its column group's.
+    /// content-sized field's unit is as wide as the widest of its column group's. A trailing step strip stays last
+    /// so the shared adornment placement puts it flush against the end edge.
     fn after_text(&self, cx: &MeasureCx<'_, Self>, chevrons: &[(PartKey, Label)]) -> Vec<Adornment> {
         let shared = content_sized(cx);
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
@@ -630,7 +680,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         });
         let arrow = crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get());
         let chevrons = chevrons.iter().map(|(key, name)| Adornment::button(*key, arrow.clone(), name.clone()));
-        unit.into_iter().chain(chevrons).collect()
+        let mut after: Vec<_> = unit.into_iter().chain(chevrons).collect();
+        if self.step_arrows == StepArrows::Trailing {
+            after.push(Adornment::steps(NumberField::STEP_UP, NumberField::STEP_DOWN));
+        }
+        after
     }
 
     /// The step strip, then the inside label's glyph, measured: what sits before the text. The glyph stays last, next
@@ -648,6 +702,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         }
         before
+    }
+
+    /// The step strip at either reading edge, paired with the rect from the same placement.
+    fn steps_at(&self, placed: &Placed) -> Option<(&Adornment, Rect)> {
+        self.leading
+            .iter()
+            .zip(&placed.leading)
+            .chain(self.trailing.iter().zip(&placed.trailing))
+            .find(|(adornment, _)| adornment.is_steps())
+            .map(|(adornment, at)| (adornment, *at))
+    }
+
+    /// The chevrons follow the optional unit and precede an outer step strip, in adornment and placement order alike.
+    fn chevron_range(&self, count: usize) -> std::ops::Range<usize> {
+        let end = self.trailing.len() - usize::from(self.trailing.last().is_some_and(Adornment::is_steps));
+        end - count..end
     }
 
     /// The leading adornment that is the step strip (`steps`) or the inside label's glyph, with its rect.
@@ -708,7 +778,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             typed,
             kept: kept.unwrap_or_else(|| rule.settle(typed)),
             range: rule.bounds(),
-            whole: self.commit_decimals == Some(0) || self.decimals() == 0,
+            whole: self.commit_places() == Some(0) || self.decimals() == 0,
             unit: self.unit.clone(),
             unit_kind: self.unit_kind,
             decimals: self.shown_decimals(),
@@ -795,7 +865,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let chevrons = self.chevrons(&cx.words::<TextWords>());
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
-        let unit = &self.trailing[..self.trailing.len() - chevrons.len()];
+        let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
         let value = text.x + reserve(&cx.style.field, &[], unit);
         let beside = reserve(&cx.style.field, &self.leading, &self.trailing) - reserve(&cx.style.field, &[], unit);
         if content {
@@ -828,7 +898,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             cx.label_part(slot);
         }
         // The halves take a press without the focus: ArrowUp and ArrowDown in the field step the same way.
-        let halves = self.leading_at(&placed, true).and_then(|(strip, at)| strip.halves(at));
+        let halves = self.steps_at(&placed).and_then(|(strip, at)| strip.halves(at));
         for (key, half) in halves.into_iter().flatten() {
             cx.part(key, half).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only("ArrowUp and ArrowDown step the value");
         }
@@ -862,7 +932,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &self.options);
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
-        let chevron_rects = &placed.trailing[placed.trailing.len() - chevrons.len()..];
+        let chevron_rects = &placed.trailing[self.chevron_range(chevrons.len())];
         for ((key, _), at) in chevrons.iter().zip(chevron_rects) {
             let reason = if *key == PRESETS { "Alt+Down opens the list" } else { slider_reason };
             let popup = if *key == PRESETS { "presets" } else { "slider" };
@@ -903,7 +973,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
         // moves by a share of it.
-        let decimals = self.decimals().max(decimals_for_step(step));
+        let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
         let exact = self.round_trip_f32;
         let range = self.range.clone();
@@ -942,6 +1012,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
         if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
             cx.popup("slider").close(cx);
+        }
+        if self.presets.is_some() && self.preset_click == PresetClick::OpensList {
+            // A click on a field not in edit reaches the field (its scrub takes the press), an access Click the field's
+            // node; a click inside the text in edit reaches the text part.
+            let list = cx.popup("presets");
+            let clicked =
+                cx.activation().is_some_and(|activation| !activation.by_key) || cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.clicked);
+            if !list.is_open(cx) && clicked {
+                cx.select_all_text();
+                list.open(cx);
+            }
         }
         let rule = self.rule();
         let fine_shows =
@@ -1011,6 +1092,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 cx.set(V::of_number(next));
             }
         }
+        // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
+        // its default button.
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+            cx.intents().take(Intent::Submit);
+        }
     }
 
     /// The edit menu, the presets list and the popup slider.
@@ -1054,10 +1140,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         {
             unit.paint(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role);
         }
-        for steps in [true, false] {
-            if let Some((adornment, at)) = self.leading_at(&placed, steps) {
-                adornment.paint(ui, at, cx.resolve(&cx.style.handle), self.options.role);
-            }
+        for (adornment, at) in [self.steps_at(&placed), self.leading_at(&placed, false)].into_iter().flatten() {
+            adornment.paint(ui, at, cx.resolve(&cx.style.handle), self.options.role);
         }
         for (key, name) in chevrons {
             ui.face(key, IconButton::new(crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get())).label(name));

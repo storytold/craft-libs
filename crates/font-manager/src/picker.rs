@@ -16,7 +16,6 @@ use craft_behavior::{Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense,
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
-use craft_theme::variant::Tone;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
@@ -29,7 +28,7 @@ use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::memory::StageAccess;
-use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceLook};
+use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
 use serde::{Deserialize, Serialize};
@@ -82,10 +81,20 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
         script_japanese: "fontPicker.scriptJapanese" = "Japanese";
         script_thai: "fontPicker.scriptThai" = "Thai";
+        script_devanagari: "fontPicker.scriptDevanagari" = "Devanagari";
+        script_bengali: "fontPicker.scriptBengali" = "Bengali";
+        script_gurmukhi: "fontPicker.scriptGurmukhi" = "Gurmukhi";
+        script_gujarati: "fontPicker.scriptGujarati" = "Gujarati";
+        script_odia: "fontPicker.scriptOdia" = "Odia";
+        script_tamil: "fontPicker.scriptTamil" = "Tamil";
+        script_telugu: "fontPicker.scriptTelugu" = "Telugu";
+        script_kannada: "fontPicker.scriptKannada" = "Kannada";
+        script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -206,7 +215,7 @@ fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPick
 /// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
 /// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
 /// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
-/// and U+0E32 in the cmap. Read lazily like the class.
+/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FontScript {
@@ -218,11 +227,43 @@ pub enum FontScript {
     Japanese,
     /// Thai.
     Thai,
+    /// Devanagari.
+    Devanagari,
+    /// Bengali.
+    Bengali,
+    /// Gurmukhi.
+    Gurmukhi,
+    /// Gujarati.
+    Gujarati,
+    /// Odia.
+    Odia,
+    /// Tamil.
+    Tamil,
+    /// Telugu.
+    Telugu,
+    /// Kannada.
+    Kannada,
+    /// Malayalam.
+    Malayalam,
 }
 
 impl FontScript {
     /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 4] = [FontScript::Latin, FontScript::EastAsian, FontScript::Japanese, FontScript::Thai];
+    pub const ALL: [FontScript; 13] = [
+        FontScript::Latin,
+        FontScript::EastAsian,
+        FontScript::Japanese,
+        FontScript::Thai,
+        FontScript::Devanagari,
+        FontScript::Bengali,
+        FontScript::Gurmukhi,
+        FontScript::Gujarati,
+        FontScript::Odia,
+        FontScript::Tamil,
+        FontScript::Telugu,
+        FontScript::Kannada,
+        FontScript::Malayalam,
+    ];
 }
 
 /// A family set the host gives (VectorCraft: Document, Recently Added), one filter toggle each. An `ordered` set that
@@ -448,6 +489,20 @@ pub enum FontPickerKind {
     Library,
     /// Word's plain font box: recent fonts, actions and all fonts.
     Plain,
+}
+
+/// What a click on the name of a closed [`FontPicker`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameClick {
+    /// The kind's own: the library picker opens the list on every family and selects the name; the `Plain` box
+    /// selects the name on the click that focuses the field, without opening the list, and later clicks place the
+    /// caret.
+    #[default]
+    ByKind,
+    /// Opens the list on every family and selects the name in either kind, so typing still replaces it (a slide
+    /// editor's font box, which opens on a click).
+    OpensList,
 }
 
 /// What the note of a shown font that is not installed advises.
@@ -701,7 +756,7 @@ enum Stop {
 /// The font family field. Typing filters the list to the families whose name (in any language) matches, the best
 /// match first, and opens it; in the library picker a click on the name while the list is closed opens it on every
 /// family and selects the name, whereas in `Plain` only a click that focuses the field selects the name without opening
-/// the list (subsequent clicks place the caret). The chevron and Alt+Down open the list on every family, and Alt+Up
+/// the list (subsequent clicks place the caret), unless [`NameClick::OpensList`] opens it there too. The chevron and Alt+Down open the list on every family, and Alt+Up
 /// closes it. Rows: a star, the
 /// family name in the interface face, the sample text (the preview text, else "Sample") in the family's own face at the
 /// preview size and the class mark.
@@ -751,6 +806,9 @@ pub struct FontPicker<'a> {
     /// How the list is laid out: the library picker, or Word's plain font box.
     #[prop]
     kind: FontPickerKind,
+    /// What a click on the closed field's name does.
+    #[prop]
+    name_click: NameClick,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -812,6 +870,7 @@ impl<'a> FontPicker<'a> {
             scripts: &[],
             filter_layout: FilterLayout::default(),
             kind: FontPickerKind::default(),
+            name_click: NameClick::default(),
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -904,7 +963,7 @@ pub struct FontPickerStyle {
     metrics: Metrics,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
     field: FieldStyle,
-    /// The ink of the missing-font warning icon (`status.warn.fg`), dimmed to `text.disabled` while disabled.
+    /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
@@ -947,7 +1006,9 @@ impl Component for FontPicker<'_> {
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
         let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
-        let warn = cx.tone(Tone::Warn);
+        // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
+        let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
+        let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
         let off = cx.color(cx.tokens.color.text.disabled);
         let thumb = &cx.tokens.size.thumb;
         let sample = |size: ThumbSize, side: f32| Sample { side, row: ListRow::row_height(cx, size, false) };
@@ -1047,7 +1108,7 @@ impl Component for FontPicker<'_> {
         // auto-opening the popup list so the user can immediately type a replacement family. Subsequent clicks on
         // an already-focused plain field place the caret rather than re-selecting all text.
         if !list.is_open(cx) && cx.text(&text_key()).is_some_and(|outcome| outcome.clicked) {
-            if self.kind == FontPickerKind::Plain {
+            if self.kind == FontPickerKind::Plain && self.name_click == NameClick::ByKind {
                 if !was_focused {
                     cx.select_all_text();
                 }

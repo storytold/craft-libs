@@ -417,6 +417,8 @@ struct Kept {
     dragging: bool,
     /// The host's complete colour before a model gesture, independent of the panel's transform.
     opening: Option<(GestureId, PanelTarget, PickedColor)>,
+    /// Both colors, complete, before a gesture of the ramp, a hex field or the readout.
+    colors_opening: Option<(GestureId, [PickedColor; 2])>,
     /// The ramp gesture in progress picks for the colour not edited.
     other: bool,
 }
@@ -978,6 +980,42 @@ impl Body<'_> {
         self.inputs.edited.and_then(Option::as_ref)
     }
 
+    /// The complete color of `target`: the host's `edited` color with its model values for the edited well, else
+    /// the well's color.
+    fn complete(&self, target: PanelTarget) -> PickedColor {
+        match self.picked() {
+            Some(picked) if target == self.target => *picked,
+            _ => PickedColor { color: self.colors[target.index()], model: None },
+        }
+    }
+
+    /// Pushes `event` for `target` with the complete color it started from as its `before`: the color when its
+    /// gesture began, kept through the host's live updates, or the current color for a `Set`.
+    fn push_from_complete(&mut self, target: PanelTarget, mut event: EditEvent<PickedColor>) {
+        if let EditEvent::Begin { id, .. } = &event {
+            self.kept.colors_opening = Some((*id, [self.complete(PanelTarget::Foreground), self.complete(PanelTarget::Background)]));
+        }
+        let opening = self.kept.colors_opening.filter(|(id, _)| Some(*id) == event.id()).map(|(_, colors)| colors[target.index()]);
+        match &mut event {
+            EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Mixed::Same(picked);
+                }
+            }
+            EditEvent::Cancel { before, .. } => {
+                if let Some(picked) = opening {
+                    *before = Some(Mixed::Same(picked));
+                }
+            }
+            EditEvent::Set { before, .. } => *before = Mixed::Same(self.complete(target)),
+            _ => {}
+        }
+        if matches!(event.phase(), Some(GesturePhase::Commit | GesturePhase::Cancel) | None) {
+            self.kept.colors_opening = None;
+        }
+        self.push(target, event);
+    }
+
     /// Whether the rows edit anything: the host gave no `edited(None)`.
     fn enabled(&self) -> bool {
         self.inputs.edited.is_none_or(Option::is_some)
@@ -1091,7 +1129,7 @@ impl Body<'_> {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
                     let name = self.words.title.as_str();
-                    self.push(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
+                    self.push_from_complete(self.target, EditEvent::set(Mixed::Same(PickedColor { color, model: None }), picked, name.into(), None));
                 }
             }
         });
@@ -1297,7 +1335,7 @@ impl Body<'_> {
         let color = self.color();
         let edit = ColorReadout::new(self.words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui);
         for event in edit.events {
-            self.push(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
         }
     }
 
@@ -1335,7 +1373,7 @@ impl Body<'_> {
             }
             let target = if self.kept.other { self.target.other() } else { self.target };
             let alpha = self.colors[target.index()].a;
-            self.push(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
+            self.push_from_complete(target, event.map(|pick| PickedColor { color: pick.color.with_alpha(alpha), model: None }));
         }
     }
 

@@ -10,6 +10,21 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
 - **Normals and tangents.** Smooth normals are area weighted. Tangents come from MikkTSpace, which
   glTF 2.0 recommends for meshes without tangents
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign.
+  `compute_tangents` keeps the indices and the vertex count; a vertex whose triangles have
+  different tangent frames (mirrored UVs) takes the frame of its first corner.
+  `compute_tangents_split` instead splits such a vertex into one copy per frame. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
+  available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
+  positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
+  An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
+  Both paths read the stored glTF UVs (v down) with v negated, so an unmirrored mapping gets
+  `w = +1`. The generated corner frames of a triangle with usable UV gradients
+  share one handedness sign. With `compute_tangents`, a vertex shared by mirrored triangles keeps
+  the first triangle's frame, so the stored signs of the other triangle can differ; use
+  `compute_tangents_split` when both sides of a mirrored seam need their own frames. It splits only
+  a mesh whose indices are in range, whose index count is a multiple of 3 and whose colors are
+  empty or one per vertex; any other mesh gets the `compute_tangents` result. Corners whose copy
+  would need an index above `u32::MAX` keep the first frame. Tangents
+  are always finite; a non-finite normal counts as +Y.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. It checks the mesh against its size limits and its attribute data
   first and returns an error without changing the mesh when a check fails. Charts are projected
@@ -31,7 +46,12 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Lathe profile lengths and direction normalization use `f64` before the UVs and normals are stored as `f32`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
-  queries.
+  queries. Ray and triangle tests run in double precision and sum a value exactly when it is too
+  close to zero for its rounding error, so the edge-function signs that decide whether the ray
+  crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
+  intervals include a floating-point rounding margin, and subnormal intervals are
+  checked again in double precision. Nearest-point queries keep squared distances in double
+  precision, skip triangles with no area, and find nothing for a negative distance.
 - **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays.
 
 `GeomError::Invalid` is the one error type. `rayon` parallelizes the UV G-buffer, and `serde`
