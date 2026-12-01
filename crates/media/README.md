@@ -661,6 +661,12 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
 - **Reading**: a unit records only the position of its first packet and its offset in that
   packet's payload; `read_unit` re-reads from there (the index costs a few dozen bytes per
   unit, not per packet).
+- **Video elementary stream files** (`.m2v`, `.m1v`, `.mpv`: MPEG-1 or MPEG-2 video with no
+  system layer): `open_video_es` scans the file in 1 MiB chunks and splits it into coded frames
+  as above, and `VideoEs::read_unit` reads one back from the file. `sniff_video_es` recognises
+  such a file by a sequence header at its start (after at most 64 zero bytes); `open` and
+  `sniff` do not take it. `VideoEs::codec` is MPEG-2 when the first sequence header has a
+  sequence extension. The file has no timestamps, so the units' `pts` and `dts` are `None`.
 
 `frame_bytes`, `frame_info` and `sei_has_recovery_point` are public: other containers that store
 MPEG audio or AC-3 frames in chunks that do not follow them (AVI) find the frames again with them.
@@ -706,15 +712,17 @@ at least 8 bytes.
 
 Differences from `filmcraft-mpegts`: `ByteSource` is `craft_media::ByteSource`;
 `Error` is written by hand, without `thiserror`, and is `#[non_exhaustive]`;
-`Codec::codec_id()` and `Stream::codec_params()` are new.
+`Codec::codec_id()` and `Stream::codec_params()` are new, and so are `open_video_es`, `VideoEs`
+and `sniff_video_es`.
 
 Tests: a small TS muxer and PS writer (every access unit reads back byte-identical with its PTS,
-key and disposable flags), 33-bit unwrap, truncation and mutation, streams of every codec filled
-with random start codes and sync words, damaged PSI sections with valid CRCs, and the frame-header
-helpers on arbitrary bytes. `tests/oracle_mpegts.rs` compares eleven ffmpeg-made files (MPEG-2,
-H.264, HEVC and MPEG-4 Part 2 video; MP2, ADTS and LATM AAC, AC-3, E-AC-3, Opus, Blu-ray and DVD
-LPCM; TS, M2TS, VOB and MPEG-1 system streams) with ffprobe's packets: unit counts, sizes,
-timestamps and key flags.
+key and disposable flags), a video elementary stream file whose coded frames read back
+byte-identical whatever the size of the chunks it is scanned in, 33-bit unwrap, truncation and
+mutation, streams of every codec filled with random start codes and sync words, damaged PSI
+sections with valid CRCs, and the frame-header helpers on arbitrary bytes.
+`tests/oracle_mpegts.rs` compares eleven ffmpeg-made files (MPEG-2, H.264, HEVC and MPEG-4 Part 2
+video; MP2, ADTS and LATM AAC, AC-3, E-AC-3, Opus, Blu-ray and DVD LPCM; TS, M2TS, VOB and MPEG-1
+system streams) with ffprobe's packets: unit counts, sizes, timestamps and key flags.
 
 ### Transport stream writer
 
