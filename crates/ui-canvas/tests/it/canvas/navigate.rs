@@ -412,6 +412,104 @@ fn the_wheel_line_sets_the_scroll_but_not_the_zoom_per_notch_in_the_acrobat_sche
     assert_eq!(view.get().zoom, sideways.zoom, "Alt + wheel is no zoom in the Acrobat scheme");
 }
 
+#[trial]
+fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms() {
+    let line = f64::from(NavigationOptions::default().wheel_line);
+    for (os, lead) in [(Platform::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND), (Platform::Windows, Modifiers::CTRL | Modifiers::COMMAND)] {
+        for scheme in [WheelScheme::Scroll, WheelScheme::Zoom] {
+            let mut options = NavigationOptions::default();
+            options.wheel = scheme;
+            options.ctrl_wheel_sideways = true;
+            let (mut fixture, view, _, _) = wheel_rig(os, options);
+            // egui's own zoom modifier, under which a Cmd/Ctrl wheel reaches the canvas as a zoom factor.
+            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+            let before = view.get();
+            wheel_line(&mut fixture, &view, -1.0, lead);
+            let sideways = view.get();
+            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: a Cmd/Ctrl notch does not zoom");
+            assert!(
+                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                "{os:?} {scheme:?}: a Cmd/Ctrl notch scrolls one line sideways: {before:?} -> {sideways:?}"
+            );
+            let at = view.get();
+            fixture.frame(vec![pointer::moved(at.rect.center())]);
+            fixture.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 6.0),
+                phase: TouchPhase::Move,
+                modifiers: lead,
+                source: egui::MouseWheelSource::Trackpad,
+            }]);
+            assert!(view.get().zoom > at.zoom, "{os:?} {scheme:?}: Cmd/Ctrl on a trackpad still zooms");
+            // Fine events stay a zoom even when their sum is a whole notch in one frame, with or without legacy
+            // pinch folding.
+            for fold in [false, true] {
+                let (mut fixture, view, _, _) = wheel_rig(os, options);
+                fixture.root(craft_ui::runtime::env::RootEnv::default().ctrl_wheel_pinch(fold));
+                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+                let start = view.get();
+                fixture.frame(vec![pointer::moved(start.rect.center())]);
+                fixture.frame(vec![line_event(0.5, lead), line_event(0.5, lead)]);
+                let fine = view.get();
+                assert!(
+                    fine.zoom > start.zoom && fine.center == start.center,
+                    "{os:?} {scheme:?} fold={fold}: two half-line events in one frame zoom: {start:?} -> {fine:?}"
+                );
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let rounded = view.get();
+                assert!(
+                    rounded.zoom > fine.zoom && rounded.center == start.center,
+                    "{os:?} {scheme:?} fold={fold}: the next whole line in the gesture still zooms: {fine:?} -> {rounded:?}"
+                );
+                fixture.advance(GESTURE_GAP);
+                fixture.frame(vec![line_event(0.5, lead), line_event(-0.5, lead)]);
+                let reversed = view.get();
+                assert_eq!(reversed, rounded, "{os:?} {scheme:?} fold={fold}: opposing half lines cancel in one frame");
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let continued = view.get();
+                assert!(
+                    continued.zoom > reversed.zoom && continued.center == reversed.center,
+                    "{os:?} {scheme:?} fold={fold}: a canceled fine pass keeps the next whole line zooming: {reversed:?} -> {continued:?}"
+                );
+            }
+            // A touchpad pinch reported as Ctrl + wheel, continuing or reversing before a step its driver rounded
+            // to a whole notch in the same gesture. All zoom, and none scrolls.
+            for second in [0.75, -0.25] {
+                let (mut fixture, view, _, _) = wheel_rig(os, options);
+                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+                let start = view.get();
+                fixture.frame(vec![pointer::moved(start.rect.center())]);
+                fixture.frame(vec![line_event(0.25, lead)]);
+                let first = view.get();
+                fixture.frame(vec![line_event(second, lead)]);
+                let fine = view.get();
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let rounded = view.get();
+                assert!(
+                    first.zoom > start.zoom && (fine.zoom - first.zoom).signum() == f64::from(second.signum()),
+                    "{os:?} {scheme:?} {second}: a pinch follows both fine steps: {start:?} -> {first:?} -> {fine:?}"
+                );
+                assert!(
+                    rounded.zoom > fine.zoom && rounded.center == start.center,
+                    "{os:?} {scheme:?} {second}: a pinch's rounded step zooms: {start:?} -> {fine:?} -> {rounded:?}"
+                );
+                fixture.advance(GESTURE_GAP);
+                fixture.frame(vec![line_event(1.0, lead)]);
+                let fresh = view.get();
+                assert!(
+                    fresh.zoom == rounded.zoom && fresh.center.x != rounded.center.x && fresh.center.y == rounded.center.y,
+                    "{os:?} {scheme:?} {second}: a new whole-notch gesture scrolls sideways: {rounded:?} -> {fresh:?}"
+                );
+            }
+        }
+        let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
+        fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::COMMAND);
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, lead);
+        assert!(view.get().zoom > before.zoom, "{os:?}: with the option off a Cmd/Ctrl notch zooms");
+    }
+}
+
 type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
 
 /// A canvas over a large document whose middle button latches a scroll: the fixture, the view it shows and the
