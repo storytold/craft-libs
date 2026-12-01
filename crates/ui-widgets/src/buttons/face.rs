@@ -403,6 +403,8 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
         ActiveLook::Solid => solid_parts(cx),
+        ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
+        ActiveLook::Bare => glyph_parts(cx, None),
     };
     icon_face_on(cx, &on)
 }
@@ -483,6 +485,21 @@ fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
 /// The on look under `ActiveLook::Solid`: the solid accent variant's fill and text, with no edge.
 fn solid_parts(cx: &StyleCx<'_>) -> VariantParts {
     VariantParts { edge: None, ..cx.with_variant(Variant::look(Emphasis::Solid, Tone::Accent)).variant_look() }
+}
+
+/// The on look under `ActiveLook::Ink` and `ActiveLook::Bare`: no fill and no edge, the glyph in `ink` while on, or
+/// in the variant's own text colour.
+fn glyph_parts(cx: &StyleCx<'_>, ink: Option<craft_theme::Rgba>) -> VariantParts {
+    let off = cx.variant_look();
+    let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
+    let text = match ink {
+        Some(ink) => {
+            let ink = cx.color(ink);
+            Stateful::new(ink).off(States::new(ink, ink, ink, off.text.off.disabled))
+        }
+        None => off.text.clone(),
+    };
+    VariantParts { fill: Stateful::new(clear), text, edge: None, ..off }
 }
 
 /// The focus ring of a button.

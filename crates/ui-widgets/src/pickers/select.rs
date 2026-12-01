@@ -77,6 +77,10 @@ pub enum SelectLook {
     /// The quiet box and width, with the face's text in the caption type role (a compact workspace switcher in an
     /// app's header).
     Caption,
+    /// The field's box, as wide as the entry it shows (text, chevron and padding), with no least width: a choice among
+    /// a row's values that takes no more room than its value (an effect property's blend mode). It changes width with
+    /// the pick.
+    Fitted,
 }
 
 impl SelectLook {
@@ -84,14 +88,14 @@ impl SelectLook {
     fn fits_pick(self) -> bool {
         match self {
             SelectLook::Field | SelectLook::Filled => false,
-            SelectLook::Quiet | SelectLook::Caption => true,
+            SelectLook::Quiet | SelectLook::Caption | SelectLook::Fitted => true,
         }
     }
 
     /// The type role of the face's text.
     fn role(self) -> TypeRole {
         match self {
-            SelectLook::Field | SelectLook::Quiet | SelectLook::Filled => TypeRole::Body,
+            SelectLook::Field | SelectLook::Quiet | SelectLook::Filled | SelectLook::Fitted => TypeRole::Body,
             SelectLook::Caption => TypeRole::Caption,
         }
     }
@@ -350,7 +354,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let off = cx.color(cx.tokens.color.text.disabled);
         let (ink, muted) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.faint));
         let (surface, least_width) = match key.look {
-            SelectLook::Field => (cx.dropdown(), 0.0),
+            SelectLook::Field | SelectLook::Fitted => (cx.dropdown(), 0.0),
             SelectLook::Quiet | SelectLook::Caption => (borderless(cx, cx.tokens.color.surface.panel), cx.tokens.size.length.short),
             SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
         };

@@ -5,7 +5,7 @@
 use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
-    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
+    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show, Sizing,
     Styled as _, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
@@ -209,9 +209,8 @@ pub struct Notice<'a> {
     /// The tone: the icon and the colours.
     #[style_key]
     tone: Tone,
-    /// The layout.
+    /// The layout (`Notice::layout`).
     #[style_key]
-    #[prop]
     layout: NoticeLayout,
     /// A title above the message.
     #[prop(into)]
@@ -309,6 +308,14 @@ struct Texts<'t> {
 }
 
 impl<'a> Notice<'a> {
+    /// The layout. A centred notice is an empty state: it fills the room offered, so it stands in the middle of the
+    /// panel or view it stands in for; a sizing set after this wins.
+    #[must_use]
+    pub fn layout(mut self, layout: NoticeLayout) -> Self {
+        self.layout = layout;
+        if layout == NoticeLayout::Centred { self.sizing(Sizing::Fill) } else { self }
+    }
+
     /// A notice of `tone` saying `message`.
     pub fn new(tone: Tone, message: impl Into<Label>) -> Self {
         Notice {

@@ -155,6 +155,10 @@ pub struct SliderField<'a> {
     /// row, the Color panel's channels) instead of the number cell, and the slider takes the room it leaves.
     #[prop]
     field_sizing: Option<Sizing>,
+    /// The number field's look (`NumberField::look`): its own fill and edge (the default), or inline, the value as text in the value
+    /// colour with its frame shown only while it has focus (a grading panel's rows).
+    #[prop]
+    field_look: crate::text::FieldLook,
     /// The marks under the slider's track: one list, the last of `marks` and `marks_labelled` wins.
     marks: Option<FieldMarks>,
     /// The slider asks for a short length ([`Slider::short`]): with a content-sized number field, the line is as wide as
@@ -236,6 +240,7 @@ impl<'a> SliderField<'a> {
             track_face: None,
             thumb: SliderThumb::Round,
             field_sizing: None,
+            field_look: crate::text::FieldLook::default(),
             marks: None,
             short: false,
             typed_range: None,
@@ -284,6 +289,7 @@ impl<'a> SliderField<'a> {
             thumb: self.thumb,
             reset: self.value.reset_value().copied(),
             field_sizing: self.field_sizing,
+            field_look: self.field_look,
             marks: self.marks.clone(),
             short: self.short,
             select_on_focus: self.select_on_focus,
@@ -324,6 +330,7 @@ struct Look {
     /// The reset value of the composite's own binding, which both children restore on a double click.
     reset: Option<f64>,
     field_sizing: Option<Sizing>,
+    field_look: crate::text::FieldLook,
     marks: Option<FieldMarks>,
     short: bool,
     select_on_focus: bool,
@@ -469,6 +476,7 @@ impl Look {
         };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
+        let field = field.look(self.field_look);
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
