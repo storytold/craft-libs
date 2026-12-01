@@ -1988,6 +1988,7 @@ name = "craft-agent-bridge"
 version = "0.1.0"
 dependencies = [
  "craft-i18n",
+ "jsonschema",
  "log",
  "serde",
  "serde_json",
