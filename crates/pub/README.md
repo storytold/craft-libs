@@ -38,3 +38,11 @@ The code moved here from the DesignCraft Publisher importer (storytold/designcra
 
 A maintainer has not yet confirmed that this provenance is sufficient; that decision belongs to
 the maintainers of storytold/designcraft and this repository.
+
+
+The author's provenance statements are kept where the maintainers can audit them, in two comments on storytold/designcraft pull request 2126:
+
+- [2026-11-03, the chain of work](https://github.com/storytold/designcraft/pull/2126#issuecomment-6594874161): who wrote what, what each step could read, the sample files used as data only, and the ECMA-376 note.
+- [2026-11-08, the follow-up checked against the repositories](https://github.com/storytold/designcraft/pull/2126#issuecomment-6726652778): the earlier reader (`srt8hellcat2-ui/designcraft-pub-development`, `feat/pub-import`, commit `93ee76e`), the clean-room rewrite (`srt8hellcat2-ui/designcraft-pub-cleanroom`, commit `74a0c5f`), and what the pull request contains.
+
+Both source repositories are private and archived; the author has offered the history, or any file, to a maintainer who wants to check it. The maintainers' hold on that pull request is at [this comment](https://github.com/storytold/designcraft/pull/2126#issuecomment-6564584427).
