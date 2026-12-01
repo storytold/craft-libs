@@ -1443,6 +1443,33 @@ fn a_host_refusal_keeps_ok_off_until_a_value_changes() {
     assert!(fixture.by_label(REFUSED).is_none());
 }
 
+// A refusal of one field shows its reason under that field, before the next row, and holds OK off until the host
+// withdraws it.
+#[trial]
+fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    fixture.idle(6);
+    let ok_off = |fixture: &Fixture| {
+        let ok = fixture.by_label("OK").expect("the OK button");
+        fixture.tree().is_disabled_key(ok.node)
+    };
+    on_dialog(&host, |dialog| dialog.refuse_field("radius", Some(Label::from(REFUSED))));
+    fixture.idle(4);
+    assert!(ok_off(&fixture), "the field's refusal turns OK off");
+    let reason = fixture.by_label(REFUSED).expect("the reason shows");
+    let radius = fixture.by_label("Radius").expect("the radius row");
+    let smooth = fixture.by_label("Smooth").expect("the smooth row");
+    assert!(reason.rect.top() >= radius.rect.bottom() - 0.5, "the reason stands under the refused field: {:?} {:?}", reason.rect, radius.rect);
+    assert!(reason.rect.bottom() <= smooth.rect.top() + 0.5, "before the next row: {:?} {:?}", reason.rect, smooth.rect);
+
+    on_dialog(&host, |dialog| dialog.refuse_field("radius", None));
+    fixture.idle(4);
+    assert!(!ok_off(&fixture), "the host withdrew the refusal");
+    assert!(fixture.by_label(REFUSED).is_none());
+}
+
 /// A dialog whose Show Grid row stands in the footer.
 fn gridded(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("grid", "Grid", footer_params()).values(Bind::bound(fields))
