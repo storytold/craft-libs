@@ -7,12 +7,14 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState, SelectMode, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState,
+    SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
 use crate::style::{ComponentStyle, StyleCx};
+use crate::tile_grid::GroupHeads;
 use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
 use egui::{Rect, Ui};
@@ -65,6 +67,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The host's concrete keyboard lead, read before input and written when the lead moves.
+    keyboard_lead: Option<Bind<'a, Option<K>>>,
     /// The column arrangement the caller owns: the header starts each pass from it and writes each change into it.
     #[prop]
     column_layout: Option<Bind<'a, ColumnLayout>>,
@@ -107,12 +111,34 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The kept rows are in order of how well they match the query.
     #[prop]
     ranked: bool,
+    /// Whether every group after the first starts below a full-width divider row instead of a titled group row.
+    #[prop]
+    group_heads: crate::tile_grid::GroupHeads,
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
+    /// Binds the host's keyboard lead. An unbound list retains its own lead; a bound `None` clears it.
+    pub fn keyboard_lead(mut self, lead: Bind<'a, Option<K>>) -> Self {
+        self.items = self.items.keyboard_lead(lead.value().cloned().flatten());
+        self.keyboard_lead = Some(lead);
+        self
+    }
+
+    /// Selects an unselected grabbed row at drag start when requested, preserving selection by default.
+    pub fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
+        self
+    }
+
+    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.items = self.items.drag_scope(scope);
+        self
+    }
+
     /// A list named `label`, with multiple selection.
     pub fn new(label: impl Into<Label>) -> Self {
         List {
@@ -120,6 +146,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
+            keyboard_lead: None,
             column_layout: None,
             reveal: None,
             tree: false,
@@ -134,6 +161,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             row_menu: false,
             filter: None,
             ranked: false,
+            group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
         }
         .label(label)
@@ -175,11 +203,26 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Which end of the rows the list stays at while rows are added: `End` follows the newest row as long as the user
+    /// left the scroll at the end.
+    #[must_use]
+    pub fn scroll_anchor(mut self, anchor: crate::contract::ScrollAnchor) -> Self {
+        self.items.scroll_anchor = anchor;
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.items = self.items.drag_payload(map);
+        self
+    }
+
+    /// A row drag carries `payload` of it too, beside the payloads given before (`CollectionProps::carry`).
+    #[must_use]
+    pub fn carry(mut self, payload: DragPayload) -> Self {
+        self.items = self.items.carry(payload);
         self
     }
 
@@ -218,8 +261,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
         }
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
-        cx.collection_response()
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> Self::Output {
+        let out = cx.collection_response();
+        if let Some(binding) = self.keyboard_lead.as_mut()
+            && let Some(key) = out.events.iter().rev().find_map(|event| match event {
+                crate::contract::CollectionEvent::LeadMoved { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+        {
+            let before = binding.value().cloned().flatten();
+            let label = cx.label_arc();
+            binding.reborrow().write(&mut cx, &craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(before), Some(key), label, None));
+        }
+        out
     }
 }
 
@@ -232,6 +286,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
+    }
+
+    fn shows_row_focus(&self) -> bool {
+        true
     }
 
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
@@ -275,7 +333,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
+        // Under `Rule` every top-level group after the first is a divider row, not a titled one.
+        let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
         let row = row.rows(self.items.row_height).sub_row(state).leaves(self.tree_leaves);
+        let row = if rule { row.rule_head() } else { row };
         let row = match self.document.clone() {
             Some(document) => row.document(document),
             None => row,
@@ -320,7 +381,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(ui, draft, label, name))
+        Some(crate::text::rename_field(draft, name).show_at(ui, label))
     }
 }
 

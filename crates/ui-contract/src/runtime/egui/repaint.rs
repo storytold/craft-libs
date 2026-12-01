@@ -2,18 +2,20 @@
 
 use egui::Context;
 
-/// Asks for one more pass after this one.
+/// Asks for one more pass after this one. The repaint cause names the caller.
+#[track_caller]
 pub(crate) fn request(ctx: &Context) {
-    // A transport worker can wake the window while its UI thread owns the active pass.
+    // A transport or worker may wake this context while its UI thread owns the pass state.
     if crate::runtime::frame::running(ctx).is_some() {
         crate::runtime::replay::note_unsettled(ctx);
     }
     ctx.request_repaint();
 }
 
-/// Asks for a pass of `viewport` at once.
+/// Asks for a pass of `viewport` at once. The repaint cause names the caller.
+#[track_caller]
 pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
-    // A transport worker can wake the window while its UI thread owns the active pass.
+    // A transport or worker may wake this context while its UI thread owns the pass state.
     if crate::runtime::frame::running(ctx).is_some() {
         crate::runtime::replay::note_unsettled(ctx);
     }
@@ -22,9 +24,7 @@ pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
 
 /// Asks for one pass of `viewport` after `seconds`; the earliest request of a frame wins.
 pub(crate) fn request_after(ctx: &Context, viewport: egui::ViewportId, seconds: f64) {
-    if let Some(pass) = crate::runtime::frame::running(ctx) {
-        crate::runtime::replay::note_wake(ctx, pass.now + seconds);
-    }
+    crate::runtime::replay::note_wake_in(ctx, seconds);
     ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
 }
 

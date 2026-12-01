@@ -7,6 +7,7 @@ use craft_ui::runtime::commands::{
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::measure::chord_texts;
+use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
@@ -76,10 +77,12 @@ fn an_enclosing_scopes_shortcut_beats_the_applications() {
     let mut frames = Frames::new();
     frames.idle(3, &mut show);
     focus_on(&mut frames, tap.get().unwrap(), &mut show);
-    frames.frame(vec![key_press(Key::J, Modifiers::COMMAND | Modifiers::ALT)], &mut show);
+    // Each press is released: a second press with no release between is a repeat.
+    let chord = || vec![key_press(Key::J, Modifiers::COMMAND | Modifiers::ALT), key_release(Key::J, Modifiers::COMMAND | Modifiers::ALT)];
+    frames.frame(chord(), &mut show);
     assert_eq!((closed.get(), take_output(&frames.ctx).fired.len()), (1, 0), "the dock takes it");
     focus_on(&mut frames, outside.get().unwrap(), &mut show);
-    frames.frame(vec![key_press(Key::J, Modifiers::COMMAND | Modifiers::ALT)], &mut show);
+    frames.frame(chord(), &mut show);
     assert_eq!((closed.get(), ids(&take_output(&frames.ctx).fired)), (1, vec!["trial.jump"]), "outside the dock the application's command fires");
 }
 
@@ -235,4 +238,36 @@ fn a_re_registered_instance_goes_last_in_the_pick() {
     assert!(fire(&frames.ctx, PaneCommand::ZoomIn, FireSource::Palette));
     frames.idle(2, &mut show);
     assert_eq!(taker.get(), "b", "a registered again after b and c");
+}
+
+/// 11.4: outside the modal layers, a `ModalRule::Declared` edit command goes to the innermost instance around the
+/// focus that declares it, as a slide list's pane takes Select All; with the focus outside that instance, it does not.
+#[trial]
+fn a_declared_edit_reaches_the_instance_around_the_focus() {
+    let inside = Cell::new(None);
+    let outside = Cell::new(None);
+    let taken = Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        super::kit::Pane::new().id_salt("pane").show(ui, |ui, cx| {
+            cx.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, fired)) = cx.take_command::<EditCommands>() {
+                if command == EditCommands::SelectAll && fired.target.is_some() {
+                    taken.set(taken.get() + 1);
+                }
+            }
+            inside.set(Some(Tap::new().id_salt("in").show(ui).id));
+        });
+        outside.set(Some(Tap::new().id_salt("out").show(ui).id));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let select_all = || vec![key_press(Key::A, Modifiers::COMMAND), key_release(Key::A, Modifiers::COMMAND)];
+    focus_on(&mut frames, inside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus in the pane, the pane takes Select All");
+    focus_on(&mut frames, outside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus outside it, the pane is not its target");
 }

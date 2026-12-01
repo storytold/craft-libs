@@ -2,13 +2,18 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace, node_at};
+use craft_theme::{AppSizes, SizeValue};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights};
+use craft_ui::docking::{
+    ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, GroupSize, IconicMode, PanelSpec, PanelSpecs, group_heights,
+};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -371,6 +376,36 @@ fn rail_footer_stays_clear_of_icons_on_either_dock_side() {
     }
 }
 
+#[trial]
+fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
+    let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Sides);
+    let opened = Rc::new(Cell::new(Some(10)));
+    let held = Rc::clone(&opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = held.get();
+        let out = DockArea::new("Flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default())
+            .flyout(Bind::bound(&mut panel))
+            .show(ui);
+        held.set(panel);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    let tab = fixture
+        .by_role(Role::TAB)
+        .into_iter()
+        .find(|tab| craft_ui::testing::access::name(fixture.tree(), tab.node) == Some("Beta"))
+        .expect("the neighboring tab is visible")
+        .rect;
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(opened.get(), Some(11));
+    assert!(fixture.by_label("Beta body").is_some());
+}
+
 /// With the rail mode, a click on an icon expands its column with that panel in front, and the icons stay beside
 /// it, between the panel and the window edge; a click on another icon switches the panel, and a click on the icon of
 /// the panel in front collapses the column again.
@@ -416,6 +451,213 @@ fn rail_icons_stay_beside_the_expanded_column_and_the_open_panels_icon_collapses
     fixture.click(&alpha).settle();
     assert!(iconic(), "the icon of the panel in front collapses the column");
     assert!(!shown(&fixture, "Alpha body"), "and its panel no longer shows");
+}
+
+/// An icon dragged out of a docked column collapsed to icons and released outside the dock area: from a column that
+/// keeps other panels it floats expanded, its title row's middle at the pointer and no edge kept; from a column of its
+/// own panel alone it floats collapsed at the edge nearer its strip.
+#[trial]
+fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_whole_column() {
+    for groups in [vec![Group::new(vec![10], 0), Group::new(vec![11], 0)], vec![Group::new(vec![10], 0)]] {
+        let whole = groups.len() == 1;
+        let side = Column::new(groups).with_iconic(true);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (held, specs) = (Rc::clone(&workspace), Tracked::new(Sides));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = Arc::clone(&held.borrow());
+            let out = DockArea::new("Icon drag dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default()).show(ui);
+            for action in out.actions {
+                drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+            }
+            *held.borrow_mut() = workspace;
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+        let tree = fixture.tree();
+        let alpha = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|button| craft_ui::testing::access::name(tree, button.node) == Some("Alpha"))
+            .expect("the column shows the Alpha icon")
+            .rect;
+        // Released over the canvas with the key that floats.
+        let outside = Pos2::new(300.0, 250.0);
+        fixture.frame(vec![pointer::moved(alpha.center())]).frame(vec![pointer::press(alpha.center())]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(alpha.center() + (outside - alpha.center()) * (step as f32 / 4.0))]);
+        }
+        fixture.hold(Modifiers::COMMAND);
+        fixture.frame(vec![pointer::moved(outside)]).frame(vec![pointer::release(outside)]);
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+        let layout = workspace.borrow().layout().clone();
+        let window = layout.floating.iter().find(|window| window.contains(&10)).unwrap_or_else(|| panic!("Alpha floats: {layout:?}"));
+        assert_eq!(window.column.iconic, whole, "whole column {whole}: {window:?}");
+        if whole {
+            assert!(window.edge.is_some(), "the collapsed window keeps to an edge: {window:?}");
+        } else {
+            assert_eq!(window.edge, None, "the expanded window keeps no edge: {window:?}");
+            assert!((window.rect.center().x - outside.x).abs() <= 1.0, "its title row's middle is at the pointer: {window:?}, {outside:?}");
+            assert!(end_columns(&layout)[0].iconic, "the column it left stays collapsed");
+        }
+    }
+}
+
+/// How tall the flyout of [`UnderWindow`]'s Alpha group measures.
+const FLYOUT_HEIGHT: f32 = 300.0;
+
+/// The frames a flyout closed in a pass still shows its group over: its 150 ms `motion.open` exit fade at 1/60 s, which
+/// is nine, and a few to spare. A `settle` runs four.
+const FLYOUT_FADE_FRAMES: usize = 12;
+
+/// Panels for a docked flyout under a floating window: Alpha's group, in the flyout, is a view that measures
+/// [`FLYOUT_HEIGHT`] and records the rect it shows in, this pass; Beta, in the window, shows a button that counts its
+/// clicks.
+struct UnderWindow {
+    flyout: Rc<Cell<Option<Rect>>>,
+    clicks: Rc<Cell<u32>>,
+}
+
+impl DockPanels<u32> for UnderWindow {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 11 {
+            self.clicks.set(self.clicks.get() + Button::new("Beta button").show(ui).clicks);
+        }
+    }
+
+    fn group_view(&mut self, panels: &[u32], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&10) {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => FLYOUT_HEIGHT,
+            GroupAt::Show(rect) => {
+                self.flyout.set(Some(rect));
+                rect.height()
+            }
+        })
+    }
+}
+
+/// A start dock whose column, collapsed to icons, holds Alpha, beside the canvas, and a floating window holding Beta
+/// at `window`.
+fn flyout_dock(window: Option<Rect>) -> Arc<Workspace<u32>> {
+    let side = Column::new(vec![Group::new(vec![10], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::dock(DockEdge::Start, vec![side]), Node::tabs(vec![1], 0));
+    let windows = window.map(|at| Floating::new(100, Column::new(vec![Group::new(vec![11], 0)]), at)).into_iter().collect();
+    Arc::new(Workspace::new(Layout::new(Some(root), windows)))
+}
+
+/// The rect of the floating window of [`flyout_dock`] over the flyout at `flyout`: it starts 40 points inside the
+/// flyout, so the window's button lies over it, and it reaches past the flyout's foot; at the flyout's own width, the
+/// dock's column, its end edge meets the flyout's, so the window's foot alone lies clear of the flyout.
+fn window_over(flyout: Rect) -> Rect {
+    Rect::from_min_size(flyout.min + Vec2::new(40.0, 30.0), Vec2::new(300.0, 360.0))
+}
+
+/// A collapsed column's flyout stands among the floating windows, for every app, in the order egui keeps for them: a
+/// flyout opened after a window is drawn over it and takes the presses where they overlap, and a press on the window
+/// then brings the window back in front of the flyout. The flyout stays open throughout, and its own presses raise it.
+#[trial]
+fn a_flyout_stands_among_the_floating_windows_in_their_order() {
+    let workspace = Rc::new(RefCell::new(flyout_dock(None)));
+    let (flyout, clicks) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let mut panels = UnderWindow { flyout: Rc::clone(&flyout), clicks: Rc::clone(&clicks) };
+    let (held, specs, pass_rect) = (Rc::clone(&workspace), Tracked::new(Sides), Rc::clone(&flyout));
+    let mut fixture = Fixture::new(move |ui| {
+        // The cell holds this pass's flyout rect, so a flyout that does not show reads as `None`.
+        pass_rect.set(None);
+        let config = DockConfig::default().native_windows(false);
+        let shown = Bind::given(Arc::clone(&held.borrow()));
+        DockArea::new("Flyout dock", shown, &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let icon = fixture.by_label("Alpha").expect("Alpha's icon").rect.center();
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("Alpha's flyout shows its group");
+    // The floating window shows over the flyout. It is raised as the newest layer while the flyout stands there; the
+    // flyout is then closed and opened again, so it is the one opened after the window.
+    let window = window_over(open);
+    *workspace.borrow_mut() = flyout_dock(Some(window));
+    fixture.settle();
+    // The window is there and the flyout too; a point of the window's foot, below the flyout's foot, names the window's
+    // layer. The flyout opens as wide as the dock's column, while the window starts 40 points inside it and is 300
+    // wide, so the window's end edge meets the flyout's: of the window, only its foot lies clear of the flyout.
+    let clear = Pos2::new(open.center().x, open.bottom() + 24.0);
+    assert!(
+        window.contains(clear) && !open.contains(clear),
+        "the window's foot lies in the window and clear of the flyout: {clear:?} in {window:?}, clear of {open:?}"
+    );
+    let ctx = fixture.ctx().clone();
+    let window_layer = ctx.layer_id_at(clear).expect("the floating window shows");
+    let flyout_layer = ctx.layer_id_at(Pos2::new(open.left() + 8.0, open.center().y)).expect("the flyout shows beside the window");
+    assert_ne!(flyout_layer, window_layer, "the flyout and the window are layers of their own: {flyout_layer:?}");
+
+    // Closed and opened again, the flyout is the one opened after the window. A closed flyout keeps showing over the
+    // frames of its exit fade, more than a settle runs, so the icon is clicked again once they have run.
+    fixture.click_at(icon);
+    for _ in 0..FLYOUT_FADE_FRAMES {
+        if flyout.get().is_none() {
+            break;
+        }
+        fixture.frame(Vec::new());
+    }
+    assert!(flyout.get().is_none(), "the icon of the open panel closes its flyout");
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("the flyout is open again");
+    let button = fixture.by_label("Beta button").expect("the floating window shows Beta's button").center();
+    assert!(open.contains(button), "the window's button lies over the open flyout: {button:?} in {open:?}");
+    assert_eq!(ctx.layer_id_at(button), Some(flyout_layer), "the flyout opened after the window is on top where they overlap");
+    fixture.click_at(button).settle();
+    assert_eq!(clicks.get(), 0, "and the press there does not reach the window's button");
+
+    // A press on the window where the flyout does not reach raises the window, as a press raises any floating window.
+    assert!(!open.contains(clear), "the window's foot lies clear of the reopened flyout: {clear:?} in {open:?}");
+    fixture.frame(vec![pointer::moved(clear)]).frame(vec![pointer::press(clear)]).frame(vec![pointer::release(clear)]).settle();
+    assert!(flyout.get().is_some(), "the flyout stays open: Auto-Collapse Iconic Panels is off");
+    assert_eq!(ctx.layer_id_at(button), Some(window_layer), "the pressed window is in front of the flyout");
+    fixture.click_at(button).settle();
+    assert_eq!(clicks.get(), 1, "and a press at the button now reaches it");
+}
+
+/// A flyout closed and opened again while its exit fade runs is raised over the window the fade let in front of it. A
+/// flyout stands in the floating windows' order, where egui raises a layer when it first shows and when it is pressed,
+/// and it does neither for a layer that shows again while its area is still up.
+#[trial]
+fn a_flyout_opened_again_during_its_fade_is_above_the_window_over_it() {
+    let workspace = Rc::new(RefCell::new(flyout_dock(None)));
+    let flyout = Rc::new(Cell::new(None));
+    let mut panels = UnderWindow { flyout: Rc::clone(&flyout), clicks: Rc::new(Cell::new(0)) };
+    let (held, specs, pass_rect) = (Rc::clone(&workspace), Tracked::new(Sides), Rc::clone(&flyout));
+    let mut fixture = Fixture::new(move |ui| {
+        // The cell holds this pass's flyout rect, so a flyout that does not show reads as `None`.
+        pass_rect.set(None);
+        let config = DockConfig::default().native_windows(false);
+        let shown = Bind::given(Arc::clone(&held.borrow()));
+        DockArea::new("Flyout dock", shown, &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let icon = fixture.by_label("Alpha").expect("Alpha's icon").rect.center();
+    fixture.click_at(icon).settle();
+    let open = flyout.get().expect("Alpha's flyout shows its group");
+    // A point of the flyout's own top that the floating window covers too.
+    let tab = Pos2::new(open.left() + 60.0, open.top() + 40.0);
+    let ctx = fixture.ctx().clone();
+    let flyout_layer = ctx.layer_id_at(tab).expect("the flyout shows at its tab");
+
+    // The floating window shows over the flyout, as the newest layer, so it is on top where they overlap.
+    *workspace.borrow_mut() = flyout_dock(Some(window_over(open)));
+    fixture.settle();
+    let window_layer = ctx.layer_id_at(tab).expect("the window over the flyout shows");
+    assert_ne!(window_layer, flyout_layer, "the window over the flyout is the layer on top at its tab");
+
+    // Closed, the flyout fades out over the nine frames of its 150 ms fade at 1/60 s rather than at once.
+    fixture.frame(vec![pointer::moved(icon)]).frame(vec![pointer::press(icon)]).frame(vec![pointer::release(icon)]);
+    assert!(flyout.get().is_some(), "the closed flyout still shows while its exit fade runs");
+    // Opened again in the fade, the flyout is the newer layer and takes the top back.
+    fixture.frame(vec![pointer::moved(icon)]).frame(vec![pointer::press(icon)]).frame(vec![pointer::release(icon)]).frame(Vec::new());
+    assert!(flyout.get().is_some(), "the icon opens the flyout again while it fades");
+    assert_eq!(ctx.layer_id_at(tab), Some(flyout_layer), "the flyout opened again during its fade is above the window over it");
 }
 
 #[derive(PlainData)]
@@ -469,4 +711,296 @@ fn a_menu_opens_from_the_rail_footer() {
     fixture.frame(vec![pointer::moved(egui::pos2(100.0, 100.0))]);
     fixture.frame(vec![pointer::moved(at), pointer::press(at), pointer::release(at)]).settle();
     assert!(fixture.by_label("Rail option").is_some(), "a same-frame click opens the menu");
+}
+
+/// A toolbar of six rail cells beside a side panel.
+#[derive(PlainData)]
+struct RailTools;
+
+impl PanelSpecs<u32> for RailTools {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        if *panel == TOOLS { PanelSpec::new("Tools").grid(DockGrid::rail(6)) } else { PanelSpec::new("Side") }
+    }
+
+    fn permissions(&self, panel: &u32) -> Permissions {
+        if *panel == TOOLS { Permissions::ALL.collapses(false).shares_column(false) } else { Permissions::ALL }
+    }
+}
+
+/// Panels that record the rect the toolbar's group gets, the rail's stage.
+struct RailStage(Rc<Cell<Option<Rect>>>);
+
+impl DockPanels<u32> for RailStage {
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[u32], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&TOOLS) {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 0.0,
+            GroupAt::Show(rect) => {
+                self.0.set(Some(rect));
+                rect.height()
+            }
+        })
+    }
+}
+
+/// A start dock in `direction` of a toolbar column of two rail steps, at the window edge, and a side column beside it,
+/// with `DockConfig::column_cards` set to `cards`: the toolbar's cell, the side column's cell and the rail's stage.
+fn rail_dock(cards: ColumnCards, direction: Direction) -> (Rect, Rect, Rect) {
+    let columns = vec![Column::new(vec![Group::new(vec![TOOLS], 0)]).with_steps(2), Column::new(vec![Group::new(vec![2], 0)]).with_width(150.0)];
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(300.0), Node::dock(DockEdge::Start, columns), Node::tabs(vec![1], 0));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let placed: Rc<RefCell<Vec<(u32, Rect)>>> = Rc::default();
+    let stage: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, seen, shown, specs) = (Rc::clone(&workspace), Rc::clone(&placed), Rc::clone(&stage), Tracked::new(RailTools));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let config = DockConfig::default().column_cards(cards);
+        let out = DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut RailStage(Rc::clone(&shown)), config).show(ui);
+        *held.borrow_mut() = workspace;
+        *seen.borrow_mut() = out.columns;
+    });
+    fixture.direction(direction).room(Vec2::new(800.0, 500.0)).settle();
+    let cell = |panel: u32| placed.borrow().iter().find(|(at, _)| *at == panel).map(|(_, rect)| *rect).expect("the column shows");
+    (cell(TOOLS), cell(2), stage.get().expect("the rail's group shows"))
+}
+
+/// A docked tool rail shown as a card is inset alike on its outer side, the window edge's, and on its top and bottom,
+/// its bar and grip on the card above the rail as without one, and flush with its inner edge; the column beside it starts past its cell; and its
+/// rail gets the same width as without the card, so it shows the same steps, its column wider by the inset. Right to
+/// left mirrors the outer side.
+#[trial]
+fn a_rail_card_is_inset_alike_on_three_sides_and_keeps_its_steps() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let rtl = direction == Direction::Rtl;
+        let (plain_cell, _, plain) = rail_dock(ColumnCards::None, direction);
+        let (cell, side, card) = rail_dock(ColumnCards::All, direction);
+        let (outer, inner) =
+            if rtl { (cell.right() - card.right(), card.left() - cell.left()) } else { (card.left() - cell.left(), cell.right() - card.right()) };
+        let top = (card.top() - cell.top()) - (plain.top() - plain_cell.top());
+        let bottom = (cell.bottom() - card.bottom()) - (plain_cell.bottom() - plain.bottom());
+        assert!(outer > 0.5, "{direction:?}: the card is inset from the window edge: {card:?} in {cell:?}");
+        assert!((top - outer).abs() <= 0.5 && (bottom - outer).abs() <= 0.5, "{direction:?}: insets outer {outer}, top {top}, bottom {bottom}");
+        assert!(inner.abs() <= 0.5, "{direction:?}: the card keeps to the inner edge: {card:?} in {cell:?}");
+        let clear = if rtl { side.right() <= cell.left() + 0.5 } else { side.left() >= cell.right() - 0.5 };
+        assert!(clear, "{direction:?}: the side column {side:?} overlaps the toolbar {cell:?}");
+        assert!((card.width() - plain.width()).abs() <= 0.5, "{direction:?}: the rail's stage {card:?} differs from {plain:?} without the card");
+        assert!(
+            (cell.width() - plain_cell.width() - outer).abs() <= 0.5,
+            "{direction:?}: the column {cell:?} grows by the inset from {plain_cell:?}"
+        );
+    }
+}
+
+/// The panel of the card dock's expanded column, and of its column collapsed to icons.
+const SIDE: u32 = 2;
+const ICONS: u32 = 4;
+
+/// Panels named for the card dock: an expanded column's panel, and a collapsed column's, whose icon the trial finds by
+/// its name.
+#[derive(PlainData)]
+struct CardPanels;
+
+impl PanelSpecs<u32> for CardPanels {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(if *panel == ICONS { "Icons" } else { "Side" })
+    }
+}
+
+/// Panels that record the rect the expanded column's group gets.
+struct CardStage(Rc<Cell<Option<Rect>>>);
+
+impl DockPanels<u32> for CardStage {
+    fn body(&mut self, panel: &u32, _: &mut Ui, body: &mut BodyCx<'_>) {
+        if *panel == SIDE {
+            self.0.set(Some(body.rect));
+        }
+    }
+}
+
+/// What a card dock trial reads: the cells of the expanded column and of the column of icons, the body of the expanded
+/// column's panel and the icon's cell.
+struct CardDock {
+    side: Rect,
+    icons: Rect,
+    body: Rect,
+    icon: Rect,
+}
+
+/// An end dock in `direction` beside the canvas: an expanded column at the window edge and, inward of it, a column
+/// collapsed to icons, with `DockConfig::column_cards` set to `cards`.
+fn card_dock(cards: ColumnCards, direction: Direction) -> CardDock {
+    let mut iconic = Column::new(vec![Group::new(vec![ICONS], 0)]);
+    iconic.iconic = true;
+    let columns = vec![Column::new(vec![Group::new(vec![SIDE], 0)]).with_width(220.0), iconic];
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let placed: Rc<RefCell<Vec<(u32, Rect)>>> = Rc::default();
+    let body: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, seen, shown, specs) = (Rc::clone(&workspace), Rc::clone(&placed), Rc::clone(&body), Tracked::new(CardPanels));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let config = DockConfig::default().column_cards(cards);
+        let out = DockArea::new("Card dock", Bind::bound(&mut workspace), &specs, &mut CardStage(Rc::clone(&shown)), config).show(ui);
+        *held.borrow_mut() = workspace;
+        *seen.borrow_mut() = out.columns;
+    });
+    fixture.direction(direction).room(Vec2::new(900.0, 500.0)).settle();
+    let cell = |panel: u32| placed.borrow().iter().find(|(at, _)| *at == panel).map(|(_, rect)| *rect).expect("the column shows");
+    let icon = fixture.by_label("Icons").expect("the icon shows").rect;
+    CardDock { side: cell(SIDE), icons: cell(ICONS), body: body.get().expect("the side panel shows"), icon }
+}
+
+/// The insets of `inner` in `cell` on the outer side, the window edge's (the right in left to right), and on the inner
+/// side.
+fn sides(cell: Rect, inner: Rect, rtl: bool) -> (f32, f32) {
+    if rtl { (inner.left() - cell.left(), cell.right() - inner.right()) } else { (cell.right() - inner.right(), inner.left() - cell.left()) }
+}
+
+/// Every docked column shows as a card: the column at the window edge is inset alike on its outer side and its foot,
+/// the column of icons inward of it stands a gutter from its card, narrower than the edge's inset, and both cards keep
+/// to their inner edges. The columns do not overlap, and each is wider than without cards by its inset, so its
+/// content keeps its width. Right to left mirrors the outer sides.
+#[trial]
+fn every_docked_column_is_a_card_with_gutters_between_them() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let rtl = direction == Direction::Rtl;
+        let plain = card_dock(ColumnCards::None, direction);
+        let cards = card_dock(ColumnCards::All, direction);
+        // Each inset is measured against the same column without cards, so a panel's own padding cancels out.
+        let inset = |cell: Rect, inner: Rect, plain_cell: Rect, plain_inner: Rect| {
+            let ((outer, inward), (plain_outer, plain_inward)) = (sides(cell, inner, rtl), sides(plain_cell, plain_inner, rtl));
+            (outer - plain_outer, inward - plain_inward)
+        };
+        let (edge, side_inner) = inset(cards.side, cards.body, plain.side, plain.body);
+        let foot = (cards.side.bottom() - cards.body.bottom()) - (plain.side.bottom() - plain.body.bottom());
+        assert!(edge > 0.5, "{direction:?}: the edge column's card is inset from the window edge: {:?} in {:?}", cards.body, cards.side);
+        assert!((foot - edge).abs() <= 0.5, "{direction:?}: the edge column's card is inset {edge} at the edge and {foot} at its foot");
+        assert!(side_inner.abs() <= 0.5, "{direction:?}: the edge column's card keeps to its inner edge");
+        let (gutter, icons_inner) = inset(cards.icons, cards.icon, plain.icons, plain.icon);
+        assert!(
+            gutter > 0.5 && gutter < edge,
+            "{direction:?}: the icons' card stands a gutter {gutter} from its neighbour's, under the edge's {edge}"
+        );
+        assert!(icons_inner.abs() <= 0.5, "{direction:?}: the icons' card keeps to its inner edge");
+        let apart = if rtl { cards.icons.left() >= cards.side.right() - 0.5 } else { cards.icons.right() <= cards.side.left() + 0.5 };
+        assert!(apart, "{direction:?}: the icons' column {:?} overlaps the edge column {:?}", cards.icons, cards.side);
+        assert!((cards.body.width() - plain.body.width()).abs() <= 0.5, "{direction:?}: the panel keeps its width in its card");
+        assert!((cards.side.width() - plain.side.width() - edge).abs() <= 0.5, "{direction:?}: the edge column grows by its inset");
+        assert!((cards.icons.width() - plain.icons.width() - gutter).abs() <= 0.5, "{direction:?}: the icons' column grows by its gutter");
+    }
+}
+
+/// The top of the expanded column's panel body in the card dock, with the column bar `size.bar.column` set to `bar`
+/// points when given.
+fn body_top(bar: Option<f32>) -> f32 {
+    let mut iconic = Column::new(vec![Group::new(vec![ICONS], 0)]);
+    iconic.iconic = true;
+    let columns = vec![Column::new(vec![Group::new(vec![SIDE], 0)]).with_width(220.0), iconic];
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let body: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, shown, specs) = (Rc::clone(&workspace), Rc::clone(&body), Tracked::new(CardPanels));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let _ = DockArea::new("Bar dock", Bind::bound(&mut workspace), &specs, &mut CardStage(Rc::clone(&shown)), DockConfig::default()).show(ui);
+        *held.borrow_mut() = workspace;
+    });
+    let mut root = RootEnv::default();
+    if let Some(bar) = bar {
+        let mut sizes = AppSizes::default();
+        sizes.all.insert("size.bar.column".to_owned(), SizeValue::Number(bar));
+        root.sizes = Arc::new(sizes);
+    }
+    fixture.root(root).room(Vec2::new(900.0, 500.0)).settle();
+    body.get().expect("the side panel shows").top()
+}
+
+/// A dock column's bar is `size.bar.column` high: an app that sets it lower (VectorCraft's 14 points) raises the
+/// column's groups by the difference from the built-in small control height.
+#[trial]
+fn a_columns_bar_is_as_high_as_its_token() {
+    let built_in = body_top(None);
+    let low = body_top(Some(14.0));
+    assert!(low < built_in - 0.5, "a lower column bar raises the column's groups: {low} against {built_in}");
+}
+
+/// `ColumnCards::Stepped` (VectorCraft's dock) shows the tool rail as the card `ColumnCards::All` shows, and the panel
+/// column beside it flush, as wide as with no cards; neither overlaps the other. Right to left mirrors it.
+#[trial]
+fn only_the_tool_rail_is_a_card_with_stepped_cards() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (_, plain_side, _) = rail_dock(ColumnCards::None, direction);
+        let (all_cell, _, all_stage) = rail_dock(ColumnCards::All, direction);
+        let (cell, side, stage) = rail_dock(ColumnCards::Stepped, direction);
+        assert!(
+            (stage.min - all_stage.min).length() <= 0.5 && (stage.size() - all_stage.size()).length() <= 0.5,
+            "{direction:?}: the rail's card {stage:?} is the one all cards give, {all_stage:?}"
+        );
+        assert!((cell.width() - all_cell.width()).abs() <= 0.5, "{direction:?}: the toolbar {cell:?} is as wide as with all cards, {all_cell:?}");
+        assert!(
+            (side.width() - plain_side.width()).abs() <= 0.5,
+            "{direction:?}: the panel column {side:?} is no card: as wide as {plain_side:?} without cards"
+        );
+        let clear = if direction == Direction::Rtl { side.right() <= cell.left() + 0.5 } else { side.left() >= cell.right() - 0.5 };
+        assert!(clear, "{direction:?}: the panel column {side:?} overlaps the toolbar {cell:?}");
+    }
+}
+
+/// Panels that record the rect of the canvas's group (panel 1), which they draw themselves.
+struct CanvasStage(Rc<Cell<Option<Rect>>>);
+
+impl DockPanels<u32> for CanvasStage {
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[u32], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&1) {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 0.0,
+            GroupAt::Show(rect) => {
+                self.0.set(Some(rect));
+                rect.height()
+            }
+        })
+    }
+}
+
+/// The room between the canvas and the end dock of the card dock's columns, with `DockConfig::flush_docks` set to
+/// `flush`.
+fn canvas_to_dock(flush: bool, direction: Direction) -> f32 {
+    let mut iconic = Column::new(vec![Group::new(vec![ICONS], 0)]);
+    iconic.iconic = true;
+    let columns = vec![Column::new(vec![Group::new(vec![SIDE], 0)]).with_width(220.0), iconic];
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let placed: Rc<RefCell<Vec<(u32, Rect)>>> = Rc::default();
+    let canvas: Rc<Cell<Option<Rect>>> = Rc::default();
+    let (held, seen, shown, specs) = (Rc::clone(&workspace), Rc::clone(&placed), Rc::clone(&canvas), Tracked::new(CardPanels));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let config = DockConfig::default().flush_docks(flush);
+        let out = DockArea::new("Flush dock", Bind::bound(&mut workspace), &specs, &mut CanvasStage(Rc::clone(&shown)), config).show(ui);
+        *held.borrow_mut() = workspace;
+        *seen.borrow_mut() = out.columns;
+    });
+    fixture.direction(direction).room(Vec2::new(900.0, 500.0)).settle();
+    let icons = placed.borrow().iter().find(|(at, _)| *at == ICONS).map(|(_, rect)| *rect).expect("the icons' column shows");
+    let canvas = canvas.get().expect("the canvas shows");
+    if direction == Direction::Rtl { canvas.left() - icons.right() } else { icons.left() - canvas.right() }
+}
+
+/// A flush dock (`DockConfig::flush_docks`, VectorCraft's) meets the canvas with no gap and without overlapping it; by
+/// default a gap parts them. Right to left mirrors it.
+#[trial]
+fn a_flush_dock_meets_the_canvas() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (gap, flush) = (canvas_to_dock(false, direction), canvas_to_dock(true, direction));
+        assert!(gap > 0.5, "{direction:?}: a gap {gap} parts the canvas from the dock by default");
+        assert!(flush.abs() <= 0.5, "{direction:?}: the flush dock stands {flush} from the canvas");
+    }
 }

@@ -1,13 +1,15 @@
 //! Stories of `ParamDialog`.
 
-use super::{HostedParamDialog, ParamDialog, ParamLayout, ParamTab, SharedRows};
-use crate::contract::Bind;
+use super::{HostedParamDialog, ParamDialog, ParamLayout, ParamPresets, ParamTab, SharedRows};
+use crate::buttons::Button;
+use crate::contract::{Bind, Show as _};
 use crate::dialog::StackDialog as _;
 use crate::dialog::stories::hosted_with;
-use crate::patterns::form_dialogs::{DialogFields, Param, ParamKind};
-use crate::patterns::form_dialogs::{PagerUnit, PanePager, PreviewState};
+use crate::patterns::form_dialogs::{DialogFields, PagerUnit, PanePager, Param, ParamKind, PreviewState};
+use crate::patterns::presets::PresetRow;
 use crate::primitives::{ContentPainterCx, StrokeWidth, TextureCache};
 use crate::runtime::env::Label;
+use crate::sections::{DialogRole, FooterButton};
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::load::SizedTexture;
@@ -80,7 +82,10 @@ const COMMAND_SPEC: &str = r#"{"name":text,"size":1..100=10,"method":"fit|fill",
 fn param_dialog_with_footer_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamDialog::new("color-table", "Color Table", Param::parse_list(SPEC))
         .opened(data.bind("open", true))
-        .extra_buttons(vec![("load".to_owned(), Label::from("Load…")), ("save".to_owned(), Label::from("Save…"))])
+        .extra_buttons(vec![
+            ("load".to_owned(), FooterButton::new(Label::from("Load…"), DialogRole::Other).stays_open(true)),
+            ("save".to_owned(), FooterButton::new(Label::from("Save…"), DialogRole::Other).stays_open(true)),
+        ])
         .footer_note("About 1.2 MB")
         .show(ui)
         .into()
@@ -109,6 +114,55 @@ fn hosted_param_dialog_with_a_refused_ok(ui: &mut Ui, data: &mut StoryData) -> S
             dialog.answer_ok(Err(Label::from(REFUSAL)));
         }
     })
+}
+
+/// The open state of a story's dialog, which starts closed: a button opens it.
+fn opener<'d>(ui: &mut Ui, data: &'d mut StoryData) -> &'d mut bool {
+    let open = data.value("open", false);
+    if crate::contract::clicked(&Button::new("Open").show(ui)) {
+        *open = true;
+    }
+    open
+}
+
+/// A footer toggle: a `Bool` row drawn as a footer button that shows its on label while on.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_with_a_footer_toggle(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let params = vec![
+        Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, Default::default())),
+        Param::new("grid", "Show Grid", ParamKind::bool(false)).in_footer("Hide Grid"),
+    ];
+    ParamDialog::new("grid", "Grid", params).opened(Bind::bound(opener(ui, data))).show(ui).into()
+}
+
+/// A named presets row above the rows.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_with_presets(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = [PresetRow::item("soft".to_owned(), "Soft", 0), PresetRow::item("hard".to_owned(), "Hard", 0)];
+    let values =
+        [("soft".to_owned(), DialogFields::from_pairs([("radius", 2.0)])), ("hard".to_owned(), DialogFields::from_pairs([("radius", 60.0)]))];
+    let built_in = ["soft".to_owned()];
+    ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+        .opened(Bind::bound(opener(ui, data)))
+        .presets(ParamPresets::new(&rows, &values, &built_in))
+        .show(ui)
+        .into()
+}
+
+/// A dialog whose values the host refuses with a reason until it withdraws it: OK is off and the reason shows under
+/// the rows.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_with_refused_values(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let open = move || {
+        let mut dialog = HostedParamDialog::new(&ctx, "blur", DialogFields::new(), |fields| {
+            ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(fields))
+        })
+        .held_ok();
+        dialog.refuse(Some(Label::from(REFUSAL)));
+        dialog
+    };
+    hosted_with(ui, data, (), open, |_| {})
 }
 
 /// The note the story's host gives while its check runs.
@@ -227,4 +281,73 @@ fn param_dialog_preview_tinted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 #[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
 fn param_dialog_title_note(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).opened(data.bind("open", true)).title_note("Layer 1").show(ui).into()
+}
+
+/// Rows stand indented under a check.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_rows_under_a_check(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let params = vec![
+        Param::new("date", "Date and time", ParamKind::bool(false)),
+        Param::new("fixed", "Fixed date", ParamKind::text("")).under_row("date"),
+        Param::new("format", "Format", ParamKind::text("Long date")).under_row("date").enabled_when("date", true),
+        Param::new("number", "Slide number", ParamKind::bool(true)),
+        Param::new("footer", "Footer", ParamKind::bool(false)),
+        Param::new("text", "Footer text", ParamKind::text("")).under_row("footer"),
+    ];
+    ParamDialog::new("header-footer", "Header and Footer", params).opened(Bind::bound(opener(ui, data))).show(ui).into()
+}
+
+/// Both accepting buttons return values, with the alternative identifying its scope.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_two_accepting_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ParamDialog::new("apply", "Apply settings", Param::parse_list(SPEC))
+        .opened(Bind::bound(opener(ui, data)))
+        .ok_label(Label::from("Apply"))
+        .extra_buttons(vec![("all".to_owned(), FooterButton::new("Apply to All", DialogRole::Alternative))])
+        .show(ui)
+        .into()
+}
+
+/// Successful insertions leave the values available for the next insertion.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_accept_stays_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let _ = opener(ui, data);
+    let ctx = ui.ctx().clone();
+    hosted_with(
+        ui,
+        data,
+        (),
+        move || {
+            HostedParamDialog::new(&ctx, "insert", DialogFields::new(), |fields| {
+                ParamDialog::new("insert", "Insert", Param::parse_list(COMMAND_SPEC)).values(Bind::bound(fields))
+            })
+            .accept_stays_open()
+        },
+        |host| {
+            if let Some(dialog) = host.get_mut::<HostedParamDialog>()
+                && dialog.take_ok().is_some()
+            {
+                dialog.answer_ok(Ok(()));
+            }
+        },
+    )
+}
+
+/// The host and the actual dialog layer both permit interaction outside the form.
+#[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
+fn param_dialog_modeless(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let _ = opener(ui, data);
+    let ctx = ui.ctx().clone();
+    hosted_with(
+        ui,
+        data,
+        (),
+        move || {
+            HostedParamDialog::new(&ctx, "find", DialogFields::new(), |fields| {
+                ParamDialog::new("find", "Find", Param::parse_list(COMMAND_SPEC)).values(Bind::bound(fields))
+            })
+            .modeless()
+        },
+        |_| {},
+    )
 }

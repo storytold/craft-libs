@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use craft_host::{FileError, Files, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
+use craft_host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
 use js_sys::{Array, Function, Object, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -38,15 +38,18 @@ pub struct BrowserFiles {
 
 /// An embedding page's save ([`BrowserFiles::page_saves`]): given the file name, the bytes and whether the user asked
 /// for Save As, `None` when no page hosts the app, else the page's answer.
-pub type PageSave = Arc<dyn Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync>;
+pub type PageSave = Arc<PageSaveFn>;
+
+/// The callback behind a [`PageSave`].
+pub type PageSaveFn = dyn Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync;
 
 /// Tickets of one service, shared with the tasks that answer them.
 #[derive(Default)]
 struct State {
     next: u64,
     /// Picks and saves whose task has not finished, forgotten or not: a save already writing
-    /// still holds the page.
-    running: Vec<PickId>,
+    /// still holds the page. Oldest first.
+    running: Vec<(PickId, PickRequest)>,
     /// Running tickets whose owner gave them up; their answer is dropped when it comes.
     forgotten: Vec<PickId>,
     /// Answers not yet taken.
@@ -61,7 +64,7 @@ impl State {
 
     /// Records the answer of `id`, unless its owner forgot it.
     fn finish(&mut self, id: PickId, picked: Picked) {
-        self.running.retain(|r| *r != id);
+        self.running.retain(|(r, _)| *r != id);
         if let Some(at) = self.forgotten.iter().position(|f| *f == id) {
             self.forgotten.swap_remove(at);
             return;
@@ -97,9 +100,9 @@ impl BrowserFiles {
         Self { state: Arc::new(Mutex::new(State::default())), wake: Wake::new(wake), limits: PickLimits::DEFAULT, page_save: None }
     }
 
-    /// The service whose [`Files::write`] goes to the page embedding the app (a host that saves the document back
-    /// itself, as a file manager's viewer does) whenever `save` answers; otherwise, and with no `save`, a write
-    /// downloads the bytes.
+    /// The service whose [`Files::save`] and [`Files::write`] go first to the page embedding the app,
+    /// which keeps the document's file. When `save` answers `None`, the browser picker or download handles the save.
+    /// Installing this callback makes [`Files::saves_to_page`] true.
     pub fn page_saves(self, save: impl Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync + 'static) -> Self {
         Self { page_save: Some(Arc::new(save)), ..self }
     }
@@ -109,11 +112,11 @@ impl BrowserFiles {
         Self { limits, ..self }
     }
 
-    /// A ticket whose task is about to start.
-    fn start(&self) -> PickId {
+    /// A ticket for `request` whose task is about to start.
+    fn start(&self, request: PickRequest) -> PickId {
         let mut state = lock(&self.state);
         let id = state.issue();
-        state.running.push(id);
+        state.running.push((id, request));
         id
     }
 
@@ -135,7 +138,9 @@ fn mime_for(name: &str) -> &'static str {
     match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
         Some("pdf") => "application/pdf",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("odt") => "application/vnd.oasis.opendocument.text",
         Some("ott") => "application/vnd.oasis.opendocument.text-template",
@@ -176,15 +181,27 @@ fn write_name(path: &Path) -> String {
     if base.is_empty() { "document".to_owned() } else { base.to_owned() }
 }
 
+/// The pick answer when the embedding page took a save, `None` when no page did.
+pub(crate) fn page_saved(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Picked> {
+    page_answer(page, name, bytes, save_as).map(|answer| match answer {
+        Ok(()) => Picked::Saved { path: name.into(), file_type: None },
+        Err(error) => Picked::Failed(error),
+    })
+}
+
+fn page_answer(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
+    page.and_then(|save| save(name, bytes, save_as))
+}
+
 /// A write's route: the embedding page when `page` answers (`Ok(true)`), else `download` (`Ok(false)`).
 pub(crate) fn page_or_download(
-    page: Option<&(dyn Fn(&str, &[u8], bool) -> Option<Result<(), String>> + Send + Sync)>,
+    page: Option<&PageSaveFn>,
     name: &str,
     bytes: &[u8],
     save_as: bool,
     download: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, FileError> {
-    match page.and_then(|save| save(name, bytes, save_as)) {
+    match page_answer(page, name, bytes, save_as) {
         Some(answer) => answer.map(|()| true).map_err(FileError::Other),
         None => download().map(|()| false).map_err(FileError::Other),
     }
@@ -286,7 +303,7 @@ impl Files for BrowserFiles {
         for filter in &request.filters {
             dialog = dialog.add_filter(filter.name.as_str(), &filter.extensions);
         }
-        let id = self.start();
+        let id = self.start(request);
         let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
         spawn_local(async move {
             let handles = if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
@@ -320,13 +337,14 @@ impl Files for BrowserFiles {
     fn forget(&self, id: PickId) {
         let mut state = lock(&self.state);
         state.answered.retain(|(a, _)| *a != id);
-        if state.running.contains(&id) && !state.forgotten.contains(&id) {
+        if state.running.iter().any(|(r, _)| *r == id) && !state.forgotten.contains(&id) {
             state.forgotten.push(id);
         }
     }
 
-    fn pick_pending(&self) -> bool {
-        !lock(&self.state).running.is_empty()
+    // The browser's pickers are never sheets: closing the page drops them.
+    fn pending_pick(&self) -> Option<PendingPick> {
+        lock(&self.state).running.first().map(|(_, request)| PendingPick { request: request.clone(), sheet: false })
     }
 
     fn read(&self, _path: &Path) -> Result<Vec<u8>, FileError> {
@@ -345,6 +363,9 @@ impl Files for BrowserFiles {
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         let name = save_name(&request);
+        if let Some(picked) = page_saved(self.page_save.as_deref(), &name, &bytes, request.save_as) {
+            return self.answer_now(picked);
+        }
         let mime = mime_for(&name);
         let ext = Path::new(&name)
             .extension()
@@ -358,13 +379,13 @@ impl Files for BrowserFiles {
             // A picker that threw in the call is refused like one that rejected later.
             Err(error) => return self.answer_now(rejected(&error_name(&error), &name, || download(&name, mime, &bytes))),
         };
-        let id = self.start();
+        let id = self.start(request);
         let (state, wake) = (Arc::clone(&self.state), self.wake.clone());
         spawn_local(async move {
             let picked = match JsFuture::from(promise).await {
                 // A failed write or close is the save's failure; it never downloads.
                 Ok(handle) => match write_handle(&handle, &bytes).await {
-                    Ok(()) => Picked::Paths(vec![PathBuf::from(&name)]),
+                    Ok(()) => Picked::Saved { path: PathBuf::from(&name), file_type: None },
                     Err(error) => Picked::Failed(error),
                 },
                 Err(error) => rejected(&error_name(&error), &name, || download(&name, mime, &bytes)),
@@ -380,5 +401,9 @@ impl Files for BrowserFiles {
 
     fn browser_saves(&self) -> bool {
         true
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.page_save.is_some()
     }
 }

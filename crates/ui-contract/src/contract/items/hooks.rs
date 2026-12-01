@@ -8,14 +8,13 @@ use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, 
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ColumnLayout, ContextMenuRequest, DropAt, Gestures, HoverLead, ItemsOut, OpenChange, PendingDrop, Rename,
-    RowState, ShownRow,
+    CollectionEvent, CollectionProps, ColumnLayout, DropAt, Gestures, HoverLead, ItemsOut, PendingDrop, Rename, RowState, ShownRow,
 };
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
 use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, PartsCx, Props, Show as _, Sizing};
-use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
+use crate::primitives::{AutoScrollMark, FocusKind, FocusRing, HiddenContent, PaintShape, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, response};
 use crate::runtime::env::WheelScope;
@@ -23,7 +22,7 @@ use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
-use crate::style::{ComponentStyle as _, SurfaceKind, UiTokens, scroll_bar_look, surface_style};
+use crate::style::{ComponentStyle as _, FocusLook, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, surface_style};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton, PressPhase,
     Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
@@ -62,7 +61,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .reorderable(props.reorder.map(|rule| rule.keys))
             .reorder_axis(props.overflow)
             .pages(props.pages)
-            .rename(props.rename)
+            .rename(props.rename || self.lead.key.as_ref().is_some_and(|key| comp.can_rename_section(key)))
             .type_ahead(props.type_ahead)
             .digits(props.digit_keys)
             .space(true)
@@ -111,6 +110,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             self.source = Source::Filtered(view);
         }
+        if let Some(key) = self.renaming.key.as_ref()
+            && self.source.index_of(key).is_some_and(|at| self.source.is_section(at))
+        {
+            comp.renaming_section(key);
+        }
         self.previous = stage.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0.take();
         let bound = comp.column_layout().map(|bind| match bind.get() {
             Some(Mixed::Same(layout)) => layout,
@@ -137,6 +141,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A selection can hold items this source does not show; a lead that was never a shown row is not a lead that left.
         if self.lead.key.is_none() {
             self.lead.key = self.selection.lead().filter(|key| self.index_of(key).is_some()).cloned();
+        }
+        if comp.items().keyboard_lead.is_some() {
+            self.follow_lead_source(comp);
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
         let scrolled = match comp.scroll() {
@@ -188,13 +195,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         Self::props_pad(comp, tokens)
     }
 
-    fn sized(&self, comp: &C, ui: &Ui, id: Id, size: Vec2) -> Vec2 {
+    fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         let sizing = comp.props(Internal::new()).sizing;
         // A collection that measured its width from its content takes that width; the column it sits in holds it.
         let width = if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
-            crate::layout::body::fill_size(ui, id, Axis::X, size.x, self.room.x, true)
+            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true)
         };
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
             (true, Sizing::Fill | Sizing::FillHeight) if !self.from_content.1 && !self.capped => self.room.y,
@@ -212,7 +219,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
         let (_, order) = self.built(&layout, view, offset);
-        let rects = order.into_iter().map(|at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
+        let rects: Vec<(C::Key, Rect)> = order.iter().map(|&at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
+        self.row_parts.clear();
+        for (&at, (key, rect)) in order.iter().zip(&rects) {
+            let shown = rect.intersect(view);
+            if !self.source.section_stop(at) && shown.is_positive() {
+                self.row_parts.push((key_hash(key), at, shown));
+            }
+        }
         self.layout = Some(layout);
         Some(Rc::new(Rows { rects, offset, view: clear }))
     }
@@ -220,6 +234,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn parts(&mut self, comp: &mut C, _: Rect, pcx: &mut PartsCx<'_, C>) {
         self.header.parts(pcx, self.offset_x as f32);
         self.edge_parts(comp, pcx);
+        self.row_parts(pcx);
         self.notch = comp.items().wheel_notch(pcx.tokens.typography.body.line_height);
         if !self.scrolls {
             return;
@@ -239,7 +254,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             if cx.core.resolved.enabled
                 && let Some(taker) = WheelTaker::for_sense(cx.core.id, cx.core.rect, crate::contract::Component::sense(comp))
             {
-                wheel::register(&cx.core.ctx, taker.notch(self.notch).gated(cx.core.env.wheel() == WheelScope::Gated));
+                wheel::register(&cx.core.ctx, taker.notch(self.notch).gated(taker.gated || cx.core.env.wheel() == WheelScope::Gated));
             }
         } else if self.scrolls {
             // The taker covers the whole collection, header row and frame included: the wheel over the header scrolls
@@ -274,7 +289,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, f64::from((self.content.x - rect.width()).max(0.0)));
         self.open_lead(comp);
-        self.follow_lead_source();
+        self.follow_lead_source(comp);
         // A lead set in place (from the selection, `open_lead`, a row that left) has not rested yet: a lead that comes
         // back to a row it rested on before reports the rest again.
         if self.lead.rested != self.lead.key {
@@ -302,10 +317,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.drag_select(comp, cx, &layout, seen);
             }
             self.drag_step(comp, cx, &layout, (rect, offset, rtl), &props);
+            if let Some(point) = comp.drag_scroll_pointer(cx) {
+                self.edge_scroll(cx, &layout, rect.height(), Self::logical(&layout, rect, rtl, point).y);
+            }
             self.marquee_step(comp, cx, &layout, (rect, offset, rtl), &props);
         }
         if props.hover_lead != HoverLead::Off {
-            self.hover_lead(comp, cx, &layout, seen, props.hover_lead);
+            self.hover_lead(comp, cx, &layout, props.hover_lead);
         }
         // The moves a control in the rows left that do not page them (an arrow a region's fallback collection takes)
         // navigate the rows as the collection's own keys do.
@@ -330,11 +348,23 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
         self.reorder_and_rename(comp, cx, &props, lead_at);
-        self.requested_rename(comp, cx, &props, &layout);
+        self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
-        self.rest_lead(cx, &layout, seen);
-        request::record_lead(&cx.core.ctx, cx.core.id, self.lead.key.as_ref().and_then(|key| self.index_of(key)));
+        self.rest_lead(cx, &layout);
+        let lead_now = self.lead.key.as_ref().and_then(|key| self.index_of(key));
+        request::record_lead(&cx.core.ctx, cx.core.id, lead_now);
+        // A collection whose lead item shows the focus ring takes the ring around that item while it is shown, and
+        // around itself while it has no lead or its lead is not shown, so its focus always shows.
+        if comp.rings_lead() {
+            cx.core.focus_shape = Some(match lead_now.filter(|&at| layout.shown(at)) {
+                Some(at) => {
+                    let row = self.screen(&layout, rect, at, offset, rtl);
+                    focus::FocusShape::Polygon(vec![row.left_top(), row.right_top(), row.right_bottom(), row.left_bottom()])
+                }
+                None => focus::FocusShape::Rect,
+            });
+        }
         if let Some(at) = self.page_reveal.take().filter(|&at| layout.shown(at)) {
             cx.core.reveal = Some(self.screen(&layout, rect, at, ScrollPos::default(), rtl));
         }
@@ -354,7 +384,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
             None => cx.core.memory.session::<Held<C::Selection>>(sub(id, "selection")).0 = self.selection.clone(),
         }
-        self.selection_at_read = self.selection.clone();
     }
 
     fn content(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, values: &AppValues) {
@@ -373,8 +402,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let base_env = Self::rows_env(comp, env, id, cx.core.resolved.size, own).derive(|scoped| scoped.extend_values(values));
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
+        let declared = self.offset;
         let revealed = self.place_reveal(comp, ui, (id, cx.core.env, &base_env), (&mut layout, &known), rect);
+        // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
+        // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
+        if self.offset != declared {
+            crate::runtime::egui::repaint::request(&ctx);
+        }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
+        if let Some(at) = self.reveal_around.take().filter(|&at| layout.shown(at)) {
+            cx.core.reveal = Some(self.screen(&layout, rect, at, offset, rtl).intersect(rect));
+        }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
             note_scroll_regions(ui, rect, self.content, offset, rtl, self.header.view());
@@ -395,8 +433,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
         focus::registration::record_tree(&ctx, id, tree);
-        let focused = focus::is_focused(&ctx, id);
+        let collection_focus = focus::facts(&ctx, id);
+        let focused = collection_focus.focused;
+        let row_focus = comp.shows_row_focus() && collection_focus.visible && collection_focus.part.is_none();
         let lead = self.lead.key.clone();
+        focus::registration::record_lead(&ctx, id, lead.as_ref().is_some_and(|key| self.index_of(key).is_some()));
         let mut lead_child = None;
         let striped = comp.items().striped;
         let mut stripe: Option<(usize, usize)> = None;
@@ -404,7 +445,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (parent, clip) = (ui.layer_id(), rect.intersect(ui.clip_rect()));
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
-        let tolerance = craft_behavior::layout_memory::measure_tolerance(crate::runtime::egui::scale::pixels_per_point(&ctx));
+        let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
+        let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
+        let mut lead_bounds = None;
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
         let fresh: Vec<(Option<Vec2>, Option<Vec2>)> = rows::measured_this_pass(&ctx, id, |fresh| {
             order
@@ -421,16 +464,21 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // collection's: a heading named by the row's text (a row with no text makes an unnamed heading, which the access
         // lint reports).
         for &at in order.iter().filter(|&&at| self.source.section_stop(at) && layout.shown(at)) {
-            if cx.part_if_declared(section_part(&self.source.key(at))).is_none() {
-                let row = self.screen(&layout, rect, at, offset, rtl);
+            let key = self.source.key(at);
+            let row = self.screen(&layout, rect, at, offset, rtl);
+            if row_focus && lead.as_ref() == Some(&key) {
+                lead_bounds = Some((row, row, None));
+            }
+            if cx.part_if_declared(section_part(&key)).is_none() {
                 self.report_section_node(&ctx, id, at, row, cx.core.resolved.enabled);
             }
         }
         // The pointer counts as over a row only while the sensing pass puts it on this collection, so a popup or another
         // widget above it takes the hover as it does for the rows' parts.
         let outcome = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id));
-        let hover_at = ctx.pointer_latest_pos().filter(|_| outcome.hover.any());
-        let over_at = ctx.pointer_latest_pos().filter(|_| outcome.contains);
+        let under = self.row_under_pointer(&ctx, id);
+        let hover_at = under.filter(|_| outcome.hover.any());
+        let over_at = under.filter(|_| outcome.contains);
         self.hovered = None;
         let menu_open = self.drags.menu.is_some() && crate::contract::overlay::container_open::opened_from(&ctx, cx.core.id);
         // A double click on a column's edge fits the column to its widest cell among the rows built here, in view.
@@ -448,10 +496,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let mut members = Vec::new();
             for (place, at) in order.into_iter().enumerate() {
                 if self.source.section_stop(at) {
+                    let key = self.source.key(at);
+                    if self.renaming.key.as_ref() == Some(&key) {
+                        comp.renaming_section(&key);
+                        let label =
+                            cx.part_if_declared(section_part(&key)).map_or_else(|| self.screen(&layout, rect, at, offset, rtl), |part| part.rect);
+                        self.rename_row(comp, ui, (&ctx, id, rtl), (at, &key), label);
+                    }
                     continue;
                 }
                 let key = self.source.key(at);
-                let item_id = sub(id, ("key", key_hash(&key)));
+                let item_id = super::members::item_id(&ctx, id, &key);
                 let row_group = rows::row_group(item_id);
                 row_groups.push(row_group);
                 let mut row = self.screen(&layout, rect, at, offset, rtl);
@@ -466,8 +521,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let state = RowState {
                     dragging: self.drags.grabbed.as_ref() == Some(&key),
                     drop_target: matches!(&self.drags.pending, Some(PendingDrop::Drop(DropAt::Onto(over))) if *over == key),
-                    hovered: hover_at.is_some_and(|pos| row.contains(pos)),
-                    pointer_over: over_at.is_some_and(|pos| row.contains(pos)),
+                    hovered: hover_at == Some(at),
+                    pointer_over: over_at == Some(at),
                     pressed: self.pressed.as_ref().filter(|(held, _)| *held == at).map(|(_, pressed)| pressed.clone()),
                     menu_open: self.drags.menu.as_ref().is_some_and(|request| request.key == key) && menu_open,
                     activated_by_key: self.keyed_activation.as_ref() == Some(&key),
@@ -495,6 +550,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let column_keys: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
                 let shown_cells = cells.clone();
                 let toggle_keys: Vec<craft_behavior::ColumnKey> = self.header.toggle_columns().map(|(key, _)| key).collect();
+                let closed_toggles: Vec<craft_behavior::ColumnKey> = toggle_keys.iter().filter(|key| !self.toggle_open(at, key)).cloned().collect();
                 let mut icx = ItemCx {
                     key: &key,
                     at,
@@ -510,6 +566,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     cells,
                     grid: grid.as_ref(),
                     tip: None,
+                    detail: None,
                     openers: Vec::new(),
                     item: item_id,
                     memory: &mut *cx.core.memory,
@@ -520,6 +577,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 let item = (self.item)(&key, &mut icx);
                 let mut item = comp.dress(item, &state);
                 let tip = icx.tip.take();
+                let detail = icx.take_detail(layout.is_auto(at));
                 let openers = std::mem::take(&mut icx.openers);
                 drop(icx);
                 item = Props::id(item, item_id);
@@ -545,6 +603,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                                     columns: column_keys,
                                     toggles: toggle_keys,
                                     toggle_keys: self.header.toggle_keys(),
+                                    closed_toggles,
                                     aligns: aligns.clone(),
                                     pressed: state.pressed.clone(),
                                     menu_open: state.menu_open,
@@ -554,12 +613,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         Some((row_ui, installed))
                     }
                 };
+                // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
+                let mut leaf_height: Option<f32> = None;
                 // A row is a run or a member, so one of the two is there.
                 if let Some((measure_ui, _)) = row_ui.as_ref().or(members_ui.as_ref()) {
                     // A row this pass measured is placed by that measure. A row it did not measure (one the reveal's
                     // scroll or a kept lead brings in) is measured here. A restated row is measured again with its new
                     // state; a size other than the one the pass placed by asks for the frame's discard pass, so the
-                    // rerun places it from step 5.
+                    // rerun places it from step 5. A row with a detail body measures its leaf here every pass: its
+                    // height is the leaf's and the body's, recorded once the body is shown.
                     let (measured_size, measured_widths) = fresh[place];
                     if layout.auto_widths() && (measured_widths.is_none() || restated) {
                         let widths = Vec2::new(item.measure_in(measure_ui, Proposal::Ideal).x, item.measure_in(measure_ui, Proposal::Min).x);
@@ -571,57 +633,75 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         row = self.screen(&layout, rect, at, offset, rtl);
                     }
                     let measured_size = measured_size.filter(|size| (size.x - row.width()).abs() <= tolerance);
-                    if layout.is_auto(at) && (measured_size.is_none() || restated) {
-                        let measured = item.measure_in(measure_ui, Proposal::Width(row.width())).y;
+                    if layout.is_auto(at) && (detail.is_some() || measured_size.is_none() || restated) {
+                        let size = item.measure_in(measure_ui, Proposal::Width(row.width()));
+                        let measured = size.y;
                         #[cfg(feature = "testing")]
                         crate::runtime::measure::count_row_measure(&ctx, rows::measured_id(id, &key));
-                        rows::record_measure(&ctx, id, rows::measured_id(id, &key), Vec2::new(row.width(), measured));
-                        if measured_size.is_some_and(|before| (before.y - measured).abs() > tolerance) {
-                            layout_memory::ask_discard(&ctx);
-                        }
-                        if measured != row.height() {
-                            Arc::make_mut(&mut layout).set_height(at, measured);
-                            row = self.screen(&layout, rect, at, offset, rtl);
+                        if detail.is_some() {
+                            leaf_height = Some(measured);
+                        } else {
+                            rows::record_measure(&ctx, id, rows::measured_id(id, &key), Vec2::new(row.width(), measured));
+                            if measured_size.is_some_and(|before| (before.y - measured).abs() > tolerance) {
+                                layout_memory::ask_discard(&ctx);
+                            }
+                            let fit = rows::fits(&item).then_some(size.x);
+                            let refit = rows::keep_fit(&ctx, id, key_hash(&key), fit);
+                            if measured != row.height() || refit {
+                                let held = Arc::make_mut(&mut layout);
+                                held.set_height(at, measured);
+                                held.set_fit(at, fit);
+                                row = self.screen(&layout, rect, at, offset, rtl);
+                            }
                         }
                     }
                     if let Some(column) = &fit {
-                        let (_, cells) = crate::runtime::measure::cell_widths(&ctx, || item.measure_in(measure_ui, Proposal::Ideal));
-                        if let Some((_, width)) = cells.iter().find(|(held, _)| held == column) {
-                            fit_widest = fit_widest.max(*width);
-                        }
+                        fit_widest = fit_widest.max(cell_width(&ctx, &mut item, measure_ui, column).unwrap_or_default());
                     }
                 }
+                let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
-                let row_node = if C::MEMBERS { super::members::lead_node(id, &key) } else { item_id };
-                shown_rows.push(ShownRow::new(key.clone(), row_node, row, shown_cells.clone()).with_hover(state.hovered));
+                let row_node = if C::MEMBERS { super::members::item_node(id, &key) } else { item_id };
+                shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, shown_cells.clone()).with_hover(state.hovered));
                 let Some((mut row_ui, installed)) = row_ui else {
-                    debug_assert!(tip.is_none(), "a member of a collection's run takes no rich tooltip");
+                    debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
                     let shown = shown_rows.len() - 1;
                     members.push(Member { at, key, item, row, clip, flags, position, renaming: state.renaming, openers, shown });
                     continue;
                 };
                 let out = match tip {
-                    Some(tip) => item.show_at_with_tip(&mut row_ui, row, tip),
-                    None => item.show_at(&mut row_ui, row),
+                    Some(tip) => item.show_at_with_tip(&mut row_ui, leaf, tip),
+                    None => item.show_at(&mut row_ui, leaf),
                 };
+                if row_focus && state.lead {
+                    let clip = row_ui.clip_rect();
+                    let bounds = out.lead_focus_bounds().unwrap_or(leaf).intersect(clip);
+                    lead_bounds = Some((leaf.intersect(clip), bounds, out.lead_fill()));
+                }
+                if let Some(body) = detail {
+                    // The body's stops follow the leaf's: it shows inside the item's scope, under the leaf.
+                    let below = Rect::from_min_size(Pos2::new(row.min.x, leaf.max.y), Vec2::new(row.width(), f32::INFINITY));
+                    let builder = UiBuilder::new().max_rect(below).layout(child::column_layout(rtl)).scope_id(sub(item_id, "detail"));
+                    let mut body_ui = alloc::child(&mut row_ui, builder);
+                    body_ui.set_clip_rect(clip);
+                    body(&mut body_ui);
+                    let total = leaf.height() + body_ui.min_rect().height();
+                    rows::record_measure(&ctx, id, rows::measured_id(id, &key), Vec2::new(row.width(), total));
+                    if (total - row.height()).abs() > tolerance {
+                        Arc::make_mut(&mut layout).set_height(at, total);
+                        // The rows after this one were placed by the old height: the frame's discard pass places them by the new one.
+                        layout_memory::ask_discard(&ctx);
+                    }
+                }
                 // After the row is shown: its toggle cells have recorded their names by then.
                 self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), cx.core.resolved.enabled), &cx.core.env);
-                let label = out.label_rect().unwrap_or(row);
+                let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(key_hash(&key)));
                 if let Some(row) = shown_rows.last_mut() {
                     row.openers = self.item_openers(&row_ui, &ctx, id, cx.core.resolved.enabled, openers);
                 }
-                if let Some(ask) = out.open_request() {
-                    self.events.push(CollectionEvent::Open(OpenChange { key: key.clone(), open: ask.open, all: ask.all }));
-                }
-                if let Some(rect) = out.menu_request() {
-                    crate::runtime::keys::request_context(&ctx, id, rect, None);
-                    self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None });
-                }
-                if let Some(event) = out.into_event() {
-                    self.events.push(CollectionEvent::Item(key.clone(), event));
-                }
+                self.report_item_output(&ctx, id, &key, out);
                 if state.renaming {
                     self.rename_row(comp, &mut row_ui, (&ctx, id, rtl), (at, &key), label);
                 }
@@ -656,6 +736,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
+        // The renamed item left the source (removed, renamed or hidden by the app, or folded away): its editor is gone, so the
+        // rename ends rather than waiting for the item to return and open the old draft again.
+        if let Some(key) = self.renaming.key.clone()
+            && !self.ended_rename
+            && !ui.is_sizing_pass()
+            && !crate::runtime::measure::active(&ctx)
+            && self.index_of(&key).is_none()
+        {
+            let before = Rename { key, name: self.renaming.draft.clone() };
+            self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
+            self.ended_rename = true;
+        }
         if self.ended_rename {
             self.renaming = Renaming::default();
             if self.refocus {
@@ -671,9 +763,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 access::set_focus(&ctx, crate::runtime::access::sub_node_id(id, section_part(&key)));
             } else {
                 if C::MEMBERS {
-                    access::set_focus(&ctx, super::members::lead_node(id, &key));
+                    access::set_focus(&ctx, super::members::item_node(id, &key));
                 } else {
-                    let item_id = sub(id, ("key", key_hash(&key)));
+                    let item_id = super::members::item_id(&ctx, id, &key);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
                     access::set_focus(&ctx, crate::runtime::access::items::focus_node(item_id, lead_child, cell));
                 }
@@ -703,6 +795,66 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &span, &state));
             }
             middle_mark(ui, env, cx.core.memory.session::<MiddleScroll>(sub(id, "middle")), rect);
+        }
+        if row_focus && !self.visible.is_empty() {
+            // The collection owns the keyboard stop. Paint the lead or rows' viewport above the scroll fades.
+            let viewport = self.clear_of_bar(rect, scroll_bar_look(&env.tokens).thickness, rtl).intersect(clip);
+            let style = StyleCx::of_env(&ctx, env);
+            let mut look = style.focus_look();
+            let visible_bounds = |row: Rect| {
+                if row.is_positive() {
+                    Rect::from_two_pos(self.on_screen(row.min), self.on_screen(row.max)).intersect(viewport)
+                } else {
+                    Rect::NOTHING
+                }
+            };
+            let minimum_side = look.stroke.width.max(pixels.recip());
+            let fits_stroke = |bounds: Rect| bounds.width() >= minimum_side && bounds.height() >= minimum_side;
+            let (bounds, fill) = lead_bounds
+                .map(|(row, bounds, fill)| {
+                    let inset = visible_bounds(bounds);
+                    (if fits_stroke(inset) { inset } else { visible_bounds(row) }, fill)
+                })
+                .filter(|(row, _)| fits_stroke(*row))
+                .unwrap_or_else(|| {
+                    let mut bounds = viewport;
+                    if let Some(at) = lead.as_ref().and_then(|key| self.index_of(key)).filter(|&at| layout.shown(at)) {
+                        // Mark the edge the lead scrolled past, separately from the ring shown before a lead exists.
+                        let row = self.screen(&layout, rect, at, offset, rtl);
+                        let row = Rect::from_two_pos(self.on_screen(row.min), self.on_screen(row.max));
+                        let band = 2.0 * (look.stroke.width + env.tokens.stroke.thin);
+                        if row.intersect(viewport).height() >= minimum_side {
+                            if row.center().x < viewport.center().x {
+                                bounds.max.x = (bounds.min.x + band).min(bounds.max.x);
+                            } else {
+                                bounds.min.x = (bounds.max.x - band).max(bounds.min.x);
+                            }
+                        } else if row.center().y < viewport.center().y {
+                            bounds.max.y = (bounds.min.y + band).min(bounds.max.y);
+                        } else {
+                            bounds.min.y = (bounds.max.y - band).max(bounds.min.y);
+                        }
+                    }
+                    (bounds, None)
+                });
+            if bounds.is_positive() {
+                let background = surface_style(&env.tokens, SurfaceKind::under(own, env.surface)).fill.into();
+                let fill = fill.map_or(background, |fill| craft_theme::over(fill, background));
+                let minimum = craft_theme::non_text_contrast_min(style.contrast());
+                let stroke = env.tokens.color.line.focus;
+                let composite = craft_theme::over(stroke, fill);
+                let stroke = if craft_theme::contrast_ratio(composite, fill) >= minimum {
+                    composite
+                } else {
+                    craft_theme::ensure_contrast(stroke.with_alpha(u8::MAX), fill, minimum)
+                };
+                look.stroke.color = style.color(stroke).egui();
+                let outline = PaintShape::Rect(bounds, egui::CornerRadius::ZERO);
+                // Filled cells and scroll fades can change the backdrop under the ring. Keep a strip of the resolved fill inside it.
+                let backing = FocusLook::new(egui::Stroke::new(look.stroke.width + env.tokens.stroke.thin, style.color(fill).egui()), look.offset);
+                ui.painter().extend(FocusRing::shapes(&backing, FocusKind::Ring, &outline, pixels));
+                ui.painter().extend(FocusRing::shapes(&look, FocusKind::Ring, &outline, pixels));
+            }
         }
         self.layout = Some(layout);
     }
@@ -802,13 +954,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let zoom_at = comp.zoom_anchor(wheel);
         for at in self.visible.clone().filter(|&at| scrolling(at)) {
             let row = layout.rect(at, offset);
-            let item = sub(id, ("key", key_hash(&self.source.key(at))));
+            let item = super::members::item_id(ctx, id, &self.source.key(at));
             placed.note(item, Vec2::new(0.0, row.min.y), row.size());
         }
         // A zoom reflows the rows, so the anchor's row may lie outside the rows this pass built: the layout still
         // knows where it is.
         if let (Some(child), None) = (named, placed.anchor) {
-            let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| sub(id, ("key", key_hash(&source.key(at)))) == child);
+            let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| super::members::item_id(ctx, id, &source.key(at)) == child);
             if let Some(at) = away {
                 let row = layout.rect(at, offset);
                 placed.note(child, Vec2::new(0.0, row.min.y), row.size());
@@ -830,7 +982,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let point = self.xf.map_or(point, |map| map.to_layer(point));
             let under = self.visible.clone().filter(|&at| scrolling(at)).find(|&at| self.screen(layout, rect, at, offset, rtl).contains(point));
             if let Some(at) = under {
-                let child = sub(id, ("key", key_hash(&source.key(at))));
+                let child = super::members::item_id(ctx, id, &source.key(at));
                 self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y) });
             }
         }
@@ -904,6 +1056,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
+    /// Goes on renaming after a Shift+Enter commit: the field holds the applied name `name`, selected whole when focus
+    /// is requested again, and the next commit is its own undo step.
+    fn continue_rename(&mut self, ctx: &Context, name: String) {
+        self.renaming.draft = name;
+        self.renaming.focused = false;
+        self.renaming.proposed = false;
+        self.renaming.gesture = crate::runtime::edit::next_gesture_id(ctx);
+        self.refocus = false;
+    }
+
     /// The rename editor of the row `(at, key)` being renamed, over its label rect `label`, and the end of the rename
     /// it reports.
     pub(super) fn rename_row(
@@ -916,13 +1078,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     ) {
         let len = self.source.len();
         let mut draft = std::mem::take(&mut self.renaming.draft);
-        let name = self.source.text(at).map(|text| text.into_owned()).unwrap_or_default();
+        let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
             let gesture = self.renaming.gesture;
+            let shifted = editor.submitted && editor.submit_mods.shift;
             let before = Mixed::Same(Rename { key: key.clone(), name: name.clone() });
             let (end, escaped) = rename_input(ctx, &editor, rtl, &mut self.renaming.focused, &mut self.refocus);
+            // A pass that only measures keeps no focus, so it neither opens nor ends the hold.
+            let real = !row_ui.is_sizing_pass() && !crate::runtime::measure::active(ctx);
+            let has_focus = focus::is_focused(ctx, editor.response.id);
+            // The field lost the focus with nothing typed (a click elsewhere): the text field reports no event for an
+            // unedited name, so the rename ends here, as it does by Tab and as a typed name does by committing.
+            let blurred = real && self.renaming.held && !has_focus;
+            self.renaming.held |= real && has_focus;
             match end {
                 None if !editor.events.is_empty() => {}
                 None if escaped => {
@@ -932,8 +1102,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 Some(EditEvent::Commit { after, .. }) => {
                     let after = Rename { key: key.clone(), name: after };
+                    let applied = after.name.clone();
                     self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
-                    self.ended_rename = true;
+                    if shifted {
+                        self.continue_rename(ctx, applied);
+                    } else {
+                        self.ended_rename = true;
+                    }
                 }
                 Some(EditEvent::Cancel { reason, .. }) => {
                     self.events.push(CollectionEvent::Rename(EditEvent::cancel(gesture, reason, Some(before))));
@@ -942,14 +1117,23 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // Enter on a proposed draft nobody typed in commits it. Enter on the row's own name opens no edit run: the
                 // rename ends with no event and no undo step, as a text field's empty commit does.
                 None if editor.submitted => {
+                    let applied = self.renaming.draft.clone();
                     if self.renaming.proposed {
-                        let after = Rename { key: key.clone(), name: self.renaming.draft.clone() };
+                        let after = Rename { key: key.clone(), name: applied.clone() };
                         self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
                     }
-                    self.ended_rename = true;
-                    self.refocus = true;
+                    if shifted {
+                        self.continue_rename(ctx, applied);
+                    } else {
+                        self.ended_rename = true;
+                        self.refocus = true;
+                    }
                 }
                 None if editor.left_by_tab.is_some() => {
+                    self.events.push(CollectionEvent::Rename(EditEvent::cancel(gesture, CancelReason::Blur, Some(before))));
+                    self.ended_rename = true;
+                }
+                None if blurred => {
                     self.events.push(CollectionEvent::Rename(EditEvent::cancel(gesture, CancelReason::Blur, Some(before))));
                     self.ended_rename = true;
                 }
@@ -957,7 +1141,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // Tab continues the rename on the next renamable row; past the last one focus returns to the collection.
-                let renamable = |row: &usize| !self.source.section_stop(*row) && comp.can_rename(&self.source.key(*row));
+                let renamable = |row: &usize| self.can_rename_at(comp, *row);
                 let next = if forward { (at + 1..len).find(renamable) } else { (0..at).rev().find(renamable) };
                 self.refocus = next.is_none();
                 if let Some(next) = next {
@@ -966,6 +1150,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
     }
+}
+
+/// The width `item` gives its cell in `column` at its ideal width in `ui`; `None` when it has no cell there.
+fn cell_width(ctx: &Context, item: &mut impl crate::contract::Show, ui: &Ui, column: &craft_behavior::ColumnKey) -> Option<f32> {
+    let (_, cells) = crate::runtime::measure::cell_widths(ctx, || item.measure_in(ui, Proposal::Ideal));
+    cells.into_iter().find(|(held, _)| held == column).map(|(_, width)| width)
 }
 
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
@@ -1045,25 +1235,54 @@ fn rename_input(
 }
 
 /// The height of the first `rows` rows of `layout` over `len` items: the rows it lays out, and the row height `row` for
-/// each one it does not have.
+/// each one it does not have. A grid's row is a visual row of items side by side, as tall as its tallest item (a
+/// tile and its measured caption), from the layout's top, so the rows above it are whole; a run of hidden items is
+/// no row.
 pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: f32) -> f32 {
+    use craft_behavior::NavShape;
     let rows = usize::from(rows);
-    let laid = rows.min(len);
-    let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
-    let built = if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top };
-    built + (rows - laid) as f32 * row
+    let (laid, built) = match layout.nav() {
+        NavShape::WrappedGrid { columns, .. } | NavShape::BoundedGrid { columns, .. } => {
+            let columns = columns.max(1);
+            let count = rows.saturating_mul(columns).min(len);
+            let laid = count.div_ceil(columns);
+            let last = laid.saturating_sub(1) * columns..count;
+            (laid, last.map(|at| layout.rect(at, ScrollPos::default()).max.y).fold(0.0_f32, f32::max))
+        }
+        NavShape::RaggedGrid => {
+            let (mut at, mut laid, mut built) = (0, 0, 0.0_f32);
+            let mut index = 0;
+            while at < len && laid < rows {
+                let Some(count) = layout.row_len(index).filter(|count| *count > 0) else { break };
+                let end = at.saturating_add(count).min(len);
+                if let Some(tallest) = (at..end).filter(|&at| layout.shown(at)).map(|at| layout.rect(at, ScrollPos::default()).max.y).reduce(f32::max)
+                {
+                    built = built.max(tallest);
+                    laid += 1;
+                }
+                at = end;
+                index += 1;
+            }
+            (laid, built)
+        }
+        _ => {
+            let laid = rows.min(len);
+            let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
+            (laid, if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top })
+        }
+    };
+    built + rows.saturating_sub(laid) as f32 * row
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
     /// first (`measure_ahead`), so the collection takes its size, and places its rows, by this pass's measure.
     fn items_extent(&mut self, comp: &C, measuring: &Measuring<'_, '_>, id: Id) -> Vec2 {
-        let (ui, scx) = (measuring.ui, measuring.scx);
+        let (ui, env, scx) = (measuring.ui, measuring.place, measuring.scx);
         let room = match measuring.at {
             ShowAt::Rect(rect) => rect.size(),
-            ShowAt::Flow => crate::layout::flow_room(ui),
+            ShowAt::Flow => crate::layout::flow_room(ui, env),
         };
-        let env = Env::of(ui);
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps
         // its room until its exit ends.
         let scx = &scx.measured_by(ui).owned_by(id, env.motion);
@@ -1073,7 +1292,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
-        let held = env.content_column || crate::layout::in_grid_content_column(ui);
+        let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env);
         self.from_content = (!env.gives_width() && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
         self.header.measure(scx);
         self.header.read_content(ui.ctx(), id);
@@ -1082,12 +1301,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, ui, id, room, item, scx));
+        let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
         let width = match (bounded, self.content_sized(comp)) {
             (true, false) => asked.unwrap_or(room.x),
-            // No rows: the empty state has no ideal width, so it takes the room, or none where the room is unbounded.
+            // No rows: a collection that takes its width from its content, or is measured for a body sized from its
+            // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;
+            // otherwise the empty state takes the room, or none where the room is unbounded.
             (_, _) if self.source.is_empty() => {
-                if bounded {
+                if self.from_content.0 || self.content_sized(comp) {
+                    self.width_from_content(comp, (ui, env), id, room, item, scx)
+                } else if bounded {
                     room.x
                 } else {
                     0.0
@@ -1104,7 +1327,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         };
         let previous = self.layout.take().or_else(|| self.previous.take()).map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
-        let mut layout = comp.item_layout_from(previous, &*self.source, width, item, scx);
+        let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
         let run = (layout.auto_widths() && (asked.is_some() || !bounded) && !self.source.is_empty())
@@ -1112,7 +1335,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             .filter(|run| *run > width);
         let (width, asked) = match run {
             Some(run) => {
-                layout = comp.item_layout_from(Some(layout), &*self.source, run, item, scx);
+                layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(run, room.y), item, scx);
                 (run, asked.map(|asked| asked.max(run)))
             }
             None => (width, asked),
@@ -1122,6 +1345,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let ctx = ui.ctx();
         rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, &self.source.key(at)))));
+        rows::restore_fits(ctx, id, &mut layout, self.source.len(), |at| key_hash(&self.source.key(at)));
         if layout.auto_widths() {
             rows::measured_widths(ctx, id, |width| {
                 for at in 0..self.source.len() {
@@ -1144,14 +1368,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let rows = self.content.y.max(empty).max(floor);
         let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
         if !(self.scrolls && room.y.is_finite()) {
-            let wide = if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, ui, id, room, item, scx)) } else { self.content.x };
+            let wide =
+                if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)) } else { self.content.x };
             return Vec2::new(wide, height);
         }
         // A scrolling collection in a bounded room: `Content` takes its rows up to the room, `Fill` the room.
         let wide = if self.content_sized(comp) {
             self.content.x
         } else if from_content {
-            asked.unwrap_or_else(|| self.width_from_content(comp, ui, id, room, item, scx))
+            asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx))
         } else {
             0.0
         };
@@ -1159,8 +1384,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // Under a body sized from its content along the height, the rows take up to the room, as a content-sized
             // collection's do: the body has no room of its own to hand it.
             Sizing::Fill | Sizing::FillHeight => Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 }),
-            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, height.min(room.y)),
+            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y)),
         }
+    }
+
+    /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so
+    /// the collection ends on a whole row and scrolls the rest. A room too short for the first row is taken whole.
+    fn whole_rows(&self, height: f32, room: f32) -> f32 {
+        let len = self.source.len();
+        let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
+        let rows = room - self.header.height;
+        let mut fit = 0.0;
+        // From the top of the content, an inset before the first row included.
+        for at in 0..len {
+            let bottom = layout.rect(at, ScrollPos::default()).max.y;
+            if bottom > rows + 0.5 {
+                break;
+            }
+            fit = bottom;
+        }
+        if fit > 0.0 { (fit + self.header.height).min(room) } else { room }
     }
 }
 

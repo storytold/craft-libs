@@ -1,13 +1,14 @@
 //! `StartScreen`: which part of the page takes a double click, what a recent file's menu offers, where host sections
 //! sit, and how a pinned folder lists its files.
 
+use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::shell::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentSort, RecentView, ShellWords, StartAction,
-    StartLayout, StartLink, StartPlace, StartScreen, Template,
+    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ShellWords,
+    StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
 };
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -15,6 +16,7 @@ use egui::{Key, Modifiers};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 type Log = Rc<RefCell<Vec<StartAction>>>;
 
@@ -196,8 +198,87 @@ fn a_recent_row_names_its_full_path_and_reveals_remove_on_hover_or_focus() {
     assert!(log.borrow().contains(&StartAction::ClearRecent), "Clear reports ClearRecent: {:?}", log.borrow());
 }
 
-/// A recent file's menu offers Show in Folder exactly where the platform can reveal a file, and the menu key and
-/// Shift+F10 open it from the focused card. The menu is told by "Clear Recent Files", which only the menu has: the
+/// `RecentRemove::Always` shows every row's remove part with the pointer away and nothing focused, where the default
+/// shows none, and the shown part removes its own row's file.
+#[trial]
+fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
+    let at_rest = |remove: RecentRemove| {
+        let log: Log = Rc::default();
+        let seen = Rc::clone(&log);
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let out = RecentList::new(&files).remove(remove).show(ui);
+            seen.borrow_mut().extend(out.actions);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.frame(vec![moved(egui::pos2(699.0, 499.0))]);
+        fixture.idle(2);
+        let removes: Vec<Target> = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+            .collect();
+        (fixture, log, removes)
+    };
+    let (_, _, hidden) = at_rest(RecentRemove::Revealed);
+    assert!(hidden.is_empty(), "the default list keeps its remove parts hidden at rest");
+    let (mut fixture, log, shown) = at_rest(RecentRemove::Always);
+    assert_eq!(shown.len(), 2, "the always list shows one remove part per row");
+    let flyer = recent_row(&fixture, "Flyer.psd").expect("the Flyer row shows");
+    let remove = shown.iter().find(|button| flyer.rect.contains(button.center())).expect("the Flyer row has its remove part");
+    fixture.click(remove).idle(2);
+    assert_eq!(
+        log.borrow().as_slice(),
+        [StartAction::RemoveRecent(PathBuf::from("/tmp/work/Flyer.psd"))],
+        "the shown part removes its own row's file"
+    );
+}
+
+/// A list that is a page's own section (`heading_sections`) shows its heading taller than the panel section's
+/// heading of the default list, so a page's section reads at the page's heading size.
+#[trial]
+fn a_heading_section_list_shows_a_taller_heading_than_the_default() {
+    let heading_height = |page: bool| {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let list = RecentList::new(&files).heading("Presentations");
+            let _ = if page { list.heading_sections() } else { list }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "Presentations").map_or(0.0, |run| run.rect.height())
+    };
+    let (panel, page) = (heading_height(false), heading_height(true));
+    assert!(panel > 0.0, "the heading shows by default");
+    assert!(page > panel, "the page section's heading is taller than the panel section's: {page} against {panel}");
+}
+
+/// A list that always shows remove keeps every row's remove part in one end column: a row with a note ("(missing)")
+/// shows the note before its remove part, not between the part and the row's end.
+#[trial]
+fn an_always_shown_remove_keeps_one_end_column_past_a_rows_note() {
+    let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd").note("(missing)"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RecentList::new(&files).remove(RecentRemove::Always).show(ui);
+    });
+    fixture.room(egui::Vec2::new(700.0, 500.0));
+    fixture.settle();
+    let removes: Vec<Target> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+        .collect();
+    let of = |file: &str| {
+        let row = recent_row(&fixture, file).expect("the row shows");
+        removes.iter().find(|button| row.rect.contains(button.center())).expect("the row has its remove part").rect
+    };
+    let (noted, plain) = (of("Poster.psd"), of("Flyer.psd"));
+    assert!((noted.center().x - plain.center().x).abs() < 0.5, "both remove parts share the end column: {noted:?} and {plain:?}");
+}
+
+/// A recent file's menu offers Show in Folder exactly where the platform can reveal a file, and the menu key (off
+/// macOS, which has none) and Shift+F10 open it from the focused card. The menu is told by "Clear Recent Files", which only the menu has: the
 /// card's hover action carries "Remove from Recent" too.
 #[trial]
 fn the_recent_menu_offers_show_in_folder_where_the_platform_can_reveal() {
@@ -213,7 +294,9 @@ fn the_recent_menu_offers_show_in_folder_where_the_platform_can_reveal() {
     assert!(fixture.by_label(MENU_ONLY).is_some(), "a right click on a recent file opens its menu");
     assert_eq!(fixture.by_label("Show in Folder").is_some(), craft_platform::open::CAN_REVEAL);
 
-    for (key, modifiers) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+    let keys: &[(Key, Modifiers)] =
+        if cfg!(target_os = "macos") { &[(Key::F10, Modifiers::SHIFT)] } else { &[(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] };
+    for &(key, modifiers) in keys {
         fixture.key(Key::Escape, Modifiers::NONE).idle(3);
         assert!(fixture.by_label(MENU_ONLY).is_none(), "Escape closes the menu before {key:?}");
         let card = fixture.by_label("Poster.psd").expect("the card shows");
@@ -832,6 +915,57 @@ fn an_empty_recent_list_says_so_at_the_reading_start() {
     assert!(line.rect.width() < 300.0, "the line is as wide as its text: {:?}", line.rect);
 }
 
+/// Header options replace the section's title and keep trailing controls separate from its rows.
+#[trial]
+fn a_recent_list_owns_one_heading_and_its_trailing_controls() {
+    let files = Rc::new(RefCell::new(vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")]));
+    let supplied = files.clone();
+    let customized = Rc::new(RefCell::new(false));
+    let custom = customized.clone();
+    let default_title = Rc::new(RefCell::new(String::new()));
+    let title = default_title.clone();
+    let heading = "Presentations";
+    let control = "Clear recent presentations";
+    let mut fixture = Fixture::new(move |ui| {
+        *title.borrow_mut() = Env::of(ui).words::<ShellWords>().recent.as_str().to_owned();
+        let current = supplied.borrow().clone();
+        let list = RecentList::new(&current);
+        let list = if *custom.borrow() {
+            list.heading(heading).controls(|ui, _| {
+                if craft_ui::contract::clicked(&Button::new(control).show(ui)) {
+                    supplied.borrow_mut().clear();
+                }
+            })
+        } else {
+            list
+        };
+        let _ = list.show(ui);
+    });
+    fixture.room(egui::vec2(700.0, 500.0)).settle();
+    let default = default_title.borrow().clone();
+    let headings = |fixture: &Fixture, title: &str| fixture.texts().iter().filter(|run| run.text == title).count();
+    assert_eq!(headings(&fixture, &default), 1);
+    assert!(fixture.by_label(control).is_none());
+    let original_title = fixture.texts().iter().find(|run| run.text == default).unwrap().rect;
+    let original_row = fixture.by_label("Poster.psd, /tmp/work").expect("the default recent row").rect;
+    assert!(original_title.bottom() <= original_row.top());
+
+    *customized.borrow_mut() = true;
+    fixture.settle();
+    assert_eq!(headings(&fixture, heading), 1);
+    assert_eq!(headings(&fixture, &default), 0, "the supplied heading replaces the default");
+    let title = fixture.texts().iter().find(|run| run.text == heading).unwrap().rect;
+    let clear = fixture.by_label(control).expect("the header's own control");
+    let row = fixture.by_label("Poster.psd, /tmp/work").expect("the recent row");
+    assert!(clear.rect.left() >= title.right());
+    assert!(clear.rect.top() < title.bottom() && title.top() < clear.rect.bottom());
+    assert!(row.rect.top() >= clear.rect.bottom());
+    fixture.click(&clear).idle(2);
+    assert!(files.borrow().is_empty());
+    assert!(fixture.by_label("Poster.psd, /tmp/work").is_none());
+    assert_eq!(headings(&fixture, heading), 1);
+}
+
 /// The template cards of a greeting page, as `(width, height)` of the card named "Memo", for the knobs `shape` sets.
 fn memo_card(shape: impl for<'a> Fn(StartScreen<'a>) -> StartScreen<'a> + 'static) -> egui::Vec2 {
     let templates = vec![Template::new("memo", "Memo", ""), Template::new("report", "Report", "")];
@@ -854,4 +988,243 @@ fn a_start_screen_takes_the_shape_and_width_of_its_card_pictures() {
     let page = memo_card(|screen| screen.picture_aspect(3, 4).card_zoom(1.0));
     assert!(page.y > page.x, "a 3:4 card is taller than wide: {page:?}");
     assert!(page.x < default.x * 0.7, "a card at zoom 1 does not grow to fill the row: {page:?}");
+}
+
+/// The Column page of `files` in a 1600 by 900 room: title, subtitle, New and Open, the recent rows, a page template
+/// and the links, the first a call to action. Returns the fixture and the column's widest width.
+fn column_page(files: Vec<RecentFile>) -> (Fixture, f32) {
+    column_page_in(files, RootEnv::default())
+}
+
+/// `column_page` under the app's `root`.
+fn column_page_in(files: Vec<RecentFile>, root: RootEnv) -> (Fixture, f32) {
+    let column = Rc::new(RefCell::new(0.0));
+    let widest = column.clone();
+    let templates = vec![Template::new("letter", "Letter", "612 × 792 pt").page(612.0, 792.0)];
+    let links = vec![
+        StartLink::url("Join the community", Some(craft_behavior::IconId::new("globe")), "https://example.com/chat").primary(),
+        StartLink::url("Website", Some(craft_behavior::IconId::new("globe")), "https://example.com"),
+        StartLink::url("Source", None, "https://example.com/source"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        *widest.borrow_mut() = Env::of(ui).tokens.size.page.column;
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+            .layout(StartLayout::Column)
+            .title("Welcome")
+            .subtitle("Make something")
+            .templates(&templates)
+            .links(&links)
+            .links_title("Community")
+            .drop_hint("Drop files here")
+            .show(ui);
+    });
+    fixture.root(root).room(egui::Vec2::new(1600.0, 900.0)).settle();
+    let column = *column.borrow();
+    (fixture, column)
+}
+
+/// A Column page stands centred in a wide room, no wider than its column, with its parts in the page's order: the
+/// title over the subtitle, New and Open, Recent, the templates, then the links.
+#[trial]
+fn a_column_page_stands_centred_with_its_parts_in_order() {
+    let (fixture, column) = column_page(vec![RecentFile::new("/tmp/Report.vc", "Report.vc")]);
+    let find = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows"));
+    let order = ["Welcome", "Make something", "New…", "Report.vc, /tmp", "Letter, 612 × 792 pt", "Community", "Join the community", "Website"];
+    let parts: Vec<_> = order.iter().map(|label| find(label)).collect();
+    for (pair, labels) in parts.windows(2).zip(order.windows(2)) {
+        assert!(pair[0].rect.top() < pair[1].rect.top(), "{} stands above {}: {:?} {:?}", labels[0], labels[1], pair[0].rect, pair[1].rect);
+    }
+    let middle = 800.0;
+    for label in ["Welcome", "Make something", "Community", "Join the community", "Website"] {
+        let centre = find(label).rect.center().x;
+        assert!((centre - middle).abs() < 2.0, "{label} is centred: {centre}");
+    }
+    let (new, open) = (find("New…").rect, find("Open…").rect);
+    assert!(((new.left() + open.right()) / 2.0 - middle).abs() < 2.0, "New and Open stand centred together: {new:?} {open:?}");
+    let (row, card) = (find("Report.vc, /tmp").rect, find("Letter, 612 × 792 pt").rect);
+    assert!(row.left() >= middle - column / 2.0 - 1.0 && row.right() <= middle + column / 2.0 + 1.0, "the rows keep to the column: {row:?}");
+    assert!(card.left() >= row.left() - 1.0, "the cards start inside the column: {card:?} {row:?}");
+}
+
+/// The Column page shows Recent only when there are recent files: no section, no drop card and no view switch
+/// without them.
+#[trial]
+fn a_column_page_shows_recent_only_with_files() {
+    let (with, _) = column_page(vec![RecentFile::new("/tmp/Report.vc", "Report.vc")]);
+    assert!(with.by_label("Recent").is_some(), "Recent shows with a file");
+    assert!(with.by_label("Grid").is_none(), "the column has no view switch");
+    let (without, _) = column_page(Vec::new());
+    assert!(without.by_label("Recent").is_none(), "no Recent section without files");
+    assert!(without.by_label("Drop files here").is_none(), "no drop card on a column page");
+    assert!(without.by_label("Letter, 612 × 792 pt").is_some(), "the templates still show");
+}
+
+/// The call to action is a pill button taller than the plain links, and a click on it opens its URL; the other links
+/// stay links.
+#[trial]
+fn a_column_call_to_action_is_a_pill_that_opens_its_url() {
+    let (mut fixture, _) = column_page(Vec::new());
+    let (pill, link) = (fixture.by_label("Join the community").expect("the pill"), fixture.by_label("Website").expect("the link"));
+    assert!(fixture.by_role(Role::BUTTON).iter().any(|button| button.node == pill.node), "the call to action is a button");
+    assert!(fixture.by_role(Role::LINK).iter().any(|plain| plain.node == link.node), "the other links are links");
+    assert!(pill.rect.height() > link.rect.height(), "the pill stands taller than a link: {:?} {:?}", pill.rect, link.rect);
+    fixture.click(&pill).idle(2);
+    assert!(fixture.opened().iter().any(|(url, _)| url == "https://example.com/chat"), "the pill opens its URL: {:?}", fixture.opened());
+}
+
+/// The fill under `link` in the painted frame of a start page in `layout` and a `room`, under `root`: the last filled
+/// rectangle that holds the link. Returns that fill, the panel's colour, and `accent.text` with the text minimum.
+fn ground_under_link(root: RootEnv, layout: StartLayout, room: egui::Vec2, link: &str) -> (egui::Color32, egui::Color32, f64, f64) {
+    use craft_ui::testing::Frames;
+    use egui::Color32;
+
+    let color = |c: craft_theme::Rgba| Color32::from(craft_theme::Srgba::from(c));
+    let links = vec![
+        StartLink::url("Join the community", None, "https://example.com/chat").primary(),
+        StartLink::url("Website", None, "https://example.com"),
+        StartLink::url("Docs", None, "https://example.test/docs"),
+    ];
+    let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+    let contrast = craft_theme::text_contrast_min(root.appearance(&egui::Context::default()).contrast);
+    let mut frames = Frames::new();
+    frames.root(root);
+    frames.screen(room);
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+    let (mut panel, mut ratio) = (Color32::TRANSPARENT, 0.0);
+    let mut show = |ui: &mut egui::Ui| {
+        let c = &Env::of(ui).tokens.color;
+        panel = color(c.surface.panel);
+        ratio = craft_theme::contrast_ratio(c.accent.text, c.surface.panel);
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+            .layout(layout)
+            .links(&links)
+            .more_templates("More templates")
+            .show(ui);
+    };
+    frames.frame(Vec::new(), &mut show);
+    frames.record_paint();
+    frames.frame(Vec::new(), &mut show);
+    let tree = frames.tree();
+    let bounds = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(link)).and_then(|key| tree.bounds_of(key)).expect("the link");
+    let paint = frames.take_paint().expect("the frame drew the page");
+    let mut fills = Vec::new();
+    for shape in &paint.shapes {
+        filled_rects(&shape.shape, &mut fills);
+    }
+    let ground = fills.into_iter().rev().find_map(|(rect, fill)| rect.contains_rect(bounds).then_some(fill)).expect("a fill under the link");
+    (ground, panel, ratio, contrast)
+}
+
+/// The filled rectangles of `shape` in paint order, those inside a `Shape::Vec` included.
+fn filled_rects(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.fill.a() != 0 => out.push((rect.rect, rect.fill)),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| filled_rects(shape, out)),
+        _ => {}
+    }
+}
+
+/// The links a start page draws as `Link`s stand on the panel surface, where the theme holds link text to the text
+/// minimum, in every built-in theme, mode and contrast: on a Column page, in the rail, after the sections, and the
+/// Greeting page's more-templates link.
+#[trial]
+fn start_page_links_stand_on_the_panel_surface() {
+    use craft_theme::{Contrast, Mode, Variants};
+
+    let pages = [
+        (StartLayout::Column, egui::vec2(1600.0, 900.0), "Website"),
+        (StartLayout::Gallery, egui::vec2(1600.0, 900.0), "Website"),
+        (StartLayout::Gallery, egui::vec2(420.0, 1600.0), "Website"),
+        (StartLayout::Greeting, egui::vec2(1600.0, 900.0), "More templates"),
+    ];
+    let mut failures = Vec::new();
+    for theme in craft_theme::builtins() {
+        let modes: &[Mode] = match theme.variants {
+            Variants::Both => &[Mode::Light, Mode::Dark],
+            Variants::LightOnly => &[Mode::Light],
+            Variants::DarkOnly => &[Mode::Dark],
+        };
+        for &mode in modes {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                for (layout, room, link) in pages {
+                    let root = RootEnv::default().theme(theme.id.clone()).mode(mode).contrast(contrast);
+                    let (ground, panel, ratio, min) = ground_under_link(root, layout, room, link);
+                    let case = format!("{} {mode:?} {contrast:?} {layout:?} {room:?} {link}", theme.id.as_str());
+                    if ground != panel {
+                        failures.push(format!("{case}: the link stands on {ground:?}, not the panel {panel:?}"));
+                    }
+                    if ratio < min {
+                        failures.push(format!("{case}: accent.text on the panel is {ratio:.2}:1"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A Column page takes its room above the column and its call to action's height from the page sizes, which an app
+/// sets (VectorCraft's 60-point margin and 36-point pill).
+#[trial]
+fn a_column_page_follows_its_page_sizes() {
+    let shown = |margin: f32, action: f32| {
+        let mut sizes = AppSizes::default();
+        sizes.all.insert("size.page.margin".to_owned(), SizeValue::Number(margin));
+        sizes.all.insert("size.page.action".to_owned(), SizeValue::Number(action));
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let (fixture, _) = column_page_in(Vec::new(), root);
+        let (title, pill) = (fixture.by_label("Welcome").expect("the title"), fixture.by_label("Join the community").expect("the pill"));
+        assert!(title.rect.top() >= margin, "the title stands the margin {margin} below the page's top: {:?}", title.rect);
+        assert!(pill.rect.height() >= action - 0.5, "the pill is {action} high: {:?}", pill.rect);
+        (title.rect.top(), pill.rect.height())
+    };
+    let (low, high) = (shown(20.0, 24.0), shown(90.0, 48.0));
+    assert!(high.0 > low.0 && high.1 > low.1, "a larger margin lowers the column and a larger action height raises the pill: {low:?} {high:?}");
+}
+
+/// A Column page takes its rhythm from the page sizes, which an app sets (VectorCraft's roomier Home): the subtitle
+/// under the title, New and Open under them and beside each other, the sections, a heading over its body and the links
+/// each stand further apart, and New and Open stand taller and wider.
+#[trial]
+fn a_column_page_takes_its_rhythm_from_the_page_sizes() {
+    let shown = |roomy: bool| {
+        let mut sizes = AppSizes::default();
+        let page = [
+            ("size.page.gap.title", 16.0),
+            ("size.page.gap.lead", 40.0),
+            ("size.page.gap.actions", 30.0),
+            ("size.page.gap.section", 48.0),
+            ("size.page.gap.heading", 24.0),
+            ("size.page.gap.link", 20.0),
+            ("size.page.link", 36.0),
+            ("size.page.button", 40.0),
+            ("size.page.button_side", 30.0),
+        ];
+        for (path, value) in page.into_iter().filter(|_| roomy) {
+            sizes.all.insert(path.to_owned(), SizeValue::Number(value));
+        }
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let (fixture, _) = column_page_in(vec![RecentFile::new("/tmp/Report.vc", "Report.vc")], root);
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect;
+        let (title, subtitle, new, open) = (rect("Welcome"), rect("Make something"), rect("New…"), rect("Open…"));
+        let (recent, community, pill, website, source) =
+            (rect("Recent"), rect("Community"), rect("Join the community"), rect("Website"), rect("Source"));
+        [
+            ("title to subtitle", subtitle.top() - title.bottom()),
+            ("subtitle to New", new.top() - subtitle.bottom()),
+            ("New to Open", open.left() - new.right()),
+            ("New's height", new.height()),
+            ("New's width", new.width()),
+            ("New to Recent", recent.top() - new.bottom()),
+            ("Community to the pill", pill.top() - community.bottom()),
+            ("pill to link", website.top() - pill.bottom()),
+            ("link to link", source.top() - website.bottom()),
+        ]
+    };
+    for ((what, standard), (_, roomy)) in shown(false).into_iter().zip(shown(true)) {
+        assert!(roomy > standard + 1.0, "{what} grows with the page sizes: {standard} → {roomy}");
+    }
 }

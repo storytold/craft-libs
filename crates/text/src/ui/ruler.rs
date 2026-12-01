@@ -37,7 +37,8 @@ pub(crate) mod stories;
 pub use run::{nudge_size, ruler_text, snap_step};
 
 use geometry::{Geometry, Shapes};
-use items::{COLUMN, GAP, GAP_RANK, Item, MARKER_RANK, SELECTOR, STRIP, gap_part};
+pub use items::RulerItem;
+use items::{COLUMN, GAP, GAP_RANK, MARKER_RANK, SELECTOR, STRIP, gap_part};
 
 craft_ui::words! {
     /// The ruler's AccessKit names and readout (Word's).
@@ -76,15 +77,41 @@ pub enum TabAlign {
 }
 
 impl TabAlign {
-    /// The kinds the corner selector cycles through and the Tabs dialog lists, in Word's order.
+    /// All tab kinds, in dialog order.
     pub const ALL: [TabAlign; 5] = [TabAlign::Left, TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Bar];
+}
 
-    /// The selector's next kind (`back`: the previous one), wrapping.
-    pub fn next(self, back: bool) -> TabAlign {
-        let count = TabAlign::ALL.len();
-        let at = TabAlign::ALL.iter().position(|kind| *kind == self).unwrap_or(0);
-        let to = if back { (at + count - 1) % count } else { (at + 1) % count };
-        TabAlign::ALL.get(to).copied().unwrap_or_default()
+/// The paragraph model's tab kinds and indent markers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParagraphModel {
+    /// All tab kinds and the right-indent marker.
+    #[default]
+    Document,
+    /// Left, center, right and decimal tabs, without the right-indent marker.
+    TextBox,
+}
+
+impl ParagraphModel {
+    /// The tab kinds this model offers, in selector order.
+    pub fn kinds(self) -> &'static [TabAlign] {
+        match self {
+            Self::Document => &TabAlign::ALL,
+            Self::TextBox => &[TabAlign::Left, TabAlign::Center, TabAlign::Right, TabAlign::Decimal],
+        }
+    }
+
+    /// Whether the ruler shows a right-indent marker.
+    pub fn right_indent(self) -> bool {
+        self == Self::Document
+    }
+
+    /// Steps within the model's tab kinds, wrapping; an unlisted kind steps to the first.
+    pub fn next(self, kind: TabAlign, back: bool) -> TabAlign {
+        let kinds = self.kinds();
+        let Some(at) = kinds.iter().position(|candidate| *candidate == kind) else { return kinds[0] };
+        let count = kinds.len();
+        kinds[if back { (at + count - 1) % count } else { (at + 1) % count }]
     }
 }
 
@@ -213,6 +240,29 @@ pub struct ColumnDrag {
     pub mods: craft_keymap::Mods,
 }
 
+/// Where a [`TextRuler`]'s numbers count from. The markers, stops and their values are the column's either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum RulerNumbers {
+    /// From the column's start edge, in the column only, so none stand in the margins (a word processor's ruler).
+    #[default]
+    Column,
+    /// From a zero `before` points ahead of the column's start edge, across the whole strip (a slide editor's ruler
+    /// over a text box, numbered from the slide's edge as the canvas rulers are).
+    #[non_exhaustive]
+    Document {
+        /// How far the zero lies ahead of the column's start edge, in points.
+        before: f32,
+    },
+}
+
+impl RulerNumbers {
+    /// Numbers from a zero `before` points ahead of the column's start edge, across the whole strip.
+    pub fn document(before: f32) -> Self {
+        RulerNumbers::Document { before: if before.is_finite() { before } else { 0.0 } }
+    }
+}
+
 /// Which edge of a column gap a [`GapDrag`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GapEdge {
@@ -236,13 +286,23 @@ pub struct GapDrag {
     pub position: f32,
 }
 
+/// The dragged item and its position from the paragraph's start edge, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RulerDrag {
+    /// The dragged item.
+    pub item: RulerItem,
+    /// Its position from the paragraph's start edge, in points.
+    pub position: f32,
+}
+
 /// What the ruler did this pass.
 #[non_exhaustive]
 pub struct TextRulerOutput {
     /// A placed, moved or cleared stop or a moved indent marker, as the whole new values.
     pub edit: EditResponse<RulerValues>,
-    /// The stop the user clicked (the Tabs panel's position field edits it).
-    pub picked: Option<usize>,
+    /// The stop or marker the user pressed (the Tabs panel's position field edits it).
+    pub picked: Option<RulerItem>,
     /// A double-click on a stop (Word opens the Tabs dialog).
     pub open_tabs_dialog: bool,
     /// A table column border dragged ([`TextRuler::columns`]).
@@ -269,7 +329,7 @@ impl Outcome for TextRulerOutput {
 /// What the ruler reports besides the edit.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Report {
-    pub(super) picked: Option<usize>,
+    pub(super) picked: Option<RulerItem>,
     pub(super) open_tabs_dialog: bool,
     pub(super) column: Option<ColumnDrag>,
     pub(super) gap: Option<GapDrag>,
@@ -342,8 +402,8 @@ pub struct TextRulerStyle {
 ///   from the strip's bottom with each number beside its whole-unit tick; the centred face (Word's) draws a bar inset
 ///   in the strip with the ticks centred on it and the numbers in place of the whole-unit ticks.
 /// - Indent markers (Word's): the first-line triangle down at the top, the hanging triangle up and the left box under
-///   it at the bottom, the right triangle at the right. Dragging the box moves first-line and left together; Alt drags
-///   freely (no snap).
+///   it at the bottom, and, with [`ParagraphModel::Document`], the right triangle at the right. Dragging the box moves
+///   first-line and left together; Alt drags freely (no snap).
 /// - A click on the empty column sets a stop of the selector's kind at the snapped position (1/16 in, or the unit's
 ///   minor tick); dragging a stop moves it; dragging it off the ruler ([`dropped_off`]) clears it on release, the stop
 ///   drawn faded meanwhile. Each gesture is one edit of the whole values; Escape restores the start.
@@ -366,6 +426,9 @@ pub struct TextRuler<'a> {
     common: Common,
     value: Bind<'a, RulerValues>,
     width: f32,
+    /// The paragraph model's tab kinds and indent markers.
+    #[prop]
+    model: ParagraphModel,
     /// The caret row's table column borders, points from the column's start edge: the table's left edge first, then
     /// the right edge of each cell. Empty (the default) when the caret is not in a table.
     #[prop]
@@ -388,6 +451,9 @@ pub struct TextRuler<'a> {
     /// The unit the markers' values and the ticks show.
     #[prop]
     unit: DocUnit,
+    /// Where the numbers count from.
+    #[prop]
+    numbers: RulerNumbers,
     /// The kind of stop a click sets, which Word's tab selector shows in the [`corner`](Self::corner). Without it a
     /// click sets a left stop.
     #[prop]
@@ -415,6 +481,14 @@ pub struct TextRuler<'a> {
     report: Report,
 }
 
+impl TextRuler<'_> {
+    /// The running drag of the ruler whose id is `ruler`, read outside its pass; `None` while no drag runs and while
+    /// the dragged stop is off the ruler.
+    pub fn dragging(ctx: &egui::Context, ruler: egui::Id) -> Option<RulerDrag> {
+        craft_ui::runtime::edit::gesture_note::<RulerValues, Option<RulerDrag>>(ctx, ruler).flatten()
+    }
+}
+
 impl<'a> TextRuler<'a> {
     /// The ruler named `label` over `value`, for a column `width` points wide.
     pub fn new(label: impl Into<craft_ui::runtime::env::Label>, value: Bind<'a, RulerValues>, width: f32) -> Self {
@@ -422,12 +496,14 @@ impl<'a> TextRuler<'a> {
             common: Common::new(),
             value,
             width: if width.is_finite() { width.max(0.0) } else { 0.0 },
+            model: ParagraphModel::Document,
             columns: &[],
             gaps: &[],
             gaps_draggable: true,
             origin: None,
             extent: None,
             unit: DocUnit::points(),
+            numbers: RulerNumbers::Column,
             kind: None,
             corner: None,
             scale: None,
@@ -478,13 +554,13 @@ impl<'a> TextRuler<'a> {
         }
     }
 
-    fn item_name<'w>(words: &'w TextRulerWords, item: Item, values: &RulerValues) -> &'w str {
+    fn item_name<'w>(words: &'w TextRulerWords, item: RulerItem, values: &RulerValues) -> &'w str {
         match item {
-            Item::FirstLine => words.first_line_indent.as_str(),
-            Item::Hanging => words.hanging_indent.as_str(),
-            Item::LeftBox => words.left_indent.as_str(),
-            Item::Right => words.right_indent.as_str(),
-            Item::Stop(at) => Self::tab_name(words, values.stops.get(at).map(|stop| stop.align).unwrap_or_default()),
+            RulerItem::FirstLine => words.first_line_indent.as_str(),
+            RulerItem::Hanging => words.hanging_indent.as_str(),
+            RulerItem::LeftBox => words.left_indent.as_str(),
+            RulerItem::Right => words.right_indent.as_str(),
+            RulerItem::Stop(at) => Self::tab_name(words, values.stops.get(at).map(|stop| stop.align).unwrap_or_default()),
         }
     }
 }
@@ -563,7 +639,7 @@ impl Component for TextRuler<'_> {
         let handle = HitPriority::new(HitLevel::Handle, MARKER_RANK);
         let below = HitPriority::new(HitLevel::Handle, GAP_RANK);
         cx.part(STRIP, layout.g.strip).sense(Sense::CLICK | Sense::DRAG).pointer_only("the Tabs dialog sets a stop by number");
-        for item in Item::all(&values) {
+        for item in RulerItem::all(&values, self.model) {
             let part = cx
                 .part(item.part(), layout.shapes.rect(&layout.g, item, &values))
                 .sense(Sense::DRAG | Sense::CLICK)
@@ -573,7 +649,7 @@ impl Component for TextRuler<'_> {
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
-            if matches!(item, Item::Stop(at) if self.selected == Some(at)) {
+            if matches!(item, RulerItem::Stop(at) if self.selected == Some(at)) {
                 part.selected().flags(Flags::SELECTED);
             }
         }
@@ -617,12 +693,12 @@ impl Component for TextRuler<'_> {
         let text = run::ruler_text(self.unit, &numbers);
         let step = f64::from(run::snap_step(&text, self.unit));
         let range = 0.0..=f64::from(self.width);
-        for item in Item::all(&values) {
+        for item in RulerItem::all(&values, self.model) {
             let at = f64::from(item.position(&values, self.width));
             let shown = text.format_value(&numbers, at, 0.0);
             let node = access.node(item.part(), Role::SLIDER);
             let kind = Self::item_name(&words, item, &values);
-            node.name = Name::Text(if matches!(item, Item::Stop(_)) {
+            node.name = Name::Text(if matches!(item, RulerItem::Stop(_)) {
                 words.stop.fill(&[("kind", kind), ("position", shown.as_str())])
             } else {
                 kind.to_owned()

@@ -2,15 +2,17 @@
 //! owned by a `DialogHost`. A command form is a `ParamDialog` without a preview.
 
 use super::fields::{DialogFields, FieldValue};
-use crate::patterns::presets::{PresetKind, PresetRow, PresetSource};
+use crate::patterns::presets::{
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetKind, PresetPicker, PresetRow, PresetSource,
+};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
 use super::form::{FormDialog, FormDialogWords};
 use super::host_requests::HostRequests;
-use super::param::{Param, ParamKind, open_fields, set_color_field};
+use super::param::{Param, ParamKind, edited_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
-use super::rows::{ParamRows, ParamRowsOutput};
+use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CollectionEvent, NoValue, Outcome, Remember as _, Sampler as _, SaveKey, Show as _, ShowCollection as _,
@@ -18,7 +20,7 @@ use crate::contract::{
 };
 
 use crate::dialog::{
-    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, StackDialog, dialog_id,
+    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id,
 };
 
 use crate::display::{Shade, Text};
@@ -34,7 +36,7 @@ use crate::runtime::env::{Env, Label};
 use crate::text::RangeAlert;
 use craft_behavior::{CanvasTransform, DisplayOrder, EditEvent, ItemSource, Mixed, SelectionChange};
 
-use crate::runtime::memory::MemoryStage;
+use crate::runtime::memory::Lifetime;
 
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -43,10 +45,11 @@ use crate::sections::{DialogRole, FooterButton};
 use crate::contract::{CaptionColumn, LabelScheme};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
-use egui::{Context, Pos2, Rect, Response, Ui};
+use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use serde_json::Value;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(feature = "suite")]
@@ -56,6 +59,7 @@ craft_ui::words! {
     /// The words of the parameter dialog beside the common OK and Cancel.
     pub struct ParamDialogWords {
         reset: "paramDialog.reset" = "Reset";
+        presets: "paramDialog.presets" = "Preset";
     }
 }
 
@@ -196,6 +200,10 @@ pub type SharedOverlay = Arc<dyn Fn(&ContentPainterCx, CanvasTransform, Rect) + 
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ParamResult {
+    /// The accepted tab, or zero for a form without tabs.
+    pub tab: usize,
+    /// The accepting extra button's id, or none for OK and automation confirmation.
+    pub button: Option<String>,
     /// The dialog's key: the command the values are for.
     pub key: String,
     /// The values the user confirmed, keyed by parameter.
@@ -203,15 +211,19 @@ pub struct ParamResult {
     /// The id of the dialog that filed the result, instance ids included, so a family's step names the dialog that
     /// answered. `HostedParamDialog` sets it; a `ParamDialog` shown on its own has no host id and leaves `Id::NULL`.
     pub id: DialogId,
-    remember: Option<(SaveKey, DialogFields)>,
+    remember: Option<(SaveKey, Lifetime, DialogFields)>,
 }
 
 impl ParamResult {
     /// Stores the values of a dialog built with [`ParamDialog::remember`] for the next open. The app calls it after
     /// its command succeeds, so a failed command leaves the previous values; without a remember key it does nothing.
     pub fn remember(&self, ctx: &Context) {
-        if let Some((key, values)) = &self.remember {
-            crate::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, key, Some(values.clone()));
+        if let Some((key, lifetime, values)) = &self.remember {
+            let values = Some(values.clone());
+            match lifetime {
+                Lifetime::Run => crate::runtime::memory::set_run_value::<Option<DialogFields>>(ctx, key, values),
+                _ => crate::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, key, values),
+            }
         }
     }
 }
@@ -226,6 +238,9 @@ struct Live {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ParamDialogOutput {
+    scope: Option<egui::Id>,
+    accepted_tab: usize,
+    accepting_button: Option<String>,
     /// The dialog's response.
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
@@ -249,6 +264,10 @@ pub struct ParamDialogOutput {
     /// The id of the extra footer button or the custom row's button pressed this pass (`ParamDialog::extra_buttons`,
     /// `CustomContext::request_action`).
     pub action: Option<String>,
+    /// The preset edits of this pass: Apply, Create, Rename and Delete from the presets row (`ParamDialog::presets`).
+    pub presets: Vec<NamedPresetEvent<String>>,
+    /// The help link a row's button reported in this pass.
+    pub help_link: Option<String>,
     /// The step the preview pager took this pass (`ParamDialog::preview_pager`).
     pub preview_step: Option<PagerStep>,
     /// The picture point at the centre of the view the preview pane drew this pass; `None` without a preview.
@@ -276,9 +295,10 @@ impl Outcome for ParamDialogOutput {
 ///   `preview_on` (on the canvas, or as the picture it hands to `preview`), the unfiltered picture while `comparing`
 ///   (the Preview check box held down). Drag pans the picture, the zoom buttons scale it. The
 ///   [`layout`](ParamDialog::layout) places the pane and the buttons.
-/// - Footer: [`extra_buttons`](ParamDialog::extra_buttons) keep the dialog open and come back as
-///   `ParamDialogOutput::action`, the one action channel a custom row's `CustomContext::request_action` reports in
-///   too; [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
+/// - Footer: extra buttons keep the dialog open and report `ParamDialogOutput::action`. An `Alternative` extra
+///   without `stays_open(true)` closes instead and accepts with its id in `ParamResult::button`. A `Cancel` extra
+///   closes and cancels the dialog, like Cancel, and reports no action. Custom row requests share the action channel.
+///   [`footer_note`](ParamDialog::footer_note) is a muted line at the start edge.
 /// - Tabs: with [`tabs`](ParamDialog::tabs) a `TabStrip` shows the tab titles and the shown tab's rows; the dialog's
 ///   own `params` are the shared rows, above the strip or under the tab's rows ([`SharedRows`]). Every tab's values
 ///   open, validate and answer together. The `tab` binding says which tab shows.
@@ -316,6 +336,12 @@ pub struct ParamDialog<'a> {
     /// Saves the values under `key` when the app calls [`ParamResult::remember`], and opens with them.
     #[prop]
     remember: Option<SaveKey>,
+    /// How long the values `remember` keeps live; without `remember` it does nothing.
+    #[prop]
+    remember_for: Lifetime,
+    /// The named presets row above the rows.
+    #[prop]
+    presets: Option<ParamPresets<'a>>,
     /// Whether OK can be pressed; Enter does nothing while it cannot.
     #[prop]
     ok_enabled: bool,
@@ -357,6 +383,10 @@ pub struct ParamDialog<'a> {
     /// wide as its text, and a group row's caption heads it ([`CaptionColumn`]).
     #[prop]
     caption_column: bool,
+    /// In a document dialog ([`ParamLayout::Document`]), how the radio rows arrange their caption and options:
+    /// [`RadioLayout::Line`] by default.
+    #[prop]
+    radios: RadioLayout,
     /// Whether the title row has a close action.
     #[prop]
     closable: bool,
@@ -393,10 +423,13 @@ pub struct ParamDialog<'a> {
     /// passes (`Sampler::pass_canvas_gesture`): the app centres the pane on the point under it.
     #[prop]
     canvas: Option<egui::Id>,
-    /// Extra footer buttons after OK and Cancel (Color Table's Load… and Save…), each an id and a label. They keep the
-    /// dialog open; a press comes back as `ParamDialogOutput::action`.
+    /// Extra footer buttons after OK and Cancel, each an id and a button. A button keeps the dialog open and reports
+    /// an action. An `Alternative` button without `stays_open(true)` closes, accepts the values and names itself in
+    /// `ParamResult::button`. A `Cancel` button closes and cancels the dialog and reports no action. An `Accept`
+    /// button is disabled while OK is, so Enter does not pick it; use `DialogRole::Other` for an action that stays
+    /// available.
     #[prop]
-    extra_buttons: Vec<(String, Label)>,
+    extra_buttons: Vec<(String, FooterButton)>,
     /// The patterns the dialog's [`ParamKind::Pattern`] rows offer. A hosted dialog's build gives a source over
     /// owned inputs.
     #[prop]
@@ -434,6 +467,26 @@ struct Shaped<'a>(Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>);
 
 type BelowRowsFn<'a> = Box<dyn Fn(&mut Ui, &DialogFields) + 'a>;
 
+/// The named presets a [`ParamDialog`] offers above its rows: the preset rows, the values each applies, and the names
+/// the user cannot rename or delete.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct ParamPresets<'a> {
+    /// The listed presets, by name.
+    pub rows: &'a [PresetRow<String>],
+    /// The values each preset applies, by name.
+    pub values: &'a [(String, DialogFields)],
+    /// The names of the built-in presets, which `check_name` refuses.
+    pub built_in: &'a [String],
+}
+
+impl<'a> ParamPresets<'a> {
+    /// The presets `rows`, applying `values`, of which `built_in` cannot be renamed or deleted.
+    pub fn new(rows: &'a [PresetRow<String>], values: &'a [(String, DialogFields)], built_in: &'a [String]) -> Self {
+        ParamPresets { rows, values, built_in }
+    }
+}
+
 /// What `ParamDialog::below` draws under the rows.
 pub struct BelowRows<'a>(BelowRowsFn<'a>);
 
@@ -459,6 +512,8 @@ impl<'a> ParamDialog<'a> {
             bound: None,
             open: None,
             remember: None,
+            remember_for: Lifetime::default(),
+            presets: None,
             ok_enabled: true,
             ok_reason: None,
             ok_label: None,
@@ -471,6 +526,7 @@ impl<'a> ParamDialog<'a> {
             reset_to: None,
             layout: None,
             caption_column: false,
+            radios: RadioLayout::Line,
             closable: true,
             close_unchanged: false,
             previews: false,
@@ -503,9 +559,9 @@ impl<'a> ParamDialog<'a> {
     }
 
     /// The answer OK gives with `fields`: with `remember`, it keeps the part of them the dialog saves.
-    fn result(key: String, params: &[Param], remember: Option<SaveKey>, fields: DialogFields) -> ParamResult {
-        let remember = remember.map(|save| (save, Self::remembered(params, &fields)));
-        ParamResult { key, fields, remember, id: DialogId::NULL }
+    fn result(key: String, params: &[Param], remember: Option<SaveKey>, remember_for: Lifetime, fields: DialogFields) -> ParamResult {
+        let remember = remember.map(|save| (save, remember_for, Self::remembered(params, &fields)));
+        ParamResult { key, fields, remember, id: DialogId::NULL, button: None, tab: 0 }
     }
 
     /// Opens `values` for `params`: the `saved` values a remembering dialog keeps over them, then the defaults of
@@ -531,6 +587,7 @@ impl<'a> ParamDialog<'a> {
     pub fn remembered(params: &[Param], fields: &DialogFields) -> DialogFields {
         let kept = |param: &Param| {
             param.is_remembered()
+                && param.footer_on().is_none()
                 && matches!(
                     param.kind,
                     ParamKind::Range { .. }
@@ -548,6 +605,15 @@ impl<'a> ParamDialog<'a> {
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);
         let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).collect();
         let mut values = fields.clone();
+        // A color with opacity stored as four integers (`[1, 0, 0, 1]`, opaque red) reads back as a grid.
+        for param in params {
+            if let ParamKind::Color { alpha: Some(_), .. } = param.kind
+                && let Some(FieldValue::Grid(_)) = values.get(&param.key)
+                && let Some(rgba) = values.rgba(&param.key)
+            {
+                values.set(param.key.as_str(), FieldValue::Rgba(rgba));
+            }
+        }
         values.retain_fitting(&keys, |key, value| params.iter().any(|param| param.accepts(key, value)));
         values
     }
@@ -573,6 +639,8 @@ impl<'a> ParamDialog<'a> {
             bound,
             open,
             remember,
+            remember_for,
+            presets,
             ok_enabled,
             ok_reason,
             ok_label,
@@ -585,6 +653,7 @@ impl<'a> ParamDialog<'a> {
             reset_to,
             layout,
             caption_column,
+            radios,
             closable,
             close_unchanged,
             previews,
@@ -607,6 +676,7 @@ impl<'a> ParamDialog<'a> {
             held,
             host_notes,
         } = self;
+        let extra_buttons: Vec<(String, FooterButton)> = extra_buttons.into_iter().map(|(id, button)| (id, extra_button(button))).collect();
         let env = Env::of(ui);
         let layout = layout.unwrap_or_else(|| env.view().get::<DialogLayout>().0);
         let preview_label = env.words::<FormDialogWords>().preview.clone();
@@ -633,17 +703,17 @@ impl<'a> ParamDialog<'a> {
             .closable(closable)
             .close_unchanged(close_unchanged)
             .answers(answers);
+        let reset_ctx = ui.ctx().clone();
+        form = form.on_reset(move |_| {
+            if let Some(scope) = crate::runtime::focus::open_scope(&reset_ctx) {
+                crate::contract::retire_drafts(&reset_ctx, scope, None);
+            }
+        });
         if let Some(held) = held {
             form = form.held(held);
         }
         if let Some(reset_to) = reset_to {
-            form = form.reset_with(move |_, opened| {
-                let mut values = opened.clone();
-                for (name, value) in reset_to.iter() {
-                    values.set(name, value.clone());
-                }
-                values
-            });
+            form = form.reset_with(move |_, opened, _| reset_target(opened, Some(&reset_to)));
         }
         if let Some(reason) = ok_reason {
             form = form.ok_reason(reason);
@@ -666,9 +736,17 @@ impl<'a> ParamDialog<'a> {
         }
         // The pane shows only in a dialog that previews.
         let preview = preview.filter(|_| previews);
-        if !extra_buttons.is_empty() {
-            form = form.extra_buttons(extra_buttons.iter().map(|(_, label)| FooterButton::new(label.clone(), DialogRole::Other)));
+        // The footer rows' buttons follow the extra buttons; the body settles them by tag after it reads the fields.
+        let footer_rows: Vec<&Param> = params.iter().filter(|param| param.footer_on().is_some()).collect();
+        let footer_buttons = footer_rows.iter().map(|param| footer_toggle(param, false, true));
+        let footer_owner = crate::runtime::overlay::running_dialog(ui.ctx()).unwrap_or_else(|| ui.scope_id());
+        let footer_owner = crate::runtime::memory::unique(("paramDialog.footer.owner", footer_owner, key.as_str()));
+        let buttons: Vec<FooterButton> = extra_buttons.iter().map(|(_, button)| button.clone()).chain(footer_buttons).collect();
+        if !buttons.is_empty() {
+            form = form.extra_buttons(buttons);
         }
+        let presets_label = Env::of(ui).words::<ParamDialogWords>().presets.clone();
+        let mut preset_events = Vec::new();
         if let Some(note) = footer_note {
             form = form.footer_extra(move |ui| {
                 Text::new(note.clone()).shade(Shade::Muted).show(ui);
@@ -694,6 +772,8 @@ impl<'a> ParamDialog<'a> {
         let mut live = Live::default();
         let mut rows = None;
         let mut shown_preview = ShownPreview::default();
+        let mut scope = None;
+        let mut accepted_tab = 0;
         let body = DialogRows {
             title: &title,
             shared: &params,
@@ -706,36 +786,38 @@ impl<'a> ParamDialog<'a> {
             // controls filling the rest of the row.
             labels: if layout == ParamLayout::Document && !tabs.is_empty() { Some(LabelScheme::Inspector) } else { layout.labels() },
             caption_column: caption_column && layout == ParamLayout::Document,
+            radios,
             canvas,
             read_only,
         };
         let shown = form.show(ui, |ui, cx, values| {
+            scope = crate::runtime::focus::open_scope(ui.ctx());
             if cx.first() && !host_opened {
-                let saved = remember.as_ref().and_then(|key| cx.saved::<Option<DialogFields>>(key).clone());
+                let saved = remember.as_ref().and_then(|key| remembered_values(ui.ctx(), key, remember_for));
                 let offered = patterns.as_ref().map(|source| source.rows(ui.ctx(), &Env::of(ui))).unwrap_or_default();
                 Self::open_values(&every, &offered, saved.as_ref(), values);
             }
-            for answer in cx.take_answers() {
-                let answered = match &answer {
-                    HostAnswer::Color { key, .. } | HostAnswer::Eyedropper { key, .. } | HostAnswer::Path { key, .. } => {
-                        every.iter().find(|param| param.key == *key)
-                    }
-                    HostAnswer::Listing { .. } => None,
-                };
-                let held = answered.and_then(|param| values.get(&param.key).cloned());
-                match answer {
-                    HostAnswer::Color { key, color } | HostAnswer::Eyedropper { key, color } => set_color_field(&every, values, &key, color),
-                    HostAnswer::Path { key, path } => values.set(&key, FieldValue::Text(path.to_string_lossy().into_owned())),
-                    HostAnswer::Listing { key, files } => {
-                        let files = files.into_iter().map(|file| FieldValue::Text(file.to_string_lossy().into_owned())).collect();
-                        if let Some(param) = every.iter().find(|param| param.key == key) {
-                            values.set(param.folder_files_key(), FieldValue::List(files));
-                        }
-                    }
+            let before = values.clone();
+            apply_answers(&every, values, cx.take_answers());
+            if let Some(scope) = scope {
+                let changed = edited_rows(&every, &before, values);
+                let owners: Vec<egui::Id> =
+                    every.iter().filter(|param| changed.contains(&param.key)).filter_map(|param| param.owned_drafts()).collect();
+                if !owners.is_empty() {
+                    crate::contract::retire_drafts(ui.ctx(), scope, Some(&owners));
                 }
-                if let Some(param) = answered {
-                    param.drop_dependents(held.as_ref(), values);
-                }
+            }
+            // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
+            if !footer_rows.is_empty()
+                && !crate::runtime::measure::active(ui.ctx())
+                && let Some(flip) = footer_flips(ui.ctx(), |flips| flips.ready.remove(&footer_owner))
+                && footer_rows.iter().any(|param| param.key == flip && param.enabled(values))
+            {
+                let on = values.bool(&flip).unwrap_or(false);
+                values.set(flip, FieldValue::Bool(!on));
+            }
+            if let Some(presets) = &presets {
+                show_presets(ui, &presets_label, presets, values, &mut preset_events);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -795,6 +877,7 @@ impl<'a> ParamDialog<'a> {
                 let _ = bind.reborrow().write(&mut **cx, &event);
             }
             cx.memory::<OpenTab>().0 = shown_tab;
+            accepted_tab = shown_tab;
             if let Some(BelowRows(draw)) = &below {
                 draw(ui, values);
             }
@@ -805,25 +888,43 @@ impl<'a> ParamDialog<'a> {
                 }
             }
             *cx.memory::<Live>() = live.clone();
-            true
+            *cx.memory::<FooterToggles>() = FooterToggles {
+                owner: Some(footer_owner),
+                buttons: footer_rows
+                    .iter()
+                    .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
+                    .collect(),
+            };
+            // OK and Enter wait while a row's text does not parse.
+            rows.as_ref().is_none_or(|rows| !rows.unparsed) && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
-        // `picked` is this pass's press: a second pass of the frame has none, so a press is reported once.
+        // dialog/frame.rs forwards FooterBar's per-pass pick; a second pass has no pick to report again.
         let pick = footer.pick(shown.picked);
-        let pressed = match pick {
-            Some(ResetPick::Extra(at)) => extra_buttons.get(at).map(|(id, _)| id.clone()),
+        let extra = match pick {
+            Some(ResetPick::Extra(at)) => extra_buttons.get(at),
             _ => None,
         };
+        let accepting_button = extra.filter(|(_, button)| accepts_button(button)).map(|(id, _)| id.clone());
+        let pressed = extra.filter(|(_, button)| !button.closes()).map(|(id, _)| id.clone());
         // Footer and row buttons share one channel. The rows' own slot is emptied, so a host that absorbs the rows
         // files the press once.
         let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or(pressed);
+        let help_link = rows.as_ref().and_then(|rows| rows.help_link.clone());
         // A read-only dialog answers with no values, whichever way it closes.
-        let result = if read_only {
-            shown.closed.is_some().then(|| Self::result(key, &every, None, DialogFields::new()))
+        let mut result = if read_only {
+            shown.closed.is_some().then(|| Self::result(key, &every, None, remember_for, DialogFields::new()))
         } else {
-            shown.accepted.map(|fields| Self::result(key, &every, remember, fields))
+            shown.accepted.map(|fields| Self::result(key, &every, remember, remember_for, fields))
         };
+        if let Some(result) = result.as_mut() {
+            result.button = accepting_button.clone();
+            result.tab = accepted_tab;
+        }
         ParamDialogOutput {
+            scope,
+            accepted_tab,
+            accepting_button,
             response: shown.response,
             closed: shown.closed,
             result,
@@ -833,8 +934,93 @@ impl<'a> ParamDialog<'a> {
             comparing: shown.comparing,
             preview_click: shown_preview.clicked,
             action,
+            presets: preset_events,
+            help_link,
             preview_step: shown_preview.step,
             preview_centre: shown_preview.centre,
+        }
+    }
+}
+
+/// The values Reset restores: those from when the dialog opened, with `reset_to`'s over them. The one rule for the
+/// Alt footer and for a host's reset.
+fn reset_target(opened: &DialogFields, reset_to: Option<&DialogFields>) -> DialogFields {
+    let mut values = opened.clone();
+    for (name, value) in reset_to.into_iter().flat_map(DialogFields::iter) {
+        values.set(name, value.clone());
+    }
+    values
+}
+
+/// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
+/// renamed or deleted come back in `events` for the host to store.
+fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: &mut DialogFields, events: &mut Vec<NamedPresetEvent<String>>) {
+    let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, values)).map(|(name, _)| name.clone());
+    let source = PresetSource::listed(presets.rows);
+    let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
+    let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
+    let check = NameCheck::new(taken, |taken, name| {
+        let name = name.to_lowercase();
+        taken.iter().any(|other| other.to_lowercase() == name).then_some(PresetError::NameTaken)
+    });
+    let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
+    for event in shown.events {
+        match event {
+            NamedPresetEvent::Apply(name) => {
+                if let Some((_, preset)) = presets.values.iter().find(|(preset, _)| *preset == name) {
+                    apply_preset(preset, values);
+                }
+            }
+            event @ (NamedPresetEvent::Create { .. } | NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `values` hold every value `preset` sets.
+fn preset_applies(preset: &DialogFields, values: &DialogFields) -> bool {
+    preset.iter().all(|(key, value)| values.get(key) == Some(value))
+}
+
+/// Writes the values of `preset` over `values`.
+fn apply_preset(preset: &DialogFields, values: &mut DialogFields) {
+    for (key, value) in preset.iter() {
+        values.set(key, value.clone());
+    }
+}
+
+/// The values `ctx` remembers under `key` for `lifetime`: the saved tier for `Saved`, the session tier for `Run`.
+fn remembered_values(ctx: &Context, key: &SaveKey, lifetime: Lifetime) -> Option<DialogFields> {
+    match lifetime {
+        Lifetime::Run => crate::runtime::memory::run_value::<Option<DialogFields>>(ctx, key),
+        // PLAN: plan error: peek_saved restoration conflicts with the writer rule requiring saved_value for SAVED reads
+        _ => crate::runtime::memory::saved_value::<Option<DialogFields>>(ctx, key),
+    }
+}
+
+/// Applies the host's `answers` to `values` for `params`: a colour, path or eyedropper answer writes its row, and a
+/// row that resets other rows drops them.
+pub(crate) fn apply_answers(params: &[Param], values: &mut DialogFields, answers: Vec<HostAnswer>) {
+    for answer in answers {
+        let answered = match &answer {
+            HostAnswer::Color { key, .. } | HostAnswer::Eyedropper { key, .. } | HostAnswer::Path { key, .. } => {
+                params.iter().find(|param| param.key == *key)
+            }
+            HostAnswer::Listing { .. } => None,
+        };
+        let held = answered.and_then(|param| values.get(&param.key).cloned());
+        match answer {
+            HostAnswer::Color { key, color } | HostAnswer::Eyedropper { key, color } => set_color_field(params, values, &key, color),
+            HostAnswer::Path { key, path } => values.set(&key, FieldValue::Text(path.to_string_lossy().into_owned())),
+            HostAnswer::Listing { key, files } => {
+                let files = files.into_iter().map(|file| FieldValue::Text(file.to_string_lossy().into_owned())).collect();
+                if let Some(param) = params.iter().find(|param| param.key == key) {
+                    values.set(param.folder_files_key(), FieldValue::List(files));
+                }
+            }
+        }
+        if let Some(param) = answered {
+            param.changed(held.as_ref(), values);
         }
     }
 }
@@ -844,6 +1030,48 @@ impl<'a> ParamDialog<'a> {
 struct Footing {
     changed: bool,
     ok: Option<bool>,
+}
+
+/// The current labels and enablement of the generated footer buttons, from this dialog's body.
+#[derive(Clone, Default)]
+struct FooterToggles {
+    owner: Option<Id>,
+    buttons: Vec<(String, FooterButton)>,
+}
+
+/// One pass of queued flips, keyed by dialog instance. Flips whose dialogs do not show on the next pass expire.
+#[derive(Default)]
+struct FooterFlips {
+    ready: HashMap<Id, String>,
+    next: HashMap<Id, String>,
+}
+
+impl crate::runtime::frame::Stored for FooterFlips {}
+
+fn footer_flips<R>(ctx: &Context, f: impl FnOnce(&mut FooterFlips) -> R) -> R {
+    use crate::runtime::frame::{PassStep, PerViewport, Stamped, running};
+    let (viewport, pass) = if let Some(facts) = running(ctx) {
+        (facts.viewport, facts.pass_nr)
+    } else {
+        let viewport = ctx.viewport_id();
+        (viewport, ctx.cumulative_pass_nr_for(viewport))
+    };
+    PerViewport::<Stamped<FooterFlips>>::with_pass(
+        ctx,
+        viewport,
+        pass,
+        |flips, step| match step {
+            PassStep::Next => flips.ready = std::mem::take(&mut flips.next),
+            PassStep::Skipped => *flips = FooterFlips::default(),
+        },
+        f,
+    )
+}
+
+fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterButton {
+    let label = param.footer_on().filter(|_| on).unwrap_or_else(|| param.label.clone());
+    let tag = crate::runtime::memory::unique(("paramDialog.footer", &param.key));
+    FooterButton::new(label, DialogRole::Other).tagged(tag).stays_open(true).enabled(enabled)
 }
 
 /// What a footer with a Reset alternative answered with.
@@ -858,6 +1086,27 @@ pub enum ResetPick {
     Cancel,
     /// The extra button at this index in the order [`extra`](ResetFooter::extra) was given.
     Extra(usize),
+}
+
+/// Whether an extra button accepts values rather than cancelling or reporting an action.
+pub(super) fn accepts_button(button: &FooterButton) -> bool {
+    button.role() != DialogRole::Cancel && button.closes()
+}
+
+/// Whether `button` is the `Accept` extra `original` installed, not a caller's replacement in its place; such an extra
+/// is disabled while OK is.
+fn installed_accept_extra(button: &FooterButton, original: &FooterButton) -> bool {
+    original.role() == DialogRole::Accept
+        && button.role() == DialogRole::Accept
+        && button.label() == original.label()
+        && button.tag() == original.tag()
+}
+
+/// An extra footer button as a form dialog shows it: it keeps the dialog open, except an `Alternative` without
+/// `stays_open(true)`, which closes and accepts the values, and a `Cancel`, which closes and cancels
+/// (`FooterButton::closes`).
+pub(super) fn extra_button(button: FooterButton) -> FooterButton {
+    if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
 }
 
 /// The two footer buttons of a dialog whose Cancel turns into Reset while Alt is held. Reset restores the values from
@@ -881,6 +1130,7 @@ pub struct ResetFooter {
     cancel: Label,
     reset: Label,
     extra: Vec<FooterButton>,
+    holding: bool,
 }
 
 impl ResetFooter {
@@ -893,6 +1143,7 @@ impl ResetFooter {
             cancel: cancel.unwrap_or_else(|| env.words::<CommonWords>().cancel.clone()),
             reset: env.words::<ParamDialogWords>().reset.clone(),
             extra: Vec::new(),
+            holding: false,
         }
     }
 
@@ -901,6 +1152,28 @@ impl ResetFooter {
     pub fn extra(mut self, buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         self.extra = buttons.into_iter().collect();
         self
+    }
+
+    /// Holds accepting extras until the host settles their answer.
+    pub(super) fn holding(mut self, holding: bool) -> Self {
+        self.holding = holding;
+        self
+    }
+
+    /// Installs the Close-only footer with the acceptance rules of the full footer.
+    pub(super) fn install_close<'a>(self, dialog: Dialog<'a>, buttons: Vec<FooterButton>) -> Dialog<'a> {
+        let originals = buttons.clone();
+        let buttons = buttons.into_iter().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button });
+        dialog.buttons(buttons).settle_buttons(move |cx, buttons| {
+            let ok = cx.memory::<Footing>().ok.unwrap_or(true);
+            for (button, original) in buttons.iter_mut().zip(&originals) {
+                if accepts_button(original) {
+                    button.set_enabled(original.is_enabled() && ok);
+                } else if installed_accept_extra(button, original) {
+                    button.set_enabled(button.is_enabled() && ok);
+                }
+            }
+        })
     }
 
     /// Whether the second button is Reset in this pass.
@@ -936,18 +1209,46 @@ impl ResetFooter {
         let pick = self.clone();
         let settle = self.clone();
         dialog
-            .buttons(self.buttons(accept, false).into_iter().chain(self.extra.iter().cloned()))
+            .buttons(self.buttons(accept, false).into_iter().chain(
+                self.extra.iter().cloned().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button }),
+            ))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
                 settle.settle(buttons, footing.changed);
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
                     accept.set_enabled(ok);
                 }
+                for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
+                    if accepts_button(original) {
+                        button.set_enabled(original.is_enabled() && footing.ok.unwrap_or(true));
+                    } else if installed_accept_extra(button, original) {
+                        button.set_enabled(button.is_enabled() && footing.ok.unwrap_or(true));
+                    }
+                }
+                let toggles = &cx.memory::<FooterToggles>().buttons;
+                for button in buttons {
+                    if let Some(tag) = button.tag()
+                        && let Some((_, toggle)) = toggles.iter().find(|(_, toggle)| toggle.tag() == Some(tag))
+                    {
+                        *button = toggle.clone();
+                    }
+                }
             })
             .on_pick(move |button, cx| {
                 if pick.resetting() && button.role() == DialogRole::Other && *button.label() == pick.reset {
                     restore(cx);
                     crate::runtime::frame::request_repaint(cx.memory.ctx());
+                }
+                let toggles = cx.memory::<FooterToggles>();
+                if let (Some(owner), Some(tag)) = (toggles.owner, button.tag())
+                    && let Some((key, _)) = toggles.buttons.iter().find(|(_, toggle)| toggle.tag() == Some(tag))
+                {
+                    let key = key.clone();
+                    let ctx = cx.memory.ctx();
+                    footer_flips(ctx, |flips| {
+                        flips.next.insert(owner, key);
+                    });
+                    crate::runtime::frame::request_repaint(ctx);
                 }
             })
     }
@@ -985,6 +1286,8 @@ struct DialogRows<'p> {
     labels: Option<LabelScheme>,
     /// The rows' captions share one column ([`ParamDialog::caption_column`]).
     caption_column: bool,
+    /// How radio rows arrange their options ([`ParamDialog::radios`]).
+    radios: RadioLayout,
     canvas: Option<egui::Id>,
     /// The dialog shows values only.
     read_only: bool,
@@ -996,6 +1299,7 @@ impl DialogRows<'_> {
         let mut rows = ParamRows::new(label.clone(), params, Bind::bound(values))
             .preview_colors(self.preview_colors)
             .sliders(self.sliders)
+            .radios(self.radios)
             .read_only(self.read_only || read_only);
         if let Some(source) = self.patterns {
             rows = rows.patterns(source);
@@ -1036,7 +1340,7 @@ impl DialogRows<'_> {
                 .shown(*shown)
                 .show_items(ui, &Titles(tabs), &mut |key, _| Tab::new(tabs.get(*key).map_or_else(Label::default, |tab| tab.title.clone())));
             for event in strip.response.events {
-                if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(key) = keys.into_iter().last()
                 {
                     *shown = key.min(last);
@@ -1227,10 +1531,28 @@ pub struct HostedParamDialog {
     shown: ShownState,
     /// Whether OK files its answer for the host instead of closing ([`held_ok`](HostedParamDialog::held_ok)).
     hold: bool,
+    accept_stays_open: bool,
+    modeless: bool,
+    scope: Option<egui::Id>,
+    /// Model invalidations await a context; they are consumed before drawing or confirming.
+    retire_rows: Vec<String>,
+    filed_button: Option<String>,
+    filed_tab: usize,
     /// The OK the host holds back until it answers `answer_ok`, and its refusal, shown until a value changes.
     held: HeldAnswer<DialogFields>,
     /// The picture point the next pass centres the preview on ([`centre_preview`](HostedParamDialog::centre_preview)).
     centre: Option<Pos2>,
+    /// The named presets the presets row lists ([`set_presets`](HostedParamDialog::set_presets)).
+    presets: Option<HeldPresets>,
+    /// The preset edits of the dialog's passes, until the host takes them.
+    preset_events: Vec<NamedPresetEvent<String>>,
+}
+
+/// The presets a hosted dialog lists: the rows, the values each applies and the built-in names.
+struct HeldPresets {
+    rows: Vec<PresetRow<String>>,
+    values: Vec<(String, DialogFields)>,
+    built_in: Vec<String>,
 }
 
 /// What a [`HostedParamDialog`] showed in its last pass: whether the Preview check box is held for comparing, and the
@@ -1280,6 +1602,21 @@ impl HostRows {
 }
 
 impl HostedParamDialog {
+    /// Holds OK for the host and withdraws a successful answer instead of closing.
+    #[must_use]
+    pub fn accept_stays_open(mut self) -> Self {
+        self.hold = true;
+        self.accept_stays_open = true;
+        self
+    }
+
+    /// Shows the hosted form modelessly; the default is modal.
+    #[must_use]
+    pub fn modeless(mut self) -> Self {
+        self.modeless = true;
+        self
+    }
+
     /// A hosted dialog for the command `key`, opening with `fields`; `build` makes the dialog over the values. The
     /// values open now, as a `ParamDialog`'s first pass opens its own: the remembered values `ctx` keeps over
     /// `fields`, then the defaults of the keys still missing. Automation reads and sets these values before any pass.
@@ -1290,11 +1627,11 @@ impl HostedParamDialog {
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> Self {
         let key = key.into();
-        let ParamDialog { params, tabs, remember, patterns, previews, .. } = build(&mut fields);
+        let ParamDialog { params, tabs, remember, remember_for, patterns, previews, .. } = build(&mut fields);
         // No pass runs here: the rows are built in the root scope, whose words name them; only their keys are read.
         let patterns = patterns.map(|source| source.rows(ctx, &Env::of_root(ctx))).unwrap_or_default();
         let params = every_param(params, &tabs).into_owned();
-        let saved = remember.and_then(|key| MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key));
+        let saved = remember.and_then(|key| remembered_values(ctx, &key, remember_for));
         ParamDialog::open_values(&params, &patterns, saved.as_ref(), &mut fields);
         let id = dialog_id(key.as_str());
         HostedParamDialog {
@@ -1318,8 +1655,16 @@ impl HostedParamDialog {
             tab: 0,
             shown: ShownState::default(),
             hold: false,
+            accept_stays_open: false,
+            modeless: false,
+            scope: None,
+            retire_rows: Vec::new(),
+            filed_button: None,
+            filed_tab: 0,
             held: HeldAnswer::new(),
             centre: None,
+            presets: None,
+            preset_events: Vec::new(),
         }
     }
 
@@ -1350,11 +1695,6 @@ impl HostedParamDialog {
         &self.fields
     }
 
-    /// The colour parameter whose button was pressed, once.
-    pub fn pick_color(&mut self) -> Option<ColorRequest> {
-        self.requests.take_color()
-    }
-
     /// The Browse button that was pressed, once.
     pub fn pick_path(&mut self) -> Option<PathRequest> {
         self.requests.take_path()
@@ -1363,11 +1703,6 @@ impl HostedParamDialog {
     /// The point of the preview picture the last click landed on (`ParamDialogOutput::preview_click`), once.
     pub fn take_preview_click(&mut self) -> Option<Pos2> {
         self.requests.take_preview_click()
-    }
-
-    /// Answers the colour request `key`: the dialog writes the colour into its values in its next pass.
-    pub fn answer_color(&mut self, key: impl Into<String>, color: craft_theme::Srgba) {
-        self.requests.answer_color(key, color);
     }
 
     /// Answers the Browse request `key` with the chosen path.
@@ -1419,7 +1754,11 @@ impl HostedParamDialog {
     /// decide it (a box offered only when a check finds something). A hidden row takes no space and refuses a set
     /// through automation, as one hidden by [`Param::visible_when`]; its value stays in the fields and the result.
     pub fn set_param_shown(&mut self, key: impl Into<String>, shown: bool) {
-        HostRows::put(&mut self.rows.shown, key.into(), shown);
+        let key = key.into();
+        if !shown {
+            self.retire_rows.push(key.clone());
+        }
+        HostRows::put(&mut self.rows.shown, key, shown);
     }
 
     /// Sets whether the host lets OK be pressed from the next pass on: `Err` disables OK, Enter and `confirm`, with
@@ -1467,6 +1806,18 @@ impl HostedParamDialog {
         self.requests.take_eyedropper()
     }
 
+    /// The Preview check box starts off.
+    #[must_use]
+    pub fn preview_off(mut self) -> Self {
+        self.preview_on = false;
+        self
+    }
+
+    /// The ids of the actions the custom rows requested since the last call (`CustomContext::request_action`).
+    pub fn take_actions(&mut self) -> Vec<String> {
+        self.requests.take_actions()
+    }
+
     /// Makes OK file its answer for the host to take instead of closing: the host checks it and answers with
     /// [`answer_ok`](HostedParamDialog::answer_ok). OK stays disabled until then.
     #[must_use]
@@ -1483,27 +1834,104 @@ impl HostedParamDialog {
     /// The OK filed by a held dialog, once.
     pub fn take_ok(&mut self) -> Option<ParamResult> {
         let fields = self.held.take()?;
-        Some(self.result_of(fields))
+        let mut result = self.result_of(fields);
+        result.button = self.filed_button.clone();
+        result.tab = self.filed_tab;
+        Some(result)
     }
 
-    /// The host's answer to the held OK: `Ok` closes the dialog with the held answer in the next pass; `Err` enables
+    /// The host's answer to the held OK: `Ok` closes in the next pass, or withdraws the answer with
+    /// [`accept_stays_open`](Self::accept_stays_open); `Err` enables
     /// OK again and shows the label under the rows until a value changes. Without a held OK it does nothing.
     pub fn answer_ok(&mut self, answer: Result<(), Label>) {
-        self.held.answer(answer);
+        if self.accept_stays_open && answer.is_ok() && self.held.is_waiting() {
+            self.held.withdraw();
+            self.filed_button = None;
+        } else {
+            self.held.answer(answer);
+        }
+    }
+
+    /// `Some`: the host refuses the current values, and OK stays off with `reason` shown under the rows until the values
+    /// change; `None` ends the refusal.
+    pub fn refuse(&mut self, reason: Option<Label>) {
+        match reason {
+            Some(reason) => self.held.refuse(reason, self.fields.clone()),
+            None => self.held.clear_refusal(),
+        }
+    }
+
+    /// Sets the named presets the dialog's presets row lists (`ParamDialog::presets`): the rows, the values each
+    /// applies and the built-in names, which `check_name` refuses.
+    pub fn set_presets(&mut self, rows: Vec<PresetRow<String>>, values: Vec<(String, DialogFields)>, built_in: Vec<String>) {
+        self.presets = Some(HeldPresets { rows, values, built_in });
+    }
+
+    /// The preset edits of the last pass (Create, Rename, Delete), once.
+    pub fn take_preset_events(&mut self) -> Vec<NamedPresetEvent<String>> {
+        std::mem::take(&mut self.preset_events)
+    }
+
+    /// Whether an Escape ended a row's sampling in the last pass, once; the next Escape cancels as usual.
+    pub fn take_sampling_ended(&mut self) -> bool {
+        self.requests.take_sampling_ended()
+    }
+
+    /// The help link a row's button reported in the last pass, once.
+    pub fn take_help_link(&mut self) -> Option<String> {
+        self.requests.take_help_link()
+    }
+
+    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them.
+    fn reset_goal(&self) -> DialogFields {
+        let mut fields = self.fields.clone();
+        let reset_to = (self.build)(&mut fields).reset_to;
+        reset_target(&self.opening, reset_to.as_ref())
+    }
+
+    /// Reconciles model invalidations with the registered drafts before acceptance can read them.
+    fn reconcile_drafts(&mut self, ctx: &Context) {
+        if self.retire_rows.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.retire_rows);
+        let Some(scope) = self.scope else { return };
+        let params = {
+            let mut dialog = (self.build)(&mut self.fields);
+            self.rows.apply(&mut dialog);
+            every_param(dialog.params, &dialog.tabs).into_owned()
+        };
+        let owners: Vec<egui::Id> = params
+            .iter()
+            .filter(|param| !param.visible(&self.fields) || pending.iter().any(|key| param.owns_field(key)))
+            .map(|param| Param::draft_owner(self.id, &param.key))
+            .collect();
+        if !owners.is_empty() {
+            crate::contract::retire_drafts(ctx, scope, Some(&owners));
+        }
+    }
+
+    /// Clears drafts when the scope resets or closes, including cancellation before another draw.
+    fn retire_drafts(&mut self, ctx: &Context) {
+        self.retire_rows.clear();
+        if let Some(scope) = self.scope {
+            crate::contract::retire_drafts(ctx, scope, None);
+        }
     }
 
     /// The answer OK gives with `fields`: the key, the part a remembering dialog saves and this dialog's id, as the
     /// dialog's own build says them.
     /// A read-only dialog answers with no values, as its OK does.
     fn result_of(&mut self, fields: DialogFields) -> ParamResult {
-        let ParamDialog { key, params, tabs, remember, read_only, .. } = (self.build)(&mut self.fields);
+        let ParamDialog { key, params, tabs, remember, remember_for, read_only, .. } = (self.build)(&mut self.fields);
         let params = every_param(params, &tabs).into_owned();
         let mut result = if read_only {
-            ParamDialog::result(key, &params, None, DialogFields::new())
+            ParamDialog::result(key, &params, None, remember_for, DialogFields::new())
         } else {
-            ParamDialog::result(key, &params, remember, fields)
+            ParamDialog::result(key, &params, remember, remember_for, fields)
         };
         result.id = self.id;
+        result.tab = if tabs.is_empty() { 0 } else { self.tab.min(tabs.len() - 1) };
         result
     }
 
@@ -1539,11 +1967,14 @@ impl HostedParamDialog {
     /// custom row holds (Blur Gallery's pins dragged on the canvas), which has no JSON form to check. It is the app's
     /// own write, not an edit of a row, so it removes no keys a row [`resets`](Param::resets).
     pub fn set_field(&mut self, key: impl Into<String>, value: FieldValue) {
+        let key = key.into();
+        self.retire_rows.push(key.clone());
         self.fields.set(key, value);
     }
 
     /// Removes the value under `key`, as if it had never been set; the dialog shows that in its next pass.
     pub fn clear_field(&mut self, key: &str) {
+        self.retire_rows.push(key.to_owned());
         self.fields.remove(key);
     }
 
@@ -1578,16 +2009,33 @@ impl HostedParamDialog {
 /// Checks `value` against the row `field` of `params` and sets it in `fields`, as the user editing the row would; `Err`
 /// says why the row refused (`FieldRefusal`). The field is a row's key, its unit key or a custom row's companion key
 /// ([`Param::companions`]); a Files row takes a `{files, folder, useFolder}` object and sets its two companion keys with
-/// it. Every dialog built on `Param`s sets its fields through this one rule.
+/// it. A custom row with a set-time rule ([`Param::on_set`]) writes its key and companions through that rule instead.
+/// Every dialog built on `Param`s sets its fields through this one rule.
 pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str, value: Value) -> Result<(), String> {
     let companion = |param: &Param| matches!(&param.kind, ParamKind::Custom(row) if row.has_companion(field));
-    let Some(param) = params.iter().find(|param| param.key == field || param.unit_key() == Some(field) || companion(param)) else {
+    let Some(param) = params.iter().find(|param| param.owns_field(field)) else {
         return Err(FieldRefusal::Unknown.message(field));
     };
     if !param.visible(fields) || !param.enabled(fields) {
         return Err(FieldRefusal::Inactive.message(field));
     }
-    let writes = if companion(param) {
+    let held = fields.get(&param.key).cloned();
+    let rule = match &param.kind {
+        ParamKind::Custom(row) => row.on_set(),
+        _ => None,
+    };
+    match rule {
+        Some(set) => set(fields, field, value)?,
+        None => write_param_field(param, fields, field, value, companion(param))?,
+    }
+    param.changed(held.as_ref(), fields);
+    Ok(())
+}
+
+/// `set_param_field`'s write of `value` under `field` when the row has no set-time rule: the row's own key, its
+/// unit, a Files row's keys or a custom row's companion (`companion`), each checked with `Param::accepts`.
+fn write_param_field(param: &Param, fields: &mut DialogFields, field: &str, value: Value, companion: bool) -> Result<(), String> {
+    let writes = if companion {
         Some(vec![(field.to_owned(), (!value.is_null()).then_some(FieldValue::Json(value.clone())))])
     } else if param.key != field {
         value.as_str().map(|unit| vec![(field.to_owned(), Some(FieldValue::Text(unit.to_owned())))])
@@ -1601,7 +2049,6 @@ pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str,
     let Some(writes) = writes else {
         return Err(FieldRefusal::Rejects(&value).message(field));
     };
-    let held = fields.get(&param.key).cloned();
     for (key, read) in writes {
         match read {
             Some(read) => fields.set(key, read),
@@ -1610,7 +2057,6 @@ pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str,
             }
         }
     }
-    param.drop_dependents(held.as_ref(), fields);
     Ok(())
 }
 
@@ -1635,7 +2081,8 @@ fn read_value(kind: &ParamKind, value: Value) -> Option<FieldValue> {
         ParamKind::Int { .. } | ParamKind::Channel { .. } => FieldValue::Int(value.as_i64()?),
         ParamKind::Bool { .. } => FieldValue::Bool(value.as_bool()?),
         ParamKind::Choice { .. } | ParamKind::Radio { .. } | ParamKind::Text { .. } => FieldValue::Text(value.as_str()?.to_owned()),
-        ParamKind::Color { .. } => FieldValue::Color(serde_json::from_value(value).ok()?),
+        ParamKind::Color { alpha: None, .. } => FieldValue::Color(serde_json::from_value(value).ok()?),
+        ParamKind::Color { alpha: Some(_), .. } => FieldValue::Rgba(serde_json::from_value(value).ok()?),
         ParamKind::Point { .. } => FieldValue::Point(serde_json::from_value(value).ok()?),
         ParamKind::Grid { .. } => FieldValue::Grid(serde_json::from_value(value).ok()?),
         ParamKind::Blend { .. } | ParamKind::Pattern { .. } => FieldValue::Text(value.as_str()?.to_owned()),
@@ -1648,6 +2095,22 @@ fn read_value(kind: &ParamKind, value: Value) -> Option<FieldValue> {
     })
 }
 
+impl HoldsOk for HostedParamDialog {
+    type Answer = ParamResult;
+
+    fn held_ok(self) -> Self {
+        HostedParamDialog::held_ok(self)
+    }
+
+    fn take_ok(&mut self) -> Option<ParamResult> {
+        HostedParamDialog::take_ok(self)
+    }
+
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        HostedParamDialog::answer_ok(self, answer);
+    }
+}
+
 impl StackDialog for HostedParamDialog {
     type Result = ParamResult;
 
@@ -1655,20 +2118,51 @@ impl StackDialog for HostedParamDialog {
         self.id
     }
 
+    fn modeless(&self) -> bool {
+        self.modeless
+    }
+
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        let was_waiting = self.held.is_waiting();
+        let finishing = self.held.is_accepted();
         let measuring = crate::runtime::measure::active(ui.ctx());
+        if !measuring {
+            self.reconcile_drafts(ui.ctx());
+        }
         let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         // A measuring run keeps the centre: the real run of the pass takes it.
         let centre = if measuring { self.centre } else { self.centre.take() };
         let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
+        for param in dialog.params.to_mut().iter_mut().chain(dialog.tabs.iter_mut().flat_map(|tab| &mut tab.params)) {
+            param.own_drafts(self.id);
+        }
+        if self.modeless {
+            let shape = dialog.shaped.take();
+            dialog = dialog.shaped(move |dialog| {
+                let dialog = match shape {
+                    Some(Shaped(shape)) => shape(dialog),
+                    None => dialog,
+                };
+                dialog.modeless()
+            });
+        }
         self.previews = dialog.previews;
         dialog = dialog
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
             .answers(answers)
             .preview_colors(self.requests.previewed_colors().to_vec());
-        if self.hold {
+        // A refusal the host keeps holds OK off with its reason whatever the values are.
+        if let Some((reason, _)) = self.held.refusal().filter(|_| self.held.refusal_blocks()) {
+            dialog = dialog.ok_enabled(false).ok_reason(reason.clone());
+        }
+        if let Some(presets) = &self.presets {
+            dialog = dialog.presets(ParamPresets::new(&presets.rows, &presets.values, &presets.built_in));
+        }
+        // The held answer also carries a refusal the host keeps on a dialog without a held OK: its notice shows the reason
+        // under the rows, and OK is off meanwhile, so nothing is filed.
+        if self.hold || self.held.refusal_blocks() {
             dialog = dialog.held(&mut self.held);
         }
         if let Some(point) = centre {
@@ -1695,6 +2189,14 @@ impl StackDialog for HostedParamDialog {
         dialog = dialog.tab(Bind::bound(&mut self.tab));
         let alert_title = dialog.alert_title.clone().unwrap_or_else(|| dialog.title.clone());
         let shown = dialog.show(ui);
+        if !measuring {
+            self.scope = shown.scope;
+            // The filing transition owns the metadata even if the host subsequently selects another tab.
+            if !was_waiting && self.held.is_waiting() {
+                self.filed_button = shown.accepting_button;
+                self.filed_tab = shown.accepted_tab;
+            }
+        }
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
             if let Some(alert) = rows.out_of_range {
@@ -1712,9 +2214,17 @@ impl StackDialog for HostedParamDialog {
             self.requests.request_preview_step(step);
         }
         self.shown = ShownState { comparing: shown.comparing, centre: shown.preview_centre };
+        self.preset_events.extend(shown.presets);
+        if !measuring && shown.closed.is_some() {
+            self.retire_drafts(ui.ctx());
+        }
         match (shown.result, shown.closed) {
             (Some(mut result), _) => {
                 result.id = self.id;
+                if finishing {
+                    result.button = self.filed_button.take();
+                    result.tab = self.filed_tab;
+                }
                 Some(DialogResult::Ok(result))
             }
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -1734,47 +2244,120 @@ impl StackDialog for HostedParamDialog {
         self.held.state()
     }
 
-    /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A
-    /// held dialog files the answer for the host, as its button does, and answers none; once the host accepted the
-    /// held answer, it answers that.
-    fn confirm(&mut self, _: &Context) -> Option<ParamResult> {
-        if self.held.is_accepted() {
-            let fields = self.held.finish()?;
-            return Some(self.result_of(fields));
-        }
-        if self.held.is_waiting() {
-            return None;
-        }
-        let ok_enabled = (self.build)(&mut self.fields).ok_enabled;
-        if !ok_enabled || self.ready.is_err() {
-            return None;
-        }
-        if self.hold {
-            self.held.file(self.fields.clone());
-            return None;
-        }
-        let fields = self.fields.clone();
-        Some(self.result_of(fields))
+    fn take_color_request(&mut self) -> Option<ColorRequest> {
+        self.requests.take_color()
     }
 
-    /// The values by parameter key, as [`DialogFields`] serializes them.
-    fn json_fields(&self) -> Option<Value> {
-        serde_json::to_value(&self.fields).ok()
+    fn answer_color(&mut self, key: &str, color: craft_theme::Srgba) {
+        self.requests.answer_color(key, color);
     }
 
-    /// Keeps `value` when the row `field` names (a parameter or its unit choice) is shown, takes input, and takes
-    /// the value ([`set_param_field`]).
-    fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
+    /// Sets the fields on a clone of the values and commits the clone only when every field is accepted. The rows are
+    /// those the user sees: the host's labels and shown states over every tab's rows; a read-only dialog refuses all.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
         let (params, read_only) = {
             let mut dialog = (self.build)(&mut self.fields);
             self.rows.apply(&mut dialog);
             let ParamDialog { params, tabs, read_only, .. } = dialog;
             (every_param(params, &tabs).into_owned(), read_only)
         };
-        if read_only {
-            return Err(FieldRefusal::Inactive.message(field));
+        let mut staged = self.fields.clone();
+        let mut preview = self.preview_on;
+        for (field, value) in fields {
+            if read_only {
+                return Err(FieldRefusal::Inactive.message(field));
+            }
+            match (field.as_str(), &self.presets) {
+                ("preview", _) if self.previews => {
+                    preview = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))?;
+                }
+                ("preset", Some(presets)) => {
+                    let preset = value.as_str().and_then(|name| presets.values.iter().find(|(preset, _)| preset == name));
+                    let (_, preset) = preset.ok_or_else(|| FieldRefusal::Rejects(value).message(field))?;
+                    apply_preset(preset, &mut staged);
+                }
+                _ => set_param_field(&params, &mut staged, field, value.clone())?,
+            }
         }
-        self.requests.set_field(&params, &mut self.fields, field, value)
+        self.requests.request_set(&params, &self.fields, &staged);
+        self.retire_rows.extend(edited_rows(&params, &self.fields, &staged));
+        self.retire_rows.extend(fields.iter().map(|(key, _)| key.clone()));
+        self.fields = staged;
+        self.preview_on = preview;
+        self.reconcile_drafts(ctx);
+        Ok(())
+    }
+
+    /// Whether the Reset footer's restore would change the values.
+    fn can_reset(&self) -> bool {
+        self.fields != self.reset_goal()
+    }
+
+    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them.
+    fn reset(&mut self, ctx: &Context) -> bool {
+        self.retire_drafts(ctx);
+        let target = self.reset_goal();
+        let changed = self.fields != target;
+        self.fields = target;
+        changed
+    }
+
+    /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A
+    /// held dialog files the answer for the host, as its button does, and answers none; once the host accepted the
+    /// held answer, it answers that.
+    fn confirm(&mut self, ctx: &Context) -> Option<ParamResult> {
+        self.reconcile_drafts(ctx);
+        if self.held.is_accepted() {
+            let fields = self.held.finish()?;
+            let mut result = self.result_of(fields);
+            result.button = self.filed_button.take();
+            result.tab = self.filed_tab;
+            self.retire_drafts(ctx);
+            return Some(result);
+        }
+        if self.held.is_waiting() {
+            return None;
+        }
+        // OK is off while the dialog says so, a refusal the host keeps holds it, or the host is not ready.
+        let ok_enabled = (self.build)(&mut self.fields).ok_enabled && !self.held.refusal_blocks();
+        if !ok_enabled || self.ready.is_err() || self.scope.is_some_and(|scope| !crate::contract::drafts_parse(ctx, scope)) {
+            return None;
+        }
+        if self.hold {
+            self.filed_button = None;
+            self.filed_tab = self.result_of(self.fields.clone()).tab;
+            self.held.file(self.fields.clone());
+            return None;
+        }
+        let fields = self.fields.clone();
+        self.retire_drafts(ctx);
+        Some(self.result_of(fields))
+    }
+
+    fn cancelled(&mut self, ctx: &Context) {
+        self.retire_drafts(ctx);
+    }
+
+    /// The values by parameter key, as [`DialogFields`] serializes them, with the Preview check box under `preview`
+    /// for a dialog that previews and the preset the values equal under `preset` for one with presets.
+    fn json_fields(&self) -> Option<Value> {
+        let mut fields = serde_json::to_value(&self.fields).ok()?;
+        if let Some(map) = fields.as_object_mut() {
+            if self.previews {
+                map.insert("preview".to_owned(), Value::Bool(self.preview_on));
+            }
+            if let Some(presets) = &self.presets {
+                let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, &self.fields));
+                map.insert("preset".to_owned(), current.map_or(Value::Null, |(name, _)| Value::String(name.clone())));
+            }
+        }
+        Some(fields)
+    }
+
+    /// Keeps `value` when the row `field` names (a parameter or its unit choice) is shown, takes input, and takes
+    /// the value ([`set_param_field`]).
+    fn set_json_field(&mut self, ctx: &Context, field: &str, value: Value) -> Result<(), String> {
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
     }
 
     /// Shows a child picker's live colour in the colour row `key`, as [`HostedParamDialog::preview_color`] does.

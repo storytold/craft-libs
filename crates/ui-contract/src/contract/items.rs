@@ -24,6 +24,7 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         columns: Vec::new(),
         toggles: Vec::new(),
         toggle_keys: Vec::new(),
+        closed_toggles: Vec::new(),
         aligns: Vec::new(),
         pressed: None,
         menu_open: false,
@@ -69,11 +70,11 @@ pub use drag::{SweepApply, SweepStep};
 pub use header::ColumnCommands;
 pub(crate) use header::HeaderFacts;
 #[doc(hidden)]
-pub use header::put_toggle_names;
+pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
 #[doc(hidden)]
 pub use request::lead_position;
-pub use request::request_rename;
+pub use request::{cancel_rename, request_rename};
 
 use drag::Drags;
 use header::Header;
@@ -85,6 +86,7 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
+pub use members::item_node;
 mod output;
 mod press;
 mod rename;
@@ -105,6 +107,10 @@ const SECTION: craft_behavior::PartKey = craft_behavior::PartKey::new("section")
 const EDGE: craft_behavior::PartKey = craft_behavior::PartKey::new("items_edge");
 /// The sub-node of a toggle cell of an item row; the index is the hash of the row's key and the column.
 const TOGGLE_CELL: craft_behavior::PartKey = craft_behavior::PartKey::new("toggle_cell");
+/// The hover-only part over an item row's rect; the index is the hash of the row's key. The parts under the pointer
+/// (`pointer::parts_under`) name the row it is over, under the row's own shapes, so a memoized view around the
+/// collection replays while the pointer moves within one row.
+const ROW: craft_behavior::PartKey = craft_behavior::PartKey::new("items_row");
 /// The part an item row's own access node stands for in the collection: AccessKit requests on the row's node reach
 /// the collection under this part, the index being the hash of the row's key.
 const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
@@ -151,13 +157,15 @@ struct Renaming<K> {
     draft: String,
     gesture: GestureId,
     focused: bool,
+    /// The field has held the focus: losing it afterwards ends the rename.
+    held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
 }
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, proposed: false }
+        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, held: false, proposed: false }
     }
 }
 
@@ -208,7 +216,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     layout: Option<Arc<C::ItemLayout>>,
     /// The layout's column count this pass, which a row pick's whole-row cells span.
     columns: u32,
-    /// The layout of the last pass, which `Collection::item_layout_from` may reuse.
+    /// The layout of the last pass, which `Collection::item_layout_in_room` may reuse.
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
@@ -266,10 +274,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     page_reveal: Option<usize>,
     /// The row this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<usize>,
+    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
+    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<usize>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
     edge: Option<(C::Key, C::Key)>,
+    /// The item rows that declare their `ROW` part this pass: the hash of the row's key, the row and its rect in the
+    /// rows' view.
+    row_parts: Vec<(u64, usize, Rect)>,
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -330,10 +344,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             drags: Drags::default(),
             page_reveal: None,
             revealing: None,
+            reveal_around: None,
             lead_at_read: None,
             renaming_at_read: None,
             pressed: None,
             edge: None,
+            row_parts: Vec::new(),
         }
     }
 }

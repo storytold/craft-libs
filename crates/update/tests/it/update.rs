@@ -2,14 +2,14 @@
 //! the check dialog's states, the install flow and the launcher's version choice.
 
 use craft_host::{AppInfo, Host};
-use craft_ui::dialog::{DialogHost, dialog_id};
+use craft_ui::dialog::{DialogHost, DialogResult, dialog_id};
 use craft_ui::testing::{Fixture, trial};
 use craft_update::pins::{Pins, VersionTrack};
 use craft_update::release::Release;
-use craft_update::stack_dialogs::{UpdateCheckDialog, UpdatePromptDialog, UpdateWords};
+use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog, UpdateWords};
 use craft_update::suite::PHOTOCRAFT;
 use craft_update::updater::{Action, CheckSource, Status, Updater};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,12 +21,21 @@ fn newer() -> Release {
     Release { tag: "v9.0.0".into(), version: craft_update::parse_version("9.0.0"), ..Release::default() }
 }
 
+fn photocraft() -> craft_host::HostBuilder {
+    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+}
+
 /// A fixture running `dialogs` every pass for an app named PhotoCraft.
 fn rig(dialogs: DialogHost) -> (Fixture, Dialogs) {
+    rig_for(dialogs, photocraft().build())
+}
+
+/// A fixture running `dialogs` every pass for the app `host` names.
+fn rig_for(dialogs: DialogHost, host: Host) -> (Fixture, Dialogs) {
     let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
     let shown = dialogs.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.host(Arc::new(Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" }).build()));
+    fixture.host(Arc::new(host));
     fixture.settle();
     (fixture, dialogs)
 }
@@ -119,12 +128,56 @@ fn check_dialog_shows(status: Status, text: &str) -> bool {
     fixture.texts().iter().any(|t| t.text.contains(text)) || fixture.by_label(text).is_some()
 }
 
+/// The check dialog's head for the app `host` names: how many textured shapes the dialog paints (the dialog's own
+/// chrome paints some), and whether it shows the app name's initial in the icon's place.
+fn check_dialog_head(host: Host) -> (usize, bool) {
+    let mut dialog = UpdateCheckDialog::new("0.1.0");
+    dialog.set_status(Status::UpToDate);
+    let mut dialogs = DialogHost::new();
+    dialogs.open(dialog);
+    let (mut fixture, _) = rig_for(dialogs, host);
+    let textured = fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| match shape {
+            egui::Shape::Mesh(mesh) => mesh.texture_id != egui::TextureId::default(),
+            egui::Shape::Rect(rect) => rect.brush.is_some(),
+            _ => false,
+        })
+        .count();
+    (textured, fixture.texts().iter().any(|t| t.text == "P"))
+}
+
+/// The app gives its icon once, to its host beside its name, and the check dialog shows it in its head, which the
+/// prompt shares; an app without one shows its name's initial.
+#[trial]
+fn the_update_dialogs_show_the_icon_the_app_gives_its_host() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([240, 122, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
+    let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
+    let (with_icon, initial_with_icon) = check_dialog_head(photocraft().icon_png(icon).build());
+    let (without, initial_without) = check_dialog_head(photocraft().build());
+    assert!(with_icon > without, "the icon paints a picture: {with_icon} textured shapes against {without}");
+    assert!(!initial_with_icon, "the icon takes the initial's place");
+    assert!(initial_without, "no icon: the initial");
+}
+
 #[trial]
 fn the_check_dialog_words_a_rate_limit_itself_and_passes_other_reasons_through() {
     let words = UpdateWords::default();
     assert!(check_dialog_shows(Status::RateLimited, words.rate_limited.as_str()));
     assert!(!check_dialog_shows(Status::Failed("offline".into()), words.rate_limited.as_str()));
     assert!(check_dialog_shows(Status::Failed("offline".into()), "offline"));
+}
+
+/// A requested check while checks are off says so, and offers no second check.
+#[trial]
+fn the_check_dialog_says_checks_are_off() {
+    assert!(check_dialog_shows(Status::Off, "Update checks are turned off in PhotoCraft."));
+    let words = UpdateWords::default();
+    assert!(!check_dialog_shows(Status::Off, words.check_again.as_str()));
 }
 
 #[trial]
@@ -279,4 +332,97 @@ fn a_second_click_during_the_save_leaves_the_prompt_open() {
     assert!(!prompt_dialog(&dialogs, UpdatePromptDialog::take_update_request), "no second request");
     assert!(dialogs.borrow_mut().take::<UpdatePromptDialog>().is_none(), "the prompt stays open");
     assert!(dialogs.borrow().is_open::<UpdatePromptDialog>());
+}
+
+/// A requested check yields before drawing Idle; a dismissed release cannot withdraw a later check.
+#[trial]
+fn a_check_hands_off_to_one_release_prompt_without_showing_idle() {
+    let u = Rc::new(RefCell::new(updater(Ok(Some(newer())))));
+    u.borrow_mut().check_now();
+    let mut check = UpdateCheckDialog::new("0.1.0");
+    check.set_status(u.borrow().status().clone());
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    dialogs.borrow_mut().open(check);
+    let shown = Rc::clone(&dialogs);
+    let rerun = Rc::new(Cell::new(false));
+    let repeat = Rc::clone(&rerun);
+    let driven = Rc::clone(&u);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut updater = driven.borrow_mut();
+        let mut dialogs = shown.borrow_mut();
+        updater.run(&mut dialogs, true);
+        if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+            check.set_status(updater.status().clone());
+        }
+        dialogs.run(ui);
+        if repeat.replace(false) {
+            ui.ctx().request_discard("repeat the update handoff in the same frame");
+        }
+    });
+    fixture.host(Arc::new(photocraft().build()));
+    fixture.settle();
+    let words = UpdateWords::default();
+    assert!(fixture.by_label(words.checking.as_str()).is_some());
+
+    u.borrow_mut().settle_for_tests(fixture.ctx());
+    rerun.set(true);
+    fixture.idle(1);
+    assert!(!dialogs.borrow().is_open::<UpdateCheckDialog>());
+    assert!(matches!(dialogs.borrow_mut().take::<UpdateCheckDialog>(), Some(DialogResult::Cancel)));
+    assert!(!fixture.texts().iter().any(|text| text.text == words.not_checked.as_str()));
+    fixture.idle(3);
+    assert!(dialogs.borrow().is_open::<UpdatePromptDialog>());
+    for _ in 0..2 {
+        fixture.idle(1);
+        assert_eq!(dialogs.borrow().stack().ids().count(), 1, "the handoff leaves only the release prompt");
+    }
+
+    rerun.set(true);
+    click(&mut fixture, words.later.as_str());
+    fixture.idle(3);
+    assert!(!dialogs.borrow().is_open::<UpdatePromptDialog>());
+    assert!(u.borrow().available().is_some(), "dismissing retains the known release");
+    let mut check = UpdateCheckDialog::new("0.1.0");
+    check.set_status(u.borrow().status().clone());
+    dialogs.borrow_mut().open(check);
+    fixture.idle(3);
+    assert!(dialogs.borrow().is_open::<UpdateCheckDialog>(), "a known release alone starts no handoff");
+    assert!(fixture.by_label(words.check_now.as_str()).is_some());
+}
+
+/// An app that presents the available release itself keeps its check dialog and its answer.
+#[trial]
+fn an_explicit_available_release_keeps_the_check_dialog_answerable() {
+    for feed_before_run in [true, false] {
+        let mut u = updater(Ok(None));
+        u.offer(newer());
+        u.settle_for_tests(&ctx());
+        let u = Rc::new(RefCell::new(u));
+        let mut host = DialogHost::new();
+        host.open(UpdateCheckDialog::new("0.1.0").with_self_updating(false));
+        let dialogs = Rc::new(RefCell::new(host));
+        let shown = Rc::clone(&dialogs);
+        let driven = Rc::clone(&u);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut updater = driven.borrow_mut();
+            let mut dialogs = shown.borrow_mut();
+            if feed_before_run && let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+                check.set_available(updater.available().cloned());
+            }
+            updater.run(&mut dialogs, true);
+            if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+                check.set_status(updater.status().clone());
+                if !feed_before_run {
+                    check.set_available(updater.available().cloned());
+                }
+            }
+            dialogs.run(ui);
+        });
+        fixture.host(Arc::new(photocraft().build()));
+        fixture.settle();
+        assert!(dialogs.borrow().is_open::<UpdateCheckDialog>());
+        assert!(!dialogs.borrow().is_open::<UpdatePromptDialog>(), "the startup prompt waits behind the explicit check");
+        click(&mut fixture, UpdateWords::default().download.as_str());
+        assert!(matches!(dialogs.borrow_mut().take::<UpdateCheckDialog>(), Some(DialogResult::Ok(CheckChoice::Download))));
+    }
 }
