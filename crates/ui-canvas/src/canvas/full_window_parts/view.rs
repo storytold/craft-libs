@@ -1,7 +1,7 @@
 //! `FullWindowView`: the view of a full-window canvas as plain data. The canvas view commands
 //! ([`ViewCommands`](crate::canvas::ViewCommands)) act on it.
 
-use crate::canvas::{ViewCommands, ViewTarget};
+use crate::canvas::{ViewCommands, ViewFit, ViewTarget};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PixelSize, ZoomScheme};
@@ -26,9 +26,12 @@ const FIT_MAX: f64 = 4.0;
 ///   by the user ends the fit; [`ViewCommands::FitOnScreen`] returns to it.
 /// - Zooms stay inside the zoom scheme's range for the image's size; the scheme is the one the canvas last settled the
 ///   view with.
+/// - The fit policy is [`ViewFit::Editor`] (the theme's fit inset around the image) unless the host names another with
+///   [`fitting`](Self::fitting): a video monitor fits its picture [`ViewFit::EdgeToEdge`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FullWindowView {
     fit: bool,
+    policy: ViewFit,
     view: CanvasView,
     size: Size,
     pixels_per_point: f32,
@@ -46,11 +49,19 @@ impl FullWindowView {
     pub fn new() -> Self {
         Self {
             fit: true,
+            policy: ViewFit::Editor,
             view: CanvasView::new(Rect::ZERO, Point::ZERO, 1.0),
             size: Size::ZERO,
             pixels_per_point: 1.0,
             scheme: ZoomScheme::PHOTOSHOP,
         }
+    }
+
+    /// The same view, fitted by `policy` (initial fitting and Fit on Screen).
+    #[must_use]
+    pub fn fitting(mut self, policy: ViewFit) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Whether the view fits the image: until the user zooms or pans, and after `ViewCommands::FitOnScreen`.
@@ -89,9 +100,9 @@ impl FullWindowView {
         self
     }
 
-    /// What the view commands act on: the image, fitted up to 4× (`FIT_MAX`).
+    /// What the view commands act on: the image, fitted by the view's policy (an editor fit up to 4×, `FIT_MAX`).
     pub fn target(&self) -> ViewTarget {
-        ViewTarget::new(self.size).fit_ceiling(FIT_MAX)
+        ViewTarget::new(self.size).fit_ceiling(FIT_MAX).fit(self.policy)
     }
 
     /// The view after the canvas reported `next` this pass (a wheel zoom, a pan, a tool); a change of the zoom or the
