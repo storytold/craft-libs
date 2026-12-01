@@ -60,6 +60,8 @@ craft_ui::words! {
         time: "markerDialog.time" = "Time:";
         duration: "markerDialog.duration" = "Duration:";
         color: "markerDialog.color" = "Marker Color:";
+        /// The button that applies the edit and closes the dialog.
+        done: "markerDialog.done" = "Done";
         delete: "markerDialog.delete" = "Delete";
         previous: "markerDialog.previous" = "Previous";
         next: "markerDialog.next" = "Next";

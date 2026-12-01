@@ -1052,8 +1052,9 @@ fn label_menu(
         }
         for n in 0..=15 {
             let label = MarkerColor(n);
-            let tint = craft_theme::Srgba::from(palette.0[usize::from(n) % palette.0.len()]);
-            if MenuItem::new(words.label_name(label).to_owned()).tint(tint).check(current == Some(label)).show(ui).ran {
+            // Each colour shows as a swatch before its name, as the clip label menu's, not as a tint across the row.
+            let swatch = craft_theme::Srgba::from(palette.0[usize::from(n) % palette.0.len()]);
+            if MenuItem::new(words.label_name(label).to_owned()).swatch(swatch).check(current == Some(label)).show(ui).ran {
                 chosen = Some(Some(label));
             }
         }
@@ -1853,7 +1854,7 @@ fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<cra
 }
 
 /// The toolbar under the timecode: the host's lead members, then Snap, Linked Selection, Add Marker and the display
-/// settings, keyed `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker` and `.toggle.settings`.
+/// settings (the marker and wrench glyphs, as the transport's and the monitors'), keyed `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker` and `.toggle.settings`.
 fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
     let words = head.words;
     let shown = Row::new().show(ui, |ui, _| {
@@ -1865,9 +1866,9 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
             .icon(IconSpec::svg(IconId::new("linked_selection")))
             .icon_only();
         let linked = keyed(linked, head.key, "toggle.linked").show(ui);
-        let add_marker = IconButton::new(IconSpec::svg(IconId::new("flag"))).label(words.add_marker.clone());
+        let add_marker = IconButton::new(IconSpec::svg(IconId::new("marker"))).label(words.add_marker.clone());
         let add_marker = keyed(add_marker, head.key, "toggle.marker").show(ui).response;
-        let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone());
+        let settings = IconButton::new(IconSpec::svg(IconId::new("wrench"))).label(words.settings.clone());
         let settings = keyed(settings, head.key, "toggle.settings").show(ui).response;
         (snap.edit, linked.edit, add_marker, settings, lead)
     });
