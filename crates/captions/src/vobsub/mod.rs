@@ -138,9 +138,10 @@ impl VobSub {
 }
 
 /// Reads a VobSub pair: each `.idx` entry's unit is the first unit of its stream at its `filepos`
-/// in the `.sub` file, or after it but before the stream's next entry, that no earlier entry took;
-/// decoded. A unit that is missing or does not decode is skipped with a warning; reading stops,
-/// also with a warning, before the pictures would hold more than [`MAX_TRACK_PIXELS`] pixels.
+/// in the `.sub` file, or after it but before the next larger `filepos` of a later entry, that no
+/// earlier entry took; decoded. A unit that is missing or does not decode is skipped with a
+/// warning; reading stops, also with a warning, before the pictures would hold more than
+/// [`MAX_TRACK_PIXELS`] pixels.
 pub fn read_pair(idx: &[u8], sub: &[u8]) -> Result<VobSub> {
     let index = parse_idx(idx)?;
     let (units, scan_warnings) = scan_sub(sub)?;
@@ -155,11 +156,11 @@ pub fn read_pair(idx: &[u8], sub: &[u8]) -> Result<VobSub> {
     let mut streams = Vec::with_capacity(index.streams.len());
     for s in index.streams {
         let mut pictures = Vec::with_capacity(s.entries.len());
-        for (n, entry) in s.entries.iter().enumerate() {
+        let bounds = search_bounds(&s.entries);
+        for (entry, &bound) in s.entries.iter().zip(&bounds) {
             if full {
                 break;
             }
-            let bound = s.entries.get(n + 1).map(|e| e.filepos).filter(|&p| p > entry.filepos).unwrap_or(u64::MAX);
             let Some(key) = free.range((s.index, entry.filepos, 0)..(s.index, bound, 0)).next().copied() else {
                 warn(&mut warnings, || format!("stream {}: no unit at byte {:#x} of the .sub file", s.index, entry.filepos));
                 continue;
@@ -181,6 +182,22 @@ pub fn read_pair(idx: &[u8], sub: &[u8]) -> Result<VobSub> {
         streams.push(VobSubStream { language: s.language, index: s.index, pictures });
     }
     Ok(VobSub { width: index.width, height: index.height, palette: index.palette, streams, warnings })
+}
+
+/// For each entry, the first position of a later entry past its own (`u64::MAX` for none): where
+/// the search for its unit stops. One pass from the end, keeping the later positions that are
+/// not hidden behind a nearer, smaller one.
+fn search_bounds(entries: &[IdxEntry]) -> Vec<u64> {
+    let mut bounds = vec![u64::MAX; entries.len()];
+    let mut later: Vec<u64> = Vec::new();
+    for (bound, entry) in bounds.iter_mut().zip(entries).rev() {
+        while later.last().is_some_and(|&p| p <= entry.filepos) {
+            later.pop();
+        }
+        *bound = later.last().copied().unwrap_or(u64::MAX);
+        later.push(entry.filepos);
+    }
+    bounds
 }
 
 /// Writes a VobSub pair: every unit encoded ([`encode_spu`]) and written to the `.sub` program
