@@ -128,8 +128,8 @@ pub enum NumberPrecision {
     /// trailing zeros ("1.39 in", "0.75 pt"): a presentation app's sizes and line widths.
     Hundredths,
     /// A field with a step writes every decimal its step has, zeros included ("0.0" by tenths, "1.00" by hundredths,
-    /// "100.0%"); a field without one reads as at the standard precision: a media app's parameter values, which show
-    /// how finely they move.
+    /// "100.0%"), and a field with a codec of its own every decimal the codec has; a field without either reads as at
+    /// the standard precision: a media app's parameter values, which show how finely they move.
     Stepped,
 }
 
@@ -646,6 +646,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// [`number_codec`](Self::number_codec) before the field's sign rule.
     fn own_codec(&self, units: &Units) -> NumberCodec {
+        // At the stepped precision a caller's codec writes each of its decimals in full, as a stepped field does.
+        if let Some(codec) = self.codec.clone().filter(|_| self.precision == NumberPrecision::Stepped) {
+            return codec.fixed();
+        }
         self.codec.clone().unwrap_or_else(|| {
             let reader = match self.lengths {
                 Some(lengths) => units.length_reader(lengths),
@@ -656,8 +660,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         })
     }
 
-    /// The decimals the field shows: its codec's, fixed or maximum precision, its step's at the stepped precision, a
-    /// percent field's own, else its unit kind's.
+    /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
+    /// its step's at the stepped precision, a percent field's own, else its unit kind's.
     fn shown_decimals(&self) -> RangeInclusive<usize> {
         if let Some(step) = self.step_decimals() {
             return step..=step;
@@ -666,6 +670,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return percent..=percent;
         }
         match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
+            (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.decimals()..=codec.decimals(),
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
             (None, None, Some(max), _) => 0..=max.min(12),

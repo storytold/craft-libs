@@ -148,12 +148,25 @@ pub struct TrackAction<'a> {
     pub on: Option<bool>,
     /// The entries a secondary click opens: id and label. Empty: a secondary click reports the button's own id.
     pub menu: &'a [(ActionId, &'a str)],
+    /// What the button does, where that sets how it lights.
+    pub kind: ActionKind,
+}
+
+/// What a host button in a track's header does, where that sets how it lights while on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionKind {
+    /// A plain button: on, it takes the header's on look.
+    #[default]
+    Plain,
+    /// Arms the track for recording: on, it lights as a record switch does where the app asks for status tones.
+    Record,
 }
 
 impl<'a> TrackAction<'a> {
     /// A plain button `id` with the icon `icon`, named `label`.
     pub const fn new(id: ActionId, icon: &'static str, label: &'a str) -> Self {
-        TrackAction { id, icon, label, on: None, menu: &[] }
+        TrackAction { id, icon, label, on: None, menu: &[], kind: ActionKind::Plain }
     }
 
     /// The button as a toggle, `on` or off.
@@ -165,6 +178,12 @@ impl<'a> TrackAction<'a> {
     /// The entries a secondary click opens.
     pub const fn menu(mut self, menu: &'a [(ActionId, &'a str)]) -> Self {
         self.menu = menu;
+        self
+    }
+
+    /// What the button does.
+    pub const fn kind(mut self, kind: ActionKind) -> Self {
+        self.kind = kind;
         self
     }
 }

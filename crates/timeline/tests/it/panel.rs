@@ -12,9 +12,9 @@ use craft_timeline::ui::{
     ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool, TrackSwitch,
 };
 use craft_timeline::ui::{HeaderLayout, SwitchFaces, stack};
-use craft_timeline::{ActionId, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
+use craft_timeline::{ActionId, ActionKind, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
-use craft_ui::buttons::{Button, IconButton};
+use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::with_env;
@@ -1420,6 +1420,40 @@ fn labelled_targets_keep_their_key_and_name_and_the_name_column_follows_the_swit
         .find(|rect| rect.width() < v1.width() && v1.contains(rect.center()))
         .expect("the header keeps its node named for the track");
     assert!(header.left() >= target.rect.right() - 0.5, "the name column follows the targeting switch: {header:?} against {:?}", target.rect);
+}
+
+const RECORD_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true).kind(ActionKind::Record)];
+const PLAIN_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true)];
+
+/// An armed record button in a track's header lights as a record switch does under the status look (q782): its on
+/// toggle resolves a look no plain on toggle in the same header resolves.
+#[trial]
+fn an_armed_record_action_lights_apart_from_a_plain_one_under_the_status_look() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let styles = |actions: &'static [TrackAction<'static>]| {
+        let mut panel = panel();
+        panel.set(|sequence| sequence.actions = vec![(A1, actions)]);
+        let shown = panel.sequence.clone();
+        panel.fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SwitchTones::Status);
+                },
+                |ui| show(&shown, ui),
+            );
+        });
+        panel.fixture.room(PANEL_ROOM);
+        panel.fixture.settle();
+        let _ = panel.in_row(VOICEOVER_LABEL, panel.row("A1"));
+        panel.fixture.styles_of(toggle)
+    };
+    let plain = styles(PLAIN_ON);
+    let record = styles(RECORD_ON);
+    assert!(
+        record.iter().any(|seen| !plain.iter().any(|other| other.looks.same_as(&seen.looks))),
+        "the armed record button resolves a look of its own"
+    );
 }
 
 /// A host that names its own part for a switch column finds that column's switches by it, still under the track: an

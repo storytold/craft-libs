@@ -129,6 +129,26 @@ fn a_length_at_the_measured_precision_shows_finer_decimals() {
     assert!(!whole.is_empty() && whole == number(720.0, None), "a whole length shows no trailing zeros: {whole:?}");
 }
 
+/// At the stepped precision a field with a codec of its own writes each of the codec's decimals in full ("1.00"), as a
+/// stepped field writes its step's; the standard precision trims them ("1").
+#[trial]
+fn a_codec_field_at_the_stepped_precision_writes_its_decimals_in_full() {
+    let shown = |precision: Option<NumberPrecision>| {
+        let mut fixture = Fixture::new(|ui| {
+            let codec = craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 2);
+            NumberField::new("Duration", Bind::bound(&mut Some(1.0f64))).codec(codec).id_salt("duration").show(ui);
+        });
+        if let Some(precision) = precision {
+            fixture.root_value(precision);
+        }
+        fixture.settle();
+        fixture.texts().iter().map(|run| run.text.clone()).find(|text| text.starts_with('1')).unwrap_or_default()
+    };
+    let (standard, stepped) = (shown(None), shown(Some(NumberPrecision::Stepped)));
+    assert!(!standard.contains(['.', ',']), "the standard precision trims the codec's zeros: {standard:?}");
+    assert!(stepped.len() > standard.len() && stepped.contains(['.', ',']), "the stepped precision writes them: {stepped:?}");
+}
+
 /// At the hundredths precision a point size shows the second decimal the standard precision rounds away, an inch
 /// length drops the standard's third, and a percentage reads whole.
 #[trial]

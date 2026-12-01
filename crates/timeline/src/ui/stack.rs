@@ -14,7 +14,7 @@ use super::value_line::ValueLineEdit;
 use super::view::{TimelineWords, time_axis};
 use super::{DragEvent, LabelPalette, label_palette};
 use crate::clips::ClipEdit;
-use crate::model::{ActionId, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
+use crate::model::{ActionId, ActionKind, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
 use crate::time::Tick;
 use craft_behavior::{
     ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, HitLevel, HitPriority, IconId, ItemSource, MarqueeSelect, Metrics,
@@ -683,6 +683,9 @@ pub struct TrackRowStyle {
     name: TextLook,
     /// The detail line under the switches (`HeaderLayout::LabelTarget`).
     detail: StyleColor,
+    /// The badge of a track with no targeting switch under `HeaderLayout::LabelTarget`: its name's ink on the fill
+    /// its clips take, the gap it stands in from its cell, and its corners.
+    badge: (StyleColor, f32, f32),
     /// The colour strip while the track has no label and the pointer is over it.
     hover: StyleColor,
     /// Between the strip and the name, and the indent of one level of depth.
@@ -789,8 +792,30 @@ impl<'r> TrackRow<'r> {
     /// The detail line of `HeaderLayout::LabelTarget` when the row holds two lines: under the first line, from a pad
     /// past the targeting switch to a pad short of the headers' far end.
     fn label_detail(&self, line: f32, pad: f32, rtl: bool) -> Option<Rect> {
-        let target = self.cell(&TARGET).filter(|_| self.two_lines)?;
-        let (headers, upper) = (self.headers(), self.first_line(target, line));
+        let target = self.cell(&TARGET)?;
+        let headers = self.headers();
+        if !self.two_lines {
+            // One line, on a track whose name is its badge (no targeting switch): the detail follows the switches and
+            // buttons on that line.
+            if self.track.targeted.is_some() {
+                return None;
+            }
+            let cells = SWITCHES
+                .iter()
+                .filter(|(key, _)| self.switch(key).is_some())
+                .filter_map(|(key, _)| self.cell(key))
+                .chain(self.action_cells().into_iter().map(|(_, _, cell)| cell))
+                .chain(std::iter::once(target))
+                .collect::<Vec<_>>();
+            let cells = cells.iter();
+            let (start, end) = if rtl {
+                (headers.left() + pad, cells.map(|cell| cell.left()).fold(headers.right(), f32::min) - pad)
+            } else {
+                (cells.map(|cell| cell.right()).fold(headers.left(), f32::max) + pad, headers.right() - pad)
+            };
+            return (end > start).then(|| Rect::from_x_y_ranges(start..=end, target.y_range()));
+        }
+        let upper = self.first_line(target, line);
         let (start, end) = if rtl { (headers.left() + pad, target.left() - pad) } else { (target.right() + pad, headers.right() - pad) };
         (end > start).then(|| Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line))
     }
@@ -811,6 +836,7 @@ impl Component for TrackRow<'_> {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
+            badge: (cx.color(color.text.on_strong), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
             hover: cx.color(color.state.hover),
             pad: name_pad(cx.tokens),
             edge: cx.tokens.size.hit.target / 2.0,
@@ -1037,8 +1063,21 @@ impl Component for TrackRow<'_> {
         if labelled {
             // The name is on the targeting switch's tile, or plain in its column for a track without one; the detail
             // runs muted under the switches.
-            if let Some(cell) = self.cell(&TARGET).filter(|_| self.track.targeted.is_none()) {
-                draw.text(cell, &TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).elide());
+            // A track with no targeting switch (a caption track) shows its name as a badge in the fill its clips take,
+            // a well while its output is off, first in its header where the other tracks have their source patch.
+            let badge_cell = self.cell(&SOURCE_PATCH).or_else(|| self.cell(&TARGET));
+            if let Some(cell) = badge_cell.filter(|_| self.track.targeted.is_none()) {
+                let (ink, inset, corner) = style.badge;
+                let badge = self.first_line(cell, style.sizes.least).shrink(inset);
+                if self.track.enabled == Some(false) {
+                    draw.surface(badge, craft_ui::style::SurfaceKind::Well, craft_ui::style::Corners::All);
+                } else {
+                    let palette: LabelPalette = label_palette(&cx.env);
+                    let fill = palette.0[usize::from(self.track.label.unwrap_or_default().0) % palette.0.len()];
+                    draw.data_fill(&PaintShape::Rect(badge, craft_ui::style::UiTokens::corner(corner)), DataColor::new(fill));
+                }
+                let run = TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
+                draw.text(badge, &run);
             }
             if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(style.sizes.least, style.pad, rtl)) {
                 draw.text(lower, &TextRun::new(detail).role(DETAIL_ROLE).color(style.detail).elide());
@@ -1097,6 +1136,12 @@ impl Component for TrackRow<'_> {
             match action.on {
                 Some(on) => {
                     let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
+                    // An armed record button lights as the record switch does (q782); unarmed it is the header's plain
+                    // glyph, not the transport Record's tinted rest.
+                    let face = match action.kind {
+                        ActionKind::Record if on => face.meaning(SwitchMeaning::Record),
+                        ActionKind::Record | ActionKind::Plain => face,
+                    };
                     ui.face(ACTION.at(at), face);
                 }
                 None => ui.face(ACTION.at(at), IconButton::new(icon).label(action.label.to_owned()).size(ControlSize::Sm)),
