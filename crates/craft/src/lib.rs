@@ -161,12 +161,16 @@ pub use craft_geom as geom;
 pub use craft_gif as gif;
 #[cfg(feature = "gpu")]
 pub use craft_gpu as gpu;
+#[cfg(feature = "gpu-device")]
+pub use craft_gpu_device as gpu_device;
 #[cfg(feature = "gpu-null")]
 pub use craft_gpu_null as gpu_null;
 #[cfg(feature = "gpu-providers")]
 pub use craft_gpu_providers as gpu_providers;
 #[cfg(feature = "gpu-wgpu")]
 pub use craft_gpu_wgpu as gpu_wgpu;
+#[cfg(feature = "gpu-yuv")]
+pub use craft_gpu_yuv as gpu_yuv;
 #[cfg(feature = "gridcraft-format")]
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
@@ -247,6 +251,8 @@ pub use craft_media_source as media_source;
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
 pub use craft_mesh as mesh;
+#[cfg(feature = "mesh-ops")]
+pub use craft_mesh_ops as mesh_ops;
 #[cfg(feature = "metadata")]
 pub use craft_metadata as metadata;
 #[cfg(feature = "metafile")]
@@ -255,6 +261,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "nightly")]
+pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -323,6 +331,8 @@ pub use craft_pst as pst;
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
 pub use craft_raster_codecs as raster_codecs;
+#[cfg(feature = "raster3d")]
+pub use craft_raster3d as raster3d;
 #[cfg(feature = "raw")]
 pub use craft_raw as raw;
 #[cfg(feature = "review")]
@@ -331,6 +341,8 @@ pub use craft_review as review;
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scopes")]
+pub use craft_scopes as scopes;
 #[cfg(feature = "score")]
 pub use craft_score as score;
 #[cfg(feature = "scraft-format")]
