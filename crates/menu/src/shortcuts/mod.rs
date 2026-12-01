@@ -294,6 +294,17 @@ pub enum Layout {
     CommandLists,
 }
 
+/// Where the on-screen keyboard pane ([`Options::keyboard`]) sits in [`Layout::Table`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyboardPlace {
+    /// Under the table and the detail pane.
+    #[default]
+    Below,
+    /// Over the table and the detail pane, across the dialog: the keyboard first, then the commands.
+    Above,
+}
+
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
@@ -343,6 +354,8 @@ pub struct Options {
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
+    /// [`KeyboardPlace::Below`]: where the keyboard pane sits.
+    pub keyboard_place: KeyboardPlace,
     /// Read-only rows for keys outside the catalog.
     pub fixed: Vec<FixedRow>,
     /// Formats the app can read, besides the built-in ones.
@@ -379,6 +392,7 @@ impl Default for Options {
             scope_areas: false,
             visible: None,
             keyboard: false,
+            keyboard_place: KeyboardPlace::Below,
             fixed: Vec::new(),
             import_formats: Vec::new(),
             export_formats: Vec::new(),

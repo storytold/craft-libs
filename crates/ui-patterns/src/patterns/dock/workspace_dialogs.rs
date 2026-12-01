@@ -13,7 +13,8 @@ use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
 use crate::patterns::form_dialogs::list_manager::DELETE as LIST_DELETE;
 use crate::patterns::form_dialogs::{
-    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerWords,
+    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout,
+    ListManagerWords,
 };
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
@@ -610,6 +611,14 @@ impl<P: Clone> HostedEditWorkspaces<P> {
     #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.list = self.list.automation_key(key);
+        self
+    }
+
+    /// Arranges the dialog as `layout` ([`ListManagerLayout::Stacked`]: the list first, the name box with Rename
+    /// under it, Delete and Close in the foot).
+    #[must_use]
+    pub fn layout(mut self, layout: ListManagerLayout) -> Self {
+        self.list = self.list.layout(layout);
         self
     }
 

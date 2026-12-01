@@ -1,6 +1,6 @@
 //! Stories of `ListManager`.
 
-use super::{ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerEntry, ListManagerWords};
+use super::{ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerEntry, ListManagerLayout, ListManagerWords};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
@@ -33,6 +33,21 @@ fn list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .name("Batch Export")
         .searchable(true)
         .note("This document also has a script project.".into())
+        .opened(data.bind("open", true))
+        .show(ui)
+        .into()
+}
+
+/// The stacked layout: the list across the dialog, the name box with Rename under it, Delete and Close in the foot.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn list_manager_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let words = Env::of(ui).words::<ListManagerWords>();
+    let actions = vec![ListManagerAction::rename(&words), ListManagerAction::delete(&words)];
+    let entries: Vec<ListManagerEntry> = entries().into_iter().map(|entry| entry.kind(1)).collect();
+    ListManager::new("Edit Workspaces", "Name:", entries, actions)
+        .name("Batch Export")
+        .cancel_label("Close")
+        .layout(ListManagerLayout::Stacked)
         .opened(data.bind("open", true))
         .show(ui)
         .into()

@@ -267,15 +267,16 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     } else {
         (format!("{} \u{2192} {}", item.source, item.file), format!("{} \u{b7} {status}", item.preset))
     };
-    // A job list reads a finished job by its full bar, so its Done is plain text.
+    // A job list reads a job by its bar, so its percentage and its Done are plain text.
     let tone = match item.status {
+        RenderStatus::Encoding { .. } | RenderStatus::Working { .. } | RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
-        RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Done => Tone::Good,
         RenderStatus::Failed(_) => Tone::Bad,
         _ => Tone::Neutral,
     };
-    let mut row = ListRow::new(name).detail(detail).detail_tone(tone);
+    // A job's name heads its status and bar.
+    let mut row = ListRow::new(name).detail(detail).detail_tone(tone).strong(style == RenderQueueStyle::Jobs);
     if let Some(key) = &row_key {
         row = row.automation_key(key.clone());
     }
