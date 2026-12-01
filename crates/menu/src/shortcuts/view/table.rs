@@ -737,7 +737,12 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                         state.reopen_pending();
                         state.feed(env, &chords, now);
                     }
-                    RowAct::Stopped => state.stop_recording(),
+                    // A cell left for Accept, OK or another row keeps a press still waiting out the double-press
+                    // window as its chord.
+                    RowAct::Stopped => {
+                        state.stop_pending_recording(env);
+                        state.stop_recording();
+                    }
                     RowAct::Started => {
                         if let Some(recording) = state.recording.as_mut() {
                             recording.started = true;

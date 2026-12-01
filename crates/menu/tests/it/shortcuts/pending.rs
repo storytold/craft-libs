@@ -1,7 +1,7 @@
 //! `CellEdit::Pending`: a chord pressed into a row's shortcut cell waits there until it is accepted.
 
 use craft_keymap::{CommandRef, Platform};
-use craft_menu::shortcuts::CellEdit;
+use craft_menu::shortcuts::{CellEdit, ConflictMode};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
@@ -160,4 +160,52 @@ fn the_instructions_show_only_while_no_cell_is_open() {
     assert!(!rig.has(INSTRUCTIONS));
     rig.press(Modifiers::NONE, Key::Escape);
     assert!(rig.has(INSTRUCTIONS));
+}
+
+/// A chip clicked while another cell holds that chip's chord: the commit takes the chord from the chip's command, so the
+/// new recording adds a chord to it rather than replacing one that is gone (which would store nothing).
+#[trial]
+fn a_chip_whose_chord_the_waiting_cell_takes_records_a_new_chord() {
+    let mut rig = rig();
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    rig.click("Save: Ctrl+S");
+    assert_eq!(rig.bindings("file.export"), ["Cmd+S"], "the waiting chord was committed");
+    assert!(rig.bindings("file.save").is_empty(), "taken from Save");
+    rig.press(Modifiers::NONE, Key::F11);
+    rig.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(rig.bindings("file.save"), ["F11"], "Save takes the recorded chord");
+}
+
+/// With conflicts kept, the warning on a chord in use says that Accept keeps it on its holder too.
+#[trial]
+fn with_conflicts_kept_the_warning_says_accept_keeps_both() {
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.conflicts = ConflictMode::Keep;
+    });
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    assert!(says(&rig, "Accept keeps both"), "the warning matches what Accept does");
+    assert!(!says(&rig, "Accept takes it from there"));
+    rig.click("Accept");
+    assert_eq!((rig.bindings("file.export"), rig.bindings("file.save")), (vec!["Cmd+S".to_owned()], vec!["Cmd+S".to_owned()]));
+}
+
+/// With double presses on, the last single press waits out its window; Accept, OK and leaving for another cell take
+/// it, as Enter does, rather than the chord before it.
+#[trial]
+fn accept_ok_and_leaving_take_a_press_still_waiting_for_a_double() {
+    for finish in ["Accept", "OK", "Export…: Ctrl+E"] {
+        let mut rig = Rig::tuned(Platform::Windows, |options| {
+            options.cell_edit = CellEdit::Pending;
+            options.double_press = true;
+        });
+        press_into_save(&mut rig, Modifiers::NONE, Key::F12);
+        rig.fixture.advance(1.0);
+        rig.pass();
+        rig.press(Modifiers::NONE, Key::F11);
+        rig.click(finish);
+        assert_eq!(rig.bindings("file.save"), ["F11"], "{finish}: the press the cell showed");
+    }
 }

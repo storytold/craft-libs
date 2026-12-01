@@ -428,7 +428,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         }
         // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
         if self.context_selects && self.picked.is_none() && cx.context_requested() {
-            let enabled = self.laid.as_ref().and_then(|laid| self.lead(laid)).is_some_and(|resolved| resolved.enabled);
+            // The shown tool's own command is what runs, not the button's click command.
+            let enabled =
+                self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref).is_some_and(|resolved| resolved.enabled);
             let tool = self.laid.as_ref().and_then(|laid| self.tools.get(laid.shown)).filter(|_| enabled).cloned();
             if let Some(tool) = tool {
                 cx.fire(tool.command, FireSource::Pointer);

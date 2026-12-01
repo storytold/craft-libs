@@ -596,17 +596,23 @@ impl DialogState {
     // ---- Recording ----
 
     /// Starts recording; drops the conflict bar and any message. A chord waiting in another cell is committed first
-    /// (when that is refused, the refusal shows and nothing records); recording again into its own cell keeps it.
-    pub(crate) fn record(&mut self, env: &mut Env, target: Target) {
+    /// (when that is refused, the refusal shows and nothing records); recording again into its own cell keeps it. When
+    /// that commit took the chord of the clicked chip away, the recording adds a chord instead of replacing one.
+    pub(crate) fn record(&mut self, env: &mut Env, mut target: Target) {
         if !env.options.editable && target != Target::Search {
             return;
         }
         self.conflict = None;
         self.message = None;
         if self.pending.as_ref().is_some_and(|p| p.target != target) {
-            self.stop_pending_recording();
+            self.stop_pending_recording(env);
             if self.commit_pending(env) && self.message.as_ref().is_some_and(|m| m.refused) {
                 return;
+            }
+            if let Target::Cell { command, old } | Target::HoldCell { command, old } = &mut target
+                && old.as_ref().is_some_and(|b| !env.keymap.bindings(command).contains(b))
+            {
+                *old = None;
             }
         }
         self.recorder.reset();
@@ -662,7 +668,7 @@ impl DialogState {
                 if let Some((trigger, _)) = rec.waiting.take() {
                     self.commit_recorded(env, trigger);
                 }
-                self.stop_pending_recording();
+                self.end_cell_recording();
                 if chord.key == Key::Enter {
                     self.commit_pending(env);
                 } else {
@@ -740,6 +746,9 @@ impl DialogState {
         let holders = editor::holders(env.keymap, &command, &binding);
         let text = if holders.is_empty() {
             env.options.pending_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding))
+        } else if env.options.conflicts == ConflictMode::Keep {
+            // Accept keeps the chord where it is too (`commit_pending`).
+            Some(fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders))))
         } else {
             Some(fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders))))
         };
@@ -762,8 +771,20 @@ impl DialogState {
         }
     }
 
-    /// Ends a recording into a shortcut cell; a chord waiting there stays.
-    fn stop_pending_recording(&mut self) {
+    /// Ends a recording into a shortcut cell; a chord waiting there stays. A single press still waiting out the
+    /// double-press window becomes the cell's chord first, as Enter makes it: the cell already shows it.
+    pub(crate) fn stop_pending_recording(&mut self, env: &mut Env) {
+        if env.options.cell_edit == CellEdit::Pending
+            && let Some(rec) = self.recording.as_mut().filter(|r| matches!(r.target, Target::Cell { .. }))
+            && let Some((trigger, _)) = rec.waiting.take()
+        {
+            self.commit_recorded(env, trigger);
+        }
+        self.end_cell_recording();
+    }
+
+    /// Ends a recording into a shortcut cell, dropping a press still waiting there.
+    fn end_cell_recording(&mut self) {
         if self.recording.as_ref().is_some_and(|r| matches!(r.target, Target::Cell { .. })) {
             self.stop_recording();
         }
@@ -783,14 +804,14 @@ impl DialogState {
 
     /// Accept: ends the cell's recording and commits the chord waiting in it.
     pub(crate) fn accept_pending(&mut self, env: &mut Env) {
-        self.stop_pending_recording();
+        self.stop_pending_recording(env);
         self.commit_pending(env);
     }
 
     /// Accept and Go to Conflict on a pending chord: commits it, then selects the first command it was taken from.
     pub(crate) fn accept_pending_and_go(&mut self, env: &mut Env) {
+        self.stop_pending_recording(env);
         let Some(first) = self.pending.as_ref().and_then(|p| p.holders.first()).map(|h| h.command.clone()) else { return };
-        self.stop_pending_recording();
         if self.commit_pending(env) && !self.message.as_ref().is_some_and(|m| m.refused) {
             self.go_to(env, &first);
         }
@@ -798,14 +819,14 @@ impl DialogState {
 
     /// Undo Changes on a pending chord: the cell goes back to its key.
     pub(crate) fn drop_pending(&mut self) {
-        self.stop_pending_recording();
+        self.end_cell_recording();
         self.pending = None;
     }
 
     /// Moving the selection to `command` commits a chord waiting in another row's cell.
     pub(crate) fn leave_for(&mut self, env: &mut Env, command: &CommandRef) {
         if self.pending.as_ref().and_then(|p| p.target.command()).is_some_and(|c| c != command) {
-            self.stop_pending_recording();
+            self.stop_pending_recording(env);
             self.commit_pending(env);
         }
     }
@@ -1237,7 +1258,7 @@ impl DialogState {
     /// OK: with sets, stores the overrides (a built-in's edits become a copy), then closes.
     pub(crate) fn ok(&mut self, env: &mut Env) {
         // A chord waiting in a shortcut cell is committed first; when it is refused, the dialog stays open to say why.
-        self.stop_pending_recording();
+        self.stop_pending_recording(env);
         if self.commit_pending(env) && self.message.as_ref().is_some_and(|m| m.refused) {
             return;
         }
