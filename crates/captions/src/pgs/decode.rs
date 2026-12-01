@@ -43,7 +43,8 @@ struct Decoder {
     budget: Budget,
 }
 
-/// The pixels in the track's cues so far, against [`MAX_TRACK_PIXELS`].
+/// The bytes the track's cues hold so far (a byte per pixel, plus each bitmap's palette and
+/// record), against [`MAX_TRACK_PIXELS`].
 #[derive(Default)]
 struct Budget {
     pixels: usize,
@@ -195,7 +196,10 @@ impl Decoder {
             }
             let (width, height) = ((right - left) as u16, (bottom - top) as u16);
             let count = usize::from(width) * usize::from(height);
-            if count > MAX_BITMAP_PIXELS || !self.budget.spend(count, &mut self.track.warnings) {
+            // A bitmap also holds a copy of the palette, which the many small pictures of a hostile
+            // stream would otherwise keep for free.
+            let held = count + palette.len() * std::mem::size_of::<Rgba>() + std::mem::size_of::<Bitmap>();
+            if count > MAX_BITMAP_PIXELS || !self.budget.spend(held, &mut self.track.warnings) {
                 break;
             }
             let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height));

@@ -246,7 +246,8 @@ Optional feature `pgs`, module `pgs`.
   without objects clears it; an epoch start forgets the objects, palettes and windows before it.
   A cue is `forced` when one of its objects is. Segments that do not parse, objects that do not
   decode and references to undefined objects or palettes are skipped with a warning, as are
-  objects past 2^26 pixels held in one epoch.
+  objects past 2^26 pixels held in one epoch. Against `MAX_TRACK_PIXELS`, each bitmap also
+  counts the bytes of its palette copy.
 - The palette's Y, Cr, Cb (limited range) become RGB through `ColorMatrix::Bt709` for video
   taller than 576 lines and `ColorMatrix::Bt601` otherwise (`read_with` takes the matrix);
   `PaletteEntry::to_rgba` and `from_rgba` convert one entry.
