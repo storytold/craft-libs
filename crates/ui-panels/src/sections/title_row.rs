@@ -454,8 +454,10 @@ impl Component for TitleRow<'_> {
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
-            // A framed part is a square centered on the row, so its edge reads as a square on a tall header.
-            rects.push(if self.framed_actions { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
+            // A framed action part is a square centered on the row, so its edge reads as a square on a tall header. The
+            // first parts taken from the end edge are the actions; command parts keep the row's height.
+            let framed = self.framed_actions && rects.len() < self.actions.len();
+            rects.push(if framed { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
             flow = rest;
         }
         self.menu_rect = None;
