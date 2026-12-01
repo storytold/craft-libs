@@ -21,7 +21,7 @@ use egui::{Rect, Response, TextureId, Ui, Vec2, pos2};
 use std::sync::Arc;
 
 use super::DragEvent;
-use super::preview::{FramePreview, PictureProvider};
+use super::preview::{FrameFit, FramePreview, PictureProvider, frame_rect};
 use crate::clips::TrimKind;
 
 /// The side of the cut a trim drag grabbed.
@@ -46,18 +46,28 @@ pub struct TrimPicture {
     pub header: Label,
     /// The text shown with no frame.
     pub placeholder: Option<Label>,
+    /// The size in pixels of the frame a side with no picture stands for (a gap): its box shows black at that size
+    /// with the placeholder in it.
+    pub blank: Option<Vec2>,
 }
 
 impl TrimPicture {
     /// A picture under `header`, with no placeholder.
     pub fn new(frame: Option<(TextureId, Vec2)>, header: impl Into<Label>) -> Self {
-        Self { frame, header: header.into(), placeholder: None }
+        Self { frame, header: header.into(), placeholder: None, blank: None }
     }
 
     /// The text shown with no frame.
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<Label>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// With no frame, a black box of a frame `size` pixels holds the placeholder, as a gap's side shows.
+    #[must_use]
+    pub fn blank(mut self, size: Vec2) -> Self {
+        self.blank = Some(size);
         self
     }
 }
@@ -195,9 +205,18 @@ impl<'a> TrimMonitor<'a> {
                     let moving = side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
                     Stack::new().fill().show(ui, |ui, _| {
                         Text::new(picture.header.clone()).role(craft_ui::style::TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        // The size of the frame the preview fits, so the picture's rect is the fitted frame's: the live
+                        // shift stands inside its picture's foot, and the drag takes the pictures.
+                        let fitted = std::cell::Cell::new(picture.frame.map(|(_, size)| size).or(picture.blank));
                         let mut preview = FramePreview::new(picture.header.clone(), picture.frame);
                         if let Some(provider) = provider.as_mut() {
-                            preview = preview.frame_provider(|size| provider(index, size));
+                            preview = preview.frame_provider(|size| {
+                                let frame = provider(index, size);
+                                if let Some((_, size)) = frame {
+                                    fitted.set(Some(size));
+                                }
+                                frame
+                            });
                         }
                         if moving {
                             preview = preview.outline(tone);
@@ -205,7 +224,14 @@ impl<'a> TrimMonitor<'a> {
                         if let Some(status) = picture.placeholder.clone() {
                             preview = preview.status(status);
                         }
-                        pictures[index] = preview.show(ui).rect;
+                        if let Some(size) = picture.blank {
+                            preview = preview.blank(size);
+                        }
+                        let rect = preview.show(ui).rect;
+                        pictures[index] = match fitted.get() {
+                            Some(size) if size.x > 0.0 && size.y > 0.0 => frame_rect(rect, size, FrameFit::Letterbox).0.intersect(rect),
+                            _ => rect,
+                        };
                     });
                 }
             });

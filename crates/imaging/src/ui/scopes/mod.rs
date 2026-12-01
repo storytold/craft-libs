@@ -38,7 +38,7 @@ mod words;
 pub(crate) mod zones;
 
 pub use clipping::{ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings};
-pub use levels::{LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale};
+pub use levels::{ChannelLayout, LevelCodes,LevelFrame, LevelPlot, LevelPlotStyle, LevelScale};
 pub use menu::{ScopeCommand, ScopeMenuAction};
 pub use panel::{
     COLORS_CHANNEL, ChannelOverlay, HistogramSet, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout,
