@@ -1754,6 +1754,7 @@ dependencies = [
  "craft-crw",
  "craft-csv",
  "craft-dav",
+ "craft-dcl",
  "craft-dds",
  "craft-deckcraft-format",
  "craft-designcraft-format",
@@ -2325,6 +2326,10 @@ dependencies = [
  "craft-xml",
  "proptest",
 ]
+
+[[package]]
+name = "craft-dcl"
+version = "0.1.0"
 
 [[package]]
 name = "craft-dds"
