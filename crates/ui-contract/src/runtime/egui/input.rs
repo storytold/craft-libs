@@ -702,18 +702,20 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
 /// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
-/// when there were none; a delta that is not finite is left out.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> Vec2 {
+/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
+/// whole line before summing, or was folded into a pinch.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
-    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.folded_lines);
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
     ctx.input(|input| {
-        input.raw.events.iter().fold(folded, |sum, event| match event {
+        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
-                sum + wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page)
+                let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
+                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
             }
-            _ => sum,
+            _ => (sum, fine),
         })
     })
 }
@@ -893,6 +895,7 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
             *event = Event::Zoom((speed * (points.x + points.y)).exp());
             state.folded_lines += wheel_lines(unit, delta, line, 0.0);
+            state.folded_zoom_fine = true;
             state.folded_mods |= modifiers;
             state.last_pinch = now.or(state.last_pinch);
         }
@@ -906,6 +909,8 @@ pub(crate) struct RawState {
     last_pinch: Option<f64>,
     /// The wheel lines of the Ctrl+wheel events folded into pinch steps in the running pass's input (`zoom_wheel_lines`).
     folded_lines: Vec2,
+    /// A Ctrl+wheel event was folded into a pinch in the running pass's input (`zoom_wheel_lines`).
+    folded_zoom_fine: bool,
     /// The modifiers of the Ctrl+wheel events folded into pinch steps in the running pass's input (`pass_held_mods`).
     folded_mods: egui::Modifiers,
     control_click: ControlClick,
@@ -929,7 +934,9 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);
     // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
-    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| (state.folded_lines, state.folded_mods) = (Vec2::ZERO, egui::Modifiers::NONE));
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        (state.folded_lines, state.folded_mods, state.folded_zoom_fine) = (Vec2::ZERO, egui::Modifiers::NONE, false);
+    });
     if root.ctrl_wheel_pinch {
         fold_legacy_pinch(ctx, input);
     }
