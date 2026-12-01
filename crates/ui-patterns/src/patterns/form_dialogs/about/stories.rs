@@ -2,7 +2,8 @@
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout,
+    ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
