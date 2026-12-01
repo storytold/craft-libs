@@ -38,7 +38,8 @@ pub(crate) mod password;
 pub(crate) mod report;
 
 pub use list_manager::{
-    ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerOutput, ListManagerWords,
+    ActionEnabled, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerLayout, ListManagerOutput,
+    ListManagerWords,
 };
 pub use password::{
     PasswordAnswer, PasswordDialog, PasswordFields, PasswordFieldsOutput, PasswordFiles, PasswordOutput, PasswordPurpose, PasswordStrength,

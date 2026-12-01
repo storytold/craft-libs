@@ -1,5 +1,6 @@
 //! `ListManager`: a named list with a name box and a column of buttons that run, edit, create or delete entries.
 
+use crate::buttons::Button;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Sizing, request_rename,
@@ -7,7 +8,7 @@ use crate::contract::{
 use crate::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog};
 use crate::display::{Shade, Text};
 use crate::form::Field;
-use crate::layout_components::Stack;
+use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
@@ -227,6 +228,18 @@ impl ListManagerAction {
     }
 }
 
+/// How a [`ListManager`] arranges its parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ListManagerLayout {
+    /// The name box over the list, and the actions in a column beside them (Excel's Macros dialog).
+    #[default]
+    Side,
+    /// The list across the dialog, the name box under it with the rename action beside it, and the other actions and
+    /// Close in the dialog's foot (a video editor's Edit Workspaces).
+    Stacked,
+}
+
 /// A button pressed: which action, on which entry (`None` for a new name) and the name box's text, trimmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -293,6 +306,8 @@ pub struct HostedListManager {
     independent: bool,
     /// The selected entry's id under `independent`.
     selected: Option<String>,
+    /// How the parts are arranged ([`HostedListManager::layout`]).
+    layout: ListManagerLayout,
 }
 
 impl HostedListManager {
@@ -315,7 +330,15 @@ impl HostedListManager {
             automation_key: None,
             independent: false,
             selected: None,
+            layout: ListManagerLayout::Side,
         }
+    }
+
+    /// Arranges the parts as `layout`, as [`ListManager`]'s `layout`.
+    #[must_use]
+    pub fn layout(mut self, layout: ListManagerLayout) -> Self {
+        self.layout = layout;
+        self
     }
 
     /// The list's selection is its own, as [`ListManager`]'s `independent_selection`: a click or the arrow keys set
@@ -399,7 +422,8 @@ impl StackDialog for HostedListManager {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ListManagerChoice>> {
         let list = ListManager::new(self.title.clone(), self.name_label.clone(), &self.entries[..], &self.actions[..])
             .name_box(Bind::bound(&mut self.name))
-            .opened(Bind::bound(&mut self.open));
+            .opened(Bind::bound(&mut self.open))
+            .layout(self.layout);
         let list = match self.renames {
             Some(kind) => list.renames(kind),
             None => list,
@@ -613,6 +637,9 @@ pub struct ListManager<'a> {
     /// each open starts from the entry the `name` prop names.
     #[prop]
     selected_entry: Option<Bind<'a, Option<String>>>,
+    /// How the parts are arranged; the actions column beside the list by default.
+    #[prop]
+    layout: ListManagerLayout,
 }
 
 impl<'a> ListManager<'a> {
@@ -641,6 +668,7 @@ impl<'a> ListManager<'a> {
             automation_key: None,
             independent_selection: false,
             selected_entry: None,
+            layout: ListManagerLayout::Side,
         }
     }
 
@@ -664,7 +692,9 @@ impl<'a> ListManager<'a> {
             automation_key,
             independent_selection,
             selected_entry,
+            layout,
         } = self;
+        let stacked = layout == ListManagerLayout::Stacked;
         let under = RefCell::new(under);
         // The dialog keeps the text unless the caller binds it; a kept text starts each open from `name`.
         let kept = name_box.is_none();
@@ -679,10 +709,14 @@ impl<'a> ListManager<'a> {
         let entries: &[ListManagerEntry] = &entries;
         let actions: &[ListManagerAction] = &actions;
         let rename_action = actions.iter().find(|action| action.id == ListManagerChoice::RENAME);
+        // Stacked, the rename action stands beside the name box and the footer holds the others: `footer_actions`
+        // maps each footer button to its action.
+        let inline_rename = if stacked { actions.iter().position(|action| action.id == ListManagerChoice::RENAME) } else { None };
+        let footer_actions: Vec<usize> = (0..actions.len()).filter(|at| Some(*at) != inline_rename).collect();
 
-        let mut buttons: Vec<FooterButton> = actions
+        let mut buttons: Vec<FooterButton> = footer_actions
             .iter()
-            .enumerate()
+            .map(|&at| (at, &actions[at]))
             .map(|(at, action)| {
                 let role = if at == 0 { DialogRole::Accept } else { DialogRole::Other };
                 let mut button = FooterButton::new(action.label.clone(), role).stays_open(!action.closes).key(action.id.clone());
@@ -698,18 +732,19 @@ impl<'a> ListManager<'a> {
         buttons.push(FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel).key("close"));
         let settled = Rc::clone(&name_box);
         let settled_selection = Rc::clone(&selected_entry);
-        let mut dialog =
-            Dialog::new(title.clone()).collection_body().close_on_enter(true).button_place(ButtonPlace::Side).buttons(buttons).settle_buttons(
-                move |cx, buttons| {
-                    let folder = cx.env.folder();
-                    let typed = text_of(&mut settled.borrow_mut(), cx);
-                    let selected = if independent_selection { selected_of(&mut settled_selection.borrow_mut(), cx) } else { None };
-                    let target = Target::of(independent_selection, entries, selected.as_deref());
-                    for (button, action) in buttons.iter_mut().zip(actions) {
-                        button.set_enabled(is_enabled(action, entries, &folder, &typed, name_check, target));
-                    }
-                },
-            );
+        let settled_actions = footer_actions.clone();
+        let place = if stacked { ButtonPlace::Foot } else { ButtonPlace::Side };
+        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).button_place(place).buttons(buttons).settle_buttons(
+            move |cx, buttons| {
+                let folder = cx.env.folder();
+                let typed = text_of(&mut settled.borrow_mut(), cx);
+                let selected = if independent_selection { selected_of(&mut settled_selection.borrow_mut(), cx) } else { None };
+                let target = Target::of(independent_selection, entries, selected.as_deref());
+                for (button, &at) in buttons.iter_mut().zip(&settled_actions) {
+                    button.set_enabled(is_enabled(&actions[at], entries, &folder, &typed, name_check, target));
+                }
+            },
+        );
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -736,19 +771,47 @@ impl<'a> ListManager<'a> {
             };
             let selected = RefCell::new(selected_opened);
             let text = RefCell::new(opened);
+            let name_field = |ui: &mut Ui, text: &mut String| {
+                let field = TextField::new(name_label.clone(), Bind::bound(text)).select_on_focus().drives(list_id);
+                let field = match &automation_key {
+                    Some(key) => field.automation_key(crate::runtime::access::part_key(key, "name")),
+                    None => field,
+                };
+                field.show(ui);
+            };
             Stack::new()
                 .header(|ui, _| {
+                    if stacked {
+                        return;
+                    }
                     let mut text = text.borrow_mut();
-                    Field::new(name_label.clone()).show(ui, |ui, _| {
-                        let field = TextField::new(name_label.clone(), Bind::bound(&mut *text)).select_on_focus().drives(list_id);
-                        let field = match &automation_key {
-                            Some(key) => field.automation_key(crate::runtime::access::part_key(key, "name")),
-                            None => field,
-                        };
-                        field.show(ui);
-                    });
+                    Field::new(name_label.clone()).show(ui, |ui, _| name_field(ui, &mut text));
                 })
                 .footer(|ui, _| {
+                    if stacked {
+                        // The name box under the list, with the rename action beside it.
+                        let mut text = text.borrow_mut();
+                        Field::new(name_label.clone()).show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                name_field(ui, &mut text);
+                                if let Some(at) = inline_rename {
+                                    let action = &actions[at];
+                                    let target = Target::of(independent_selection, entries, selected.borrow().as_deref());
+                                    let on = is_enabled(action, entries, &folder, &text, name_check, target);
+                                    let mut button = Button::new(action.label.clone()).enabled(on);
+                                    if let Some(tip) = if on { &action.tooltip } else { &action.reason } {
+                                        button = button.tooltip(tip.clone());
+                                    }
+                                    if let Some(key) = &automation_key {
+                                        button = button.automation_key(crate::runtime::access::part_key(key, &action.id));
+                                    }
+                                    if button.show(ui).clicked() {
+                                        activated.set(Some(at));
+                                    }
+                                }
+                            });
+                        });
+                    }
                     let text = text.borrow();
                     if let Some(under) = under.borrow_mut().as_mut() {
                         under(ui);
@@ -870,7 +933,7 @@ impl<'a> ListManager<'a> {
         });
 
         let DialogOutput { response, closed, picked } = shown.output;
-        let at = picked.filter(|at| *at < actions.len()).or(activated.get());
+        let at = picked.and_then(|at| footer_actions.get(at).copied()).or(activated.get());
         let typed = typed.take();
         let chosen = Target::of(independent_selection, entries, chosen.borrow().as_deref());
         let target = |at: usize| chosen.row(entries, &folder, &typed, &actions[at]);
