@@ -209,3 +209,7 @@ adapting code from [PiJellyPin's MaterialCraft](https://github.com/PiJellyPin/Ma
 `NOTICE` for the original attribution. This extraction retains vangel76's subsequent evaluator and GPU work.
 The format reference and tests are from the same TextureCraft source. The tests' numerical rule tables document
 their provenance in their headers.
+
+## DVD subtitles (VobSub)
+
+The subpicture unit encoder, decoder and run-length coding in `crates/captions/src/vobsub/spu.rs` are ported from [DiscCraft's `crates/spu` at d0105806](https://github.com/mOqOm/DiscCraft/tree/d0105806eec19fa5d4973753f653d2c286e63a52/crates/spu) (MIT OR Apache-2.0), a clean-room implementation by the same author written from public descriptions of the format. The port reads the start delay, accepts the run-length codes DiscCraft's own encoder does not write, cuts runs at the line end instead of refusing them, and checks the 12-bit area fields instead of DiscCraft's 720 × 576 frame. The `.idx` reader and writer, the `.sub` program stream reader and writer and the bitmap cue model are new in this repository. The tests generate their pictures in code; no subtitle files are committed.

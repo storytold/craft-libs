@@ -173,3 +173,62 @@ so it never turns into a tag. The TTML and STL writers decode the eight entities
 knows: `&amp;`, `&lt;`, `&gt;`, `&nbsp;`, `&quot;`, `&apos;`, `&lrm;` and `&rlm;`; other named
 entities and numeric references stay literal. The SRT writer keeps stored entities next to real
 style tags, so a reimport does not turn a literal bracket into markup.
+
+## Bitmap subtitles
+
+Disc subtitles are pictures, not text, so they do not go through `Document`. With the `vobsub`
+feature, `bitmap` holds their model: a `BitmapTrack` (the video frame size, the language and the
+reader's warnings) of `BitmapCue`s in time order. A cue shows from `start` until `end` (`None`
+when the stream does not say: only the last cue of a stream can lack one), may be `forced`
+(shown with subtitles off), and holds one or more `Bitmap`s: an indexed picture at `x`, `y` on
+the frame with its own palette of straight-alpha `Rgba` colours. A reader refuses a picture over
+`MAX_BITMAP_PIXELS` (4096 × 4096) and stops decoding a track when its cues hold
+`MAX_TRACK_PIXELS` (2^30) pixels, with a warning. A reader keeps at most 1000 warnings.
+
+### DVD subtitles (VobSub)
+
+Optional feature `vobsub`, module `vobsub`.
+
+- `decode_spu` and `encode_spu` read and write one subpicture unit (`Spu`): the 2-bit picture,
+  its display area, the palette entry and contrast of each pixel value, the forced flag and the
+  start and stop delays of its display control sequences. The encoder writes one sequence that
+  sets everything and starts the display, and a second one that stops it; units are at most
+  `MAX_ENCODED_SIZE` (53,220) bytes, DVD-Video's limit. The decoder takes the values in force
+  after the unit's last sequence, accepts every run-length code the forms allow and cuts a run
+  at the end of its line.
+- `parse_idx` and `Idx::to_text` read and write the `.idx` index: `size`, the 16-colour
+  `palette`, each `id` (language and stream number) and its `timestamp` / `filepos` lines.
+- `scan_sub` finds the units of every subpicture stream in a `.sub` file or any DVD program
+  stream, joining units that span packets; `write_sub` writes them in 2048-byte packs.
+- `read_pair` and `write_pair` handle both files (`VobSub`). Each `.idx` entry takes the first
+  unit of its stream at its `filepos`, or after it but before the next larger `filepos` of a
+  later entry, that no earlier entry took. `VobSub::track` gives a stream as
+  a `BitmapTrack`. A cue starts at its `.idx` time plus the unit's start delay and ends at its
+  stop delay, or where the next unit starts. A contrast of 0 to 15 becomes an alpha of 0 to 255.
+
+Not supported: per-pixel colour and contrast changes (`CHG_COLCON`); a unit that has them is
+skipped with a warning. `time offset`, `delay` and `org` settings other than zero are reported
+in the warnings, not applied. The other `.idx` settings (scaling, alpha, smoothing, fading,
+alignment, custom colours, forced subtitles only) are a player's display preferences and are
+ignored. A unit's time is its `.idx` timestamp (to the millisecond), not the time stamp in the
+`.sub` file.
+
+Sources:
+
+- US 5,721,720 A (Toshiba, published 1998-02-24), *Optical recording medium recording pixel data
+  as a compressed unit data block*: the run-length forms of 4, 8, 12 and 16 bits, the
+  end-of-line form, the byte alignment of each line, and units split into 2 KB packets with the
+  time stamp in the first.
+- US 5,758,007 A (Toshiba, published 1998-05-26), *Image information encoding/decoding system*:
+  the unit header, pixel data and display control sequence table, start and stop times relative
+  to the unit's time stamp, and the display control commands.
+- dvd.sourceforge.net, *spu_notes* (June 2000): private stream 1 sub-stream ids `0x20`-`0x3F`,
+  the command codes and their parameters.
+- MPUCoder, *DVD-Video information* (www.mpucoder.com/DVD/, read 2026-11-08 for DiscCraft).
+- ITU-T H.222.0 | ISO/IEC 13818-1: program stream packs (§2.5.3) and PES packets (§2.4.3.6).
+- Matroska codec specifications, `S_VOBSUB` (matroska.org, read 2026-12-01): the pairing of the
+  `.idx` and `.sub` files and their `size`, `palette`, `id`, `timestamp` and `filepos` lines.
+
+The unit encoder and decoder are ported from DiscCraft (see `ATTRIBUTION.md`). The tests compare
+with ffmpeg as a separate program: it shows a pair we write at the right times in the right
+colours, and we decode the units its own encoder makes from it.
