@@ -128,6 +128,21 @@ pub struct DockConfig {
     /// group that last held key focus), shows a `line.focus` rule across the top of its body, under its tab row and
     /// over the panel's own content.
     pub current_outline: bool,
+    /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
+    /// them, closing first ([`DockMenuOrder::DockFirst`]).
+    pub menu_order: DockMenuOrder,
+}
+
+/// Where a group's panel menu lists the dock's rows (Close, Float, Move, Maximize) against the host's own rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DockMenuOrder {
+    /// The host's rows, a separator, then the dock's rows, floating first.
+    #[default]
+    HostFirst,
+    /// The dock's rows, closing first, then floating and maximizing, a separator, then the host's rows: FilmCraft's
+    /// panel menus.
+    DockFirst,
 }
 
 impl Default for DockConfig {
@@ -156,6 +171,7 @@ impl Default for DockConfig {
             panel_menu_icon: IconId::new("more"),
             iconic_mode: IconicMode::Flyouts,
             current_outline: false,
+            menu_order: DockMenuOrder::HostFirst,
         }
     }
 }
@@ -165,6 +181,13 @@ impl DockConfig {
     #[must_use]
     pub fn iconic_mode(mut self, mode: IconicMode) -> Self {
         self.iconic_mode = mode;
+        self
+    }
+
+    /// Where panel menus list the dock's rows ([`menu_order`](Self::menu_order)).
+    #[must_use]
+    pub fn menu_order(mut self, order: DockMenuOrder) -> Self {
+        self.menu_order = order;
         self
     }
 

@@ -115,6 +115,13 @@ fn tab_strip_panel_underline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Underline), &TITLES, 4, TabKind::Panel)
 }
 
+/// Text tabs whose shown tab is semibold (`ShownWeight::Semibold`): the shown label in the semibold body type, the
+/// others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_semibold_shown(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Views").shown(1).shown_weight(crate::tabs::ShownWeight::Semibold), &TITLES, 3, TabKind::Text)
+}
+
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
 const NARROW_ROOM: f32 = 260.0;
 

@@ -566,6 +566,9 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The look of a panel strip's tabs ([`TabKind::Panel`]).
     #[prop]
     panel_look: super::PanelTabLook,
+    /// The weight of the shown tab's label in a strip of text tabs ([`TabKind::Text`]).
+    #[prop]
+    shown_weight: super::ShownWeight,
     /// The edge the shown tabs pack against when they leave room over; the fit and the overflow menu are the same.
     #[prop]
     align: TabAlign,
@@ -644,6 +647,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             kind: TabKind::Document,
             large: false,
             panel_look: super::PanelTabLook::Plain,
+            shown_weight: super::ShownWeight::Regular,
             align: TabAlign::Start,
             shown: None,
             tear_off: false,
@@ -1161,7 +1165,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
 
     /// Every tab takes the strip's kind, panel look and size.
     fn dress<'r>(&self, tab: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        let tab = tab.kind(self.kind).panel_look(self.panel_look);
+        let tab = tab.kind(self.kind).panel_look(self.panel_look).shown_weight(self.shown_weight);
         if self.large { tab.large() } else { tab }
     }
 

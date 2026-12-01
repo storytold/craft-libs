@@ -3,7 +3,7 @@
 
 use super::commands::DockCommands;
 use super::drop::{self, DragUnit, start_group_drag};
-use super::panels::HeaderPlace;
+use super::panels::{HeaderPlace, HeaderShare};
 use super::targets::{DockSizes, DockSpot, DockTargets, ZoneRule};
 use super::words::DockWords;
 use super::{PanelDrag, PanelKey, PanelTitle, Titles};
@@ -900,7 +900,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 }
                 // A titled group has no tab row to follow, so its items stay before the close button.
                 let end_share = match self.place {
-                    HeaderPlace::End { share } if !titled => Some(share.clamp(0.0, 1.0)),
+                    HeaderPlace::End { share, when } if !titled => Some((share.clamp(0.0, 1.0), when)),
                     _ => None,
                 };
                 let line_rect = ui.available_rect_before_wrap();
@@ -927,12 +927,15 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
                     // flush against the end parts, and the row's own width is what the tab row gives up. The tabs'
                     // width is a measure that runs nothing, so the tab row still runs once, after the items.
-                    (Some(hook), Some(share)) => {
+                    (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
                         let tabs_ideal = panel_strip(Label::default(), self.tab_look)
                             .ideal_width(ui, listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env)));
                         let line_width = line_rect.width();
-                        let width = (line_width - tabs_ideal - gap).max(line_width * share).min(line_width);
+                        let width = match when {
+                            HeaderShare::Always => line_width * share,
+                            _ => (line_width - tabs_ideal - gap).max(line_width * share).min(line_width),
+                        };
                         let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
                         let used = ui
                             .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {

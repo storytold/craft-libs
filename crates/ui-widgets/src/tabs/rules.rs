@@ -156,6 +156,19 @@ impl FitMode {
     }
 }
 
+/// The weight of the shown tab's label in a strip of text tabs ([`TabKind::Text`]): a strip's choice
+/// ([`TabStrip::shown_weight`](super::TabStrip)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ShownWeight {
+    /// The label's own weight, as the other tabs.
+    #[default]
+    Regular,
+    /// The shown tab's label in the semibold body type, the others regular: FilmCraft's Text panel and Essential
+    /// Graphics strips. Each tab measures at the semibold type, so showing a tab does not move its neighbours.
+    Semibold,
+}
+
 /// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
 /// same either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
