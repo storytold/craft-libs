@@ -174,6 +174,14 @@ interpretation needs.
   (`Document::require_full_save_with_new_id`) is the exception: the identifier hashes every
   byte before the trailer, so that output is held until the trailer is written. A failing sink
   gives `CosError::Io { kind, message }`, `kind` being its `std::io::ErrorKind`.
+  - The sink's next byte must be byte 0 of the PDF: the cross-reference offsets count from the
+    first byte written, so do not pass a file opened for appending or one with a moved cursor.
+  - On any error, discard what the sink received; it is a PDF cut short. An error can come after
+    part of the file was handed on (the sink failing, an object failing to read). To replace an
+    existing file, write to a temporary file and rename it over the original after `Ok`.
+  - The same document and options give the same bytes as `write_full`, both running one
+    serialization. A regenerated identifier is the qualification: without
+    `SaveOptions::id_entropy` every save draws fresh entropy, so two saves differ in `/ID`.
 - `Document` is cheap to clone: the bytes, index and caches are shared, so a clone is a
   snapshot for undo or a background job.
 - `Document::decoding_view` gives a stream to decode with its `/DecodeParms` made direct,
