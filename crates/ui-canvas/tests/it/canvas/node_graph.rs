@@ -301,3 +301,59 @@ fn an_unbounded_canvas_fits_its_layers_within_its_scheme() {
     fixture.idle(3);
     assert_eq!(view.get().center, left.center, "the view stays where the user left it");
 }
+
+/// The wheel zooms an unbounded canvas out past its fitted view, down to the scheme's floor, whether the mouse reports
+/// notches (lines) or points.
+#[trial]
+fn the_wheel_zooms_an_unbounded_canvas_out_past_its_fit() {
+    const SCHEME: ZoomScheme = ZoomScheme::new(&[0.08, 0.25, 0.5, 1.0, 2.0, 4.0], ZoomFloor::Fixed(0.08), 4.0);
+    // The two near nodes: their fit stands well above the floor.
+    let extent = doc_rect(NODES[0]).union(doc_rect(NODES[1]));
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::ZERO, 1.0)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |scope| {
+                scope.values.set(SCHEME);
+            },
+            |ui| {
+                let given = shown.get();
+                let mut navigation = craft_ui::canvas::NavigationOptions::default();
+                navigation.wheel = craft_ui::canvas::WheelScheme::Zoom;
+                navigation.pinch_zooms = true;
+                let kinds: Vec<&dyn NodeKind> = KINDS.iter().map(|kind| kind as &dyn NodeKind).collect();
+                let ids: Vec<NodeId> = (0..NODES.len() as u32).map(NodeId::new).collect();
+                let source = keyed(&ids, |id| *id);
+                // The graph inside the canvas, as a node editor shows it: the wheel over it still zooms the canvas.
+                let canvas = Canvas::new("Graph").document(ViewTarget::unbounded(extent)).navigation(navigation).view(given).show(ui, |ui, body| {
+                    let Some(space) = canvas_space(&body.env) else { return };
+                    let mut graph = NodeGraph::new(&NODES, &kinds, &[]).label("Nodes");
+                    if let Some(transform) = space.view.layer_transform() {
+                        graph = graph.zoom(transform);
+                    }
+                    let _ = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, kinds[id.0 as usize]));
+                });
+                shown.set(canvas.output.view.unwrap_or(given));
+            },
+        );
+    });
+    fixture.room(Vec2::new(480.0, 320.0));
+    fixture.settle();
+    let at = view.get().rect.left_top() + Vec2::new(6.0, 6.0);
+    let wheel = |unit, dy| egui::Event::MouseWheel {
+        unit,
+        delta: Vec2::new(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(at)]);
+    let mut zooms = vec![view.get().zoom];
+    for event in [wheel(egui::MouseWheelUnit::Line, -3.0), wheel(egui::MouseWheelUnit::Point, -120.0)] {
+        fixture.frame(vec![event]);
+        fixture.idle(20);
+        zooms.push(view.get().zoom);
+    }
+    assert!(zooms[1] < zooms[0] && zooms[2] < zooms[1], "each wheel turn zooms out past the fit: {zooms:?}");
+}
