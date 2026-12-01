@@ -28,7 +28,7 @@ fn breadcrumb_bar_hidden_crumbs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     crate::testing::memory::scoped(ui, |ui| BreadcrumbBar::new("Path", &crumbs()).show(ui)).into()
 }
 
-/// FilmCraft's path (`BreadcrumbLook::Plain`): the current crumb in the ancestors' plain text.
+/// FilmCraft's path (`BreadcrumbLook::Plain`): the current crumb in the ancestors' plain text, the crumbs joined by `/`.
 #[story(BreadcrumbBar<'static, u8>, covers = [], drive = Drive::Never, title = "Plain")]
 fn plain_breadcrumb_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     crate::runtime::env::with_env(

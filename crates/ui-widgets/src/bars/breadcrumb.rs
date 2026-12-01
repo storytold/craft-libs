@@ -9,7 +9,7 @@ use crate::contract::{
 };
 use crate::display::{Elide, Shade, Text};
 use crate::menu::Menu;
-use crate::primitives::IconSpec;
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, TypeRole};
@@ -26,6 +26,9 @@ const CRUMB: PartKey = PartKey::new("crumb");
 /// What separates crumbs in the whole path a tooltip shows.
 const PATH_JOINT: &str = " \u{203a} ";
 
+/// The separator a plain path (`BreadcrumbLook::Plain`) draws between crumbs.
+const SLASH: &str = "/";
+
 /// How the current crumb of a `BreadcrumbBar` stands out from its ancestors app-wide. An app sets it once at its root
 /// (`RootEnv::values`); the default is `Strong`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -35,8 +38,9 @@ pub enum BreadcrumbLook {
     /// The current crumb in strong text.
     #[default]
     Strong,
-    /// The current crumb in the ancestors' plain text; its place at the end and its lack of a link mark it.
-    /// FilmCraft's.
+    /// A plain path: the current crumb in the ancestors' plain text, its place at the end and its lack of a link
+    /// marking it, the crumbs joined by a muted `/` in place of the chevron, and no crumb cut short while the whole
+    /// path fits. FilmCraft's.
     Plain,
 }
 
@@ -51,16 +55,17 @@ pub struct BreadcrumbBarStyle {
     /// The chevron between crumbs.
     #[style(icon)]
     separator: IconLook,
-    /// On each side of a separator and of the ellipsis.
+    /// On each side of a separator and of the ellipsis: a separator with its gaps is the room between neighbouring
+    /// crumbs.
     gap: f32,
-    /// A separator with its gaps on both sides: the room between neighbouring crumbs.
-    joint: f32,
     /// The width of the ellipsis part beyond its glyph.
     ellipsis_pad: f32,
     /// The most room an ancestor crumb asks for; a longer name elides.
     crumb_cap: f32,
     /// The type role of the current crumb.
     current: TypeRole,
+    /// Whether the crumbs are joined by a slash in the separator's colour instead of the chevron.
+    slash: bool,
 }
 
 /// What a breadcrumb bar reports.
@@ -126,6 +131,11 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         } else {
             CrumbFace::Ancestor(Text::new(label.clone()).elide(Elide::Middle))
         }
+    }
+
+    /// The width of one separator: the chevron's side, or the slash's text width.
+    fn separator_width(style: &BreadcrumbBarStyle, slash: impl FnOnce() -> f32) -> f32 {
+        if style.slash { slash() } else { style.separator.side }
     }
 
     /// The size crumb `at` shows whole.
@@ -201,13 +211,14 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             focus: cx.focus_look(),
             separator: IconLook::new(icon, Stateful::new(muted)),
             gap,
-            joint: icon + 2.0 * gap,
             ellipsis_pad: 2.0 * gap,
-            crumb_cap: cx.control().field,
+            // A plain path shows each crumb whole while the path fits; only a path too long for its room elides.
+            crumb_cap: if cx.env::<BreadcrumbLook>() == BreadcrumbLook::Plain { f32::INFINITY } else { cx.control().field },
             current: match cx.env::<BreadcrumbLook>() {
                 BreadcrumbLook::Plain => TypeRole::Body,
                 BreadcrumbLook::Strong => TypeRole::BodyStrong,
             },
+            slash: cx.env::<BreadcrumbLook>() == BreadcrumbLook::Plain,
         }
     }
 
@@ -217,7 +228,8 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let faces: Vec<Vec2> = (0..self.crumbs.len()).map(|at| self.natural(at, cx)).collect();
         let crumbs: f32 = faces.iter().map(|face| face.x).sum();
         let height = faces.iter().map(|face| face.y).fold(cx.face(Text::new("x")).y, f32::max);
-        let joints = self.crumbs.len().saturating_sub(1) as f32 * cx.style.joint;
+        let joint = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x) + 2.0 * cx.style.gap;
+        let joints = self.crumbs.len().saturating_sub(1) as f32 * joint;
         let whole = crumbs + joints;
         Vec2::new(cx.room.map_or(whole, |room| whole.min(room)), height)
     }
@@ -231,7 +243,9 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let (gap, chevron_side) = (cx.style.gap, cx.style.separator.side);
+        let gap = cx.style.gap;
+        let chevron_side = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x);
+        let joint = chevron_side + 2.0 * gap;
         let total = self.crumbs.len();
         let labels: Vec<String> = self.crumbs.iter().map(|crumb| cx.env.resolve(crumb.label()).as_str().to_owned()).collect();
         self.whole = Label::from(labels.join(PATH_JOINT));
@@ -241,7 +255,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         // The fit runs from the current crumb back, so the root end overflows first.
         let backwards: Vec<FitItem> =
             (0..total).rev().map(|at| FitItem::new(wanted[at], 0, if self.is_last(at) { FitKeep::Pinned } else { FitKeep::Free })).collect();
-        let hidden = fit_items(&backwards, rect.width(), cx.style.joint, cx.style.joint, ellipsis_width).overflow.len();
+        let hidden = fit_items(&backwards, rect.width(), joint, joint, ellipsis_width).overflow.len();
         let shown = total - hidden;
         let mut laid = Laid { hidden, ..Laid::default() };
         let mut flow = Flow::new(rect, cx.flow.is_rtl());
@@ -253,7 +267,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             laid.separators.push(chevron);
             flow = rest.take_start(gap).1;
         }
-        let room = (flow.rect().width() - shown.saturating_sub(1) as f32 * cx.style.joint).max(0.0);
+        let room = (flow.rect().width() - shown.saturating_sub(1) as f32 * joint).max(0.0);
         let widths = fair_widths(&wanted[hidden..], room);
         for (at, width) in (hidden..total).zip(widths) {
             let (cell, rest) = flow.take_start(width);
@@ -334,8 +348,12 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let side = cx.style.separator.side;
         let color = cx.resolve(&cx.style.separator.color);
         for slot in &self.laid.separators {
-            let glyph = Rect::from_center_size(slot.center(), Vec2::splat(side));
-            ui.draw().icon(glyph, &IconSpec::svg(IconId::new("chevron_right")).color(color));
+            if cx.style.slash {
+                ui.draw().text(*slot, &TextRun::new(SLASH).color(color));
+            } else {
+                let glyph = Rect::from_center_size(slot.center(), Vec2::splat(side));
+                ui.draw().icon(glyph, &IconSpec::svg(IconId::new("chevron_right")).color(color));
+            }
         }
     }
 
