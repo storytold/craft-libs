@@ -409,10 +409,67 @@ fn truetype_text_stays_text_as_type_42_or_cid_fonts_and_prints_like_the_source()
 
 // ---- JPEG images ---------------------------------------------------------------------------
 
-/// A 16 × 16 Adobe CMYK JPEG of C 100%, and a 16 × 16 gray JPEG of 25% gray (ImageMagick); the
-/// fixtures of the flattener's tests.
-const CYAN_JPEG: &[u8] = include_bytes!("../../tests/fixtures/cyan-cmyk.jpg");
-const GRAY_JPEG: &[u8] = include_bytes!("../../tests/fixtures/gray-25.jpg");
+/// A 16 × 16 baseline JPEG of one flat color, `samples` holding its 1 (gray) or 4 (Adobe CMYK,
+/// stored inverted as Adobe writes it) component values. Every block is its DC term alone, under
+/// a quantizer of 1, so it decodes to exactly `samples`.
+fn flat_jpeg(samples: &[u8]) -> Vec<u8> {
+    fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+        out.extend_from_slice(&[0xFF, marker]);
+        out.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
+        out.extend_from_slice(payload);
+    }
+    let n = u8::try_from(samples.len()).unwrap();
+    let mut out = vec![0xFF, 0xD8];
+    if n == 4 {
+        // APP14 "Adobe", version 100, no flags, transform 0: CMYK as it is.
+        segment(&mut out, 0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x00");
+    }
+    segment(&mut out, 0xDB, &[[0u8].as_slice(), &[1; 64]].concat());
+    let mut sof = vec![8, 0, 16, 0, 16, n];
+    sof.extend((1..=n).flat_map(|id| [id, 0x11, 0]));
+    segment(&mut out, 0xC0, &sof);
+    // DC: the twelve difference categories, four-bit codes 0000 to 1011. AC: end of block, "0".
+    let mut dc = vec![0x00, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    dc.extend(0..12u8);
+    segment(&mut out, 0xC4, &dc);
+    segment(&mut out, 0xC4, &[0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00]);
+    let mut sos = vec![n];
+    sos.extend((1..=n).flat_map(|id| [id, 0x00]));
+    sos.extend_from_slice(&[0, 63, 0]);
+    segment(&mut out, 0xDA, &sos);
+
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |value: u32, len: u32| bits.extend((0..len).rev().map(|i| value >> i & 1 == 1));
+    // Four MCUs of one block per component; only the first block of each has a DC difference.
+    for mcu in 0..4 {
+        for &v in samples {
+            let diff = if mcu == 0 { 8 * (i32::from(v) - 128) } else { 0 };
+            let category = 32 - diff.unsigned_abs().leading_zeros();
+            put(category, 4);
+            let value = if diff < 0 { diff + (1 << category) - 1 } else { diff };
+            put(u32::try_from(value).unwrap(), category);
+            put(0, 1);
+        }
+    }
+    bits.resize(bits.len().div_ceil(8) * 8, true);
+    for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |a, bit| a << 1 | u8::from(*bit))) {
+        out.push(byte);
+        if byte == 0xFF {
+            out.push(0x00);
+        }
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    out
+}
+
+/// C 100% as Adobe CMYK, and 25% gray.
+fn cyan_jpeg() -> Vec<u8> {
+    flat_jpeg(&[0, 255, 255, 255])
+}
+
+fn gray_jpeg() -> Vec<u8> {
+    flat_jpeg(&[64])
+}
 
 /// The two JPEGs side by side on a 130 × 70 page, as a PDF that declares the CMYK one inverted.
 fn jpeg_page() -> Vec<u8> {
@@ -428,7 +485,7 @@ fn jpeg_page() -> Vec<u8> {
         obj
     };
     let content = "q 50 0 0 50 10 10 cm /Im1 Do Q q 50 0 0 50 70 10 cm /Im2 Do Q";
-    let objects = [image("DeviceCMYK", "/Decode [1 0 1 0 1 0 1 0]", CYAN_JPEG), image("DeviceGray", "", GRAY_JPEG)];
+    let objects = [image("DeviceCMYK", "/Decode [1 0 1 0 1 0 1 0]", &cyan_jpeg()), image("DeviceGray", "", &gray_jpeg())];
     let mut pdf = b"%PDF-1.7\n".to_vec();
     pdf.extend_from_slice(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
     pdf.extend_from_slice(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
@@ -458,7 +515,7 @@ fn jpeg_images_keep_their_dct_data_in_a_composite_and_separate_like_the_source()
     assert!(tint(&want, "Cyan", (35, 35)) > 240 && tint(&want, "Black", (95, 35)) > 150);
     for level in [PsLevel::Level2, PsLevel::Level3] {
         let (eps, _) = eps_document(&pdf, &opts(level, PsDataFormat::Binary, PsColor::Composite)).unwrap();
-        assert_eq!((count(&eps.bytes, CYAN_JPEG), count(&eps.bytes, GRAY_JPEG)), (1, 1), "{level:?}: written as they are");
+        assert_eq!((count(&eps.bytes, &cyan_jpeg()), count(&eps.bytes, &gray_jpeg())), (1, 1), "{level:?}: written as they are");
         assert!(count(&eps.bytes, b"/Decode [1 0 1 0 1 0 1 0]") == 1, "{level:?}: the Adobe CMYK data is inverted");
         assert_like(&separate(&run(&eps.bytes)), &want, &inks, &points, &format!("{level:?}"));
     }

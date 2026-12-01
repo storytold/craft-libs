@@ -48,8 +48,8 @@ use crate::flatten::pdf::{ReadError, ReadOptions, read_page_in};
 use crate::flatten::raster::{FlattenPageReport, Rasterizer};
 use crate::flatten::write::WriteError;
 use crate::flatten::{
-    BlendMode, ComplexRegion, DisplayList, FillRule, FlattenDocumentError, FlattenError, FlattenOptions, FlattenTotals, GroupItem, ImageItem, Item,
-    flatten,
+    BlendMode, ComplexRegion, DisplayList, FillRule, FlattenDocumentError, FlattenError, FlattenOptions, FlattenSweepLimits, FlattenTotals,
+    GroupItem, ImageItem, Item, flatten_with_limits,
 };
 use crate::ink::{Ink, Overprint, Process};
 use crate::plates::pdf_text;
@@ -347,6 +347,8 @@ fn each_page(
         return Err(PsError::PageRange { start: range.start, end: range.end, count });
     }
     let mut colors = Colors::new(doc, &opts.read.fallback);
+    // The limits `flatten_document` reads and flattens with.
+    let limits = FlattenSweepLimits::default();
     let mut reports = Vec::with_capacity(range.len());
     for index in range {
         let color = colors.get(index).map_err(|e| match e {
@@ -355,8 +357,9 @@ fn each_page(
             _ => PsError::Read { page: index, source: ReadError::NoPage(index) },
         })?;
         let p = doc.pages().get(index).ok_or(PsError::Read { page: index, source: ReadError::NoPage(index) })?;
-        let (list, read) = read_page_in(doc, index, &opts.read, color.read.clone()).map_err(|source| PsError::Read { page: index, source })?;
-        let flat = flatten(&list, &opts.flatten).map_err(|source| PsError::Flatten { page: index, source })?;
+        let (list, read) =
+            read_page_in(doc, index, &opts.read, color.read.clone(), &limits).map_err(|source| PsError::Read { page: index, source })?;
+        let flat = flatten_with_limits(&list, &opts.flatten, &limits).map_err(|source| PsError::Flatten { page: index, source })?;
         let mut raster = Rasterizer::new(&list, color.settings.clone(), color.condition.clone(), &color.cms, opts.flatten.raster_dpi);
         let items = with_regions(&flat.items, &flat.complex, &mut |r| raster.region(r)).map_err(|source| PsError::Raster { page: index, source })?;
         let raster_report = raster.report().clone();
