@@ -374,8 +374,11 @@ struct HostTips<'a, T> {
 
 impl<'a, T> HostTips<'a, T> {
     /// The tips of `tips` for the tools of `slots`.
-    fn new(tips: &'a dyn ToolTips<T>, slots: &[ToolSlot<T>]) -> Self {
-        let has = slots.iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
+    fn new<'s>(tips: &'a dyn ToolTips<T>, slots: impl IntoIterator<Item = &'s ToolSlot<T>>) -> Self
+    where
+        T: 's,
+    {
+        let has = slots.into_iter().flat_map(|slot| &slot.tools).map(|tool| tips.has(&tool.id)).collect();
         HostTips { tips, has, revision: tips.revision() }
     }
 }
@@ -420,7 +423,8 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
     /// Shows the grid as a memoized view; what the buttons report goes into `events` (nothing on a replay). Returns the
     /// Edit Toolbar button's id while the rail shows it, and the host's index and rect of each slot button.
     fn run(&self, ui: &mut Ui, events: &mut Vec<RailEvent<T>>) -> (Option<Id>, Vec<(usize, Rect)>) {
-        let tips = self.tips.map(|tips| HostTips::new(tips, self.slots));
+        // The Extra Tools slot's tools count too: the grid shows their buttons.
+        let tips = self.tips.map(|tips| HostTips::new(tips, self.slots.iter().chain(self.extras.map(|extras| &**extras))));
         let props = GridProps {
             slots: self.slots,
             current: self.current,
@@ -513,7 +517,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let icon = props.edit_icon.clone().unwrap_or_else(|| IconId::new("more"));
                                         match extras.filter(|extras| !editing && !extras.tools.is_empty()) {
                                             Some(extras) => {
-                                                let extra = ExtraSlot { slot: extras, current, last_used, opens, label, icon };
+                                                let marked = mark.and_then(|mark| extras.tools.iter().position(|tool| tool.id == *mark));
+                                                let extra = ExtraSlot { slot: extras, current, last_used, opens, label, icon, tips, marked };
                                                 for event in extra.show(ui) {
                                                     sent.send(event);
                                                 }
@@ -545,12 +550,16 @@ struct ExtraSlot<'a, T> {
     /// The Edit Toolbar row's name, which also names the slot while it shows the edit icon.
     label: Label,
     icon: IconId,
+    /// The host's tool tips, as an ordinary slot's button shows them.
+    tips: Option<&'a dyn ToolTips<T>>,
+    /// The row of the tool that wears the target mark, as for an ordinary slot.
+    marked: Option<usize>,
 }
 
 impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
     /// Shows the slot's button; returns what it reported.
     fn show(self, ui: &mut Ui) -> Vec<RailEvent<T>> {
-        let ExtraSlot { slot, current, last_used, opens, label, icon } = self;
+        let ExtraSlot { slot, current, last_used, opens, label, icon, tips, marked } = self;
         let resolve = resolver_in(ui);
         let states: Vec<Option<Arc<ResolvedCommand>>> = slot.tools.iter().map(|tool| resolve(tool.command.clone())).collect();
         let enabled = |tool: &RailTool<T>| {
@@ -560,7 +569,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         let tools: Vec<&RailTool<T>> = slot.tools.iter().collect();
         let Some(shown) = shown_tool(current, slot.id, &tools, last_used, enabled) else { return Vec::new() };
         let selected = slot.tools.iter().any(|tool| tool.id == *current);
-        let out = FlyoutButton::new(&slot.tools, &shown.id)
+        let mut button = FlyoutButton::new(&slot.tools, &shown.id)
             .id_salt("extra-tools")
             .label(label.clone())
             .selected(selected)
@@ -568,11 +577,27 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             .opens(opens)
             .lead_row(label)
             .idle_icon(icon)
-            .context_selects()
-            .show(ui);
+            .context_selects();
+        if let Some(tips) = tips {
+            button = button.tips(tips);
+        }
+        if let Some(at) = marked {
+            button = button.marked_row(at);
+        }
+        let out = match tips.filter(|tips| tips.has(&shown.id)) {
+            Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),
+            None => button.show(ui),
+        };
+        // The slot wears the mark; while its flyout is open the tool's row does.
+        if marked.is_some() && !out.opened {
+            TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
+        }
         let mut events = Vec::new();
         if let Some(tool) = out.select {
             events.push(RailEvent::Select(tool));
+        }
+        if out.double_clicked {
+            events.push(RailEvent::DoubleClicked(shown.id.clone()));
         }
         if out.lead_ran {
             events.push(RailEvent::EditToolbarRow);

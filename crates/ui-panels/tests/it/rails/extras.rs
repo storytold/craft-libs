@@ -20,12 +20,15 @@ struct Rig {
     selected: Rc<RefCell<Vec<u8>>>,
     edit_rows: Rc<Cell<u32>>,
     edit_clicks: Rc<Cell<u32>>,
+    doubles: Rc<RefCell<Vec<u8>>>,
 }
 
 fn rig(extra: &[u8]) -> Rig {
     let (current, selected, edit_rows, edit_clicks) =
         (Rc::new(Cell::new(UNDO)), Rc::<RefCell<Vec<u8>>>::default(), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (now, seen, rows, clicks) = (Rc::clone(&current), Rc::clone(&selected), Rc::clone(&edit_rows), Rc::clone(&edit_clicks));
+    let doubles = Rc::<RefCell<Vec<u8>>>::default();
+    let doubled = Rc::clone(&doubles);
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
     let extras = Tracked::new(ToolSlot::new(9, tools(extra)));
     let last = RefCell::new(Tracked::new(LastUsed::default()));
@@ -38,6 +41,9 @@ fn rig(extra: &[u8]) -> Rig {
         if let Some(next) = out.last_used {
             *last.borrow_mut() = Tracked::new(next);
         }
+        if let Some(tool) = out.double_clicked {
+            doubled.borrow_mut().push(tool);
+        }
         if out.edit_toolbar_row {
             rows.set(rows.get() + 1);
         }
@@ -46,7 +52,7 @@ fn rig(extra: &[u8]) -> Rig {
         }
     });
     fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
-    Rig { fixture, current, selected, edit_rows, edit_clicks }
+    Rig { fixture, current, selected, edit_rows, edit_clicks, doubles }
 }
 
 /// The rail's last button: the Edit Toolbar cell.
@@ -133,4 +139,16 @@ fn one_extra_tool_has_a_flyout_and_none_leaves_the_edit_toolbar_button() {
     none.fixture.idle(3);
     assert_eq!(none.edit_clicks.get(), 1, "its click opens the drawer");
     assert!(none.selected.borrow().is_empty(), "and selects no tool");
+}
+
+/// A double click on the cell reports the tool it stands for, as an ordinary slot's button does: the host runs its
+/// double-click action for it.
+#[trial]
+fn a_double_click_on_the_extra_tools_cell_reports_its_tool() {
+    let mut rig = rig(&[REDO, CUT]);
+    let target = cell(&rig);
+    rig.fixture.click(&target);
+    rig.fixture.click(&target);
+    rig.fixture.idle(3);
+    assert_eq!(*rig.doubles.borrow(), [REDO], "the double click reports Redo, the tool the cell selected");
 }

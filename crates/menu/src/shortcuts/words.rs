@@ -126,6 +126,7 @@ craft_ui::words! {
         accept: "keyboardShortcuts.accept" = "Accept";
         give_this_command_the_pressed_shortcut: "keyboardShortcuts.giveThisCommandThePressedShortcut" = "Give this command the shortcut you pressed";
         chord_is_used_by_label_accept_takes_it: template "keyboardShortcuts.chordIsUsedByLabelAcceptTakesIt" = "{chord} is used by {label}. Accept takes it from there.";
+        chord_is_used_by_label_accept_keeps_both: template "keyboardShortcuts.chordIsUsedByLabelAcceptKeepsBoth" = "{chord} is used by {label}. Accept keeps both.";
         replace_old_for_command_with_chord_used_by_label: template "keyboardShortcuts.replaceOldForCommandWithChordUsedByLabel" = "Replace {old} for {command} with {chord}, which is used by {label}";
         the_shortcuts_changed_try_replacing_again: "keyboardShortcuts.theShortcutsChangedTryReplacingAgain" = "The shortcuts changed. Try the replacement again.";
         dismiss: "keyboardShortcuts.dismiss" = "Dismiss";
