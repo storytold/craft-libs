@@ -86,25 +86,25 @@ impl AdjustmentKind {
         }
     }
 
-    /// The kind's icon from the catalog.
+    /// The kind's own glyph from the catalog, also the one an adjustment layer of this kind shows in the Layers panel.
     pub fn icon(self) -> IconId {
         IconId::new(match self {
-            AdjustmentKind::BrightnessContrast => "sun",
-            AdjustmentKind::Levels => "gauge",
-            AdjustmentKind::Curves => "pen_tool",
-            AdjustmentKind::Exposure => "scan",
-            AdjustmentKind::Vibrance => "sparkles",
-            AdjustmentKind::HueSaturation => "droplet",
-            AdjustmentKind::ColorBalance => "blend",
-            AdjustmentKind::BlackWhite => "contrast",
-            AdjustmentKind::PhotoFilter => "target",
-            AdjustmentKind::ChannelMixer => "adjustments",
-            AdjustmentKind::Invert => "squares_subtract",
-            AdjustmentKind::Posterize => "layers",
-            AdjustmentKind::Threshold => "square",
-            AdjustmentKind::GradientMap => "palette",
-            AdjustmentKind::SelectiveColor => "swatch_book",
-            AdjustmentKind::ColorLookup => "grid",
+            AdjustmentKind::BrightnessContrast => "adjustment_brightness_contrast",
+            AdjustmentKind::Levels => "adjustment_levels",
+            AdjustmentKind::Curves => "adjustment_curves",
+            AdjustmentKind::Exposure => "adjustment_exposure",
+            AdjustmentKind::Vibrance => "adjustment_vibrance",
+            AdjustmentKind::HueSaturation => "adjustment_hue_saturation",
+            AdjustmentKind::ColorBalance => "adjustment_color_balance",
+            AdjustmentKind::BlackWhite => "adjustment_black_white",
+            AdjustmentKind::PhotoFilter => "adjustment_photo_filter",
+            AdjustmentKind::ChannelMixer => "adjustment_channel_mixer",
+            AdjustmentKind::Invert => "adjustment_invert",
+            AdjustmentKind::Posterize => "adjustment_posterize",
+            AdjustmentKind::Threshold => "adjustment_threshold",
+            AdjustmentKind::GradientMap => "adjustment_gradient_map",
+            AdjustmentKind::SelectiveColor => "adjustment_selective_color",
+            AdjustmentKind::ColorLookup => "adjustment_color_lookup",
         })
     }
 
