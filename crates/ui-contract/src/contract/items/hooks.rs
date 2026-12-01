@@ -1447,5 +1447,10 @@ fn shares_scroll(props: &CollectionProps, env: &Env) -> bool {
 /// scrolling body too; one with the natural height, or inside a body that scrolls along its rows, leaves the scroll to
 /// that body. Its rows' scope names it as their scroll owner then (`rows_env`).
 pub(super) fn scrolls_rows(props: &CollectionProps, env: &Env) -> bool {
+    // A collection in the body of a view (a canvas's node graph) is moved by the view: the wheel over it pans or zooms
+    // the view, and the collection scrolls nothing of its own.
+    if env.scroll_owner.is_some_and(|owner| owner.view) && props.max_rows.is_none() {
+        return false;
+    }
     props.max_rows.is_some() || (!props.natural_height && !shares_scroll(props, env))
 }
