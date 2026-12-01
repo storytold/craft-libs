@@ -31,6 +31,7 @@ pub(crate) mod popover;
 pub(crate) mod runtime;
 pub(crate) mod segmented;
 
+pub(crate) mod shrinking_tab_look;
 pub(crate) mod suite_rtl;
 pub(crate) mod suite_rules;
 pub(crate) mod suite_title;
