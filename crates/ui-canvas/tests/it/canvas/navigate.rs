@@ -1968,3 +1968,36 @@ fn a_wheel_zoom_runs_the_other_way_under_invert_wheel_zoom() {
     let (_, flipped) = inverted_after(scrolling, true, &line);
     assert!(upright.y > 0.0 && flipped == upright, "a plain line pans the same way: {upright:?} and {flipped:?}");
 }
+
+#[trial]
+fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
+    let initial = CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0);
+    let outer = Rc::new(Cell::new(initial));
+    let inner = Rc::new(Cell::new(initial));
+    let (outer_view, inner_view) = (Rc::clone(&outer), Rc::clone(&inner));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = outer_view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Outer").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, _| {
+            let mut inner_given = inner_view.get();
+            inner_given.rect = ui.available_rect_before_wrap();
+            let inner_shown = Canvas::new("Inner").document(Size::new(4000.0, 4000.0)).view(inner_given).show(ui, |ui, body| {
+                ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+            });
+            inner_view.set(inner_shown.output.view.unwrap_or(inner_given));
+        });
+        outer_view.set(shown.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let outer_start = outer.get();
+    let inner_start = inner.get();
+    let at = inner_start.rect.center();
+    middle(&mut fixture, at, true);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(0.5, 0.0))]);
+    assert_eq!(inner.get().center, inner_start.center, "sub-slop movement is not a pan");
+    assert_eq!(outer.get().center, outer_start.center);
+    fixture.frame(vec![pointer::moved(at + Vec2::new(48.0, 0.0))]);
+    assert_ne!(inner.get().center, inner_start.center, "the inner canvas owns the content pan");
+    assert_eq!(outer.get().center, outer_start.center, "a nested content pan must not also move the outer canvas");
+    middle(&mut fixture, at + Vec2::new(48.0, 0.0), false);
+}

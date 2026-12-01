@@ -657,7 +657,10 @@ impl<'m> ToolHost<'m> {
             // canvas took the share, so nothing else reads it: a tool that answers false leaves it unused.
             if let Some(wheel) = pass.wheel {
                 let pointer = wheel.at.unwrap_or_else(|| rect.center());
-                run.call(None, |tool, cx| tool.wheel(&wheel, pointer, cx));
+                run.call(None, |tool, cx| {
+                    cx.invert_wheel_zoom = pass.navigation.invert_wheel_zoom;
+                    tool.wheel(&wheel, pointer, cx)
+                });
             }
             run.phase(&pass.press, &input);
             run.hover_outside(pass.id, &pass.press, &input);

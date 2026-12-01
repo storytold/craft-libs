@@ -125,7 +125,7 @@ use craft_behavior::{
 use egui::{Context, Pos2, Rect, Response, Vec2};
 use navigate::MiddleAutoscroll;
 use std::sync::Arc;
-use zoom_motion::{Steer, ViewMotion};
+use zoom_motion::{MiddleContent, Steer, ViewMotion};
 
 pub(crate) const BACKGROUND: PartKey = PartKey::new("background");
 
@@ -883,35 +883,56 @@ impl<'a> Canvas<'a> {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         let (_, drag) = self.background_press(cx);
-        let over_content = if drag.is_none() && !middle { self.middle_drag_over_content(cx, motion) } else { None };
+        let over_content = if drag.is_none() && !middle {
+            self.middle_drag_over_content(cx, motion)
+        } else {
+            motion.middle_content = None;
+            None
+        };
         if over_content.is_some() {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         (drag.or(over_content), held_pan)
     }
 
-    /// The pan of a middle drag that began over what the canvas draws (a node graph's nodes, which take the press for
-    /// their own clicks and drags), as a node editor's middle drag pans over its nodes: the press never reached the
-    /// background, so the pan follows the held middle button's movement over the canvas, from the pointer frame.
+    /// A middle press over content may not reach the background arena. The innermost canvas at the press
+    /// origin can own the fallback, but not a bar or a control that actually holds the middle press.
     fn middle_drag_over_content(&self, cx: &Cx<'_, Self>, motion: &mut ViewMotion) -> Option<Vec2> {
-        if self.view.is_none() || !self.middle_pans(false) || measure::active(&cx.response.ctx) {
-            return None;
-        }
         let ctx = &cx.response.ctx;
-        if let Some(start) = crate::runtime::pointer::press_state(ctx).press.filter(|start| start.button == PointerButton::Middle) {
-            motion.middle_on_bar =
-                crate::runtime::pointer::shapes_at(ctx, start.origin).iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
-        }
         let input = crate::runtime::pointer::frame(ctx);
-        if !input.buttons.contains(Buttons::MIDDLE) {
-            motion.middle_on_bar = false;
-        }
-        if motion.middle_on_bar {
+        if self.view.is_none() || !self.middle_pans(false) || measure::active(ctx) || !input.buttons.contains(Buttons::MIDDLE) {
+            motion.middle_content = None;
             return None;
         }
-        let over = input.pos.is_some_and(|pos| cx.response.rect.contains(pos));
+        if let Some(start) = input.press.filter(|start| start.button == PointerButton::Middle) {
+            let hits = crate::runtime::pointer::shapes_at(ctx, start.origin);
+            let on_bar = hits.iter().any(|(_, part)| part.is_some_and(scrollbars::is_bar_part));
+            let owner = with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+                canvases.last.iter().rev().copied().find(|id| hits.iter().any(|(owner, _)| owner == id))
+            });
+            motion.middle_content = (!on_bar && owner == Some(cx.core.id)).then(|| MiddleContent {
+                origin: start.origin,
+                dragging: false,
+                hit_owners: hits.into_iter().map(|(id, _)| id).collect(),
+            });
+        }
+        let content = motion.middle_content.as_mut()?;
+        let at = input.pos?;
+        // A part holding this button owns it even when it doesn't belong to the canvas background.
+        if !content.dragging && content.hit_owners.iter().any(|id| crate::runtime::pointer::pressed_part(ctx, *id).is_some()) {
+            motion.middle_content = None;
+            return None;
+        }
+        let delta = if content.dragging {
+            input.delta
+        } else if at.distance(content.origin) >= input.slop {
+            content.dragging = true;
+            at - content.origin
+        } else {
+            Vec2::ZERO
+        };
         let sign = if self.navigation.invert_middle { -1.0 } else { 1.0 };
-        (input.buttons.contains(Buttons::MIDDLE) && over && input.delta != Vec2::ZERO).then_some(input.delta * sign)
+        (delta != Vec2::ZERO).then_some(delta * sign)
     }
 
     /// The press on the background part, or on the tool region that holds it, and whether a tool region holds it.
@@ -1209,6 +1230,7 @@ impl Component for Canvas<'_> {
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        remember_middle_canvas(&cx.response.ctx, cx.core.id);
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
         self.pasted = match cx.clipboard().paste() {
@@ -1233,7 +1255,7 @@ impl Component for Canvas<'_> {
         } else {
             self.view_commands(cx, None);
             // With a view `settle` takes the wheel; without one it is the tool's, taken once here as `editor_input` is.
-            self.tool_wheel = cx.take_wheel().map(|wheel| tool_wheel(wheel, &self.navigation));
+            self.tool_wheel = cx.take_wheel();
             None
         };
         self.focus_on_show_step(cx);
@@ -1305,15 +1327,31 @@ impl Component for Canvas<'_> {
 /// The wheel share a canvas without a view hands its tool: under [`NavigationOptions::invert_wheel_zoom`] the scroll
 /// and the lines run the other way and both pinch factors are inverted, so a tool that zooms by the wheel follows the
 /// option as a canvas with a view does.
-fn tool_wheel(mut wheel: Wheel, navigation: &NavigationOptions) -> Wheel {
-    if navigation.invert_wheel_zoom {
-        let invert = |factor: f32| if factor.is_finite() && factor > 0.0 { 1.0 / factor } else { factor };
-        wheel.scroll = -wheel.scroll;
-        wheel.lines = -wheel.lines;
-        wheel.zoom = invert(wheel.zoom);
-        wheel.touch_zoom = invert(wheel.touch_zoom);
+/// Canvas registration follows container order: outer canvases before nested ones. The pointer's hit record
+/// is from the last pass, so its matching canvas list must be from that same pass.
+#[derive(Clone, Default)]
+struct MiddleCanvases {
+    pass: Option<u64>,
+    last: Vec<egui::Id>,
+    current: Vec<egui::Id>,
+}
+
+fn middle_canvases_key(ctx: &Context) -> egui::Id {
+    global("craft-ui middle content canvases", ctx.viewport_id())
+}
+
+fn remember_middle_canvas(ctx: &Context, id: egui::Id) {
+    if measure::active(ctx) {
+        return;
     }
-    wheel
+    let Some(pass) = frame::running(ctx) else { return };
+    with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
+        if canvases.pass != Some(pass.pass_nr) {
+            canvases.last = std::mem::take(&mut canvases.current);
+            canvases.pass = Some(pass.pass_nr);
+        }
+        canvases.current.push(id);
+    });
 }
 
 impl Container for Canvas<'_> {}

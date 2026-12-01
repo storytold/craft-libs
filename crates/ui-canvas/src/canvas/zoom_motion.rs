@@ -138,8 +138,16 @@ pub(crate) struct ViewMotion {
     pub(crate) scrolled_in: Option<u64>,
     /// The wheel zoom still owed under `NavigationOptions::eased_wheel_zoom`.
     pub(crate) wheel_zoom: WheelZoomEase,
-    /// The held middle button's press began on a scroll bar: the bar owns its drag, so it pans nothing over the content.
-    pub(crate) middle_on_bar: bool,
+    /// The owned middle press over content: press-time hits, screen origin and drag slop.
+    pub(crate) middle_content: Option<MiddleContent>,
+}
+
+/// An owned middle press kept until release, even when the pointer leaves the canvas or its content moves.
+#[derive(Clone, Debug)]
+pub(crate) struct MiddleContent {
+    pub(crate) origin: egui::Pos2,
+    pub(crate) dragging: bool,
+    pub(crate) hit_owners: Vec<egui::Id>,
 }
 
 /// A wheel zoom paid out over the passes after its notch (`NavigationOptions::eased_wheel_zoom`), as egui eases the
