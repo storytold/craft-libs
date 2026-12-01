@@ -692,6 +692,8 @@ mesh-fbx = ["mesh", "craft-mesh/fbx"]
 mesh-gltf = ["mesh", "craft-mesh/gltf"]
 mesh-obj = ["mesh", "craft-mesh/obj"]
 mesh-ply = ["mesh", "craft-mesh/ply"]
+mesh-splat = ["mesh", "craft-mesh/splat"]
+mesh-step = ["mesh", "craft-mesh/step"]
 mesh-stl = ["mesh", "craft-mesh/stl"]
 mesh-threemf = ["mesh", "craft-mesh/threemf"]
 
