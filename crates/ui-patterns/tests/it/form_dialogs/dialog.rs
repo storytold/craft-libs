@@ -1273,6 +1273,14 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     let percent = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
     let rows = [
         ("a plain row", opacity().whole_only()),
+        (
+            "a popup slider row",
+            Param::new("opacity", "Opacity", ParamKind::range(1.0, 100.0, 100.0, Default::default()))
+                .decimals(0)
+                .step(1.0)
+                .popup_slider()
+                .whole_only(),
+        ),
         ("a row in a shared unit", Param::number_in_units("opacity", "Opacity", 100.0, 1.0, 0, "units", percent).whole_only()),
     ];
     for (kind, row) in rows {
