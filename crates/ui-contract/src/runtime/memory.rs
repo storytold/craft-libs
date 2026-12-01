@@ -968,11 +968,15 @@ pub trait StageAccess: sealed::Sealed {
     /// The id this context keys its memory by: the component id for `Cx`, `sub(id, "body")` for a body, the
     /// item id for an item, the popup id for a popup body.
     fn base(&self) -> Id;
+    /// The id `Remember::key` derives child ids from: `base` unless the context reads another body's memory.
+    fn key_base(&self) -> Id {
+        self.base()
+    }
 }
 
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
-        self.base().with(part)
+        self.key_base().with(part)
     }
 
     fn memory<T: Slot>(&mut self) -> &mut T {
