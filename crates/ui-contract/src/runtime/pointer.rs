@@ -54,7 +54,7 @@ pub struct PointerFrame {
     /// them down for every press and drag. Key chords read the keyboard's own modifiers instead.
     pub mods: Mods,
     /// The modifiers of the pass's last button release, with the latched ones added; the held `mods` in a pass with no
-    /// release and in a rerun pass. The one source of a pick's and a drop's modifiers.
+    /// release and in a rerun pass. A deferred drop uses the release retained by the drag service.
     pub pick_mods: Mods,
     /// The modifiers of the release that ended the primary press, with the latched ones added; the held `mods` in a
     /// pass whose click completes without one (a release held for the pass after it). A click's activation reads these:
