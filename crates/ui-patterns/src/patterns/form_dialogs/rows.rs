@@ -14,7 +14,7 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
     Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
 use crate::display::{Divider, Shade, Text};
@@ -467,6 +467,8 @@ struct Pass<'p> {
     shaded: bool,
     /// The heading the rows stand under (`ParamRows::heading`).
     heading: Option<String>,
+    /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
+    beside_run: bool,
 }
 
 /// A parameter as the pass shows it: its key, its label without the colon, and whether it takes input.
@@ -630,6 +632,7 @@ impl<'p> Pass<'p> {
             locked: false,
             shaded: false,
             heading: None,
+            beside_run: false,
         }
     }
 
@@ -779,11 +782,13 @@ impl<'p> Pass<'p> {
             match &items[at..end] {
                 [one] => draw(self, ui, *one),
                 run => {
+                    let outer = std::mem::replace(&mut self.beside_run, true);
                     Row::new().wrap(true).id_salt(at).show(ui, |ui, _| {
                         for (place, item) in run.iter().enumerate() {
                             Stack::new().id_salt(place).show(ui, |ui, _| draw(self, ui, *item));
                         }
                     });
+                    self.beside_run = outer;
                 }
             }
             at = end;
@@ -794,6 +799,8 @@ impl<'p> Pass<'p> {
     fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param]) {
         let title = plain(&head.label);
         let outer = self.heading.replace(title.as_str().to_owned());
+        // Sections beside each other keep their own rows' layout.
+        let run = std::mem::replace(&mut self.beside_run, false);
         match head.option().head() {
             // A document dialog's option group: a caption over its rows on a card.
             Head::Fixed if self.shaded => {
@@ -825,6 +832,7 @@ impl<'p> Pass<'p> {
             }
         }
         self.heading = outer;
+        self.beside_run = run;
     }
 
     /// `param` as the pass shows it, `compact` in a pair.
@@ -858,7 +866,9 @@ impl<'p> Pass<'p> {
         if !param.visible(&self.work) {
             return;
         }
-        let mut line = self.make_line(param, compact, nested, bare);
+        // An uncaptioned row beside others on a line has no caption to align with the form's: it is its control alone.
+        let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
+        let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
@@ -1435,8 +1445,9 @@ impl<'p> Pass<'p> {
                     self.under(ui, nested, id, in_row);
                 }
             };
+            // Options side by side are neighbouring controls: each radio stands apart from the label before it.
             if in_row {
-                Row::new().wrap(true).show(ui, |ui, _| radios(ui));
+                Row::new().wrap(true).gap(Gap::Item).show(ui, |ui, _| radios(ui));
             } else {
                 Stack::new().show(ui, |ui, _| radios(ui));
             }
