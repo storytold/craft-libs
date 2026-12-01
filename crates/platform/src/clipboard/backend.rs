@@ -6,12 +6,50 @@ use std::path::PathBuf;
 use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{BITMAP, HTML, RGBA8, RTF, TEXT, URI_LIST};
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+use super::types::{BITMAP, RGBA8};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+use super::types::{HTML, RTF, TEXT, URI_LIST};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
+
+/// [`ClipboardBackend::read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy).
+///
+/// The formats before the first bitmap in `mimes` are read now. When `holds_bitmap` says the clipboard has a
+/// bitmap, the returned closure opens a backend with `fresh` and reads `mimes` from that bitmap on, so the decode
+/// runs on the thread that calls the closure. Otherwise the formats after the bitmap are read the same way.
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
+    backend: &mut B,
+    mimes: &[&str],
+    limit: u64,
+    mut holds_bitmap: impl FnMut(&mut B, &str) -> bool,
+    fresh: impl FnOnce() -> B + Send + 'static,
+) -> Result<Option<LaterRead>, ClipboardError> {
+    let mut start = 0;
+    while let Some(at) = mimes[start..].iter().position(|&mime| matches!(mime, BITMAP | RGBA8)).map(|at| start + at) {
+        if let Some(flavor) = backend.read(&mimes[start..at], limit)? {
+            return Ok(Some(Box::new(move || Some(flavor))));
+        }
+        if holds_bitmap(backend, mimes[at]) {
+            let rest: Vec<String> = mimes[at..].iter().map(|&mime| mime.to_owned()).collect();
+            return Ok(Some(Box::new(move || {
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                match fresh().read(&rest, limit) {
+                    Ok(flavor) => flavor,
+                    Err(error) => {
+                        log::debug!("clipboard read failed: {error}");
+                        None
+                    }
+                }
+            })));
+        }
+        start = at + 1;
+    }
+    Ok(backend.read(&mimes[start..], limit)?.map(|flavor| Box::new(move || Some(flavor)) as LaterRead))
+}
 
 /// What a write did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +310,11 @@ impl ClipboardBackend for SystemClipboard {
     // vectorcraft: crates/ui-egui/src/sysclip.rs:29 SystemClipboard::has
     fn has(&mut self, mimes: &[&str]) -> bool {
         offer::has(&mut self.offer, mimes)
+    }
+
+    // arboard's get_image decodes the whole bitmap and copies it, so a bitmap is read in the closure.
+    fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
+        read_later_deferring_bitmaps(self, mimes, limit, |clipboard, mime| offer::has(&mut clipboard.offer, &[mime]), SystemClipboard::new)
     }
 
     fn formats(&mut self) -> Vec<String> {

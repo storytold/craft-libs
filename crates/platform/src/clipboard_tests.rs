@@ -40,6 +40,76 @@ fn a_later_read_keeps_the_limits_of_a_read_now() {
     assert!(make().is_none(), "over the text limit");
 }
 
+/// A clipboard shared by every handle made from it, counting the bitmap reads that reach it.
+#[derive(Clone)]
+struct CountedClipboard {
+    held: Arc<std::sync::Mutex<MemoryClipboard>>,
+    bitmap_reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ClipboardBackend for CountedClipboard {
+    fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        self.held.lock().unwrap().write(flavors)
+    }
+    fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        for &mime in mimes {
+            if matches!(mime, BITMAP | RGBA8) {
+                self.bitmap_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
+                return Ok(Some(flavor));
+            }
+        }
+        Ok(None)
+    }
+    fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        self.held.lock().unwrap().read_image(limit)
+    }
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        self.held.lock().unwrap().read_files(limit)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        self.held.lock().unwrap().has(mimes)
+    }
+}
+
+fn counted(flavors: &[Flavor]) -> CountedClipboard {
+    let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default() };
+    clipboard.write(flavors).unwrap();
+    clipboard
+}
+
+fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<LaterRead> {
+    let fresh = clipboard.clone();
+    read_later_deferring_bitmaps(clipboard, mimes, u64::MAX, |clipboard, mime| clipboard.has(&[mime]), move || fresh).unwrap()
+}
+
+// Paste of a copied bitmap: the call on the UI thread reads no bitmap; the closure, run on another thread, does.
+#[test]
+fn a_later_read_leaves_the_bitmap_to_the_closure() {
+    let mut clipboard = counted(&[Flavor::rgba8(&image(3))]);
+    let make = read_later_counted(&mut clipboard, &[SVG, BITMAP]).unwrap();
+    assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap();
+    assert_eq!(flavor.rgba8_image(), Some(image(3)));
+    assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// A format ahead of the bitmap is read now and wins; with no bitmap held, the formats after it are read now.
+#[test]
+fn a_later_read_takes_earlier_formats_now_and_skips_a_missing_bitmap() {
+    let mut clipboard = counted(&[Flavor::text("words"), Flavor::rgba8(&image(1))]);
+    let make = read_later_counted(&mut clipboard, &[TEXT, BITMAP]).unwrap();
+    assert_eq!(make().map(|flavor| flavor.data), Some(b"words".to_vec()));
+
+    let mut clipboard = counted(&[Flavor::text("only text")]);
+    let make = read_later_counted(&mut clipboard, &[BITMAP, TEXT]).unwrap();
+    assert_eq!(make().map(|flavor| flavor.data), Some(b"only text".to_vec()));
+    assert_eq!(clipboard.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    assert!(read_later_counted(&mut counted(&[]), &[BITMAP, TEXT]).is_none(), "nothing held");
+}
+
 // The web's clipboard is read only inside a paste event; an app that reads it at any other time
 // pastes nothing.
 #[test]
