@@ -11,6 +11,7 @@ use craft_imaging::ui::layer_style::{HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -367,6 +368,34 @@ fn a_pattern_copy_click_reports_the_source_key_once_without_editing_or_asking_fo
     assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before);
     fixture.idle(3);
     assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty());
+}
+
+#[trial]
+fn the_top_pattern_dialog_copy_button_can_be_focused_and_activated_by_keyboard() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let underneath = host.borrow_mut().open(brightness_contrast());
+    fixture.idle(10);
+    let top = host.borrow_mut().open(pattern_copy_dialog(true));
+    fixture.idle(10);
+    let before = host.borrow().get::<HostedLayerStyle>().unwrap().draft().clone();
+    let copy = fixture.by_label(PATTERN_COPY).expect("the top dialog exposes its Copy button");
+
+    for _ in 0..32 {
+        if fixture.focused().map(NodeKey::of) == Some(copy.node) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(copy.node), "Tab puts keyboard focus on Copy");
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "focus alone does not copy");
+
+    fixture.key(Key::Space, Modifiers::NONE).idle(3);
+    assert_eq!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks(), vec![LayerStyleAsk::NewPattern("source-key".into())]);
+    fixture.idle(3);
+    assert!(host.borrow_mut().get_mut::<HostedLayerStyle>().unwrap().take_asks().is_empty(), "later passes do not repeat the copy");
+    assert_eq!(host.borrow().get::<HostedLayerStyle>().unwrap().draft(), &before, "copy leaves the draft unchanged");
+    assert_eq!(host.borrow().stack().ids().collect::<Vec<_>>(), vec![underneath, top], "the same dialogs remain open in order");
 }
 
 #[trial]
