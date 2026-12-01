@@ -81,7 +81,16 @@ fn counted(flavors: &[Flavor]) -> CountedClipboard {
 
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<LaterRead> {
     let fresh = clipboard.clone();
-    read_later_deferring_bitmaps(clipboard, mimes, u64::MAX, |clipboard, mime| clipboard.has(&[mime]), move || fresh).unwrap()
+    read_later_deferring_bitmaps(clipboard, mimes, u64::MAX, |clipboard, mime| Ok(clipboard.has(&[mime])), move || fresh).unwrap()
+}
+
+// With no clipboard backend, a read that reaches a bitmap answers Unavailable, as a plain read does, not nothing.
+#[test]
+fn a_later_read_of_a_bitmap_without_a_backend_is_unavailable() {
+    let mut clipboard = counted(&[]);
+    let fresh = clipboard.clone();
+    let read = read_later_deferring_bitmaps(&mut clipboard, &[BITMAP], u64::MAX, |_, _| Err(ClipboardError::Unavailable), move || fresh);
+    assert!(matches!(read, Err(ClipboardError::Unavailable)));
 }
 
 // Paste of a copied bitmap: the call on the UI thread reads no bitmap; the closure, run on another thread, does.
