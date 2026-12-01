@@ -62,9 +62,13 @@ impl PaintUi<'_> {
     /// The content-paint API: text, rules, surfaces and shapes, recorded for the later steps. While the component
     /// paints its Disabled state (`DisabledLook::States`), its data colours paint at `Opacity::DISABLED`.
     pub fn draw(&self) -> Draw<'_> {
-        Draw::new(self.ui.painter(), self.record, DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink })
-            .text_direction(self.env.text_direction)
-            .data(self.data)
+        Draw::new(
+            self.ui.painter(),
+            self.record,
+            DrawEnv { tokens: &self.env.tokens, direction: self.env.direction, ink: self.ink, mark: self.env.get::<crate::primitives::FlagMark>() },
+        )
+        .text_direction(self.env.text_direction)
+        .data(self.data)
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`
@@ -130,7 +134,8 @@ impl PaintUi<'_> {
             env.active,
             env.key,
             env.line_ratio,
-        );
+        )
+        .surface_ink(env.ink);
         f(&cx)
     }
 
@@ -248,10 +253,21 @@ impl PaintUi<'_> {
     }
 
     /// Paints `face` for `part`; a `reported` face gives the part's sub-node its facts (`steps::report_parts`).
+    /// The face paints under the composite's resolved size, the size `MeasureCx::face` measured it at: a composite
+    /// sized apart from its scope (`ControlSize::Sm` in an `Md` scope) lays its parts out at its own size, and a face
+    /// painted at the scope's size would not fit them.
     fn face_with<C: Show>(&mut self, part: PartRef, face: C, ink: Option<&Stateful<StyleColor>>, reported: bool) {
         let Some(result) = self.results.get(&(part.key, part.index)) else {
             debug_assert!(false, "face for a part `parts` did not declare");
             return;
+        };
+        let size = self.size;
+        let sized;
+        let env = if self.env.size == size {
+            self.env
+        } else {
+            sized = self.env.derive_local(|scoped| scoped.size = size);
+            &sized
         };
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
@@ -266,7 +282,7 @@ impl PaintUi<'_> {
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, record) = run::paint_face(self.ui, self.env, &source, part, face);
+        let (baseline, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);

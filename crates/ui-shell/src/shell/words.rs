@@ -72,5 +72,7 @@ craft_ui::words! {
         unsaved: "titleBar.unsaved" = "Unsaved changes";
         /// A document title with the mark of unsaved changes.
         unsaved_title: template "titleBar.unsavedTitle" = "{title} *";
+        /// A document title with the word of unsaved changes (`UnsavedMark::Edited`).
+        edited_title: template "titleBar.editedTitle" = "{title} — Edited";
     }
 }

@@ -7,6 +7,16 @@ pub(crate) mod mark_labels;
 
 pub(crate) mod dials;
 
+pub(crate) mod codec_override;
+
+pub(crate) mod custom_scale;
+
+pub(crate) mod scalar_key_policy;
+
+pub(crate) mod scalar_contracts;
+
+pub(crate) mod slider_field_scrub;
+
 pub(crate) mod thumb_row;
 
 use craft_behavior::{EditEvent, MotionMode};
@@ -188,6 +198,20 @@ fn a_log_slider_spreads_equal_ratios_evenly() {
     let bottom = dragged(&log(v0), 0.0, -far);
     assert!((top - max).abs() < 1e-2 * max, "a travel past the end lands on the maximum: {top}");
     assert!((bottom - min).abs() < 1e-2 * min, "a travel past the start lands on the minimum: {bottom}");
+}
+
+/// A mixed slider has no thumb to grab: a click where a single value's thumb would sit, the middle step, sets that step.
+#[trial]
+fn a_click_on_a_mixed_slider_sets_the_step_under_it() {
+    use craft_behavior::Mixed;
+    let value = Rc::new(RefCell::new(Mixed::<f64>::Mixed));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound_mixed(&mut *shown.borrow_mut()), 0.0..=10.0).step(1.0).label("Hyphenation Weight").show_at(ui, FIELD);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    fixture.click_at(FIELD.center()).settle();
+    assert_eq!(*value.borrow(), Mixed::Same(5.0), "the click set the middle step");
 }
 
 /// A trimmed span's ends are drawn across the track, not stops: a drag that ends beside one lands where the drag
@@ -551,4 +575,271 @@ fn a_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     }
     assert!(model.get() > 50.0, "the drag moved the app's value");
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
+}
+
+/// An end's and the bar's access Increment and Decrement each step their own end once, across repeated passes.
+fn assert_access_steps(fixture: &mut Fixture, end_name: &str, step: f64, ends: &dyn Fn() -> (f64, f64)) {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let before_access = ends();
+    let end = fixture.by_label(end_name).expect("the end handle");
+    let bar = fixture.by_label("Timing").expect("the bar");
+    for target in [&bar, &end] {
+        assert!(fixture.tree().numeric_of(target.node).is_some_and(|numeric| numeric.step.is_some()), "each feasible end advertises steps");
+    }
+    fixture.access(AccessActionKind::Increment, &end).settle();
+    let incremented = ends();
+    assert_eq!(incremented.0, before_access.0, "an end increment leaves the start");
+    assert_eq!(incremented.1 - before_access.1, step, "an end increment steps once across repeated passes");
+    fixture.access(AccessActionKind::Decrement, &end).settle();
+    assert_eq!(ends(), before_access, "an end decrement restores only the end");
+    fixture.access(AccessActionKind::Increment, &bar).settle();
+    let incremented = ends();
+    assert_eq!(incremented.0 - before_access.0, step, "a bar increment steps the start once");
+    assert_eq!(incremented.1, before_access.1, "a bar increment leaves the end");
+    fixture.access(AccessActionKind::Decrement, &bar).settle();
+    assert_eq!(ends(), before_access, "a bar decrement restores only the start");
+}
+
+/// One begin and one commit in a drag's edit events.
+fn assert_one_drag<T>(events: &[EditEvent<T>]) {
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count(), 1, "one begin per drag");
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit per drag");
+}
+
+/// A timing bar translates as one edit, preserves its length, and rejects infeasible edits without repairing its
+/// supplied model. Repeating the pass inside a frame must not repeat a press, release, key, wheel or access action.
+#[trial]
+fn a_span_bar_moves_whole_snaps_and_keeps_its_least_span() {
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::value_drag::{RangeSlider, RangeSliderForm, ValueDragWords};
+    use std::cell::Cell;
+
+    let step = 1.0;
+    let readout = "Timing readout";
+    let minimum = Rc::new(Cell::new(2.0));
+    let value = Rc::new(RefCell::new((Mixed::Same(2.0), Mixed::Same(5.0))));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let form = Rc::new(Cell::new(RangeSliderForm::Span));
+    let (shown, reported, min, shape) = (value.clone(), events.clone(), minimum.clone(), form.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = RangeSlider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=10.0)
+            .form(shape.get())
+            .step(step)
+            .min_span(min.get())
+            .readout(readout)
+            .label("Timing")
+            .show_at(ui, FIELD);
+        reported.borrow_mut().extend(out.events);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise input delivery in the second pass");
+        }
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let ends = || {
+        let pair = *value.borrow();
+        (*pair.0.same().expect("a lower value"), *pair.1.same().expect("an upper value"))
+    };
+    let end_name = ValueDragWords::default().end.fill(&[("name", "Timing")]);
+    let bar = fixture.by_role(Role::SLIDER).into_iter().find(|node| fixture.tree().name_of(node.node) == Some("Timing")).expect("the bar node");
+    let end = fixture.by_label(&end_name).expect("the translated end node");
+    assert_eq!(fixture.tree().value_of(bar.node), Some(readout), "the bar exposes its supplied readout");
+    assert!(bar.rect.x_range().contains(end.center().x), "the end handle sits on the end of the bar");
+    let initial = ends();
+    fixture.click_at(Pos2::new(FIELD.left(), FIELD.center().y)).click(&bar).settle();
+    assert_eq!(ends(), initial, "clicks off and on the bar move neither end");
+    events.borrow_mut().clear();
+    let unit = bar.rect.width() / (initial.1 - initial.0) as f32;
+    fixture.drag(&bar, Vec2::new(unit * 1.4, 0.0)).settle();
+    let moved = ends();
+    assert!(moved.0 > initial.0 && moved.1 > initial.1, "the body moves both ends");
+    assert!(((moved.1 - moved.0) - (initial.1 - initial.0)).abs() < 1e-6, "translation keeps the length");
+    assert!((moved.0 / step - (moved.0 / step).round()).abs() < 1e-6, "the start lands on a step");
+    assert_one_drag(&events.borrow());
+    events.borrow_mut().clear();
+    let end = fixture.by_label(&end_name).expect("the moved end");
+    fixture.drag(&end, Vec2::new(-FIELD.width() * 2.0, 0.0)).settle();
+    let shortened = ends();
+    assert_eq!(shortened.0, moved.0, "an end drag leaves the start");
+    assert!((shortened.1 - shortened.0 - minimum.get()).abs() < 1e-6, "the end stops at the requested minimum");
+    assert_one_drag(&events.borrow());
+
+    let bar = fixture.by_label("Timing").expect("the bar");
+    fixture.click(&bar).key(Key::ArrowLeft, Modifiers::NONE).settle();
+    let keyed = ends();
+    assert_eq!(shortened.0 - keyed.0, step, "one key moves the start by one step even in a repeated pass");
+    assert_eq!(keyed.1, shortened.1, "plain arrows leave the end");
+    fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    assert_eq!(ends().1 - keyed.1, step, "Shift moves the end by one step");
+
+    assert_access_steps(&mut fixture, &end_name, step, &ends);
+
+    // For (9, 10) and minimum 2 the upper interval [11, 10] is empty; the lower interval [0, 8] can repair it.
+    let invalid = (Mixed::Same(9.0), Mixed::Same(10.0));
+    *value.borrow_mut() = invalid;
+    fixture.settle();
+    assert_eq!(*value.borrow(), invalid, "showing a short model does not repair it");
+    let end = fixture.by_label(&end_name).expect("the infeasible end");
+    fixture.drag(&end, Vec2::new(-unit * 2.0, 0.0)).settle();
+    let bar = fixture.by_label("Timing").expect("the short bar");
+    fixture.drag(&bar, Vec2::new(-unit * 3.0, 0.0)).settle();
+    fixture.key(Key::ArrowLeft, Modifiers::SHIFT);
+    fixture.access(AccessActionKind::Focus, &end);
+    fixture.frame(vec![pointer::moved(end.center()), pointer::wheel(40.0)]);
+    fixture.access(AccessActionKind::SetValue(8.0), &end);
+    fixture.access(AccessActionKind::Increment, &end).access(AccessActionKind::Decrement, &end).settle();
+    assert_eq!(*value.borrow(), invalid, "pointer, key, wheel and access cannot edit an infeasible end or translate a short body");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    let repaired = ends();
+    assert!(
+        repaired.0 < *invalid.0.same().expect("the invalid start") && repaired.1 - repaired.0 >= minimum.get(),
+        "a feasible start edit repairs the span"
+    );
+
+    minimum.set(11.0);
+    fixture.settle();
+    let bar = fixture.by_label("Timing").expect("the bar with an impossible minimum");
+    let end = fixture.by_label(&end_name).expect("its end");
+    fixture.drag(&bar, Vec2::new(-unit, 0.0));
+    fixture.drag(&end, Vec2::new(-unit, 0.0));
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).key(Key::ArrowRight, Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(end.center()), pointer::wheel(-40.0)]);
+    fixture.access(AccessActionKind::SetValue(0.0), &bar).access(AccessActionKind::SetValue(10.0), &end).settle();
+    for target in [&bar, &end] {
+        assert!(fixture.tree().numeric_of(target.node).is_some_and(|numeric| numeric.step.is_none()), "an infeasible end offers no steps");
+        fixture.access(AccessActionKind::Increment, target).access(AccessActionKind::Decrement, target).settle();
+    }
+    assert_eq!(ends(), repaired, "a minimum larger than the range admits no edit");
+
+    // Both thumbs use the same feasibility rule, including a repairing access edit of the lower end.
+    form.set(RangeSliderForm::Thumbs);
+    minimum.set(2.0);
+    *value.borrow_mut() = invalid;
+    fixture.settle();
+    let thumbs = fixture.by_role(Role::SLIDER);
+    let upper = thumbs.iter().find(|node| fixture.tree().numeric_of(node.node).is_some_and(|n| n.value == Some(10.0))).expect("the upper thumb");
+    fixture.access(AccessActionKind::SetValue(8.0), upper).settle();
+    assert_eq!(*value.borrow(), invalid, "a thumb with reversed feasible bounds refuses the proposal");
+    let lower = thumbs.iter().find(|node| fixture.tree().numeric_of(node.node).is_some_and(|n| n.value == Some(9.0))).expect("the lower thumb");
+    fixture.access(AccessActionKind::SetValue(8.0), lower).settle();
+    assert!(ends().1 - ends().0 >= minimum.get(), "the feasible thumb repairs the short span");
+    let before_access = ends();
+    fixture.access(AccessActionKind::Decrement, lower).settle();
+    let lower_stepped = ends();
+    assert_eq!(before_access.0 - lower_stepped.0, step, "the lower thumb decrements once");
+    assert_eq!(lower_stepped.1, before_access.1, "the lower request leaves the upper thumb");
+    fixture.access(AccessActionKind::Decrement, upper).settle();
+    assert_eq!(ends().0, lower_stepped.0, "the upper request leaves the lower thumb");
+    assert_eq!(lower_stepped.1 - ends().1, step, "the upper thumb decrements once");
+}
+
+/// A slow frame can merge the pointer's move out of an armed slider and back (or out of the window and back) into one
+/// pass: the slider still left, so the vertical wheel is disarmed though the pass ends with the pointer over it.
+#[trial]
+fn directional_slider_wheel_disarms_on_a_leave_and_return_within_one_frame() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    for away in [pointer::moved(Pos2::new(400.0, 200.0)), pointer::gone()] {
+        let value = RefCell::new(START);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Directional),
+                |ui| {
+                    Slider::new(Bind::bound(&mut *value.borrow_mut()), 0.0..=100.0).step(1.0).label("Position").show_at(ui, FIELD);
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        pointer::click(&mut frames, FIELD.center(), &mut show);
+        let before = *value.borrow();
+        frames.frame(vec![pointer::wheel(40.0)], &mut show);
+        frames.idle(30, &mut show);
+        assert!(*value.borrow() > before, "the press armed vertical wheel editing");
+        let armed = *value.borrow();
+        frames.frame(vec![away.clone(), pointer::moved(FIELD.center()), pointer::wheel(-80.0)], &mut show);
+        frames.idle(30, &mut show);
+        assert_eq!(*value.borrow(), armed, "the pointer left the slider within the frame ({away:?})");
+    }
+}
+
+/// Shift asks for the sideways wheel rather than for a coarser step: one Shift-wheel notch over the directional slider
+/// moves it as far as one plain sideways notch.
+#[trial]
+fn directional_slider_shift_wheel_steps_one_plain_notch() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    let edited_by = |modifiers: Modifiers, delta: Vec2, source: egui::MouseWheelSource| {
+        let value = RefCell::new(START);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Directional),
+                |ui| {
+                    Slider::new(Bind::bound(&mut *value.borrow_mut()), 0.0..=100.0).step(1.0).label("Position").show_at(ui, FIELD);
+                },
+            );
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        frames.frame(vec![pointer::moved(FIELD.center())], &mut show);
+        frames.frame(
+            vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers, source }],
+            &mut show,
+        );
+        frames.idle(30, &mut show);
+        *value.borrow() - START
+    };
+    let sideways = edited_by(Modifiers::NONE, Vec2::new(40.0, 0.0), egui::MouseWheelSource::Trackpad);
+    assert!(sideways > 0.0, "a plain sideways notch edits the value");
+    let shifted = edited_by(Modifiers::SHIFT, Vec2::new(0.0, 40.0), egui::MouseWheelSource::Wheel);
+    assert!(shifted > 0.0, "Shift-wheel edits the value");
+    assert!(shifted <= sideways + 1.0, "Shift-wheel steps once, like a plain sideways notch: {shifted} against {sideways}");
+}
+
+#[trial]
+fn directional_slider_wheel_disarms_on_leave_without_losing_keyboard_focus() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    let value = RefCell::new(START);
+    let mut show = |ui: &mut Ui| {
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Directional),
+            |ui| {
+                Slider::new(Bind::bound(&mut *value.borrow_mut()), 0.0..=100.0).step(1.0).label("Position").show_at(ui, FIELD);
+            },
+        );
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let sideways = |dx| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(dx, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    frames.frame(vec![pointer::moved(FIELD.center())], &mut show);
+    frames.frame(vec![sideways(40.0)], &mut show);
+    frames.idle(30, &mut show);
+    assert!(*value.borrow() > START, "a horizontal trackpad swipe edits without selecting");
+    pointer::click(&mut frames, FIELD.center(), &mut show);
+    let before = *value.borrow();
+    frames.frame(vec![pointer::wheel(40.0)], &mut show);
+    frames.idle(30, &mut show);
+    assert!(*value.borrow() > before, "an explicit press arms vertical wheel editing");
+    let before_leave = *value.borrow();
+    frames.frame(vec![pointer::moved(Pos2::new(400.0, 200.0))], &mut show);
+    frames.frame(vec![pointer::moved(FIELD.center())], &mut show);
+    frames.frame(vec![pointer::wheel(-80.0)], &mut show);
+    frames.idle(30, &mut show);
+    assert_eq!(*value.borrow(), before_leave, "returning with keyboard focus does not rearm the wheel");
+    frames.frame(vec![pointer::moved(Pos2::new(400.0, 200.0))], &mut show);
+    frames.frame(
+        vec![egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+        &mut show,
+    );
+    frames.idle(2, &mut show);
+    assert!(*value.borrow() > before_leave, "keyboard focus survives leaving the slider");
 }
