@@ -985,13 +985,13 @@ pub(crate) mod rotation_request_trials {
         cx.rotate_view(view.rotation(30.0));
         cx.set_view(view);
         let asked = cx.take_requests();
-        assert_eq!(asked.view.expect("the replacement view").rotation, 0.0);
+        assert_eq!(asked.view.map(|view| view.rotation), Some(0.0));
         assert_eq!(asked.rotation, None, "the local view supersedes the earlier shared drag angle");
 
         cx.set_view(view);
         cx.rotate_view(view.rotation(-45.0));
         let asked = cx.take_requests();
-        assert_eq!(asked.view.expect("the final drag view").rotation, -45.0);
+        assert_eq!(asked.view.map(|view| view.rotation), Some(-45.0));
         assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
     }
 }
