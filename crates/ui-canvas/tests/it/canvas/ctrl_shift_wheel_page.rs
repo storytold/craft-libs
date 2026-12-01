@@ -221,3 +221,44 @@ fn the_narrow_page_option_preserves_native_pinch() {
         assert!(results[0].1 > 1.0, "native pinch still zooms");
     }
 }
+
+#[trial]
+fn the_narrow_page_option_preserves_a_pinch_and_notch_in_the_same_pass() {
+    let modifiers = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT;
+    for os in [Platform::Windows, Platform::Linux] {
+        for raw_scroll in [false, true] {
+            for pinch in [0.8, 1.25] {
+                for lines in [-1.0, 1.0] {
+                    let mut results = Vec::new();
+                    for enabled in [false, true] {
+                        let mut options = NavigationOptions::default();
+                        options.ctrl_shift_wheel_pages = enabled;
+                        let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
+                        if raw_scroll {
+                            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::ALT);
+                        }
+                        let before = view.get();
+                        fixture.frame(vec![pointer::moved(before.rect.center())]);
+                        fixture.frame(vec![
+                            egui::Event::Zoom(pinch),
+                            egui::Event::MouseWheel {
+                                unit: MouseWheelUnit::Line,
+                                delta: Vec2::new(0.0, lines),
+                                phase: TouchPhase::Move,
+                                modifiers,
+                                source: MouseWheelSource::Wheel,
+                            },
+                        ]);
+                        results.push((view.get().center - before.center, view.get().zoom));
+                    }
+                    assert_ne!(results[0].1, 1.0, "the baseline keeps the combined zoom");
+                    assert_eq!(
+                        results.first(),
+                        results.last(),
+                        "same-pass pinch and wheel: {os:?} raw_scroll={raw_scroll} pinch={pinch} lines={lines}"
+                    );
+                }
+            }
+        }
+    }
+}

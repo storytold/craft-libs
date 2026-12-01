@@ -66,6 +66,9 @@ pub struct Wheel {
     pub lines: Vec2,
     /// Zoom factor; 1 for none.
     pub zoom: f32,
+    /// This pass included a nonneutral explicit pinch zoom, separately from a zoom-modifier wheel's factor.
+    /// The input layer's legacy touchpad-pinch emulation counts too. Travels only with the zoom share.
+    pub pinch_zoom: bool,
     /// The wheel motion that reached the share as `zoom` instead of `scroll`, in wheel lines: wheel events under the
     /// zoom modifier, and the Ctrl+wheel steps the service reads as a touchpad's pinch on Windows and Linux. A line
     /// event counts its lines (notches) as the device sent them, a point or page event its points over egui's line
@@ -255,6 +258,7 @@ impl Wheel {
             scroll,
             lines: Vec2::ZERO,
             zoom: 1.0,
+            pinch_zoom: false,
             zoom_lines: Vec2::ZERO,
             zoom_fine: false,
             zoom_gathered: Vec2::ZERO,
@@ -282,6 +286,13 @@ impl Wheel {
     /// The same gesture with zoom factor `zoom`.
     pub const fn zoom(mut self, zoom: f32) -> Self {
         self.zoom = zoom;
+        self
+    }
+
+    /// Whether the pass included an explicit pinch zoom, independently of a zoom-modifier wheel factor.
+    #[must_use]
+    pub const fn pinch_zoom(mut self, pinch: bool) -> Self {
+        self.pinch_zoom = pinch;
         self
     }
 
@@ -648,6 +659,7 @@ fn pinches(wheel: &Wheel) -> bool {
 const fn scroll_only(wheel: Wheel) -> Wheel {
     Wheel {
         zoom: 1.0,
+        pinch_zoom: false,
         zoom_lines: Vec2::ZERO,
         zoom_fine: false,
         zoom_gathered: Vec2::ZERO,
@@ -830,6 +842,7 @@ fn split_at<O: Copy + PartialEq>(
             Some((_, share)) => {
                 share.scroll += part.scroll;
                 share.zoom *= part.zoom;
+                share.pinch_zoom |= part.pinch_zoom;
                 share.zoom_lines += part.zoom_lines;
                 share.zoom_fine |= part.zoom_fine;
                 share.touch_zoom *= part.touch_zoom;
@@ -868,6 +881,24 @@ mod tests {
 
     fn rect(size: f32) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(size))
+    }
+
+    #[test]
+    fn explicit_pinch_provenance_follows_only_the_zoom_share_and_survives_merging() {
+        assert!(!wheel(0.0, 1.0).pinch_zoom);
+        let mixed = wheel(2.0, 3.0).zoom(1.25).pinch_zoom(true);
+        let scroll = WheelTaker::new(1u8, rect(300.0)).horizontal(true).vertical(true).scrolls(true);
+        let zoom = WheelTaker::new(2u8, rect(200.0)).zoom(true);
+        let at = pos2(10.0, 10.0);
+        let parts = split(&[scroll, zoom], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(parts.len(), 2);
+        assert!(!parts.iter().find(|(id, _)| *id == 1).unwrap().1.pinch_zoom);
+        assert!(parts.iter().find(|(id, _)| *id == 2).unwrap().1.pinch_zoom);
+        let canvas = scroll.zoom(true);
+        let combined = split(&[canvas], at, mixed, WheelFocus::new(None), None, &mut WheelGesture::default(), 0.0);
+        assert_eq!(combined.len(), 1);
+        assert!(combined[0].1.pinch_zoom);
+        assert_eq!(combined[0].1.scroll, mixed.scroll);
     }
 
     #[test]

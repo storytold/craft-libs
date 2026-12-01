@@ -166,6 +166,8 @@ impl WheelNavigation {
         let lines = if wheel.zoom_lines != Vec2::ZERO { wheel.zoom_lines } else { wheel.lines };
         self.fine_page_wheel |= wheel.zoom_fine || wheel.source.fingers() || !lines.is_finite() || lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
         let narrow_page = options.ctrl_shift_wheel_pages
+            // A modifier wheel contributes to zoom too; only explicit pinch provenance excludes this pass.
+            && !wheel.pinch_zoom
             && !self.fine_page_wheel
             && !wheel.zoom_fine
             && matches!(wheel.source, WheelSource::Unknown | WheelSource::Wheel)
