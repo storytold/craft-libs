@@ -69,6 +69,44 @@ fn strict_ampersands_need_a_reference_token_before_the_semicolon() {
 }
 
 #[test]
+fn strict_uppercase_hex_references_in_text_are_syntax_errors() {
+    for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+        let options = Options { unknown_entity, ..Options::default().strict() };
+        assert!(matches!(options.parse(b"<a>&#X41;</a>"), Err(Error::Syntax { .. })));
+    }
+}
+
+#[test]
+fn strict_uppercase_hex_references_in_attributes_are_syntax_errors() {
+    for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+        let options = Options { unknown_entity, ..Options::default().strict() };
+        for document in [b"<a v='&#X41;'/>".as_slice(), b"<a xmlns:p='&#X41;'/>".as_slice()] {
+            assert!(matches!(options.parse(document), Err(Error::Syntax { .. })));
+        }
+    }
+}
+
+#[test]
+fn numeric_reference_prefixes_preserve_lenient_decoding() {
+    for strict in [false, true] {
+        for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {
+            let options = Options { strict, unknown_entity, ..Options::default() };
+            for reference in ["&#x41;", "&#65;"] {
+                let document = format!("<a v='{reference}'>{reference}</a>");
+                let root = options.parse(document.as_bytes()).unwrap();
+                assert_eq!(root.attr("v"), Some("A"));
+                assert_eq!(root.text(), "A");
+            }
+            if !strict {
+                let root = options.parse(b"<a v='&#X41;'>&#X41;</a>").unwrap();
+                assert_eq!(root.attr("v"), Some("A"));
+                assert_eq!(root.text(), "A");
+            }
+        }
+    }
+}
+
+#[test]
 fn lenient_dangling_ampersands_keep_their_literal_text() {
     for value in ["&", "A & B", "x &y", "&amp", "&#65", "&#x41"] {
         for unknown_entity in [UnknownEntity::Drop, UnknownEntity::Literal, UnknownEntity::Error] {

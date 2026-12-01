@@ -1006,7 +1006,7 @@ pub fn entity(name: &str) -> Option<char> {
 // name a character XML cannot carry. Keep that decision with the existing entity policy.
 fn reference_token(name: &str) -> bool {
     if let Some(number) = name.strip_prefix('#') {
-        let (digits, hex) = number.strip_prefix(['x', 'X']).map_or((number, false), |digits| (digits, true));
+        let (digits, hex) = number.strip_prefix('x').map_or((number, false), |digits| (digits, true));
         return !digits.is_empty() && digits.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
     }
     is_name(name)
