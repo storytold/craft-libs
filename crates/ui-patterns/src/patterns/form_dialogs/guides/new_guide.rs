@@ -145,6 +145,10 @@ pub struct NewGuideDialog<'a> {
     /// is keyed.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// A new guide's title in the app's words, in place of New Guide: an app whose command is Add Guide titles its
+    /// dialog so. Edit Selected Guides keeps its own title.
+    #[prop(into)]
+    title: Option<Label>,
 }
 
 impl<'a> NewGuideDialog<'a> {
@@ -162,6 +166,7 @@ impl<'a> NewGuideDialog<'a> {
             recalled: false,
             coloring: GuideColoring::default(),
             automation_key: None,
+            title: None,
         }
     }
 
@@ -179,11 +184,11 @@ impl<'a> NewGuideDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
-        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, .. } = self;
+        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, title, .. } = self;
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
-        let title = if edit.is_some() { words.edit_title.clone() } else { words.new_guide_title.clone() };
+        let title = if edit.is_some() { words.edit_title.clone() } else { title.unwrap_or_else(|| words.new_guide_title.clone()) };
         let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).answers(answers);
         if let Some(key) = &automation_key {
             dialog = dialog.automation_key(key.clone());

@@ -356,6 +356,19 @@ pub enum ModalBackdrop {
     Clear,
 }
 
+/// How a scroll bar whose thumb ends zoom (a `ScrollSpan` with `resize_ends`, as a timeline's zoom bar) shows those
+/// ends. An app sets it once at its root (`RootEnv::values`); the default is the plain thumb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ZoomEnds {
+    /// The thumb alone: its ends zoom without a mark.
+    #[default]
+    Plain,
+    /// A round grip at each end of the thumb, ringed in the text ink on the track's fill: FilmCraft's zoom bars.
+    Grips,
+}
+
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
 /// range slider, a thumb row and a progress bar paint the same track.
 #[derive(Clone, Debug, PartialEq)]

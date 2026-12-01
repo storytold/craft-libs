@@ -19,11 +19,11 @@ pub fn resolve_columns(columns: &[ColumnWidth], content: &[f32], room: f32, gap:
         })
         .collect();
     let gaps = gap * columns.len().saturating_sub(1) as f32;
-    let weights: f32 = columns.iter().map(|column| if let ColumnWidth::Fill { weight } = column { *weight } else { 0.0 }).sum();
+    let weights: f32 = columns.iter().map(|column| if let ColumnWidth::Fill { weight, .. } = column { *weight } else { 0.0 }).sum();
     let rest = (room - widths.iter().sum::<f32>() - gaps).max(0.0);
     if weights > 0.0 {
         for (width, column) in widths.iter_mut().zip(columns) {
-            if let ColumnWidth::Fill { weight } = column {
+            if let ColumnWidth::Fill { weight, .. } = column {
                 *width = rest * weight / weights;
             }
         }
@@ -87,7 +87,8 @@ impl GridCursor {
     /// column is never narrower than its least in `last`: a `Content` column starts there, and a `Fill` column's share
     /// does not go below it. A `Fill` column raised to its least takes the difference from the other `Fill` columns.
     pub fn new(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self {
-        let least = |i: usize| last.least.get(i).copied().unwrap_or(0.0);
+        // A column's least is what its cells took at their least, and at least what the app gave it.
+        let least = |i: usize| last.least.get(i).copied().unwrap_or(0.0).max(columns.get(i).map_or(0.0, |column| column.least()));
         let content: Vec<f32> = (0..columns.len()).map(|i| last.columns.get(i).copied().unwrap_or(0.0).max(least(i))).collect();
         let mut widths = resolve_columns(columns, &content, flow.rect().width(), gap.x);
         keep_fill_least(columns, &mut widths, least);
@@ -270,7 +271,7 @@ fn keep_fill_least(columns: &[ColumnWidth], widths: &mut [f32], least: impl Fn(u
     let fills: Vec<(usize, f32)> = columns
         .iter()
         .enumerate()
-        .filter_map(|(i, column)| if let ColumnWidth::Fill { weight } = column { Some((i, *weight)) } else { None })
+        .filter_map(|(i, column)| if let ColumnWidth::Fill { weight, .. } = column { Some((i, *weight)) } else { None })
         .collect();
     let room: f32 = fills.iter().map(|(i, _)| widths[*i]).sum();
     if !room.is_finite() {

@@ -231,6 +231,8 @@ impl<'a> VideoScopes<'a> {
                             // The plot spans the whole cell, under the caption the cell's padding insets.
                             ScopeCells::Plot => rect,
                         };
+                        // A level plot names itself inside its plot, after its scale's numbers.
+                        let mut captioned = false;
                         match kind {
                             VideoScope::Waveform | VideoScope::Parade => {
                                 let data = if kind == VideoScope::Waveform { self.frame.levels } else { self.frame.parade };
@@ -238,6 +240,10 @@ impl<'a> VideoScopes<'a> {
                                     let mut plot = LevelPlot::new(name.clone(), data, self.frame.scale).gain(self.frame.gain);
                                     if let Some(key) = &plot_key {
                                         plot = plot.automation_key(key.clone());
+                                    }
+                                    if look == ScopeCells::Plot {
+                                        plot = plot.caption(name.clone());
+                                        captioned = true;
                                     }
                                     plot.show_at(ui, plot_rect);
                                 } else {
@@ -269,7 +275,7 @@ impl<'a> VideoScopes<'a> {
                                 }
                             }
                         }
-                        if look == ScopeCells::Plot {
+                        if look == ScopeCells::Plot && !captioned {
                             Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         }
                     });

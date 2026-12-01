@@ -280,24 +280,10 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     if let Some(key) = &row_key {
         row = row.automation_key(key.clone());
     }
-    if style == RenderQueueStyle::Queue {
-        row = row.trailing_field(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
-    }
     let running = matches!(item.status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. });
-    if running && style == RenderQueueStyle::Jobs {
-        // A job ends its row with a cancel glyph named Cancel.
-        let glyph = IconButton::new(IconId::new("close")).label(words.cancel.clone());
-        let glyph = match &row_key {
-            Some(key) => glyph.automation_key(format!("{key}.cancel")),
-            None => glyph,
-        };
-        row = row.trailing_field(glyph, on_click(RenderQueueEvent::Cancel(id)));
-    } else if running {
-        row = row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)));
-    } else if style == RenderQueueStyle::Queue {
-        row = row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)));
-    }
     if style == RenderQueueStyle::Queue {
+        // The queue's buttons stand in a line under the item's name and status, so the name keeps the row's width:
+        // Up, Down, then Cancel or Retry, then Remove.
         let reorder = |to| {
             RenderQueueEvent::Reorder(EditEvent::set(
                 Mixed::Same(ReorderMove::new(id, vec![id], index, false)),
@@ -306,8 +292,22 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
                 None,
             ))
         };
-        row = row.trailing_field(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
-        row = row.trailing_field(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
+        row = row.below(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
+        row = row.below(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
+        row = if running {
+            row.below(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
+        } else {
+            row.below(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)))
+        };
+        row = row.below(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
+    } else if running {
+        // A job ends its row with a cancel glyph named Cancel.
+        let glyph = IconButton::new(IconId::new("close")).label(words.cancel.clone());
+        let glyph = match &row_key {
+            Some(key) => glyph.automation_key(format!("{key}.cancel")),
+            None => glyph,
+        };
+        row = row.trailing_field(glyph, on_click(RenderQueueEvent::Cancel(id)));
     }
     match &item.status {
         RenderStatus::Encoding { progress, remaining } => {
