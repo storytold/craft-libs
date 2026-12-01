@@ -30,6 +30,12 @@ const GAP_BLOCK_FRAMES: u64 = 1 << 16;
 /// otherwise claim gigabytes before a sample is decoded (64 MiB of `f32`). Ports soundcraft #1332.
 const MAX_PACKET_SAMPLES: u64 = 1 << 24;
 
+/// How far before its target a seek in Vorbis starts. The first packet decoded after a seek gives
+/// no audio: it only holds the half block the next packet overlaps (Vorbis I §4.3.8). The audio
+/// lost with it is at most half the longest block (8192 frames, §4.2.2), so from this far back the
+/// target is in the audio of a later packet.
+const VORBIS_PREROLL: u64 = 4096;
+
 /// Turn a symphonia error into the audio layer's error, keeping "unsupported" and "too large"
 /// distinct from a malformed file.
 fn map_err(e: SymError) -> AudioError {
@@ -137,6 +143,12 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
     Ok(Opened::Reader(reader, preread))
 }
 
+/// `units` of `time_base` as frames at `rate`; without a time base they are frames.
+fn frames_of(time_base: Option<TimeBase>, rate: u32, units: u64) -> u64 {
+    let Some(tb) = time_base else { return units };
+    u64::try_from(u128::from(units) * u128::from(tb.numer.get()) * u128::from(rate) / u128::from(tb.denom.get())).unwrap_or(u64::MAX)
+}
+
 /// A demux error ends the decode; it is only an error when nothing was decoded yet.
 fn demux_failure(frames: u64, e: SymError) -> Result<()> {
     if frames == 0 {
@@ -173,6 +185,10 @@ pub(crate) struct Symph {
     last_frames: usize,
     /// Frames still to drop after a seek landed before its target.
     discard: u64,
+    /// After a seek in Vorbis, the frame it asked for, until a packet gives audio. The first
+    /// packet after a seek only primes the overlap (Vorbis I §4.3.8), so the audio starts at the
+    /// timestamp of a later packet, and the frames to drop are counted from there.
+    vorbis_target: Option<u64>,
     /// A FLAC file: the frame the next packet starts at when none was lost. The FLAC demuxer drops
     /// a frame whose checksum fails and resyncs on the next one, so a later timestamp is audio that
     /// was lost.
@@ -206,6 +222,7 @@ impl Symph {
                         errors: 0,
                         last_frames: 0,
                         discard: 0,
+                        vorbis_target: None,
                         flac_next: None,
                         gap: 0,
                         held: None,
@@ -252,6 +269,7 @@ impl Symph {
                 errors: 0,
                 last_frames: 0,
                 discard: 0,
+                vorbis_target: None,
                 flac_next,
                 gap: 0,
                 held: None,
@@ -394,6 +412,13 @@ impl Symph {
                 }
                 Err(e) => return Err(map_err(e)),
             };
+            if block.first().is_some_and(|c| !c.is_empty())
+                && let Some(target) = self.vorbis_target.take()
+            {
+                // A timestamp before the start of the stream is the start.
+                let start = frames_of(self.time_base, self.info.sample_rate, u64::try_from(packet.pts.get()).unwrap_or(0));
+                self.discard = target.saturating_sub(start);
+            }
             if self.gap > 0 {
                 self.held = Some(block);
                 continue;
@@ -411,6 +436,7 @@ impl Symph {
         if self.frames_known && frame >= self.info.frames {
             self.ended = true;
             self.discard = 0;
+            self.vorbis_target = None;
             return Ok(self.info.frames);
         }
         guarded(|| {
@@ -419,7 +445,10 @@ impl Symph {
             // Timestamps count `numer / denom` seconds; without a time base they count frames.
             let (numer, denom) = self.time_base.map_or((1, rate), |tb| (u64::from(tb.numer.get()), u64::from(tb.denom.get())));
             let to_ts = |f: u64| u128::from(f) * u128::from(denom) / (u128::from(numer) * u128::from(rate));
-            let ts = i64::try_from(to_ts(frame)).unwrap_or(i64::MAX);
+            // Vorbis starts early enough that the packet that only primes the overlap comes before
+            // the target.
+            let preroll = if self.info.codec == CodecId::Vorbis { VORBIS_PREROLL } else { 0 };
+            let ts = i64::try_from(to_ts(frame.saturating_sub(preroll))).unwrap_or(i64::MAX);
             let seeked = match reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts: Timestamp::new(ts), track_id: self.track_id }) {
                 Ok(s) => s,
                 // Past the end of a stream whose length is unknown: the stream is over.
@@ -444,6 +473,7 @@ impl Symph {
             // seek says, and that packet's later timestamp is the rest of the loss.
             self.flac_next = self.flac_next.map(|_| actual);
             self.discard = frame.saturating_sub(actual);
+            self.vorbis_target = (self.info.codec == CodecId::Vorbis).then_some(frame);
             self.ended = false;
             Ok(frame)
         })
