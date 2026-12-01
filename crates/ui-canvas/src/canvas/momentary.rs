@@ -136,8 +136,9 @@ pub struct Momentary {
     tap: Tap,
     /// The tap that ended, until [`Momentary::take_tap`] takes it.
     tapped: Option<HandTap>,
-    /// The modifiers of the chord whose press started the tap in progress (Shift+Space is a tap back).
-    press_mods: Mods,
+    /// The modifiers of the chord whose press started the tap in progress (Shift+Space is a tap back), when the press
+    /// came with its chord ([`fired_with`](Self::fired_with)); [`fired`](Self::fired) leaves the tap's Shift to the pass.
+    press_mods: Option<Mods>,
 }
 
 impl Momentary {
@@ -154,7 +155,7 @@ impl Momentary {
             taps: false,
             tap: Tap::Idle,
             tapped: None,
-            press_mods: Mods::NONE,
+            press_mods: None,
         }
     }
 
@@ -217,18 +218,25 @@ impl Momentary {
 
     /// Takes a fired momentary command: a press puts its tool in effect, a release ends it.
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
-        self.fired_with(command, phase, Mods::NONE);
+        self.fire(command, phase, None);
     }
 
     /// [`fired`](Self::fired) with `mods`, the modifiers of the chord that fired it: those of the press count toward
-    /// a tap with the pass's (Shift+Space is a tap back even when the pass's pointer saw no Shift).
+    /// a tap with the pass's, and its Shift alone sets the tap's direction (Shift+Space is a tap back even when the
+    /// pass's pointer saw no Shift, and Space with Shift pressed after it in the same pass is a tap on).
     pub(crate) fn fired_with(&mut self, command: MomentaryCommands, phase: FirePhase, mods: Mods) {
+        self.fire(command, phase, Some(mods));
+    }
+
+    /// Takes a fired momentary command, with the modifiers of its chord when the caller has them (`chord`).
+    fn fire(&mut self, command: MomentaryCommands, phase: FirePhase, chord: Option<Mods>) {
+        let mods = chord.unwrap_or(Mods::NONE);
         let hand = command == MomentaryCommands::Hand;
         match phase {
             FirePhase::Press => {
                 self.held = Some(command);
                 self.tap = if self.taps && hand { Tap::Pressed } else { Tap::Idle };
-                self.press_mods = mods;
+                self.press_mods = chord;
             }
             // A repeat keeps the hold, and a tap in progress; a hold that begins with repeats starts none.
             FirePhase::Repeat => self.held = Some(command),
@@ -281,14 +289,16 @@ impl Momentary {
     fn settle_tap(&mut self, navigates: bool, mods: Mods, in_gesture: bool) {
         // The press's own chord counts while the press is being settled.
         let mods = if matches!(self.tap, Tap::Pressed | Tap::Released) {
-            let press = self.press_mods;
+            let press = self.press_mods.unwrap_or(Mods::NONE);
             Mods { cmd: mods.cmd || press.cmd, ctrl: mods.ctrl || press.ctrl, alt: mods.alt || press.alt, shift: mods.shift || press.shift }
         } else {
             mods
         };
         let rotates = mods.shift && self.shift == MomentaryShift::RotateView;
         let still = !(mods.cmd || mods.ctrl || mods.alt || rotates || navigates || in_gesture);
-        let tap = if mods.shift { HandTap::Back } else { HandTap::Forward };
+        // The direction is Shift at the press: the press's chord when it came with one, else the pass's.
+        let back = self.press_mods.map_or(mods.shift, |press| press.shift);
+        let tap = if back { HandTap::Back } else { HandTap::Forward };
         self.tap = match self.tap {
             Tap::Pressed if still => Tap::Armed(tap),
             Tap::Armed(armed) if still => Tap::Armed(armed),

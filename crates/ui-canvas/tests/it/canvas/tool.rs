@@ -1484,7 +1484,9 @@ fn tapping_canvas(shift: MomentaryShift) -> TapRig {
 
 /// The host reports a tap of Space only when nothing joins the key: Alt+Space is the momentary Zoom Out (a click under
 /// it zooms out) and no tap, and a press on the canvas or a lost window focus while Space is down ends the tap. Under
-/// `MomentaryShift::RotateView`, a release that carries Shift (let go in that same pass) is Rotate View, not a tap.
+/// `MomentaryShift::RotateView`, a release that carries Shift (let go in that same pass) is Rotate View, not a tap. The
+/// key events' own modifiers count apart from the pass's: Shift at the press, and only then, makes a tap back, and Cmd,
+/// Ctrl or Alt that the release carries ends the tap.
 #[trial]
 fn a_tap_of_space_ends_with_alt_a_canvas_press_a_lost_focus_or_a_rotating_shift() {
     let none = Modifiers::NONE;
@@ -1525,6 +1527,24 @@ fn a_tap_of_space_ends_with_alt_a_canvas_press_a_lost_focus_or_a_rotating_shift(
 
     tap(&mut fixture, none);
     assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "a tap after them all is one again");
+
+    // The key events' own modifiers, apart from the pass's: Shift at the press sets the direction, and Cmd, Ctrl or
+    // Alt that the release carries ends the tap.
+    fixture.frame(vec![key_press(Key::Space, Modifiers::SHIFT)]);
+    fixture.frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Back], "Shift+Space's chord with no Shift in the pass");
+    fixture.hold(Modifiers::SHIFT).frame(vec![key_press(Key::Space, none)]);
+    fixture.hold(none).frame(vec![key_release(Key::Space, none)]);
+    fixture.settle();
+    assert_eq!(taps.borrow_mut().drain(..).collect::<Vec<_>>(), [HandTap::Forward], "Shift that comes down after Space in its pass");
+    for mods in [Modifiers::COMMAND, Modifiers::CTRL, Modifiers::ALT] {
+        fixture.frame(vec![key_press(Key::Space, none)]);
+        fixture.frame(vec![]);
+        fixture.frame(vec![key_release(Key::Space, mods)]);
+        fixture.settle();
+        assert!(taps.borrow().is_empty(), "a release that carries {mods:?} is no tap: {:?}", taps.borrow());
+    }
 
     let (mut fixture, _, taps, _) = tapping_canvas(MomentaryShift::RotateView);
     fixture.frame(vec![key_press(Key::Space, none)]);
