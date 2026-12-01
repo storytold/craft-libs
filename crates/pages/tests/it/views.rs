@@ -363,17 +363,13 @@ fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
         navigation.animated_zoom = false;
         let Rig { mut fixture, state, out, .. } = rig_over(UnequalPages(DemoPages::new(2)), start, navigation, true);
         let at = out.borrow().view.center();
+        // egui starts a touch gesture with the preceding frame's pointer position.
+        fixture.frame(vec![pointer::moved(at)]);
         let fingers = |phase, center: egui::Pos2, half: f32| {
             let span = vec2(half, 0.0);
-            let mut events = vec![egui::Event::PointerMoved(at)];
-            events.extend([(0, center - span), (1, center + span)].map(|(id, pos)| egui::Event::Touch {
-                device_id: egui::TouchDeviceId(0),
-                id: egui::TouchId(id),
-                phase,
-                pos,
-                force: None,
-            }));
-            events
+            [(0, center - span), (1, center + span)]
+                .map(|(id, pos)| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None })
+                .into()
         };
         let before = state.borrow().zoom;
         fixture.frame(fingers(egui::TouchPhase::Start, at - pan, 50.0));
