@@ -7,7 +7,7 @@ use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{EditEvents, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarBackgroundPress, BarKind, BarLook, BarWords};
-use craft_ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
+use craft_ui::buttons::{ActiveLook, Button, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, WordSetCx as _};
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
@@ -20,7 +20,7 @@ use craft_ui::runtime::access::{Name, part_key};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
 use craft_ui::value_drag::Slider;
 use egui::{Rect, Response, Ui, Vec2, pos2};
 use std::cell::RefCell;
@@ -179,10 +179,10 @@ impl TransportButton {
             Self::MarkIn => IconId::new("mark_in"),
             Self::MarkOut => IconId::new("mark_out"),
             Self::GoToIn => IconId::new("go_to_in"),
-            Self::StepBack => IconId::new("step_back"),
-            Self::PlayStop if playing => IconId::new("pause"),
-            Self::PlayStop => IconId::new("play"),
-            Self::StepForward => IconId::new("step_forward"),
+            Self::StepBack => IconId::new("step_back_filled"),
+            Self::PlayStop if playing => IconId::new("pause_filled"),
+            Self::PlayStop => IconId::new("play_filled"),
+            Self::StepForward => IconId::new("step_forward_filled"),
             Self::GoToOut => IconId::new("go_to_out"),
             Self::Insert => IconId::new("insert_clip"),
             Self::Overwrite => IconId::new("overwrite_clip"),
@@ -304,8 +304,15 @@ struct TransportItems {
 /// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
 /// Record in its own tone (`SwitchTones::Status`) shows it so.
 fn toggle_face(entry: &TransportEntry, on: bool) -> ToggleButton<'static> {
-    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only();
-    if entry.button == TransportButton::Record { face.meaning(SwitchMeaning::Record) } else { face }
+    // Production's transport glyphs stand at the tool size, as a command strip's.
+    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only().glyphs(GlyphRole::Tool);
+    match entry.button {
+        TransportButton::Record => face.meaning(SwitchMeaning::Record),
+        // Pressed while playing, Play-Stop already shows Pause: its glyph is not lit as well.
+        TransportButton::PlayStop => face.active_look(ActiveLook::Bare),
+        // A transport toggle that is on (Loop, a proxy switch) lights its glyph in the accent, with no plate.
+        _ => face.active_look(ActiveLook::Ink),
+    }
 }
 
 impl TransportItems {
@@ -326,7 +333,7 @@ impl TransportItems {
         if let Some(on) = entry.toggle {
             cx.face(toggle_face(entry, on))
         } else {
-            cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()))
+            cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()).glyphs(GlyphRole::Tool))
         }
     }
 }
@@ -342,7 +349,7 @@ impl Component for TransportItems {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
-        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()));
+        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
         let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
         let width = if cx.proposal == Proposal::Min { more.x } else { cx.room.map_or(natural, |room| natural.min(room)) };
         Vec2::new(width, sizes.iter().map(|size| size.y).fold(more.y, f32::max))
@@ -354,7 +361,7 @@ impl Component for TransportItems {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
-        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()));
+        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
         let items: Vec<_> = self
             .entries
             .iter()
@@ -443,11 +450,11 @@ impl Component for TransportItems {
             if let Some(on) = entry.toggle {
                 ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on));
             } else {
-                ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()));
+                ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()).glyphs(GlyphRole::Tool));
             }
         }
         if self.more.is_some() {
-            ui.face(TRANSPORT_MORE, IconButton::new(IconId::new("more")).label(cx.words::<BarWords>().items_more.clone()));
+            ui.face(TRANSPORT_MORE, IconButton::new(IconId::new("more")).label(cx.words::<BarWords>().items_more.clone()).glyphs(GlyphRole::Tool));
         }
     }
 

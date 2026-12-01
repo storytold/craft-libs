@@ -652,7 +652,7 @@ impl Dialog {
 
     /// The draft OK saved.
     fn saved(&mut self) -> MarkerDraft {
-        self.press("OK");
+        self.press("Done");
         match self.answers.borrow().last() {
             Some(Some(MarkerDialogAction::Save(draft))) => draft.clone(),
             other => panic!("OK saves the draft, the dialog answered {other:?}"),
@@ -763,7 +763,7 @@ fn unparsed_time_text_keeps_next_and_ok_from_answering_until_it_is_a_time() {
     dialog.press(&time);
     dialog.fixture.type_text("invalid").settle();
     dialog.press(words.next.as_str());
-    dialog.press("OK");
+    dialog.press("Done");
     assert!(dialog.answers.borrow().is_empty(), "Next and OK answer nothing while the time is unparsed: {:?}", dialog.answers.borrow());
     assert!(dialog.fixture.texts().iter().any(|run| run.text == "invalid"), "the unparsed text stays in the field");
 

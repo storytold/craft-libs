@@ -1813,6 +1813,26 @@ directional = false
 phosphor = "sparkle-filled"  # drawn: one filled four-point star (a saved preset)
 
 [[icon]]
+name = "play_filled"
+directional = false
+phosphor = "play-filled"  # drawn: a solid play triangle (a monitor's transport)
+
+[[icon]]
+name = "pause_filled"
+directional = false
+phosphor = "pause-filled"  # drawn: two solid bars (a monitor's transport)
+
+[[icon]]
+name = "step_back_filled"
+directional = false
+phosphor = "step-back-filled"  # drawn: a bar and a solid triangle pointing back (a monitor's transport)
+
+[[icon]]
+name = "step_forward_filled"
+directional = false
+phosphor = "step-forward-filled"  # drawn: a solid triangle and a bar (a monitor's transport)
+
+[[icon]]
 name = "text_cursor"
 directional = false
 lucide = "text-cursor"

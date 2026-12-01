@@ -108,7 +108,7 @@ pub enum MarkerDialogAction {
 }
 
 /// Premiere's Marker dialog on the dialog host: Name, Time and Duration (timecode fields), Comments (multi-line),
-/// Marker Color (the label swatches, one radio group), Delete, Previous and Next, and OK / Cancel. Enter in a
+/// Marker Color (the label swatches, one radio group), and Done (OK), Cancel, Previous, Next and Delete. Enter in a
 /// single-line field is OK; Escape is Cancel; Tab walks the fields in the order they show. While the Time or Duration
 /// field holds text that is not a time, OK is off and Previous and Next keep the dialog open on its marker, the text
 /// still in the field. Result: a [`MarkerDialogResult`].
@@ -341,9 +341,9 @@ impl StackDialog for MarkerDialog {
         let review = self.fields == MarkerFields::Review;
         let (previous, next) = self.neighbours;
         let extras = [
-            (Extra::Delete, &words.delete, "delete", true),
             (Extra::Previous, &words.previous, "previous", previous),
             (Extra::Next, &words.next, "next", next),
+            (Extra::Delete, &words.delete, "delete", true),
         ];
         let title = if review { Label::from(words.title_at.fill(&[("time", &format_time(self.draft.start, &format))])) } else { words.title.clone() };
         let fields = FieldKeys {
@@ -364,6 +364,7 @@ impl StackDialog for MarkerDialog {
         let presets: Vec<Option<Arc<str>>> = (0..LABELS).map(|n| self.key(&format!("preset.{}", english.label_name(MarkerColor(n))))).collect();
         let customs: Vec<Option<Arc<str>>> = self.custom_colors.iter().map(|(_, color)| self.key(&format!("custom.{}", hex(*color)))).collect();
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
+            .ok_label(words.done.clone())
             .ok_key("apply")
             .outer_gesture(true)
             .extra_buttons(extras.iter().map(|(_, label, part, enabled)| {
