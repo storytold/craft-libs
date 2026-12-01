@@ -367,8 +367,12 @@ pub struct TimelineRow {
     pub track: TrackId,
     /// The kind of the track the row shows.
     pub kind: TrackKind,
-    /// The row's rect.
+    /// The row's rect, as laid out: a row scrolled partly out of its pane reaches past it.
     pub rect: Rect,
+    /// The part of [`rect`](Self::rect) inside its pane, the part a pointer can be over; zero high for a row scrolled
+    /// wholly out of it. A point query asks this one: past its pane the row is under the ruler, the divider or the
+    /// other pane.
+    pub visible: Rect,
     /// The left edge of the row's lane.
     pub lane_left: f32,
 }
@@ -721,6 +725,8 @@ struct PlacedRow {
     geom: RowGeom,
     /// Where the collection showed the row; none for a row it did not build.
     shown: Option<ShownRow<TrackId>>,
+    /// The shown row's rect cut to its pane: the part that takes the pointer.
+    visible: Option<Rect>,
 }
 
 /// What the panes share in a pass.
@@ -1433,7 +1439,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     .iter()
                     .filter_map(|row| {
                         let track = &tracks[row.track];
-                        Some(TimelineRow { track: track.id, kind: track.kind, rect: row.shown.as_ref()?.rect, lane_left: row.lane_left()? })
+                        Some(TimelineRow {
+                            track: track.id,
+                            kind: track.kind,
+                            rect: row.shown.as_ref()?.rect,
+                            visible: row.visible?,
+                            lane_left: row.lane_left()?,
+                        })
                     })
                     .collect();
                 if let (false, Some(area), Some(axis)) = (drops.is_empty(), panes_rect, axis) {
@@ -1541,7 +1553,8 @@ fn placed_rows(
             if tracks[track].locked == Some(true) {
                 geom = geom.locked();
             }
-            placed.push(PlacedRow { track, geom, shown });
+            let visible = shown.as_ref().map(|row| Rect::from_x_y_ranges(row.rect.x_range(), within(row.rect.top())..=within(row.rect.bottom())));
+            placed.push(PlacedRow { track, geom, shown, visible });
         }
     }
     placed

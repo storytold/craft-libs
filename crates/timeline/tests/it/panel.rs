@@ -1422,6 +1422,47 @@ fn labelled_targets_keep_their_key_and_name_and_the_name_column_follows_the_swit
     assert!(header.left() >= target.rect.right() - 0.5, "the name column follows the targeting switch: {header:?} against {:?}", target.rect);
 }
 
+/// The labelled headers fit their widest name with its digits as the widest digit: renumbering a track leaves the lanes
+/// where they were, so a sequence opened with other track numbers keeps the fit of the one it replaced.
+#[trial]
+fn renumbering_a_track_leaves_the_labelled_lanes_in_place() {
+    let lane_left = |name: &str| {
+        let mut panel = panel_with(named(&[(V1, TrackKind::Video, name), (A1, TrackKind::Audio, "A1")]), None);
+        let shown = panel.sequence.clone();
+        panel.fixture = Fixture::new(move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(HeaderLayout::LabelTarget);
+                },
+                |ui| show(&shown, ui),
+            );
+        });
+        panel.fixture.room(PANEL_ROOM);
+        panel.fixture.settle();
+        panel.shown_row(V1).lane_left
+    };
+    let (short, one, eight) = (lane_left("V1"), lane_left("Dialogue 1"), lane_left("Dialogue 8"));
+    assert!(one > short + 1.0, "a long name widens the labelled headers: {one} against {short}");
+    assert!((one - eight).abs() < 0.01, "renumbering the track keeps the lanes in place: {one} against {eight}");
+}
+
+/// A row scrolled partly out of its pane is over a point only inside the pane: its `visible` part stays in the pane
+/// while its laid-out rect reaches past it, under the ruler.
+#[trial]
+fn a_row_scrolled_out_of_its_pane_is_visible_only_inside_it() {
+    let mut panel = panel_with(many(8, 1), None);
+    panel.set(|sequence| sequence.height = Some(80.0));
+    let rows = panel.sequence.borrow().rows.clone();
+    let video: Vec<_> = rows.iter().filter(|row| row.kind == TrackKind::Video).collect();
+    let pane_top = video.iter().map(|row| row.visible.top()).fold(f32::INFINITY, f32::min);
+    let cut = video.iter().find(|row| row.rect.top() < pane_top - 0.5).expect("a video row reaches past the top of its pane");
+    assert!(cut.visible.height() < cut.rect.height(), "only part of the row is visible: {:?} of {:?}", cut.visible, cut.rect);
+    assert!(cut.rect.contains_rect(cut.visible), "the visible part lies inside the row: {:?} of {:?}", cut.visible, cut.rect);
+    let whole = video.iter().find(|row| row.rect.top() >= pane_top).expect("a video row lies wholly in its pane");
+    assert_eq!(whole.visible, whole.rect, "a row wholly in its pane is visible whole");
+}
+
 const RECORD_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true).kind(ActionKind::Record)];
 const PLAIN_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true)];
 

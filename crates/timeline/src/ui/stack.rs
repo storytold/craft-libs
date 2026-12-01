@@ -249,12 +249,18 @@ impl HeaderColumns {
         });
         // Each measured name and pill has its own id: under one id, layout memory would take them for one component whose
         // answer changes, and ask for a discard pass every other frame.
+        // A name is measured with its digits as the widest digit, so a column fits any track number of as many digits:
+        // adding, removing or renumbering tracks does not move the lanes.
+        let digit = widest_digit(ui, &words, layout);
         // The pill shows its source's name whole, as wide as the face the row paints.
         let patch = tracks
             .iter()
             .filter_map(|track| track.source_patch)
             .enumerate()
-            .map(|(at, patch)| patch_face(&words, layout, patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
+            .map(|(at, patch)| {
+                let sample = digits_as(patch.source, digit);
+                patch_face(&words, layout, &sample, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x
+            })
             .fold(switch, f32::max);
         // The lettered Mute and Solo faces, as wide as their letter with the button's sides.
         let letters = match env.get::<SwitchFaces>() {
@@ -271,7 +277,8 @@ impl HeaderColumns {
                 .iter()
                 .enumerate()
                 .map(|(at, track)| {
-                    label_tile(track.name, words.target.clone(), false).id_salt(("header.target", at)).measure_in(ui, Proposal::Ideal).x
+                    let sample = digits_as(track.name, digit);
+                    label_tile(&sample, words.target.clone(), false).id_salt(("header.target", at)).measure_in(ui, Proposal::Ideal).x
                 })
                 .fold(switch, f32::max)
         } else {
@@ -383,6 +390,19 @@ fn letter_face(words: &TimelineWords, meaning: SwitchMeaning, on: bool) -> Toggl
 /// tile, a solid accent tile while on, the switch's name (`spoken`) spoken.
 fn label_tile(name: &str, spoken: Label, on: bool) -> ToggleButton<'static> {
     ToggleButton::new(name.to_owned(), Bind::given(on)).spoken(spoken).variant(Variant::GHOST).active_look(ActiveLook::Solid).size(ControlSize::Sm)
+}
+
+/// The digit whose patch face is widest under `layout`: the one a measured name's digits stand in as.
+fn widest_digit(ui: &Ui, words: &TimelineWords, layout: HeaderLayout) -> char {
+    ('0'..='9')
+        .map(|digit| (digit, patch_face(words, layout, &digit.to_string(), false).id_salt(("header.digit", digit)).measure_in(ui, Proposal::Ideal).x))
+        .fold(('0', f32::NEG_INFINITY), |widest, at| if at.1 > widest.1 { at } else { widest })
+        .0
+}
+
+/// `name` with each ASCII digit as `digit`.
+fn digits_as(name: &str, digit: char) -> String {
+    name.chars().map(|c| if c.is_ascii_digit() { digit } else { c }).collect()
 }
 
 /// What the switch in `column` means where that has a tone of its own: Mute and Solo.
