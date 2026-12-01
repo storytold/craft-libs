@@ -32,6 +32,9 @@ pub enum GroupItem {
 pub enum PanelRow {
     /// A command row: its label, chord, check and enabled state come from the command, and it runs by itself.
     Command(CommandRef),
+    /// A command row under its own label, where the panel names the command more fully than its title does elsewhere
+    /// (File > New > "Bin", a bin panel's "New Bin"): chord, check and enabled state still come from the command.
+    Labelled(Label, CommandRef),
     /// A dock row a command cannot name, reported through `PanelMenuOutput::picked`. The entry can be disabled or
     /// checked.
     Item(Entry<GroupItem>),
@@ -97,6 +100,13 @@ impl PanelMenu {
         match row {
             PanelRow::Command(command) => {
                 let mut item = MenuItem::command(command.clone());
+                if let Some(key) = key {
+                    item = item.automation_key(key);
+                }
+                item.show(ui);
+            }
+            PanelRow::Labelled(label, command) => {
+                let mut item = MenuItem::command(command.clone()).label(label.clone());
                 if let Some(key) = key {
                     item = item.automation_key(key);
                 }

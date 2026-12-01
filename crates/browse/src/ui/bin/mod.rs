@@ -409,6 +409,7 @@ craft_ui::words! {
         new_bin: "mediaBin.new" = "New Bin";
         sort_icons: "mediaBin.sortIcons" = "Sort Icons";
         user_order: "mediaBin.userOrder" = "User Order";
+        descending: "mediaBin.descending" = "Descending";
         no_matches: "mediaBin.noMatches" = "No items match the search";
         empty: "mediaBin.empty" = "This bin is empty";
         thumb_size: "mediaBin.thumbSize" = "Thumbnail Size";
@@ -563,6 +564,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     selection: Option<Bind<'a, Selection<K>>>,
     thumbnails: Option<ThumbPair<'a, K>>,
     columns: Vec<ColumnSpec>,
+    sort_columns: Option<Vec<ColumnSpec>>,
     hover_scrub: bool,
     header: Option<Slot<'a>>,
     actions: Vec<FooterAction>,
@@ -598,6 +600,7 @@ where
             selection: None,
             thumbnails: None,
             columns: Vec::new(),
+            sort_columns: None,
             hover_scrub: false,
             header: None,
             actions: Vec::new(),
@@ -635,6 +638,13 @@ where
     /// The List view's columns; the first is the name column (key `name`).
     pub fn columns(mut self, columns: Vec<ColumnSpec>) -> Self {
         self.columns = columns;
+        self
+    }
+
+    /// The columns the footer's Sort Icons menu sorts the Icon and Freeform views by, in its order after User Order;
+    /// without them the List view's columns.
+    pub fn sort_columns(mut self, columns: Vec<ColumnSpec>) -> Self {
+        self.sort_columns = Some(columns);
         self
     }
 
@@ -825,6 +835,7 @@ where
             selection,
             thumbnails,
             columns,
+            sort_columns,
             hover_scrub,
             header,
             actions,
@@ -931,14 +942,8 @@ where
                 Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         let typed = local.search.clone();
-                        // The host's search actions after the field carry the search glyph.
-                        let bound = Bind::bound(&mut local.search);
-                        let search = if search_actions.is_empty() {
-                            TextField::search(words.search.clone(), bound)
-                        } else {
-                            TextField::search_beside(words.search.clone(), bound)
-                        };
-                        let search = search.placeholder(words.search.clone()).drives(list_id);
+                        let search =
+                            TextField::search(words.search.clone(), Bind::bound(&mut local.search)).placeholder(words.search.clone()).drives(list_id);
                         let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
                         search.show(ui);
                         if local.search != typed {
@@ -1046,8 +1051,15 @@ where
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let (events, responses) =
-                footer::footer(ui, &local, &columns, (&end_actions, &actions), &words, (zoom, list_thumb_zoom), prefix.as_deref());
+            let (events, responses) = footer::footer(
+                ui,
+                &local,
+                sort_columns.as_deref().unwrap_or(&columns),
+                (&end_actions, &actions),
+                &words,
+                (zoom, list_thumb_zoom),
+                prefix.as_deref(),
+            );
             for event in &events {
                 local.apply(event);
             }

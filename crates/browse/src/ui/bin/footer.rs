@@ -17,6 +17,7 @@ use super::{BinEvent, BinState, BinView, BinWords};
 enum SortPick {
     UserOrder,
     By(ColumnKey),
+    Descending,
 }
 
 /// The columns the Sort Icons menu offers: the host's, or the name alone.
@@ -47,7 +48,7 @@ pub(super) fn footer<K: TextureKey>(
     all.push(FooterAction::new(IconId::new("new_folder"), words.new_bin.clone()).key("button.file.newBin"));
     all.extend_from_slice(actions);
     let sort_at = (view != BinView::List).then(|| {
-        all.push(FooterAction::new(IconId::new("more"), words.sort_icons.clone()).key("sortIcons").popup(PopupKind::Menu));
+        all.push(FooterAction::new(IconId::new("sort"), words.sort_icons.clone()).key("sortIcons").popup(PopupKind::Menu));
         all.len() - 1
     });
     // A footer place to its host action's index: New Bin is not one, and the places after it count one less.
@@ -103,13 +104,23 @@ pub(super) fn footer<K: TextureKey>(
             let key = spec.key.as_str().map(str::to_owned).unwrap_or_else(|| spec.key.position().unwrap_or_default().to_string());
             Entry::new(SortPick::By(spec.key.clone()), spec.header.clone()).key(key).checked(current.is_some_and(|sort| sort.key == spec.key))
         }));
+        // The direction is its own toggle under the columns; User Order has none.
+        entries.push(Entry::separator());
+        entries.push(
+            Entry::new(SortPick::Descending, words.descending.clone())
+                .key("descending")
+                .checked(current.is_some_and(|sort| sort.descending))
+                .enabled(current.is_some()),
+        );
         let menu = Menu::new(words.sort_icons.clone()).values().opened_by(response, Trigger::Press);
         let menu = menu.rows_key(super::key(prefix, "sortIcons"));
         match menu.pick(ui, &entries).picked {
             Some(SortPick::UserOrder) => events.push(BinEvent::IconSort(None)),
-            Some(SortPick::By(key)) => {
-                let descending = current.is_some_and(|sort| sort.key == key && !sort.descending);
-                events.push(BinEvent::IconSort(Some(ColumnSort::new(key, descending))));
+            Some(SortPick::By(key)) => events.push(BinEvent::IconSort(Some(ColumnSort::new(key, false)))),
+            Some(SortPick::Descending) => {
+                if let Some(sort) = current {
+                    events.push(BinEvent::IconSort(Some(ColumnSort::new(sort.key.clone(), !sort.descending))));
+                }
             }
             None => {}
         }

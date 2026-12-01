@@ -150,14 +150,6 @@ fn text_field_search_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TextField::search("Search", data.bind("filled", "poster".to_owned())).placeholder("Search").show(ui).into()
 }
 
-/// A search field beside its find button (`TextField::search_beside`): the button carries the search glyph.
-#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
-fn text_field_search_beside(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let out = TextField::search_beside("Search", data.bind("beside", String::new())).placeholder("Search").show(ui);
-    crate::buttons::IconButton::new(IconId::new("search")).label("Find").show(ui);
-    out.into()
-}
-
 #[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
 fn text_field_adorned(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TextField::new("Font", data.bind("font", "Inter".to_owned())).leading(IconSpec::svg(IconId::new("search"))).trailing_arrow().show(ui).into()
