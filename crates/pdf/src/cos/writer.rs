@@ -438,12 +438,25 @@ pub fn write_full(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosErro
 /// `KeptObjects`), object-stream batches (up to 8 MiB, briefly more while one is assembled and
 /// compressed), the largest single object, bookkeeping that grows with the number of objects and
 /// references, and the cross-reference section, which is built in full before it is written.
-/// The bytes are identical to `write_full`'s. Returns the number of bytes written. The sink is
-/// flushed at the end; on an error, what was already written is incomplete.
+/// Returns the number of bytes written. The sink is flushed at the end.
 ///
-/// One exception: a document that asked for a new file identifier (redaction, sanitizing) is
-/// held in memory until its trailer is written, because that identifier is a hash of every byte
-/// before it, prefixed by their count.
+/// What the caller has to provide:
+///
+/// - The sink's next byte must be byte 0 of the PDF. The cross-reference section holds offsets
+///   counted from the first byte written here, so a sink that already contains something (a file
+///   opened for appending, a cursor that is not at the start) gives a file readers must repair.
+/// - On any error, discard what the sink received. An error can come late: from the sink, or from
+///   an object that fails to read during the write pass, after earlier objects were handed on. The
+///   output is then a PDF cut short, without a cross-reference section. To replace an existing
+///   file, write to a temporary file and rename it over the original only after `Ok`.
+///
+/// Both functions run the same serialization, so the same document and options give the same
+/// bytes, with one qualification: a document that asked for a new file identifier (redaction,
+/// sanitizing) gets fresh entropy on every save unless [`SaveOptions::id_entropy`] is set. Two
+/// such saves then differ in their `/ID`, whichever function made them.
+///
+/// That document is also the exception to streaming: it is held in memory until its trailer is
+/// written, because the new identifier is a hash of every byte before it, prefixed by their count.
 pub fn write_full_to<W: Write>(doc: &Document, opts: &SaveOptions, sink: W) -> Result<u64, CosError> {
     full_save(doc, opts, Some(sink)).map(|(written, _)| written)
 }
@@ -698,11 +711,12 @@ fn full_save_trailer(doc: &Document, trailer_in: &Dict, map: &HashMap<ObjRef, u3
 
 /// Object `r` read again for writing. The traversal read it once and only kept its number, so
 /// a second read that fails, finds nothing or finds a different kind of object must fail the
-/// save rather than write `null` in its place.
+/// save rather than write `null` in its place. The message does not say how much output exists:
+/// `write_full` returns none, but `write_full_to` may have handed earlier objects to its sink.
 fn reread(reader: &mut ObjectReader, r: ObjRef, is_stream: bool) -> Result<Arc<Object>, CosError> {
     let o = reader.try_get(r)?;
     if matches!(*o, Object::Null) || matches!(*o, Object::Stream(_)) != is_stream {
-        return Err(CosError::Syntax { offset: 0, detail: format!("object {} read differently while saving; nothing was written", r.num) });
+        return Err(CosError::Syntax { offset: 0, detail: format!("object {} read differently while saving", r.num) });
     }
     Ok(o)
 }
@@ -1347,6 +1361,43 @@ mod tests {
             assert!(id(&whole).is_some());
             assert_ne!(id(&whole), id(&ordinary), "the identifier was regenerated");
         }
+    }
+
+    /// Without pinned entropy every save that regenerates the identifier draws its own, so
+    /// `write_full` and `write_full_to` agree on everything except the `/ID`.
+    #[test]
+    fn saves_with_a_new_identifier_and_no_pinned_entropy_differ_only_in_the_identifier() {
+        let mut doc = sized_document(2, 1024, 10);
+        doc.require_full_save_with_new_id();
+        let opts = SaveOptions::default();
+        assert!(opts.id_entropy.is_none());
+        let whole = write_full(&doc, &opts).unwrap();
+        let mut streamed = Vec::new();
+        write_full_to(&doc, &opts, &mut streamed).unwrap();
+        let id = |bytes: &[u8]| match Document::open(Arc::new(bytes.to_vec())).unwrap().trailer().get(b"ID").cloned() {
+            Some(Object::Array(a)) => match a.first() {
+                Some(Object::String(s)) => s.bytes.clone(),
+                other => panic!("no identifier string: {other:?}"),
+            },
+            other => panic!("no identifier: {other:?}"),
+        };
+        let (whole_id, streamed_id) = (id(&whole), id(&streamed));
+        assert_ne!(whole_id, streamed_id, "each save drew its own entropy");
+        assert_eq!(whole.len(), streamed.len());
+        // The identifier is written as hex and occurs nowhere else: with it blanked out, the two
+        // files are the same.
+        let without = |bytes: &[u8], id: &[u8]| {
+            let hex: Vec<u8> = id.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect();
+            let mut bytes = bytes.to_ascii_lowercase();
+            let mut found = 0;
+            while let Some(at) = bytes.windows(hex.len()).position(|w| w == hex) {
+                bytes[at..at + hex.len()].fill(b'0');
+                found += 1;
+            }
+            assert!(found > 0, "the identifier is in the file as hex");
+            bytes
+        };
+        assert!(without(&whole, &whole_id) == without(&streamed, &streamed_id), "same bytes apart from the identifier");
     }
 
     /// `write_full` has no sink to copy into: what it returns is the buffer the file was built
