@@ -9,7 +9,7 @@ use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
-    SplitMenuEnablement, SwitchMeaning, SwitchTones, ToggleButton,
+    SplitMenuEnablement, SwitchMeaning, SwitchTones, TextToggleLook, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -1686,4 +1686,50 @@ fn a_menu_button_with_a_choice_reads_as_a_combo_box_valued_by_it() {
     assert_eq!(tree.value_of(more.node), None, "and has no value");
     fixture.click_at(align.center()).settle();
     assert_eq!(fixture.tree().expanded_of(align.node), Some(true), "it reports its menu open");
+}
+
+/// The fill colours painted inside `within`.
+fn fills_in(shapes: &[egui::Shape], within: Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && within.expand(2.0).contains_rect(rect.rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An app's labelled toggles may show on in their own look (`TextToggleLook`) while its icon toggles keep the scope's
+/// `ActiveLook`: in one panel, the labelled toggle's on plate follows the value and the icon toggle's does not.
+#[trial]
+fn a_labelled_toggle_takes_its_own_on_look_while_an_icon_toggle_keeps_the_scopes() {
+    let paint = |own: Option<TextToggleLook>| {
+        let mut frames = Frames::new();
+        let rects = RefCell::new((Rect::NOTHING, Rect::NOTHING));
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(craft_ui::buttons::ActiveLook::Pressed);
+                    if let Some(own) = own {
+                        overrides.values.set(own);
+                    }
+                },
+                |ui| {
+                    let icon = ToggleButton::new("Bold", Bind::given(true)).icon(IconId::new("text_bold")).icon_only().id_salt("icon").show(ui);
+                    let text = ToggleButton::new("Left", Bind::given(true)).id_salt("text").show(ui);
+                    *rects.borrow_mut() = (icon.response.rect, text.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let (icon, text) = *rects.borrow();
+        (fills_in(&shapes, icon), fills_in(&shapes, text))
+    };
+    let (icon_shared, text_shared) = paint(None);
+    let (icon_own, text_own) = paint(Some(TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid)));
+    assert!(!text_own.is_empty() && !icon_own.is_empty(), "both toggles paint an on plate");
+    assert_ne!(text_own, text_shared, "the labelled toggle shows on in its own look");
+    assert_eq!(icon_own, icon_shared, "the icon toggle keeps the scope's on look");
 }

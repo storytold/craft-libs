@@ -290,6 +290,31 @@ fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     shapes
 }
 
+/// A card marked as a whole (`CardMark::Card`) shows its choice as an outline round the whole card, where a card's
+/// default mark rings its picture: selecting it adds no ring inside the card, and one round all of it.
+#[trial]
+fn a_card_marked_whole_outlines_the_card_not_its_picture() {
+    use craft_ui::tile_grid::CardMark;
+    // The rings inside the card (the largest fill) and the rings round all of it.
+    let painted = |mark: CardMark, selected: bool| {
+        let rects: Vec<_> = tile_shapes(move || Tile::new("Lower Third").detail("Titles").card().card_mark(mark).selected(selected))
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .collect();
+        let card =
+            rects.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the card");
+        let rings: Vec<Rect> = rects.iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).map(|rect| rect.rect).collect();
+        let inside = rings.iter().filter(|ring| ring.area() < card.area() * 0.9).count();
+        let round = rings.iter().filter(|ring| ring.contains_rect(card.shrink(1.0))).count();
+        (inside, round)
+    };
+    let ((picture_rest, _), (picture_on, _)) = (painted(CardMark::Picture, false), painted(CardMark::Picture, true));
+    assert!(picture_on > picture_rest, "a card's default mark rings its picture");
+    let ((whole_rest, round_rest), (whole_on, round_on)) = (painted(CardMark::Card, false), painted(CardMark::Card, true));
+    assert_eq!(whole_on, whole_rest, "a card marked whole adds no ring inside the card");
+    assert!(round_on > round_rest, "a card marked whole is outlined round all of it");
+}
+
 /// The picture of a lone tile (the placeholder that fills it) and the rings stroked round it, innermost first.
 fn picture_and_rings(tile: impl Fn() -> Tile<'static>) -> (Rect, Vec<egui::epaint::RectShape>) {
     let rects: Vec<_> = tile_shapes(tile).into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();

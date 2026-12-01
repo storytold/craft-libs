@@ -1499,6 +1499,40 @@ fn a_row_scrolled_out_of_its_pane_is_visible_only_inside_it() {
     assert_eq!(whole.visible, whole.rect, "a row wholly in its pane is visible whole");
 }
 
+/// A drop just above the audio pane, over the divider or the video pane, lands on no audio row scrolled up out of its
+/// pane: that row's laid-out rect reaches there, but only its visible part takes a point.
+#[trial]
+fn a_drop_lands_on_no_row_scrolled_out_of_its_pane() {
+    let mut panel = panel_with(many(SCROLLED_TRACKS, SCROLLED_TRACKS), None);
+    panel.set(|sequence| {
+        sequence.scroll = Some([0.0, 0.0]);
+        sequence.drops = true;
+    });
+    // A row and a half down, so the audio pane's top cuts a row.
+    let row = panel.shown_row(A1).rect.height();
+    panel.set(|sequence| sequence.scroll = Some([0.0, row * 1.5]));
+    let rows = panel.sequence.borrow().rows.clone();
+    let audio_top = rows
+        .iter()
+        .filter(|row| row.kind == TrackKind::Audio && row.visible.height() > 0.0)
+        .map(|row| row.visible.top())
+        .fold(f32::INFINITY, f32::min);
+    let video_bottom = rows.iter().filter(|row| row.kind == TrackKind::Video).map(|row| row.visible.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(video_bottom < audio_top, "premise: the divider stands between the panes: {video_bottom} to {audio_top}");
+    // On the divider, where no row is visible.
+    let y = f32::midpoint(video_bottom, audio_top);
+    let hidden = rows
+        .iter()
+        .find(|row| row.kind == TrackKind::Audio && row.rect.y_range().contains(y))
+        .expect("premise: an audio row scrolled up past its pane reaches over the point");
+    assert!(!hidden.visible.y_range().contains(y), "premise: the point is outside the row's visible part");
+    let item = panel.fixture.by_label(ITEM_LABEL).expect("the bin item shows over the panel").center();
+    let over = Pos2::new(panel.at(V1, 8.0).x, y);
+    panel.fixture.drag_at(item, over - item);
+    let drops = dropped(&panel.sequence.borrow());
+    assert!(drops.iter().all(|drop| drop.track != Some(hidden.track)), "no drop lands on the hidden {:?}: {drops:?}", hidden.track);
+}
+
 const RECORD_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true).kind(ActionKind::Record)];
 const PLAIN_ON: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).on(true)];
 

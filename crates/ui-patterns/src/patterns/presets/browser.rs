@@ -35,7 +35,7 @@ use crate::runtime::drag;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
+use crate::tile_grid::{CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
 use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
     SelectionModel,
@@ -354,6 +354,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How large the grid view's tiles are; the list view is the same for both.
     #[prop]
     tiles: PresetTiles,
+    /// Where a card shows that it is chosen under `PresetTiles::Cards`: a ring round its picture, or an outline round
+    /// the whole card.
+    #[prop]
+    card_mark: CardMark,
     /// The zoom the thumbnails span and how it steps; the footer's slider uses the same.
     #[prop]
     thumb_range: TileZoom,
@@ -459,6 +463,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
+            card_mark: CardMark::Picture,
             thumb_range: TileZoom::Ladder,
             default_open: DefaultOpen::All,
             toolbar: false,
@@ -811,6 +816,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reveal,
             cell_shape,
             tiles: tile_size,
+            card_mark,
             thumb_range,
             default_open,
             toolbar,
@@ -930,6 +936,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
+                card_mark,
                 columns,
                 max_rows,
                 reorder,
@@ -1055,6 +1062,7 @@ struct ListProps<'p, 'a, K: 'static> {
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
+    card_mark: CardMark,
     columns: u16,
     max_rows: Option<u16>,
     reorder: Option<PresetReorder>,
@@ -1096,6 +1104,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         zoom,
         cell_shape,
         tiles: tile_size,
+        card_mark,
         columns,
         max_rows,
         reorder,
@@ -1106,6 +1115,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         group_heads,
         ..
     } = &*props;
+    let card_mark = *card_mark;
     let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, reorder, drop_zone, row_menu, select, drags, group_heads) =
         (*list_id, *view, *zoom, *cell_shape, *tile_size, *columns, *max_rows, *reorder, *drop_zone, *row_menu, *select, *drags, *group_heads);
     let label = label.clone();
@@ -1183,7 +1193,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 grid.caption(captions).thumb_size(ThumbSize::Large).zoom(GridZoom::Fixed(zoom))
             }
             // The zoom is a factor on the card thumbnail.
-            PresetTiles::Cards => grid.card().card_text(CardText::File).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom)),
+            PresetTiles::Cards => grid.card().card_text(CardText::File).card_mark(card_mark).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom)),
             // The zoom is a factor on the picture's width: a wide chip is the small thumbnail high.
             PresetTiles::Chips => grid
                 .caption(CaptionPlace::None)
