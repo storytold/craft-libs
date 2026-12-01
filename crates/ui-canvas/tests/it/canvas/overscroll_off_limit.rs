@@ -4,7 +4,7 @@ use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CanvasView, MotionMode};
 use craft_keymap::Platform;
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewCommands, ViewRequest, ViewTarget, tool_pass,
+    Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewCommands, ViewRequest, ViewTarget, easing_view, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -137,7 +137,8 @@ fn overscroll_off_image_strip_stays_visible_during_animated_zoom() {
         let view = Rc::new(Cell::new(start));
         let space = Rc::new(Cell::new(None));
         let queue = Rc::new(RefCell::new(Vec::<ViewRequest>::new()));
-        let (given, seen, asked) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&queue));
+        let recorded = Rc::new(Cell::new(None));
+        let (given, seen, asked, saved) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&queue), Rc::clone(&recorded));
         let mut navigation = NavigationOptions::default();
         navigation.overscroll = false;
         navigation.animated_zoom = true;
@@ -151,6 +152,7 @@ fn overscroll_off_image_strip_stays_visible_during_animated_zoom() {
                 .show_at(ui, ROOM, |_, _| {});
             given.set(output.output.view.unwrap_or(given.get()));
             seen.set(output.output.space);
+            saved.set(easing_view(ui.ctx(), output.response.id));
         });
         fixture.motion(MotionMode::Full).pixels_per_point(1.0).room(ROOM.size()).settle();
         queue.borrow_mut().push(ViewRequest::Command(ViewCommands::TwoHundredPercent));
@@ -163,6 +165,7 @@ fn overscroll_off_image_strip_stays_visible_during_animated_zoom() {
             assert_image_strip(space.target(), Axis::Y, end);
             if space.easing() && space.view.zoom > 1.01 && space.view.zoom < 1.99 {
                 intermediate += 1;
+                assert_eq!(recorded.get(), Some(space.view), "outside-pass coordinate consumers see the displayed view");
                 assert_image_strip(space.view, Axis::X, end);
                 assert_image_strip(space.view, Axis::Y, end);
             }
