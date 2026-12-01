@@ -174,6 +174,8 @@ pub struct NumberCodec {
     signed_zoom: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// A leading plus is an absolute sign when reading typed values.
+    absolute_plus: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -186,6 +188,7 @@ impl fmt::Debug for NumberCodec {
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
             .field("plus", &self.plus)
+            .field("absolute_plus", &self.absolute_plus)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
             .finish()
@@ -211,6 +214,7 @@ impl PartialEq for NumberCodec {
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
             && self.plus == other.plus
+            && self.absolute_plus == other.absolute_plus
             && same_custom
             && same_primary
     }
@@ -246,7 +250,18 @@ const NUMBER_SAMPLE: &str = "0000.00";
 impl NumberCodec {
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
-        NumberCodec { reader, decimals, fixed: false, custom: None, primary: None, zoom: false, share: false, signed_zoom: false, plus: false }
+        NumberCodec {
+            reader,
+            decimals,
+            fixed: false,
+            custom: None,
+            primary: None,
+            zoom: false,
+            share: false,
+            signed_zoom: false,
+            plus: false,
+            absolute_plus: false,
+        }
     }
 
     /// The same codec writing a positive value with its sign ("+2.50"), as an angle or an offset from a neutral value
@@ -256,6 +271,12 @@ impl NumberCodec {
     /// input, including the sign.
     pub fn explicit_plus(mut self) -> Self {
         self.plus = true;
+        self
+    }
+
+    /// A leading `+` is the number's sign: `+20` reads as 20 from any starting value.
+    pub fn absolute_plus(mut self) -> Self {
+        self.absolute_plus = true;
         self
     }
 
@@ -342,7 +363,7 @@ impl NumberCodec {
         }
         // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
         // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
-        let absolute_plus = self.plus && trimmed.starts_with('+');
+        let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
         if self.share
             && !absolute_plus
             && let Some(share_of_start) = self.reader.share(trimmed)
