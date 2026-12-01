@@ -103,7 +103,8 @@ impl FreeBinStyle {
     fn build(cx: &StyleCx<'_>) -> FreeBinStyle {
         FreeBinStyle {
             metrics: Metrics::new(),
-            thumb: cx.tokens.size.thumb.md,
+            // The card thumbnail, as a card `TileGrid` sizes its pictures at the same zoom.
+            thumb: cx.tokens.size.thumb.card,
             around: Tile::around_picture(cx, CaptionPlace::Below, false),
             gap: cx.tokens.space.gap.inline,
         }
