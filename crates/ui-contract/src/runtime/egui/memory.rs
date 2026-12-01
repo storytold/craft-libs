@@ -283,6 +283,13 @@ pub fn with<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S
     Service::<S>::run(ctx, f)
 }
 
+/// A child `Ui` of `ui` whose ids, its auto ids included, come from `ui`'s scope and `salt` alone, taking no space in the
+/// parent: equal widgets under different salts never meet, and the child's ids do not change when children shown before
+/// it in `ui` come or go.
+pub(crate) fn salted_child(ui: &mut egui::Ui, salt: Id) -> egui::Ui {
+    ui.new_child(egui::UiBuilder::new().scope_id(ui.scope_id().with(salt)))
+}
+
 /// Runs `f` on a child `Ui` of `ui` whose auto ids start from `salt`: equal widgets under different salts never meet.
 #[cfg(feature = "testing")]
 pub(crate) fn scoped_by<R>(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, f: impl FnOnce(&mut egui::Ui) -> R) -> R {

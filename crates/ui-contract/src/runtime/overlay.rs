@@ -13,7 +13,7 @@ use crate::runtime::shift::Shift;
 use craft_behavior::OwnerClass;
 use craft_behavior::overlay::Side;
 use egui::emath::TSTransform;
-use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, ViewportId};
+use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, Ui, ViewportId};
 use smallvec::SmallVec;
 
 /// A modal's backdrop.
@@ -824,11 +824,17 @@ pub(crate) fn note_peers(ctx: &Context, id: Id, peers: Vec<Rect>) {
 /// Runs `show` with the layers it records at `place` on the dialog stack, for the host's `dialog`: a dialog host shows
 /// each open dialog inside its stack place, bottom first, and the modal families of the stack then stack in that order
 /// whatever opened, appeared or was pressed last. Families without a place keep their raise order.
+///
+/// `show` runs on a child of `ui` whose ids start from `scope`, which names the opening (the host passes the dialog's
+/// id). The dialog's components then keep their ids when the dialogs under it close, and a dialog shown in a pass where
+/// the one below it closes does not take that one's ids and layers.
 #[doc(hidden)]
-pub fn stack_place<R>(ctx: &Context, place: usize, dialog: Id, show: impl FnOnce() -> R) -> R {
-    let outer = with_pass(ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
-    let out = show();
-    with_pass(ctx, |pass| (pass.place, pass.dialog) = outer);
+pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let outer = with_pass(&ctx, |pass| (pass.place.replace(place), pass.dialog.replace(dialog)));
+    let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
+    let out = show(&mut child);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog) = outer);
     out
 }
 
