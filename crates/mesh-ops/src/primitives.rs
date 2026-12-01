@@ -3,9 +3,10 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 
 use crate::mesh::{Mesh, SubMesh};
+use crate::{GeomError, Result};
 
 /// A UV-space rectangle: origin and size.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +88,8 @@ impl Builder {
     }
 }
 
-/// UV sphere of `radius` centred at `center`.
+/// A UV sphere of `radius` centered at the origin. The seam endpoints have identical positions
+/// at each ring. Vertices at each pole share one position.
 pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
     let mut b = Builder::default();
     sphere_into(&mut b, Vec3::ZERO, radius, segments.max(3), rings.max(2), UvRect::FULL);
@@ -97,28 +99,42 @@ pub fn sphere(radius: f32, segments: usize, rings: usize) -> Mesh {
 fn sphere_into(b: &mut Builder, center: Vec3, radius: f32, segs: usize, rings: usize, r: UvRect) {
     b.grid(rings, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / rings as f32);
-        let (theta, phi) = (v * PI, u * TAU + PI * 1.5);
-        let n = Vec3::new(theta.sin() * phi.cos(), theta.cos(), -theta.sin() * phi.sin());
+        let (theta, phi) = (v * PI, if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 });
+        let n = if i == 0 {
+            Vec3::Y
+        } else if i == rings {
+            -Vec3::Y
+        } else {
+            Vec3::new(theta.sin() * phi.cos(), theta.cos(), -theta.sin() * phi.sin())
+        };
         (center + n * radius, n, r.map(u, v))
     });
 }
 
 /// A box with rounded edges (`bevel` = edge radius; 0 gives a plain cube). Faces are laid out
 /// in a 3×2 UV atlas.
-pub fn rounded_box(half: Vec3, bevel: f32) -> Mesh {
+/// Each half extent must be finite and positive, and its doubled value must be finite.
+/// `bevel` must be finite and between zero and 95% of the smallest half extent.
+pub fn rounded_box(half: Vec3, bevel: f32) -> Result<Mesh> {
+    if !half.is_finite() || !half.cmpgt(Vec3::ZERO).all() || !(half * 2.0).is_finite() {
+        return Err(GeomError::Invalid("box half extents must be positive and finite, with finite doubled extents".into()));
+    }
+    if !bevel.is_finite() || bevel < 0.0 || bevel > half.min_element() * 0.95 {
+        return Err(GeomError::Invalid("box bevel must be finite and between zero and 95% of the smallest half extent".into()));
+    }
     let mut b = Builder::default();
     rounded_box_into(&mut b, Vec3::ZERO, half, bevel, UvRect::FULL);
-    b.finish("Box")
+    Ok(b.finish("Box"))
 }
 
-/// The cube primitive (sharp edges).
-pub fn cube(size: f32) -> Mesh {
-    let mut m = rounded_box(Vec3::splat(size * 0.5), 0.0);
+/// The cube primitive (sharp edges). `size` must be finite and have a finite positive half extent.
+pub fn cube(size: f32) -> Result<Mesh> {
+    let mut m = rounded_box(Vec3::splat(size * 0.5), 0.0)?;
     m.materials = vec!["Cube".into()];
     if let Some(s) = m.submeshes.first_mut() {
         s.name = "Cube".into();
     }
-    m
+    Ok(m)
 }
 
 fn rounded_box_into(b: &mut Builder, center: Vec3, half: Vec3, bevel: f32, r: UvRect) {
@@ -138,13 +154,16 @@ fn rounded_box_into(b: &mut Builder, center: Vec3, half: Vec3, bevel: f32, r: Uv
         let inner = h - bevel;
         let mut v = Vec::new();
         for i in 0..kb {
-            v.push(-h + bevel * i as f32 / kb as f32);
+            v.push(-h + bevel * (i as f32 / kb as f32));
         }
         for i in 0..=kc {
-            v.push(-inner + 2.0 * inner * i as f32 / kc as f32);
+            v.push(inner * (2.0 * (i as f32 / kc as f32) - 1.0));
         }
         for i in 1..=kb {
-            v.push(inner + bevel * i as f32 / kb as f32);
+            v.push(if i == kb { h } else { inner + bevel * (i as f32 / kb as f32) });
+        }
+        for i in 0..v.len() / 2 {
+            v[i] = -v[v.len() - 1 - i];
         }
         v
     };
@@ -158,7 +177,7 @@ fn rounded_box_into(b: &mut Builder, center: Vec3, half: Vec3, bevel: f32, r: Uv
             let (a, c) = (cu[j], cv[i]);
             let q = *n * hn + *u * a + *v * c;
             let clamped = q.clamp(-inner, inner);
-            let dir = (q - clamped).try_normalize().unwrap_or(*n);
+            let dir = (q - clamped).as_dvec3().try_normalize().map(|v| v.as_vec3()).unwrap_or(*n);
             let p = if bevel > 0.0 { clamped + dir * bevel } else { q };
             let nn = if bevel > 0.0 { dir } else { *n };
             (center + p, nn, cell.map((a + hu) / (2.0 * hu), (c + hv) / (2.0 * hv)))
@@ -172,26 +191,28 @@ fn lathe_into(b: &mut Builder, center: Vec3, profile: &[(f32, f32)], segs: usize
     if profile.len() < 2 {
         return;
     }
-    let mut len = vec![0.0f32];
+    let mut len = vec![0.0f64];
     for w in profile.windows(2) {
-        let d = Vec2::new(w[1].0 - w[0].0, w[1].1 - w[0].1).length();
+        let d = DVec2::new(f64::from(w[1].0) - f64::from(w[0].0), f64::from(w[1].1) - f64::from(w[0].1)).length();
         len.push(len.last().copied().unwrap_or(0.0) + d);
     }
-    let total = len.last().copied().unwrap_or(1.0).max(1e-6);
+    let total = len.last().copied().filter(|total| *total > 0.0).unwrap_or(1.0);
     let rows = profile.len() - 1;
     b.grid(rows, segs, |i, j| {
         let (rad, y) = profile[i];
         // Profile tangent (downwards) → outward normal in the (r, y) plane.
         let prev = profile[i.saturating_sub(1)];
         let next = profile[(i + 1).min(rows)];
-        let t = Vec2::new(next.0 - prev.0, next.1 - prev.1).try_normalize().unwrap_or(Vec2::NEG_Y);
+        let t = DVec2::new(f64::from(next.0) - f64::from(prev.0), f64::from(next.1) - f64::from(prev.1))
+            .try_normalize()
+            .map(|t| t.as_vec2())
+            .unwrap_or(Vec2::NEG_Y);
         let n2 = Vec2::new(-t.y, t.x);
         let u = j as f32 / segs as f32;
-        let phi = u * TAU + PI * 1.5;
-        let dir = Vec3::new(phi.cos(), 0.0, -phi.sin());
+        let dir = circle_sample(j, segs);
         let p = center + dir * rad + Vec3::Y * y;
         let n = dir * n2.x + Vec3::Y * n2.y;
-        (p, n, r.map(u, len[i] / total))
+        (p, n, r.map(u, (len[i] / total) as f32))
     });
 }
 
@@ -239,15 +260,34 @@ pub fn preview_orb() -> Mesh {
     let mut m = b.into_mesh("Preview");
     // Normals from the triangles: the panel walls are too steep for the sphere's directions
     m.compute_normals();
-    // Body and base both run U around the vertical axis, so the tangent is that direction (a
-    // fraction of the cost of the general tangent pass on this many triangles)
+    // Body and base both run U around the vertical axis, at a constant rate per grid column. The
+    // base is a surface of revolution, so its tangent is the direction around the axis (a fraction
+    // of the cost of the general tangent pass on this many triangles). The body's radius changes
+    // with longitude, so its tangent is the central difference of its positions along a grid row;
+    // both seam columns use the columns on either side of the seam. The pole rows, where the row
+    // has no length, use the direction around the axis.
+    let cols = ROWS * 2;
+    let body_vertices = (ROWS + 1) * (cols + 1);
+    let around = |p: Vec3| Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
     m.tangents = m
         .positions
         .iter()
         .zip(&m.normals)
-        .map(|(p, n)| {
-            let around = Vec3::new(p.z, 0.0, -p.x).try_normalize().unwrap_or(Vec3::X);
-            (around - *n * n.dot(around)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector()).extend(1.0)
+        .enumerate()
+        .map(|(k, (p, n))| {
+            let (i, j) = (k / (cols + 1), k % (cols + 1));
+            let along_u = if k < body_vertices && i > 0 && i < ROWS {
+                let (prev, next) = if j == 0 || j == cols { (cols - 1, 1) } else { (j - 1, j + 1) };
+                let row = i * (cols + 1);
+                m.positions[row + next] - m.positions[row + prev]
+            } else {
+                around(*p)
+            };
+            (along_u - *n * n.dot(along_u))
+                .try_normalize()
+                .or_else(|| (around(*p) - *n * n.dot(around(*p))).try_normalize())
+                .unwrap_or_else(|| n.any_orthonormal_vector())
+                .extend(1.0)
         })
         .collect();
     m
@@ -322,14 +362,19 @@ fn preview_orb_radius(d: Vec3) -> f32 {
     radius + relief
 }
 
+fn circle_sample(column: usize, segments: usize) -> Vec3 {
+    let angle = if column == segments { PI * 1.5 } else { column as f32 / segments as f32 * TAU + PI * 1.5 };
+    Vec3::new(angle.cos(), 0.0, -angle.sin())
+}
+
 /// A flat disk facing up (+Y) or down, with planar UVs inside `r`.
 fn disk_into(b: &mut Builder, center: Vec3, radius: f32, up: bool, segs: usize, r: UvRect) {
     let n = if up { Vec3::Y } else { Vec3::NEG_Y };
     let c = b.vert(center, n, r.map(0.5, 0.5));
     let first = b.p.len() as u32;
     for j in 0..segs {
-        let a = j as f32 / segs as f32 * TAU;
-        let (x, z) = (a.cos(), a.sin());
+        let sample = circle_sample(j, segs);
+        let (x, z) = (sample.x, sample.z);
         // Top view: +X right, +Z down the texture; bottom view mirrors X.
         let uv = if up { r.map(0.5 + x * 0.5, 0.5 + z * 0.5) } else { r.map(0.5 + x * 0.5, 0.5 - z * 0.5) };
         b.vert(center + Vec3::new(x, 0.0, z) * radius, n, uv);
@@ -337,9 +382,9 @@ fn disk_into(b: &mut Builder, center: Vec3, radius: f32, up: bool, segs: usize, 
     for j in 0..segs as u32 {
         let (a, bb) = (first + j, first + (j + 1) % segs as u32);
         if up {
-            b.idx.extend_from_slice(&[c, bb, a]);
-        } else {
             b.idx.extend_from_slice(&[c, a, bb]);
+        } else {
+            b.idx.extend_from_slice(&[c, bb, a]);
         }
         b.diag.push(0);
     }
@@ -361,8 +406,8 @@ pub fn torus(major: f32, minor: f32, segs: usize, sides: usize) -> Mesh {
     let (segs, sides) = (segs.max(3), sides.max(3));
     b.grid(sides, segs, |i, j| {
         let (u, v) = (j as f32 / segs as f32, i as f32 / sides as f32);
-        let phi = u * TAU + PI * 1.5;
-        let theta = v * TAU;
+        let phi = if j == segs { PI * 1.5 } else { u * TAU + PI * 1.5 };
+        let theta = if i == sides { 0.0 } else { v * TAU };
         let dir = Vec3::new(phi.cos(), 0.0, -phi.sin());
         let n = dir * theta.cos() - Vec3::Y * theta.sin();
         (dir * major + n * minor, n, Vec2::new(u, v))
@@ -466,8 +511,8 @@ pub fn builtin(id: &str) -> Option<Mesh> {
     Some(match id {
         "material_ball" | "materialball" | "ball" => material_ball(),
         "sphere" => sphere(1.0, 128, 64),
-        "cube" => cube(2.0),
-        "rounded_cube" | "roundedcube" | "box" => rounded_box(Vec3::ONE, 0.15),
+        "cube" => cube(2.0).ok()?,
+        "rounded_cube" | "roundedcube" | "box" => rounded_box(Vec3::ONE, 0.15).ok()?,
         "cylinder" => cylinder(1.0, 2.0, 96),
         "torus" => torus(1.0, 0.35, 128, 48),
         "plane" => plane(2.0, 16),
@@ -494,10 +539,189 @@ pub const BUILTINS: [(&str, &str); 9] = [
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lathe_profile_uvs_are_independent_of_height() {
+        let side_range = |mesh: &Mesh| {
+            mesh.uvs
+                .iter()
+                .zip(&mesh.normals)
+                .filter(|(_, normal)| normal.y.abs() < 0.5)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (uv, _)| (lo.min(uv.y), hi.max(uv.y)))
+        };
+        let expected = side_range(&cylinder(1.0, 1.0, 16));
+        let actual = side_range(&cylinder(1.0, 1e-20, 16));
+        assert!((actual.0 - expected.0).abs() < 1e-6 && (actual.1 - expected.1).abs() < 1e-6, "{actual:?} {expected:?}");
+    }
+
+    #[test]
+    fn tall_cylinders_keep_finite_profile_uvs_and_unit_normals() {
+        let mesh = cylinder(1.0, 1e20, 16);
+        mesh.validate().unwrap();
+        assert!(mesh.uvs.iter().all(|uv| uv.is_finite() && uv.min_element() >= 0.0 && uv.max_element() <= 1.0));
+        assert!(mesh.normals.iter().all(|normal| normal.is_finite() && (normal.length_squared() - 1.0).abs() < 1e-5));
+    }
+
+    #[test]
+    fn accepted_small_box_dimensions_are_preserved() {
+        let cube = cube(1e-7).unwrap();
+        let (lo, hi) = cube.bounds();
+        assert_eq!(hi - lo, Vec3::splat(1e-7));
+        let half = Vec3::new(5e-8, 2e-7, 3e-7);
+        let mesh = rounded_box(half, 0.0).unwrap();
+        let (lo, hi) = mesh.bounds();
+        assert_eq!((lo, hi), (-half, half));
+    }
+
+    #[test]
+    fn rounded_box_face_boundaries_share_exact_positions() {
+        for (half, bevel) in [(1.038, 0.037), (1e21, 1e20)] {
+            let mut builder = Builder::default();
+            rounded_box_into(&mut builder, Vec3::ZERO, Vec3::splat(half), bevel, UvRect::FULL);
+            assert!(builder.n[0].abs().min_element() > 0.5, "rounded corner normal {:?}, half={half}", builder.n[0]);
+            let key = |p: Vec3| p.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+            let mut counts = std::collections::HashMap::new();
+            for &position in &builder.p {
+                *counts.entry(key(position)).or_insert(0usize) += 1;
+            }
+            let side = 23;
+            for face in 0..6 {
+                for row in 0..side {
+                    for column in 0..side {
+                        if row == 0 || column == 0 || row == side - 1 || column == side - 1 {
+                            let position = builder.p[face * side * side + row * side + column];
+                            assert!(counts[&key(position)] >= 2, "unmatched boundary {position:?}, half={half}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cylinder_caps_match_the_wall_at_every_segment_count() {
+        for segments in [3, 6, 7, 32] {
+            let mesh = cylinder(1.0, 2.0, segments);
+            for row in 0..=1 {
+                let (first, last) = (row * (segments + 1), row * (segments + 1) + segments);
+                assert_eq!(mesh.positions[first], mesh.positions[last]);
+                assert_eq!(mesh.normals[first], mesh.normals[last]);
+                assert!(mesh.uvs[first].x < mesh.uvs[last].x);
+            }
+            for y in [-1.0, 1.0] {
+                let wall: Vec<_> = mesh
+                    .positions
+                    .iter()
+                    .zip(&mesh.normals)
+                    .filter_map(|(position, normal)| (position.y == y && normal.y == 0.0).then_some(*position))
+                    .collect();
+                let rim: Vec<_> = mesh
+                    .positions
+                    .iter()
+                    .zip(&mesh.normals)
+                    .filter_map(|(position, normal)| {
+                        (position.y == y && normal.y != 0.0 && position.x * position.x + position.z * position.z > 0.5).then_some(*position)
+                    })
+                    .collect();
+                assert_eq!(rim.len(), segments);
+                assert!(rim.iter().all(|position| wall.contains(position)), "{segments} segments at height {y}: {rim:?} vs {wall:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_poles_use_identical_endpoint_positions() {
+        for segments in [3, 7, 32] {
+            let rings = 8;
+            let mesh = sphere(1.0, segments, rings);
+            for (row, expected) in [(0, Vec3::Y), (rings, -Vec3::Y)] {
+                for column in 0..=segments {
+                    let index = row * (segments + 1) + column;
+                    assert_eq!(mesh.positions[index], expected);
+                    assert_eq!(mesh.normals[index], expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sphere_geometry_closes_its_longitudinal_uv_seam_exactly() {
+        for segments in [3, 7, 32] {
+            let rings = 8;
+            let mesh = sphere(1.0, segments, rings);
+            let width = segments + 1;
+            for row in 0..=rings {
+                let (a, b) = (row * width, row * width + segments);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "seam row {row}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "seam normal row {row}");
+                assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn torus_geometry_closes_both_uv_seams_exactly() {
+        for (segs, sides) in [(3, 3), (7, 5), (32, 12)] {
+            let mesh = torus(1.0, 0.35, segs, sides);
+            let width = segs + 1;
+            for row in 0..=sides {
+                let (a, b) = (row * width, row * width + segs);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "u seam row {row}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "u seam normal row {row}");
+                assert_eq!((mesh.uvs[a].x, mesh.uvs[b].x), (0.0, 1.0));
+            }
+            for col in 0..=segs {
+                let (a, b) = (col, sides * width + col);
+                assert_eq!(mesh.positions[a], mesh.positions[b], "v seam column {col}");
+                assert_eq!(mesh.normals[a], mesh.normals[b], "v seam normal column {col}");
+                assert_eq!((mesh.uvs[a].y, mesh.uvs[b].y), (0.0, 1.0));
+            }
+        }
+    }
+
     use super::*;
 
+    #[test]
+    fn invalid_cube_dimensions_do_not_panic() {
+        for size in [-1.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let result = std::panic::catch_unwind(|| cube(size));
+            assert!(result.is_ok(), "cube({size}) panicked");
+            assert!(result.unwrap().is_err(), "cube({size}) must reject invalid dimensions");
+        }
+    }
+
+    #[test]
+    fn invalid_rounded_box_dimensions_do_not_panic() {
+        for axis in 0..3 {
+            for value in [-1.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+                let mut half = Vec3::ONE;
+                half[axis] = value;
+                let result = std::panic::catch_unwind(|| rounded_box(half, 0.0));
+                assert!(result.is_ok(), "rounded_box({half:?}) panicked");
+                assert!(result.unwrap().is_err(), "rounded_box({half:?}) must reject invalid dimensions");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_box_bevels_are_rejected_instead_of_clamped() {
+        for bevel in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.950001] {
+            assert!(rounded_box(Vec3::ONE, bevel).is_err(), "{bevel}");
+        }
+        for bevel in [0.0, 0.95] {
+            assert!(rounded_box(Vec3::ONE, bevel).is_ok(), "{bevel}");
+        }
+        assert!(cube(2.0).is_ok());
+    }
+
+    #[test]
+    fn large_finite_box_extents_keep_generated_positions_finite() {
+        let mesh = rounded_box(Vec3::new(1e38, 1.0, 1.0), 0.0).unwrap();
+        assert!(mesh.positions.iter().all(|p| p.is_finite()));
+    }
+
     /// Every triangle's winding agrees with its vertex normals, UVs stay in 0..1 (u in 0..max_u),
-    /// and the UV mapping is not mirrored (tangent handedness +1).
+    /// tangent frames are unit length and perpendicular to their normals, and the UV mapping is
+    /// not mirrored (tangent handedness +1).
     fn check(m: &Mesh, max_u: f32) {
         m.validate().unwrap();
         let mut bad = 0;
@@ -516,8 +740,55 @@ mod tests {
         for uv in &m.uvs {
             assert!((0.0..=max_u).contains(&uv.x) && (0.0..=1.0).contains(&uv.y), "{uv:?}");
         }
+        for (index, tangent) in m.tangents.iter().enumerate() {
+            let normal = m.normals[index];
+            assert!(tangent.truncate().is_finite(), "{tangent:?}");
+            assert!((tangent.truncate().length() - 1.0).abs() < 1e-3, "{tangent:?}");
+            assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
+            assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
+        }
         let mirrored = m.tangents.iter().filter(|t| t.w < 0.0).count();
         assert!(mirrored * 50 < m.tangents.len().max(1), "{mirrored} mirrored tangents");
+        // glTF UVs run v down the image, and the bitangent `cross(N, T) * w` points up it.
+        let (mut opposed, mut tested) = (0, 0);
+        for &[a, b, c] in m.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let (d1, d2) = (m.uvs[b].as_dvec2() - m.uvs[a].as_dvec2(), m.uvs[c].as_dvec2() - m.uvs[a].as_dvec2());
+            let determinant = d1.perp_dot(d2);
+            if determinant == 0.0 {
+                continue;
+            }
+            let (e1, e2) = (m.positions[b].as_dvec3() - m.positions[a].as_dvec3(), m.positions[c].as_dvec3() - m.positions[a].as_dvec3());
+            let Some(increasing_v) = ((e2 * d1.x - e1 * d2.x) / determinant).try_normalize() else { continue };
+            for vertex in [a, b, c] {
+                let tangent = m.tangents[vertex];
+                let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
+                tested += 1;
+                let alignment = reconstructed.dot(-increasing_v);
+                assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
+                opposed += usize::from(alignment < 0.0);
+            }
+        }
+        assert!(tested > 0);
+        assert!(opposed * 50 < tested, "{opposed} bitangents point down the image");
+    }
+
+    #[test]
+    fn check_rejects_invalid_tangent_frames() {
+        let mesh = cube(2.0).unwrap();
+        for tangent in [
+            Vec3::ZERO.extend(1.0),
+            (mesh.tangents[0].truncate() * 0.5).extend(mesh.tangents[0].w),
+            mesh.normals[0].extend(mesh.tangents[0].w),
+            Vec3::splat(f32::NAN).extend(1.0),
+            Vec3::splat(f32::INFINITY).extend(1.0),
+            mesh.tangents[0].truncate().extend(0.0),
+            mesh.tangents[0].truncate().extend(f32::NAN),
+        ] {
+            let mut invalid = mesh.clone();
+            invalid.tangents[0] = tangent;
+            assert!(std::panic::catch_unwind(|| check(&invalid, 1.0)).is_err(), "{tangent:?}");
+        }
     }
 
     #[test]
@@ -545,6 +816,62 @@ mod tests {
         let rim = (1.0 - ORB_CUT * ORB_CUT).sqrt() / ORB_CUT;
         let (dome, valley) = (front_depth(0.2), front_depth(rim * ORB_PANEL_VALLEY));
         assert!(dome > ORB_CUT && valley < ORB_CUT - 0.05, "dome {dome}, valley {valley}");
+    }
+
+    #[test]
+    fn preview_orb_tangents_follow_u_on_the_flat_back_face() {
+        let m = preview_orb();
+        let mut reference = m.clone();
+        reference.compute_tangents();
+        // Inside the flat back face, away from its rim blend and the slot, the general tangent
+        // pass follows the direction in which U grows on the deformed surface
+        let mut checked = 0;
+        for (k, (p, n)) in m.positions.iter().zip(&m.normals).enumerate() {
+            if n.dot(-Vec3::Z) < 0.99999 || p.z > -ORB_CUT + 1e-4 || Vec2::new(p.x, p.y).length() > 0.4 || (p.y + 0.03).abs() < 0.12 {
+                continue;
+            }
+            let (t, r) = (m.tangents[k], reference.tangents[k]);
+            assert!(t.truncate().dot(r.truncate()) > 0.9999, "vertex {k} at {p:?}: tangent {t:?}, surface tangent {r:?}");
+            assert_eq!(t.w, r.w, "vertex {k} at {p:?}: handedness");
+            checked += 1;
+        }
+        assert!(checked > 1000, "only {checked} back face vertices checked");
+    }
+
+    #[test]
+    fn cylinder_caps_share_the_side_rim_samples() {
+        let bits = |p: Vec3| p.to_array().map(f32::to_bits);
+        for segs in [3, 5, 6, 7, 8, 11, 13, 17, 31, 64, 100, 257] {
+            let m = cylinder(1.0, 2.0, segs);
+            let side: Vec<Vec3> = (0..m.positions.len()).filter(|&i| m.normals[i].y.abs() < 1e-4).map(|i| m.positions[i]).collect();
+            let rim = (0..m.positions.len()).filter(|&i| m.normals[i].y.abs() > 0.99 && Vec2::new(m.positions[i].x, m.positions[i].z).length() > 0.5);
+            for i in rim {
+                let p = m.positions[i];
+                assert!(side.iter().any(|&s| bits(s) == bits(p)), "segs {segs}: cap rim vertex {p:?} is not bit-identical to a side rim sample");
+            }
+            // Every side edge along a rim has a cap edge with the same end positions.
+            let edges = |cap: bool| {
+                let mut out = std::collections::HashSet::new();
+                for t in m.indices.as_chunks::<3>().0 {
+                    let is_cap = m.normals[t[0] as usize].y.abs() > 0.99;
+                    if is_cap != cap {
+                        continue;
+                    }
+                    for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        let (pa, pb) = (m.positions[a as usize], m.positions[b as usize]);
+                        let on_rim = |p: Vec3| p.y.abs() == 1.0 && Vec2::new(p.x, p.z).length() > 0.5;
+                        if on_rim(pa) && on_rim(pb) && pa.y == pb.y {
+                            let (ka, kb) = (bits(pa), bits(pb));
+                            out.insert(if ka < kb { (ka, kb) } else { (kb, ka) });
+                        }
+                    }
+                }
+                out
+            };
+            let (side_edges, cap_edges) = (edges(false), edges(true));
+            assert_eq!(side_edges.len(), 2 * segs, "segs {segs}: side rim edges");
+            assert!(side_edges.is_subset(&cap_edges), "segs {segs}: a side rim edge has no cap edge with the same end positions");
+        }
     }
 
     #[test]

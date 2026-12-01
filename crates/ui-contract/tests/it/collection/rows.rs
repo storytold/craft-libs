@@ -9,7 +9,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Props as _, Role, SelectMode, ShowCollection as _, request_rename,
+    MeasureCx, PartsCx, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, request_rename,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
@@ -161,6 +161,8 @@ struct Probe<'a> {
     rename: Option<(&'a str, &'a Cell<bool>)>,
     /// The typed Enter the rename field reports, one per `Typing::press`.
     typing: Option<&'a Typing>,
+    section_rename: bool,
+    room_rows: bool,
 }
 
 impl<'a> Probe<'a> {
@@ -174,6 +176,8 @@ impl<'a> Probe<'a> {
             auto: false,
             rename: None,
             typing: None,
+            section_rename: false,
+            room_rows: false,
         }
     }
 
@@ -237,6 +241,21 @@ impl Collection for Probe<'_> {
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
         if self.auto { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) }
+    }
+
+    fn item_layout_in_room(
+        &self,
+        _: Option<SpanLayout>,
+        source: &dyn ItemSource<usize>,
+        room: Vec2,
+        _: Option<Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpanLayout {
+        if self.room_rows { SpanLayout::new(source, room.x, room.y / source.len().max(1) as f32) } else { self.item_layout(source, room.x, cx) }
+    }
+
+    fn can_rename_section(&self, _: &usize) -> bool {
+        self.section_rename
     }
 
     fn rename_draft(&self, _: &usize) -> Option<String> {
@@ -335,6 +354,91 @@ impl Collection for Sheet<'_> {
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
+}
+
+/// Section eligibility preserves its identity and selection exclusion; cancellation withdraws starts and ends a live editor.
+#[trial]
+fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
+    let (log, typing) = (Log::new(), Typing::new());
+    let mut words = Words::flat(&["Group", "Item"]);
+    words.sections.push(0);
+    let eligible = Cell::new(false);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Multi).id_salt("sections").typing("Group", &typing);
+            list.section_rename = eligible.get();
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), 0, "sections do not rename without eligibility");
+    eligible.set(true);
+    request_rename(&frames.ctx, log.id(), &0usize);
+    cancel_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), 0, "cancellation also withdraws a pending start");
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    let shown = typing.shown.get();
+    assert!(shown > 0, "the eligible section has an editor");
+    assert!(!log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "renaming a section never selects it");
+    cancel_rename::<usize>(&frames.ctx, log.id());
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "a cancelled editor stays closed");
+    let reasons: Vec<_> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Cancel { reason, .. }) => Some(*reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, [CancelReason::HostChanged], "host cancellation stays distinct from an Escape key");
+    request_rename(&frames.ctx, log.id(), &0usize);
+    frames.idle(3, &mut show);
+    assert!(typing.shown.get() > shown, "a later request starts a fresh lifecycle");
+    let begins: Vec<_> = log
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Begin { id, .. }) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(begins.len(), 2);
+    assert_ne!(begins[0], begins[1], "the fresh editor owns its own gesture");
+}
+
+/// A collection that fits its rows to the room must receive height changes before deciding its extent and scroll range.
+#[trial]
+fn collection_layout_receives_the_current_room_before_scrolling() {
+    let log = Log::new();
+    let room = Cell::new(VIEW);
+    let words = Words::flat(&["One", "Two", "Three"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, room.get()), |ui| {
+            let mut list = Probe::new(SelectMode::Single).id_salt("room");
+            list.room_rows = true;
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    frames.idle(3, &mut show);
+    let before = log.rect(0);
+    room.set(Vec2::new(VIEW.x * 0.75, VIEW.y * 0.6));
+    frames.idle(3, &mut show);
+    let after = log.rect(0);
+    assert!(after.height() < before.height() && after.width() < before.width(), "both current room dimensions reach the layout");
+    let last = log.rect(words.words.len() - 1);
+    assert!(Rect::from_min_size(ORIGIN, room.get()).expand(SAME).contains_rect(last), "the fitted last row stays in view");
+    frames.frame(vec![pointer::moved(last.center()), pointer::wheel(-VIEW.y)], &mut show);
+    frames.idle(2, &mut show);
+    assert!((log.rect(0).top() - after.top()).abs() <= SAME, "fitting leaves no stale scrolling extent");
 }
 
 /// A key press and release with the focus record cleared first, so it holds only what the key's frames saw.

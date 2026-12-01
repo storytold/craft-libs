@@ -644,6 +644,32 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
 }
 
+/// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
+/// viewport, not a layer above it.
+#[trial]
+fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::testing::wheel::{register, take};
+    let windows = Windows::new();
+    let view = egui::Id::unique("tool_window_view");
+    let taken = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
+                if let Some(scroll) = take(ui.ctx(), view) {
+                    taken.set(Some(scroll));
+                }
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    frame(vec![wheel(-30.0)]);
+    assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
+}
+
 /// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
 /// pointer there does not scroll.
 #[trial]
@@ -1144,6 +1170,85 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
     assert!(!own_window(&out) && in_root(&out), "the main window went full screen: the dialog shows in it and is still open");
 }
 
+/// A viewport mount whose spec opens over a full-screen window (a presenter's window beside its show) keeps a window
+/// of its own from a full-screen, or on Wayland maximized, main window, where a mount without it shows in that window.
+#[trial]
+fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("Presenter", Some(WindowSpec::tool().over_full_screen(true))).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
+    for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(frame(&windows));
+        }
+        let out = out.expect("the frames ran");
+        let case = format!("{backend:?}, full screen {fullscreen}, maximized {maximized}");
+        assert!(own_window(&out, "Presenter"), "{case}: the window that opens over full screen has its own");
+        assert!(!own_window(&out, "Tool"), "{case}: another mount shows in the main window");
+    }
+}
+
+/// A container whose header the OS title bar stands for, recording whether its header ran.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Titled {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    header: Rc<Cell<bool>>,
+}
+
+impl Component for Titled {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TitledStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Titled {
+    fn header(&mut self, _: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        self.header.set(true);
+    }
+}
+
+/// A header the OS title bar stands for is left out in an OS window of its own whose frame the OS draws, and kept in
+/// a window the app frames and in the layer that stands in for the window over a full-screen main window.
+#[trial]
+fn the_os_title_bar_stands_for_a_header_only_in_an_os_framed_window() {
+    let header_ran = |windows: &Windows, chrome: WindowChrome| {
+        let ran = Rc::new(Cell::new(false));
+        for _ in 0..3 {
+            ran.set(false);
+            windows.frame(vec![], vec![], |ui| {
+                let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document().chrome(chrome));
+                let props = ContainerProps::new().mount(mount).header(craft_ui::contract::HeaderRegion::new().os_title(true));
+                Titled { common: Common::new(), props, header: Rc::clone(&ran) }.label("Second").id_salt("second").show(ui, |_, _| {});
+            });
+        }
+        ran.get()
+    };
+    assert!(!header_ran(&Windows::new(), WindowChrome::Native), "the OS title bar stands for the header");
+    assert!(header_ran(&Windows::new(), WindowChrome::Integrated), "a window the app frames keeps the header");
+    let layer = Windows::new();
+    layer.root_info(ViewportInfo { fullscreen: Some(true), ..ViewportInfo::default() });
+    assert!(header_ran(&layer, WindowChrome::Native), "the layer keeps the header");
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
@@ -1337,31 +1442,36 @@ fn a_window_focus_loss_releases_injected_held_keys() {
 }
 
 /// A withdrawal after a step whose pass ran keeps the rest of that step's request (a key press's own release, when the
-/// press opened a dialog that changed the document) and drops the requests queued behind it.
+/// press opened a dialog that changed the document), drops the click at a point queued behind it, whose point now
+/// means another place, and keeps the key queued behind that, which goes to the focus current when it runs.
 #[trial]
-fn a_withdrawal_keeps_the_rest_of_the_request_whose_step_ran() {
+fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
-    let (a_down, b_pressed) = (Cell::new(false), Cell::new(false));
+    let (a_down, b_pressed, clicked) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             ui.ctx().input(|input| {
                 a_down.set(input.key_down(egui::Key::A));
                 b_pressed.set(b_pressed.get() || input.key_pressed(egui::Key::B));
+                clicked.set(clicked.get() || input.pointer.primary_pressed());
             });
         });
     };
     frame();
     host.inject_key(ViewportId::ROOT, Key::A, Mods::NONE, false);
+    host.inject_click(ViewportId::ROOT, Pos2::new(40.0, 40.0), PointerButton::Primary, 1, Mods::NONE, false);
     host.inject_key(ViewportId::ROOT, Key::B, Mods::NONE, false);
     frame();
     assert!(a_down.get(), "the press of A ran");
     host.withdraw_injected(ViewportId::ROOT);
-    for _ in 0..6 {
+    for _ in 0..8 {
         frame();
     }
     assert!(!a_down.get(), "A's own release still came");
-    assert!(!b_pressed.get(), "the request behind it was dropped");
+    assert!(!clicked.get(), "the click at a point behind it was dropped");
+    assert!(b_pressed.get(), "the key behind the click still ran");
+    assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
 }
 
@@ -1804,4 +1914,34 @@ fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
         }
         assert!(seen.get().primary, "{policy:?}: the injected click reaches the window: {:?}", seen.get());
     }
+}
+
+/// A child window that one pass of a frame leaves out and the next shows again, as a popup that closes and opens
+/// again within a frame, while its OS window stays open: egui drops the viewport and counts its passes from zero again.
+/// A component that the window shows before it closes, and again from its third pass after it opens, runs once in
+/// each of its passes, as it would in a window opened for the first time.
+#[trial]
+fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_once_a_pass() {
+    let windows = Windows::new();
+    let seen = RefCell::new(Seen::default());
+    // The window's passes in each frame: 0, 1 and 2 with the component; it opens again as pass 0 in the second pass
+    // of frame 3, then 1 without the component and 2 and 3 with it.
+    let frames = [(false, true), (false, true), (false, true), (true, false), (false, false), (false, true), (false, true)];
+    for (frame, (reopens, shows)) in frames.into_iter().enumerate() {
+        let mut passes = 0;
+        windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            if reopens && passes == 1 {
+                ui.ctx().request_discard("the child window opens again in the next pass");
+                return;
+            }
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                if shows {
+                    Probe::new(&seen).label("Kid").id_salt("kid").show(cui);
+                }
+            });
+        });
+        assert_eq!(passes, if reopens { 2 } else { 1 }, "frame {frame}");
+    }
+    assert!(seen.borrow().id.is_some(), "the child window ran its component");
 }
