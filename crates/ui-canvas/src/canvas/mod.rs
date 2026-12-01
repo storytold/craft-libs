@@ -652,10 +652,9 @@ impl<'a> Canvas<'a> {
         let shown = motion.animation.shown(&target, progress);
         // Zoom and centre interpolate independently: valid endpoints can still lose the image strip in between.
         // Constrain only the displayed image view; the requested target and other bounds policies stay as settled.
-        let shown = clamped(shown, bounds.filter(|target| target.scroll == ScrollBounds::Image), &self.navigation);
-        if bounds.is_some_and(|target| target.scroll == ScrollBounds::Image) {
-            motion.animation.record_shown(shown);
-        }
+        let image_bounds = bounds.filter(|target| target.scroll == ScrollBounds::Image);
+        let shown = clamped(shown, image_bounds, &self.navigation);
+        motion.animation.record_shown(image_bounds.map(|_| shown));
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
