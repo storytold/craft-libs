@@ -1,9 +1,11 @@
 //! photocraft#16776: Overscroll off keeps the same visible image strip for a document larger on both axes.
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
-use craft_behavior::{Axis, CanvasView};
+use craft_behavior::{Axis, CanvasView, MotionMode};
 use craft_keymap::Platform;
-use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewTarget, tool_pass};
+use craft_ui::canvas::{
+    Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewCommands, ViewRequest, ViewTarget, tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
@@ -124,5 +126,51 @@ fn overscroll_off_preserves_fitting_and_single_axis_limits() {
         } else {
             assert!((image.center().y - ROOM.center().y).abs() < 0.1, "a fitting height stays centred");
         }
+    }
+}
+
+#[trial]
+fn overscroll_off_image_strip_stays_visible_during_animated_zoom() {
+    for end in [false, true] {
+        let mut start = CanvasView::new(ROOM, Point::new(if end { 10000.0 } else { -10000.0 }, if end { 10000.0 } else { -10000.0 }), 1.0);
+        CanvasScrollbars::clamp_image(&mut start, DocRect::from_origin_size(Point::ZERO, DOCUMENT));
+        let view = Rc::new(Cell::new(start));
+        let space = Rc::new(Cell::new(None));
+        let queue = Rc::new(RefCell::new(Vec::<ViewRequest>::new()));
+        let (given, seen, asked) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&queue));
+        let mut navigation = NavigationOptions::default();
+        navigation.overscroll = false;
+        navigation.animated_zoom = true;
+        let mut fixture = Fixture::new(move |ui| {
+            let commands = std::mem::take(&mut *asked.borrow_mut());
+            let output = Canvas::new("Document")
+                .document(ViewTarget::new(DOCUMENT).scroll(ScrollBounds::Image))
+                .navigation(navigation)
+                .view(given.get())
+                .queued(&commands)
+                .show_at(ui, ROOM, |_, _| {});
+            given.set(output.output.view.unwrap_or(given.get()));
+            seen.set(output.output.space);
+        });
+        fixture.motion(MotionMode::Full).pixels_per_point(1.0).room(ROOM.size()).settle();
+        queue.borrow_mut().push(ViewRequest::Command(ViewCommands::TwoHundredPercent));
+        let mut intermediate = 0;
+        for _ in 0..60 {
+            fixture.frame(vec![]);
+            let space = space.get().expect("the canvas publishes its display view");
+            assert!((space.target().zoom - 2.0).abs() < 1e-9, "the retained target is the requested zoom");
+            assert_image_strip(space.target(), Axis::X, end);
+            assert_image_strip(space.target(), Axis::Y, end);
+            if space.easing() && space.view.zoom > 1.01 && space.view.zoom < 1.99 {
+                intermediate += 1;
+                assert_image_strip(space.view, Axis::X, end);
+                assert_image_strip(space.view, Axis::Y, end);
+            }
+            if !space.easing() {
+                break;
+            }
+        }
+        assert!(intermediate > 0, "the test inspected intermediate displayed frames, not only the target");
+        assert!(!space.get().expect("the final display view").easing(), "the animation completes");
     }
 }
