@@ -177,8 +177,8 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
-    /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
-    field_width: f32,
+    /// The number field's size from this pass's measure, which runs before `paint`.
+    field_size: Vec2,
     /// The field's range alert of this pass, which `finish` reports.
     out_of_range: Option<RangeAlert>,
 }
@@ -246,7 +246,7 @@ impl<'a> SliderField<'a> {
             typed_range: None,
             select_on_focus: false,
             explicit_plus: false,
-            field_width: 0.0,
+            field_size: Vec2::ZERO,
             out_of_range: None,
         }
         .label(label)
@@ -541,9 +541,9 @@ impl Component for SliderField<'_> {
         let look = self.look();
         let slider = cx.child("slider", &mut look.slider(&name, shown, None, None), Proposal::Ideal);
         let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
-        if cx.proposal == Proposal::Ideal {
-            self.field_width = field.x;
-        }
+        // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
+        // so every measure records the size `paint` gives it.
+        self.field_size = field;
         match self.layout {
             SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.inline_gap + field.x, slider.y.max(field.y)),
             SliderFieldLayout::Stacked => Vec2::new(slider.x.max(cx.style.width), cx.style.row.max(field.y) + cx.gap() + slider.y),
@@ -583,7 +583,7 @@ impl Component for SliderField<'_> {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_width),
+            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
             SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row),
         };
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
@@ -658,12 +658,13 @@ fn shown_of(shown: Option<&f64>) -> Mixed<f64> {
 }
 
 /// The slider's and the number field's rects in a room of `size`, in logical coordinates from the start edge: the
-/// field at the end, the slider in the room before it.
-fn arrange(size: Vec2, gap: f32, field_width: f32) -> (Rect, Rect) {
-    let field = field_width.min(size.x);
+/// field at the end, the slider in the room before it. The field keeps its own height on the line's top, where the
+/// slider's track runs, so a slider with captioned marks under its track does not stretch the field over them.
+fn arrange(size: Vec2, gap: f32, field_size: Vec2) -> (Rect, Rect) {
+    let field = field_size.x.min(size.x);
     let track = (size.x - field - gap).max(0.0);
-    let rect = |x: f32, width: f32| Rect::from_min_size(pos2(x, 0.0), Vec2::new(width, size.y));
-    (rect(0.0, track), rect(size.x - field, field))
+    let height = if field_size.y > 0.0 { field_size.y.min(size.y) } else { size.y };
+    (Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(track, size.y)), Rect::from_min_size(pos2(size.x - field, 0.0), Vec2::new(field, height)))
 }
 
 /// The first line's and the slider's rects in a room of `size`, in logical coordinates from the start edge: a line of
