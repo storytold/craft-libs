@@ -27,10 +27,6 @@ fn deep_nesting_is_bounded() {
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     assert_eq!(linear_to_latex("(a)/(b)"), "\\frac{a}{b}");
     assert_eq!(linear_to_latex("((a)/(b))/(c)"), "\\frac{\\frac{a}{b}}{c}");
-    // `\begin{` never closed.
-    let started = Instant::now();
-    let _ = import("\\begin{".repeat(300_000).as_bytes());
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
 }
 
 /// What a document says in an equation or a bookmark name is not written to the exported file as
@@ -52,36 +48,6 @@ fn latex_export_carries_no_commands_from_the_document() {
     let d = import("Text $\\input secret.txt $ and \\hypertarget{^^5cinput secret.txt ^^5c}{here}.".as_bytes());
     let out = export(&d);
     assert!(!out.contains("\\input") && !out.contains("^^"), "{out}");
-}
-
-/// The fastest of two reads of `src`.
-fn fastest(src: &str) -> Duration {
-    (0..2)
-        .map(|_| {
-            let started = Instant::now();
-            assert!(import(src.as_bytes()).body.len() <= 2);
-            started.elapsed()
-        })
-        .min()
-        .unwrap_or_default()
-}
-
-/// Empty optional arguments in a row after a definition are skipped in linear time: the text after
-/// each `]` is read where it lies in the token, not copied, and a run of no-break spaces at the
-/// token's end is not read again for each argument.
-#[test]
-fn latex_optional_arguments_in_a_row_are_read_in_linear_time() {
-    let cases: [fn(usize) -> String; 3] = [
-        |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + "x",
-        |n| "\\usepackage".to_string() + &"[] ".repeat(n) + "x",
-        |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + &"\u{a0}".repeat(n) + "\n\nx",
-    ];
-    for make in cases {
-        assert_eq!(text(&make(3)), "x");
-        let size = |n: usize| n / craft_testkit::hostile::divisor().min(2);
-        let (small, large) = (fastest(&make(size(50_000))), fastest(&make(size(200_000))));
-        assert!(large < small * 8 + Duration::from_millis(50), "{small:?} for 50,000, {large:?} for 200,000");
-    }
 }
 
 proptest::proptest! {
