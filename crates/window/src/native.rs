@@ -1,5 +1,5 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
-//! Windows hit test of an app-drawn frame (snap layouts, native move and resize) and a window's opacity.
+//! Windows hit test of an app-drawn frame (snap layouts, native move and resize), a window's opacity and its animations.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -155,6 +155,20 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             crate::mac::set_opacity(&self.title, opacity)
+        }
+    }
+
+    /// Turns the operating system's animations of the window (minimize, maximize, restore, and on Windows the slide
+    /// out of full screen) off or back on. Returns whether the platform applied it: Windows only, through DWM.
+    pub fn set_animations(&self, on: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::set_animations(self.hwnd, on)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = on;
+            false
         }
     }
 

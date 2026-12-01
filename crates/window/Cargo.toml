@@ -9,6 +9,7 @@ repository.workspace = true
 
 [features]
 # `policy::apply` and `desktop::fits`: the frame decision on an `egui::ViewportBuilder`, and whether a window fits its monitor.
+# `full_screen::FullScreenWindow`: an egui window to OS full screen and back.
 ui = ["dep:egui"]
 # `mac::set_movable`: AppKit's `movable` flag, without egui. `system::SystemWindows`: AppKit's pointer, button and Cmd.
 # `native_menu`: the application menu bar
@@ -41,10 +42,10 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
 # `caps_lock`: the toggle bit of the Caps Lock key, through winsafe's safe wrapper (the workspace forbids `unsafe`).
-# `win32`: the window procedure of an app-drawn frame and layered-window opacity; craft-win32 holds the `unsafe` calls,
-# `raw-window-handle` is the root window's handle from eframe.
+# `win32`: the window procedure of an app-drawn frame, layered-window opacity and the window's DWM animations
+# (`dwm`); craft-win32 holds the `unsafe` calls, `raw-window-handle` is the root window's handle from eframe.
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["dwm", "user"] }
 craft-win32 = { workspace = true }
 raw-window-handle = "0.6"
 

@@ -52,6 +52,11 @@
 //! [`native_menu`] makes the platform's own menu bar (macOS, feature `appkit`) from a plain
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
 //!
+//! # Full screen
+//!
+//! [`full_screen`] (feature `ui`) takes an egui app's window to OS full screen and back, with the Windows workarounds
+//! for a maximized window and the OS animations; what shows in full screen stays the app's.
+//!
 //! # Window restore
 //!
 //! [`restore`] (no egui) decides where a window opens, from the last session's geometry and the
@@ -60,6 +65,8 @@
 
 pub mod capture;
 pub mod desktop;
+#[cfg(feature = "ui")]
+pub mod full_screen;
 mod layout;
 mod list;
 mod lock_state;
