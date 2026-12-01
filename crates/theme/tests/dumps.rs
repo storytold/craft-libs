@@ -180,3 +180,20 @@ fn comfortable_page_spacing_is_production_s() {
     let inset = resolve(theme, appearance, None).tokens.space.inset;
     assert_eq!((inset.page_side, inset.page_margin, inset.page_gap), (70.0, 28.0, 14.0));
 }
+
+#[test]
+fn pdfcraft_dark_text_meets_the_minimum_on_interactive_fills() {
+    for id in ["craft.artcraft", "craft.graphite"] {
+        let theme = builtins().iter().find(|t| t.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|a| a.as_str() == "pdfcraft").unwrap();
+        let appearance =
+            Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+        let c = resolve(theme, appearance, Some(app)).tokens.color;
+        for ground in [c.surface.control, c.state.hover, c.state.pressed] {
+            let faint = craft_theme::contrast_ratio(c.text.faint, ground);
+            let muted = craft_theme::contrast_ratio(c.text.muted, ground);
+            assert!(faint >= craft_theme::text_contrast_min(Contrast::Standard), "{id}: faint text contrast {faint}");
+            assert!(muted >= 1.25 * faint, "{id}: insufficient contrast gap between muted and faint text");
+        }
+    }
+}
