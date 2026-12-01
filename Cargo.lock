@@ -4096,9 +4096,12 @@ dependencies = [
 name = "craft-scopes"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "craft-color",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]

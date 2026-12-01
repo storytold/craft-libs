@@ -2,7 +2,8 @@
 
 Video scope math for a Craft app's scopes panel: the waveform, parade, histogram and the YUV and
 HLS vectorscopes of a frame, as count grids, with numeric summaries and trace images. The crate
-depends only on `craft-color` and `serde`, has no UI, and builds for `wasm32-unknown-unknown`.
+depends only on `craft-color` and `serde`, has no UI, and builds for `wasm32-unknown-unknown`. The
+optional `gpu` feature adds `wgpu` and `bytemuck` for trace images computed on the GPU.
 
 The `scopes` feature of `craft` re-exports this crate as `craft::scopes`.
 
@@ -42,6 +43,18 @@ lookups outside the grid return 0. `Signal::from_fn` cuts a larger size to 1920 
 painters paint nothing for a hand-built grid wider than 1920 columns or taller than 4096 rows, or a
 vectorscope larger than 1023. Summaries leave NaN and infinite samples out.
 
+## GPU trace images
+
+With the `gpu` feature, `gpu::GpuScopes::render` computes the trace image of one scope in compute
+shaders, from a texture the app already has (its presented frame, read with `textureLoad` at the
+positions `Signal` samples) or from a `Signal` that `gpu::SignalTexture` uploads. The result is a
+`gpu::ScopeTexture` in `gpu::OUTPUT_FORMAT` (premultiplied RGBA8), the same image the `paint`
+painters make from the count grids for the same `gpu::ScopeSettings`: the scope, `Params`,
+Brightness gain and whether SDR levels go on the PQ axis. `GpuScopes::new` returns `None` on a
+device without the compute limits it needs; `render` returns `false` for sizes outside the device
+limits or more than 256 waveform rows, and the app then paints on the CPU. Which frame to plot and
+when stays with the app.
+
 ## Definitions
 
 - Y'CbCr from R'G'B' with the matrix's Kr and Kb (ITU-R BT.601-7, BT.709-6, BT.2020-2 NCL), Cb and
@@ -62,7 +75,10 @@ column on its code value and each bar on its vectorscope target cell (BT.601, BT
 to their R'G'B' within 1.5 codes; strided and packed RGBA read the same samples; bad strides, short
 planes and overflowing sizes give errors; the `*_into` functions match the allocating ones and keep
 their buffers across frames; hostile parameters and inconsistent signals stay bounded; HDR bins
-split SDR and stops for any split.
+split SDR and stops for any split. With `--features gpu`, `src/gpu_tests.rs` compares every GPU
+trace image with the `paint` image within one code value on two frames with out-of-range samples
+(clamped and unclamped, BT.709 and BT.601, SDR levels and PQ levels); it is skipped without a
+graphics adapter.
 
 ## Speed
 
