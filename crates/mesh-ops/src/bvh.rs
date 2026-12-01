@@ -465,6 +465,10 @@ impl Bvh {
             let denominator = (f64::from(det.abs()) - f64::from(det_error)).next_down();
             let error = ((f64::from(n_error) + (f64::from(tt.abs()) * f64::from(det_error)).next_up()).next_up() + residual).next_up();
             let t_err = upper_f32((error / denominator).next_up());
+            // A distance within its error bound of f32::MAX + 2^103 may round to infinity.
+            if f64::from(tt.abs()) + f64::from(t_err) >= f64::from(f32::MAX) + 2.0_f64.powi(103) {
+                return Self::hit_tri_wide(t, o, d);
+            }
             (tt > 0.0).then_some((tt, u, v, t_err))
         } else {
             Self::hit_tri_wide(t, o, d)
@@ -517,14 +521,17 @@ impl Bvh {
         let inv = 1.0 / det;
         let (tt, u, v) = (numerator * inv, un * inv, vn * inv);
         let distance = tt as f32;
-        // Among the smallest subnormals a rounded quotient can round across 2^-150 or 3 * 2^-150,
-        // so the exact path rounds it once.
-        if distance.abs() <= f32::from_bits(2) {
-            return Self::hit_tri_exact([a, b, c], o, d);
-        }
         let residual = tt.mul_add(-det, numerator).abs().next_up();
         let denominator = (det.abs() - det_error).next_down();
         let error = ((n_error + (tt.abs() * det_error).next_up()).next_up() + residual).next_up();
+        // Among the smallest subnormals a rounded quotient can round across 2^-150 or 3 * 2^-150,
+        // and within its error bound of f32::MAX + 2^103 across the overflow midpoint, so the
+        // exact path rounds it once.
+        let overflow_midpoint = f64::from(f32::MAX) + 2.0_f64.powi(103);
+        let near_overflow = (tt.abs() - overflow_midpoint).abs() <= (error / denominator).next_up();
+        if distance.abs() <= f32::from_bits(2) || near_overflow {
+            return Self::hit_tri_exact([a, b, c], o, d);
+        }
         let rounding = (tt - f64::from(distance)).abs().next_up();
         let t_err = upper_f32(((error / denominator).next_up() + rounding).next_up());
         (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32, t_err))
@@ -2915,6 +2922,28 @@ mod tests {
             assert_eq!(hit.map(|h| h.0), Some(tiny));
         }
         assert_eq!(review_triangle(below).closest(o, d, f32::MAX).map(|h| h.t), Some(tiny));
+        // A hit at exactly f32::MAX + 2^103, the overflow midpoint, rounds to infinity.
+        let m = f32::MAX;
+        let far = [Vec3::new(0.0, 0.0, m), Vec3::new(49.0, 0.0, m), Vec3::new(0.0, 1.0, m)];
+        let (o, d) = (Vec3::new(1.0, 0.25, -(2.0_f32.powi(103))), Vec3::Z);
+        let corners = far.map(|v| v.as_dvec3());
+        for hit in [Bvh::hit_tri(&far, o, d), Bvh::hit_tri_wide(&far, o, d), Bvh::hit_tri_exact(corners, o.as_dvec3(), d.as_dvec3())] {
+            assert_eq!(hit.map(|h| h.0), None);
+        }
+        assert!(review_triangle(far).closest(o, d, f32::INFINITY).is_none());
+        assert!(!review_triangle(far).occluded(o, d, f32::INFINITY));
+        // An origin 2^79 nearer puts the hit just below the midpoint, so it rounds to f32::MAX.
+        let o = Vec3::new(1.0, 0.25, -(2.0_f32.powi(103)) + 2.0_f32.powi(79));
+        assert_eq!(review_triangle(far).closest(o, d, f32::INFINITY).map(|h| h.t), Some(f32::MAX));
+        assert!(review_triangle(far).occluded(o, d, f32::INFINITY));
+        // The f32 path estimates this hit at f32::MAX.next_down(), more than half a unit below
+        // the overflow midpoint, while the exact distance is past it.
+        let z = f32::from_bits(0x7b7f_ffff);
+        let far = [Vec3::new(0.0, 0.0, z), Vec3::new(3.2, 0.0, z), Vec3::new(0.0, 14.72, z)];
+        let (o, d) = (Vec3::new(0.8, 3.68, 0.0), Vec3::new(0.0, 0.0, f32::from_bits(0x3b7f_ffff)));
+        assert_eq!(Bvh::hit_tri(&far, o, d).map(|h| h.0), None);
+        assert!(review_triangle(far).closest(o, d, f32::INFINITY).is_none());
+        assert!(!review_triangle(far).occluded(o, d, f32::INFINITY));
     }
 
     #[test]
