@@ -269,6 +269,8 @@ fn bad_configurations_and_frames_are_errors() {
     assert_eq!(new(0, 16), Some(Error::InvalidDimensions(0, 16)));
     assert_eq!(new(17, 16), Some(Error::InvalidDimensions(17, 16)));
     assert_eq!(new(8192, 16), Some(Error::InvalidDimensions(8192, 16)));
+    assert_eq!(new(976, 960), Some(Error::InvalidDimensions(976, 960)));
+    assert!(Encoder::new(EncoderConfig::new(960, 960, 25, 1)).is_ok());
     assert!(matches!(Encoder::new(EncoderConfig::new(16, 16, 0, 1)), Err(Error::InvalidFrameRate(0, 1))));
     assert!(matches!(Encoder::new(EncoderConfig::new(16, 16, 70000, 1)), Err(Error::InvalidFrameRate(..))));
     assert!(Encoder::new(EncoderConfig::new(16, 16, 140000, 2)).is_err());
@@ -427,6 +429,7 @@ fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
 
     cfg.b_frames = 1;
     let Encoded { packets: unpacked_pkts, recon: unpacked_recon, .. } = encode(cfg.clone(), 19);
+    assert!(unpacked_pkts.iter().all(|p| p.quant == 3), "fixed quantiser applies to B-VOPs too");
     cfg.packed_b_frames = true;
     let Encoded { packets: packed_pkts, recon: packed_recon, .. } = encode(cfg, 19);
     assert_eq!(packed_pkts.len(), 19, "packed B-frames with b_frames=1 produce one packet per input frame");
@@ -441,6 +444,13 @@ fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
     assert_eq!(vop_starts, 2, "packed packet carries P-VOP + B-VOP");
     assert!(packed_pkts[2].data.starts_with(&[0, 0, 1, 0xB6]));
     assert!(packed_pkts[2].data.len() <= 8, "N-VOP placeholder is compact");
+
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    cfg.keyint = 12;
+    cfg.b_frames = 2;
+    cfg.packed_b_frames = true;
+    check_against_ffmpeg("asp_packed_two_b_frames", cfg, 20, 32.0);
 }
 
 #[test]
@@ -458,5 +468,25 @@ fn asp_config_validation() {
     bad_mat[0] = 8;
     bad_mat[10] = 0;
     cfg.intra_matrix = Some(bad_mat);
-    assert!(matches!(Encoder::new(cfg), Err(Error::InvalidConfig(_))));
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+
+    cfg.b_frames = 1;
+    cfg.intra_matrix = None;
+    cfg.width = 736;
+    cfg.height = 576;
+    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidDimensions(..))));
+    cfg.width = 720;
+    assert!(Encoder::new(cfg).is_ok());
+}
+
+#[test]
+fn packed_bitrate_groups_keep_the_same_rate_control_as_unpackaged_groups() {
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Bitrate { kbps: 500 };
+    cfg.keyint = 30;
+    cfg.b_frames = 2;
+    let Encoded { recon: unpacked, .. } = encode(cfg.clone(), 20);
+    cfg.packed_b_frames = true;
+    let Encoded { recon: packed, .. } = encode(cfg, 20);
+    assert_eq!(packed, unpacked, "packing must not change coded-picture rate accounting");
 }

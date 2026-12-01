@@ -665,15 +665,13 @@ impl PictureCoder<'_> {
         let mut neighbors = [(false, BlockPred::default()); 6];
         let mut benefit = 0i32;
 
-        let mut temp_dc = DcAcStore { y: dc.y.clone(), yw: dc.yw, c: [dc.c[0].clone(), dc.c[1].clone()], cw: dc.cw };
-
         for b in 0..6 {
             let px = self.source_block(b, mx, my);
             let mut coef = [0; 64];
             fdct(&px, &mut coef);
             let scaler = dc_scaler(qp, b < 4);
             let qf0 = ((coef[0].max(0) + scaler / 2) / scaler).min(2047 / scaler);
-            let (fp, from_top, neighbor) = temp_dc.predict(b, mx, my, slice_id);
+            let (fp, from_top, neighbor) = dc.predict(b, mx, my, slice_id);
             mb.dc_diff[b] = qf0 - div_round_signed(fp, scaler);
             dc_unquant[b] = qf0 * scaler;
             neighbors[b] = (from_top, neighbor);
@@ -696,14 +694,14 @@ impl PictureCoder<'_> {
                     }
                 }
             }
-            temp_dc.set_intra(b, (mx, my), dc_unquant[b], &raw_qf[b], qp, slice_id);
+            dc.set_intra(b, (mx, my), dc_unquant[b], &raw_qf[b], qp, slice_id);
         }
 
         let use_ac_pred = self.ac_prediction && benefit > 0;
         mb.ac_pred = use_ac_pred;
 
         for b in 0..6 {
-            let (_fp, from_top, neighbor) = dc.predict(b, mx, my, slice_id);
+            let (from_top, neighbor) = neighbors[b];
             let mut qf = raw_qf[b];
             let mut coded = raw_qf[b];
             if use_ac_pred {

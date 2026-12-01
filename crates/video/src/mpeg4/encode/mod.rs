@@ -14,7 +14,7 @@
 //!   horizontal and vertical scans (Tables 7-2 and 7-3); all three coefficient escape modes.
 //! - B-VOPs with direct, interpolate, forward, and backward macroblock modes, in display/decode
 //!   reordered packet mode ([`Encoder::encode_packets`] / [`Encoder::flush`]) or DivX/Xvid
-//!   packed-bitstream mode ([`Encoder::encode`]).
+//!   packed-bitstream mode (also through [`Encoder::encode_packets`] / [`Encoder::flush`]).
 //! - Video packet resync markers (`resync_marker_disable = 0`) for slice-level error resilience.
 //! - Rate control: a constant quantiser, or a 1-pass average bitrate.
 //!
@@ -48,13 +48,16 @@ use tables::{DEFAULT_INTRA_MATRIX, DEFAULT_NON_INTRA_MATRIX};
 /// Largest width or height (the VOL stores 13 bits; sizes are even).
 pub const MAX_SIDE: u32 = 8190;
 
+const MAX_SIMPLE_MACROBLOCKS: usize = 3600;
+const MAX_ASP_MACROBLOCKS: usize = 1620;
+
 /// Largest number of consecutive B-VOPs between anchor VOPs.
 pub const MAX_B_FRAMES: u8 = 8;
 
 /// Encoder errors.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("invalid dimensions {0}x{1} (must be even, non-zero and at most {MAX_SIDE})")]
+    #[error("invalid dimensions {0}x{1} (must be even, non-zero and within {MAX_SIDE} per side and profile level limits)")]
     InvalidDimensions(u32, u32),
     #[error("invalid frame rate {0}/{1} (the reduced numerator must fit in 16 bits)")]
     InvalidFrameRate(u32, u32),
@@ -279,7 +282,10 @@ pub struct Encoder {
 impl Encoder {
     pub fn new(cfg: EncoderConfig) -> Result<Encoder, Error> {
         let (w, h) = (cfg.width, cfg.height);
-        if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > MAX_SIDE || h > MAX_SIDE {
+        let (mb_w, mb_h) = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
+        let asp = cfg.b_frames > 0 || cfg.quarter_sample || cfg.mpeg_quant;
+        let macroblock_limit = if asp { MAX_ASP_MACROBLOCKS } else { MAX_SIMPLE_MACROBLOCKS };
+        if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > MAX_SIDE || h > MAX_SIDE || mb_w * mb_h > macroblock_limit {
             return Err(Error::InvalidDimensions(w, h));
         }
         if cfg.fps_num == 0 || cfg.fps_den == 0 {
@@ -326,8 +332,6 @@ impl Encoder {
                 last_qp: [8; 2],
             }),
         };
-        let (mb_w, mb_h) = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
-        let asp = cfg.b_frames > 0 || cfg.quarter_sample || cfg.mpeg_quant;
         let intra_matrix = cfg.intra_matrix.unwrap_or(DEFAULT_INTRA_MATRIX);
         let non_intra_matrix = cfg.non_intra_matrix.unwrap_or(DEFAULT_NON_INTRA_MATRIX);
         let headers = headers::sequence_headers(&Sequence {
@@ -385,7 +389,8 @@ impl Encoder {
         self.force_key = true;
     }
 
-    /// The decoder's picture for the most recent packet, cropped to the configured size.
+    /// The latest reconstruction, cropped to the configured size: the last picture emitted by an
+    /// encode call, or the current reference after a call that buffered only B-VOP input.
     pub fn reconstruction(&self) -> Option<Reconstruction> {
         if let Some(last) = self.last_recons.last() {
             return Some(last.clone());
@@ -433,8 +438,11 @@ impl Encoder {
         }
     }
 
-    fn b_qp(anchor_qp: u8) -> u8 {
-        (anchor_qp + 1 + anchor_qp / 4).clamp(2, 31)
+    fn b_qp(&self, anchor_qp: u8) -> u8 {
+        match self.cfg.rate {
+            RateControl::Quant(q) => q,
+            RateControl::Bitrate { .. } => (anchor_qp + 1 + anchor_qp / 4).clamp(2, 31),
+        }
     }
 
     fn code_anchor_picture(&mut self, src: &Frame, intra: bool, qp: u8) -> Coded {
@@ -553,7 +561,7 @@ impl Encoder {
         let mut p_writer = BitWriter::new();
         let p_seconds = self.serialize_vop(&mut p_writer, &p_coded, VopCodingType::P, anchor_idx, past_anchor_sec, p_qp);
 
-        let b_qp = Self::b_qp(p_qp);
+        let b_qp = self.b_qp(p_qp);
         let inc = i64::from(self.timing.increment);
         let trd = ((anchor_idx - past_display_idx) as i64) * inc;
         let mut b_codeds = Vec::with_capacity(pending.len());
@@ -570,13 +578,18 @@ impl Encoder {
         if self.cfg.packed_b_frames && !b_codeds.is_empty() {
             // Packed bitstream: pack P-VOP + B-VOPs into the first packet, then emit one N-VOP
             // placeholder per packed B-VOP (a total of <= 7 bytes).
+            let p_bits = p_writer.bit_len();
+            if let Some(r) = &mut self.rate {
+                r.update(false, p_bits, p_qp);
+            }
             for &(b_idx, ref b_coded) in &b_codeds {
+                let before = p_writer.bit_len();
                 self.serialize_vop(&mut p_writer, b_coded, VopCodingType::B, b_idx, past_anchor_sec, b_qp);
+                if let Some(r) = &mut self.rate {
+                    r.update(false, p_writer.bit_len() - before, b_qp);
+                }
             }
             let first_data = p_writer.finish();
-            if let Some(r) = &mut self.rate {
-                r.update(false, first_data.len() * 8, p_qp);
-            }
             packets.push(Packet { data: first_data, keyframe: false, pts: pending[0].0 as i64, quant: p_qp });
             let mut nw = BitWriter::new();
             let ticks = anchor_idx * u64::from(self.timing.increment);
