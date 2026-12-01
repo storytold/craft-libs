@@ -588,15 +588,14 @@ impl Plot {
     /// A dot (a vector one plotter unit long) at `at`, drawn with the selected pen.
     fn dot(&mut self, at: Point) {
         // Its two path elements count against the budget like any other path's.
+        let Some(stroke) = self.stroke() else { return };
         if self.full || !self.spend(2) {
             return;
         }
-        if let Some(stroke) = self.stroke() {
-            let mut path = BezPath::new();
-            path.move_to(at);
-            path.line_to(at + Vec2::new(1.0, 0.0));
-            self.push(Shape { path, fill: None, stroke: Some(stroke), pen: 0, ro: 0 });
-        }
+        let mut path = BezPath::new();
+        path.move_to(at);
+        path.line_to(at + Vec2::new(1.0, 0.0));
+        self.push(Shape { path, fill: None, stroke: Some(stroke), pen: 0, ro: 0 });
     }
 
     /// The pen moves from `a` along `pieces` (where the art lies), drawing when `down`; in polygon
@@ -605,7 +604,10 @@ impl Plot {
         // Only what goes into a path counts against the budget: outside polygon mode, moves with the
         // pen up or with no pen (SP0) make nothing.
         let draws = down && self.pen_index().is_some();
-        if pieces.is_empty() || self.full || (!draws && self.poly.is_none()) || !self.spend(pieces.len()) {
+        if pieces.is_empty() || self.full || (!draws && self.poly.is_none()) {
+            return;
+        }
+        if (self.poly.is_some() || self.line_type != Some(0)) && !self.spend(pieces.len()) {
             return;
         }
         if let Some(poly) = &mut self.poly {

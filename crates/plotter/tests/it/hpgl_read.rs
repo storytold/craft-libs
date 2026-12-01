@@ -278,6 +278,9 @@ fn printer_escapes_job_lines_and_labels_are_skipped_with_warnings() {
 
 #[test]
 fn only_plot_files_are_taken_for_hpgl() {
+    let metadata = br#"BP1,"Example artwork";MG"Preview";IN;"#;
+    assert!(is_hpgl(metadata));
+    assert!(read(metadata).is_ok());
     for f in [
         &b"IN;SP1;PU0,0;PD100,100;"[..],
         b"in;sp1;pu0,0;pd100,100;",
@@ -298,7 +301,7 @@ fn only_plot_files_are_taken_for_hpgl() {
         b"\x89PNG\r\n\x1a\n",
         b"IN;SP1;PD0,0;hello world",
         b"\x1b%-12345X@PJL ENTER LANGUAGE=PCL\n\x1bE\x1b*r1A",
-        // Only CO takes a quoted string.
+        // Initialization does not take a quoted string.
         b"IN\"not a plot\";",
     ] {
         assert!(!is_hpgl(f), "{:?}", String::from_utf8_lossy(f));

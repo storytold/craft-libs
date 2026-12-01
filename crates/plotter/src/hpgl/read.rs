@@ -24,7 +24,7 @@ pub enum ReadError {
 /// it must hold nothing but instructions the reader knows, the first one of those a plot file
 /// starts with, up to the eighth instruction; none starting more than 4 KB past the first is
 /// checked, though the text of one starting before may reach further. Their parameters must be
-/// numbers, but for a comment's quoted string and the text, characters and encoded data of LB, BL,
+/// numbers, but for quoted comments, picture names and messages and the text, characters and encoded data of LB, BL,
 /// WD, DT, SM and PE; IN and DF give back the default label terminator. An instruction the reader doesn't know counts when its numbers end with a
 /// semicolon.
 pub fn is_hpgl(bytes: &[u8]) -> bool {
@@ -94,7 +94,9 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
                 terminator = ETX;
                 lex.closed_params();
             }
-            // Numbers only: a quoted string belongs to CO alone.
+            // Picture names and messages may contain quoted text.
+            b"BP" | b"MG" => lex.params(),
+            // Other known instructions take numbers only.
             _ if known => {
                 lex.closed_params();
             }
