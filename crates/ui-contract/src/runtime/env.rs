@@ -255,6 +255,10 @@ pub struct Scoped {
     /// The width a body that sizes its width from its content was offered this pass, less its padding: the room its
     /// direct children share across a column or along a row, wider than the body's own band before it measured them.
     pub(crate) offered: Option<f32>,
+    /// The least width the content-sized body that encloses the scope is shown at: its container's least width, less
+    /// the regions beside the body and a side label's column. The body's column, measured narrower, is shown across it,
+    /// so it measures its held children at that width (`run_column`).
+    pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
     /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there. The
     /// bodies nested inside keep it; a layer or a pane starts without one.
@@ -541,6 +545,7 @@ impl Scoped {
         self.shrink = None;
         self.column = None;
         self.offered = None;
+        self.shown_least = None;
         self.egui_cell = false;
     }
 
@@ -562,6 +567,7 @@ impl Scoped {
             || self.shrink.is_some()
             || self.column.is_some()
             || self.offered.is_some()
+            || self.shown_least.is_some()
     }
 
     /// Starts the layout room of a memoized view's content (`start_room`), keeping whether the enclosing body is a
@@ -842,6 +848,7 @@ impl Env {
                 column: None,
                 least: false,
                 offered: None,
+                shown_least: None,
                 measure: None,
                 scroll_owner: None,
                 fallback_collection: None,
