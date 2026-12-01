@@ -1,6 +1,6 @@
 //! Reading compound files ([MS-CFB] §2.2–2.6).
 
-use crate::{ENDOFCHAIN, Error, MAXREGSECT, MINI_SECTOR_SIZE, NOSTREAM, Result, compare_names, sniff};
+use crate::{ENDOFCHAIN, Error, MAXREGSECT, MINI_SECTOR_SIZE, MINI_STREAM_CUTOFF, NOSTREAM, Result, compare_names, sniff};
 
 /// Caps on what a file may ask the reader to allocate.
 ///
@@ -72,7 +72,6 @@ pub struct CompoundFile<'a> {
     /// Header CLSID (normally zero).
     pub header_clsid: [u8; 16],
     sector_size: usize,
-    mini_cutoff: u64,
     fat: Vec<u32>,
     minifat: Vec<u32>,
     mini_stream: Vec<u8>,
@@ -151,7 +150,6 @@ impl<'a> CompoundFile<'a> {
             version,
             header_clsid: clsid_at(data, 8),
             sector_size,
-            mini_cutoff: u32_at(data, 56) as u64,
             fat: Vec::new(),
             minifat: Vec::new(),
             mini_stream: Vec::new(),
@@ -522,7 +520,10 @@ impl<'a> CompoundFile<'a> {
             .ok()
             .filter(|&s| s <= self.data.len())
             .ok_or_else(|| invalid(format!("stream {:?} is larger than the file", e.name)))?;
-        if e.size < self.mini_cutoff {
+        // §2.2 fixes the mini stream cutoff at 4096, so the header's copy of it does not decide
+        // where a stream lies: trusting a different value reads a regular-sector stream from the
+        // mini stream (or the reverse) and can return wrong bytes without an error.
+        if e.size < MINI_STREAM_CUTOFF as u64 {
             return self.read_mini_chain(e.start, size);
         }
         let out = self.read_chain(e.start, Some(size))?;
@@ -580,5 +581,27 @@ fn parse_entry(b: &[u8; 128], version: u16) -> Entry {
         left: u32_at(b, 68),
         right: u32_at(b, 72),
         child: u32_at(b, 76),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{CompoundFile, Version, write_streams};
+
+    /// §2.2 fixes Mini Stream Cutoff Size at 0x00001000; the header's copy does not decide where a
+    /// stream lies. A file that writes another value there is still laid out by 4096: both a mini
+    /// stream and a regular-sector stream of the boundary sizes must read back as written.
+    #[test]
+    fn the_mini_stream_cutoff_is_fixed_at_4096_not_the_header_field() {
+        let small = [7u8; 4095];
+        let large = [9u8; 4096];
+        let file = write_streams(Version::V3, &[("m", &small), ("x", &large)]).unwrap();
+        for cutoff in [0u32, 1, 512, 4096, 8192, u32::MAX] {
+            let mut data = file.clone();
+            data[56..60].copy_from_slice(&cutoff.to_le_bytes());
+            let cf = CompoundFile::open(&data).unwrap();
+            assert_eq!(cf.read_path("m").unwrap().as_slice(), &small[..], "cutoff {cutoff}");
+            assert_eq!(cf.read_path("x").unwrap().as_slice(), &large[..], "cutoff {cutoff}");
+        }
     }
 }
