@@ -231,6 +231,8 @@ impl ToolAnchor {
 /// What a tool asked the host for in a call; the host applies it after the call.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ToolRequests {
+    /// URLs in call order, consumed by the host in the pass that receives their input.
+    pub(crate) urls: Vec<String>,
     pub(crate) readout: Option<Vec<(Label, String)>>,
     pub(crate) repaint: bool,
     pub(crate) view: Option<CanvasView>,
@@ -282,6 +284,7 @@ pub struct ToolContext<'a> {
     march: Option<March>,
     requests: ToolRequests,
     over_drop_target: bool,
+    pointer_moved: bool,
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -292,6 +295,33 @@ pub(crate) struct March {
 }
 
 impl<'a> ToolContext<'a> {
+    /// Queues an ordered URL request for one delivery through the runtime output route.
+    pub fn open_url(&mut self, url: impl Into<String>) {
+        self.requests.urls.push(url.into());
+    }
+
+    /// Whether this pass received a pointer move or entry event. False on a rerun, for a held position,
+    /// and for a press or key that causes rehover; defaults to false outside a host.
+    pub fn pointer_moved(&self) -> bool {
+        self.pointer_moved
+    }
+
+    /// Paints a marquee through the control painter with this tool paint context, space and style.
+    /// Without a paint context or space, paints nothing.
+    pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
+        let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
+        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
+        marquee.paint_in(painter, &space, style, env);
+    }
+
+    /// Paints complete guides and measurements through the control painter in the scoped style.
+    /// Without a paint context or space, paints nothing.
+    pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
+        let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
+        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
+        guides.paint_in(painter, &space, style, env);
+    }
+
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a
     /// view), with no key held: the host builds one per call; a test of a tool builds its own.
     pub fn new(rect: Rect, space: Option<CanvasSpace>) -> Self {
@@ -312,6 +342,7 @@ impl<'a> ToolContext<'a> {
             march: None,
             requests: ToolRequests::default(),
             over_drop_target: false,
+            pointer_moved: false,
         }
     }
 
@@ -319,6 +350,12 @@ impl<'a> ToolContext<'a> {
     #[must_use]
     pub fn pointer(mut self, pointer: Option<ToolPointer>) -> Self {
         self.pointer = pointer;
+        self
+    }
+
+    /// The host's event-derived movement fact for this pass, independent of hover and held position.
+    pub(crate) fn pointer_motion(mut self, moved: bool) -> Self {
+        self.pointer_moved = moved;
         self
     }
 
@@ -459,6 +496,13 @@ impl<'a> ToolContext<'a> {
     /// leaves out the selection it replaces.
     pub fn snap_of(&self, point: Point, kinds: SnapKinds) -> Point {
         self.snap.map_or(point, |snap| snap.point(point, self.mods, super::GestureSnap::default().kinds(kinds)).0)
+    }
+
+    /// Whether the canvas snaps to the document bounds now: snapping on and not suspended by its key, with View > Snap
+    /// To > Document Bounds on. A tool's own rule about the bounds follows it (a Perspective Crop box pressed beyond a
+    /// document corner starts at that corner).
+    pub fn snaps_to_document_bounds(&self) -> bool {
+        self.snap.is_some_and(|snap| snap.options().document_bounds && snap.reach(self.mods, false).is_some())
     }
 
     /// The coordinate `position` across a guide that would run along `along`, snapped as [`snap`](Self::snap) does:

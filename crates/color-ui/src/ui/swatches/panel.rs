@@ -97,10 +97,11 @@ pub struct SwatchesPanel<'a> {
     search: bool,
     row_icons: Option<RowIconsFn<'a>>,
     select: SelectMode,
+    drops: Vec<DropMaker<'a>>,
     report_invalid_renames: bool,
-    takes_drop: Option<DropMaker<'a>>,
     payloads: Vec<PayloadAdder<'a>>,
     row_items: Option<RowItemsFn<'a>>,
+    host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
 }
@@ -131,10 +132,11 @@ impl<'a> SwatchesPanel<'a> {
             search: true,
             row_icons: None,
             select: SelectMode::Single,
+            drops: Vec::new(),
             report_invalid_renames: false,
-            takes_drop: None,
             payloads: Vec::new(),
             row_items: None,
+            host_version: None,
             document: None,
             select_groups: false,
         }
@@ -211,12 +213,12 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
-    /// A host payload of type `P` can be dropped onto a swatch or between swatches at `place` where `accepts` agrees;
-    /// the drop comes back as `PresetEvent::Dropped`.
+    /// Adds a target for host payloads of type `P` at `place` where `accepts` agrees.
+    /// Each drop comes back as `PresetEvent::Dropped`.
     pub fn takes_drop<P: Send + Sync + 'static>(mut self, place: DropPlace, accepts: impl Fn(&P, &DropAt<SwatchKey>) -> bool + 'a) -> Self {
         // The body can run more than once a pass, and a `PresetDrop` is used up by the browser: it is built per run.
         let accepts = Rc::new(accepts);
-        self.takes_drop = Some(Box::new(move || {
+        self.drops.push(Box::new(move || {
             let accepts = Rc::clone(&accepts);
             PresetDrop::new::<P>(place, move |payload: &P, at: &DropAt<SwatchKey>| accepts(payload, at))
         }));
@@ -237,6 +239,14 @@ impl<'a> SwatchesPanel<'a> {
     /// The host's rows of the row menu for a swatch; the standard rows give way to them.
     pub fn row_items(mut self, items: impl Fn(&SwatchKey) -> Vec<Entry<String>> + 'a) -> Self {
         self.row_items = Some(Box::new(items));
+        self
+    }
+
+    /// The version of everything the host's `row_items`, `takes_drop` and `drag_payload` closures read, as
+    /// `PresetBrowser::host_version` takes it: while it holds and nothing reaches the swatches, their view repaints its
+    /// last run instead of running in every pass.
+    pub fn host_version(mut self, version: u64) -> Self {
+        self.host_version = Some(version);
         self
     }
 
@@ -270,10 +280,11 @@ impl<'a> SwatchesPanel<'a> {
             search,
             row_icons,
             select,
+            drops,
             report_invalid_renames,
-            takes_drop,
             payloads,
             row_items,
+            host_version,
             document,
             select_groups,
         } = self;
@@ -316,6 +327,9 @@ impl<'a> SwatchesPanel<'a> {
                 if let Some(id) = document_id {
                     browser = browser.browser_id(id);
                 }
+                if let Some(version) = host_version {
+                    browser = browser.host_version(version);
+                }
                 if let Some(options) = footer_options {
                     browser = browser.footer(options);
                 }
@@ -331,7 +345,7 @@ impl<'a> SwatchesPanel<'a> {
                 if let Some(items) = &row_items {
                     browser = browser.row_menu(PresetRowMenu::Host).row_items(|key: &SwatchKey| items(key));
                 }
-                if let Some(make) = &takes_drop {
+                for make in &drops {
                     browser = browser.takes_drop(make());
                 }
                 for add in &payloads {

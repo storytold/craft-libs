@@ -284,3 +284,22 @@ fn a_scope_keeps_the_opener_of_the_pass_it_appeared_in() {
     assert_eq!(focused[1], Some((stop, None)), "focus moved into the popup after its first pass");
     assert_eq!(openers, vec![Some(None); 3], "the popup keeps the opener of its first pass");
 }
+
+/// A recorded icon keeps its uploaded texture through cache eviction, until its paint record is dropped.
+#[trial]
+fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
+    use crate::primitives::TextureCache;
+    use egui::{Color32, ColorImage};
+
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        replay::open(ctx);
+        let id = TextureCache::texture(ctx, "recorded", || ColorImage::filled([2, 2], Color32::default()));
+        let record = replay::close(ctx, fixture::layer_of(ui));
+        TextureCache::clear(ctx);
+        assert!(ctx.tex_manager().read().meta(id).is_some());
+        drop(record);
+        assert!(ctx.tex_manager().read().meta(id).is_none());
+    });
+}

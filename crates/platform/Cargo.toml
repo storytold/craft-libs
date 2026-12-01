@@ -14,7 +14,7 @@ workspace = true
 [features]
 default = []
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
-appearance = ["dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
+appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
 browser = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys", "dep:rfd", "dep:wasm-bindgen-futures"]
 # `SystemReader::report_contrast` and `report_reduced_motion`: preferences a test sets in place of an OS source.
@@ -24,7 +24,7 @@ pointer = ["dep:core-graphics"]
 # `usage`: the process's memory use.
 usage = ["dep:sysinfo"]
 # Screen capture for the screen colour picker (`craft_platform::screen`).
-screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", "dep:x11rb", "dep:core-graphics2", "dep:xcap"]
+screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", "dep:x11rb", "dep:craft-appkit", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:xcap"]
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
@@ -33,7 +33,7 @@ clipboard-system = ["clipboard", "dep:arboard", "dep:clipboard-win", "dep:objc2-
 apple-events = ["dep:fmv-macos-events"]
 
 [dependencies]
-craft-theme = { workspace = true }
+craft-theme = { workspace = true, optional = true }
 log = "0.4"
 web-time = "1.1"
 craft-atomic = { workspace = true }
@@ -67,7 +67,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # Apple Events behind a safe API, pinned exactly: review the diff before bumping.
 fmv-macos-events = { version = "=0.1.0", optional = true }
 core-graphics = { version = "0.23", optional = true }
-core-graphics2 = { version = "=0.6.1", default-features = false, features = ["display", "window", "link"], optional = true }
+# The screen capture: the display list and pixel bytes through craft-appkit's safe wrappers, the rest of Core
+# Graphics from the objc2 family the AppKit crates use, and the display profile's bytes (`CFData::to_vec`).
+craft-appkit = { workspace = true, optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
 
 # Linux reads `/proc`; elsewhere `sysinfo` gives the system's available memory (MIT).
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
@@ -85,6 +89,9 @@ js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Node", "Element", "MediaQueryList"], optional = true }
 rfd = { version = "0.17.2", default-features = false, optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
