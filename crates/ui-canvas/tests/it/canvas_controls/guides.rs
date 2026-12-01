@@ -193,7 +193,6 @@ fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from
         let initial = if along == Axis::Y { 200.0 } else { 180.0 };
         let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(if pending { Vec::new() } else { vec![guide(1, along, initial)] }));
         let (mut fixture, words) = ruled_with(1.0, &guides, mode, bounds, twice);
-        fixture.fixture().hold(Modifiers::CTRL);
         let before: Vec<String> = fixture.fixture().texts().iter().map(|run| run.text.clone()).collect();
         let from = if pending {
             let room = fixture.canvas().rect;
@@ -206,6 +205,8 @@ fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from
         let to = if along == Axis::Y { pos2(position, 300.0) } else { pos2(450.0, position) };
         fixture.fixture().frame(vec![pointer::moved(from)]);
         fixture.fixture().frame(vec![pointer::press(from)]);
+        // Control turns snapping off. It goes down after the press: on macOS a Control press is a secondary click.
+        fixture.fixture().hold(Modifiers::CTRL);
         fixture.fixture().frame(vec![pointer::moved(from.lerp(to, 0.5))]);
         fixture.fixture().frame(vec![pointer::moved(to)]);
         let painted: Vec<String> =
