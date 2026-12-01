@@ -63,3 +63,17 @@ fn another_clamp_in_the_same_drag_uses_the_baseline_it_already_holds() {
         assert_eq!(view.zoom, want);
     }
 }
+
+#[test]
+fn jumping_straight_to_the_opposite_limit_keeps_the_first_baseline() {
+    let min = SCHEME.min(SIZE);
+    let max = SCHEME.max_device();
+    for steps in [[(8.0, max), (-10.0, min), (-8.0, min)], [(-10.0, min), (10.0, max), (8.0, max)]] {
+        let mut view = view();
+        let mut drag = ZoomDrag::begin(&view, ANCHOR, true, 1.0);
+        for (rates, want) in steps {
+            scrub(&mut drag, &mut view, rates);
+            assert_eq!(view.zoom, want, "at {rates} rate lengths from the press");
+        }
+    }
+}

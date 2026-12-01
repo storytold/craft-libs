@@ -342,11 +342,14 @@ impl ZoomDrag {
                 let (origin_x, origin_zoom) = self.scrub_limit.unwrap_or((self.anchor.x, self.zoom0));
                 let next = Self::scrub_zoom(origin_zoom, pointer.x - origin_x, size, scheme);
                 if !self.left_first_scrub_limit && pointer.x.is_finite() {
-                    if next == scheme.min(size) || next == scheme.max_device() {
-                        // Follow the pointer while it stays at the first limit. The original zoom anchor stays fixed.
-                        self.scrub_limit = Some((pointer.x, next));
-                    } else if self.scrub_limit.is_some() {
-                        self.left_first_scrub_limit = true;
+                    match self.scrub_limit {
+                        // Follow the pointer while it stays at the first limit. The zoom anchor stays fixed.
+                        Some((_, limit)) if next == limit => self.scrub_limit = Some((pointer.x, limit)),
+                        Some(_) => self.left_first_scrub_limit = true,
+                        None if next == scheme.min(size) || next == scheme.max_device() => {
+                            self.scrub_limit = Some((pointer.x, next));
+                        }
+                        None => {}
                     }
                 }
                 if (next / zoom::device(view, pixels_per_point) - 1.0).abs() > 1e-12 {
