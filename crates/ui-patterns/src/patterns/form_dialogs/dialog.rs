@@ -2406,8 +2406,9 @@ impl StackDialog for HostedParamDialog {
         if self.held.is_waiting() {
             return None;
         }
-        // OK is off while the dialog says so, a refusal the host keeps holds it, or the host is not ready.
-        let ok_enabled = (self.build)(&mut self.fields).ok_enabled && !self.held.refusal_blocks();
+        // OK is off while the dialog says so, a refusal the host keeps (of the form or of a field) holds it, or the host
+        // is not ready.
+        let ok_enabled = (self.build)(&mut self.fields).ok_enabled && !self.held.refusal_blocks() && self.field_refusals.is_empty();
         if !ok_enabled || self.ready.is_err() || self.scope.is_some_and(|scope| !crate::contract::drafts_parse(ctx, scope)) {
             return None;
         }
