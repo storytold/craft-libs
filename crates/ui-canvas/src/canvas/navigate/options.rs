@@ -49,6 +49,9 @@ pub struct NavigationOptions {
     pub invert_middle: bool,
     /// How a middle-button autoscroll feels under [`MiddleButton::AutoScroll`]. [`MiddleAutoscrollFeel::Edge`].
     pub middle_autoscroll: MiddleAutoscrollFeel,
+    /// A wheel or pinch zoom with the pointer off the document (on the pasteboard) keeps the point under the pointer
+    /// still instead of the document's nearest point. Off.
+    pub zoom_at_pointer_off_document: bool,
 }
 
 /// How a middle-button autoscroll runs: its speed, what its release does and what ends it.
@@ -108,6 +111,7 @@ impl Default for NavigationOptions {
             middle_button: craft_behavior::MiddleButton::default(),
             invert_middle: false,
             middle_autoscroll: MiddleAutoscrollFeel::Edge,
+            zoom_at_pointer_off_document: false,
         }
     }
 }
