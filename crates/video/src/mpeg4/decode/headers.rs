@@ -5,8 +5,8 @@
 use craft_media::bitstream::BitReader;
 
 use super::DecodeError;
-use super::vlc::{DEFAULT_INTRA_MAT, DEFAULT_NONINTRA_MAT, ZIGZAG};
 use crate::mpeg4::MAX_SIDE;
+use crate::mpeg4::common::tables::{DEFAULT_INTRA_MAT, DEFAULT_NONINTRA_MAT, ZIGZAG};
 
 pub(super) const VISUAL_OBJECT_SEQUENCE_START: u8 = 0xB0;
 pub(super) const VISUAL_OBJECT_SEQUENCE_END: u8 = 0xB1;

@@ -1,5 +1,6 @@
 //! Unit tests for the clean-room MPEG-4 Part 2 decoder.
 
+use crate::mpeg4::common::dct::idct;
 use craft_media::bitstream::{BitReader, BitWriter};
 
 use super::headers::{GmcConfig, VolConfig};
@@ -7,13 +8,15 @@ use super::headers::{
     VopType, intra_dc_threshold_qp, is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, scan_start_codes,
     try_parse_short_video_header,
 };
-use super::mc::{MbMeta, Plane, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_qpel};
-use super::picture::{dc_scaler, dequant_intra, idct};
-use super::vlc::{
-    ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, BMbType, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, MCBPC_INTER, MCBPC_INTRA, MVD_TABLE, ZIGZAG,
-    inter_tcoef, intra_tcoef, read_b_mb_type, read_cbpy, read_dc_diff, read_mcbpc_inter, read_mcbpc_intra, read_mv_component,
-};
+use super::picture::{dc_scaler, dequant_intra};
 use super::{DecodeError, Decoder};
+use crate::mpeg4::common::mc::{MbMeta, Plane, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_qpel};
+use crate::mpeg4::common::tables::{
+    ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, MCBPC_INTER, MCBPC_INTRA, MVD, ZIGZAG,
+};
+use crate::mpeg4::common::vlc::{
+    BMbType, inter_tcoef, intra_tcoef, read_b_mb_type, read_cbpy, read_dc_diff, read_mcbpc_inter, read_mcbpc_intra, read_mv_component,
+};
 
 #[test]
 fn scan_tables_are_permutations_and_transpose() {
@@ -93,7 +96,7 @@ fn dc_differential_and_mvd_roundtrip() {
     // MVD with fcode = 2: range [-64, 63]
     let mut w = BitWriter::new();
     // code = 3, sign = 0 (positive), residual = 1 (1 bit for fcode 2) -> mag = ((3-1)<<1) + 1 + 1 = 6
-    let (code, len) = MVD_TABLE[3];
+    let (code, len) = MVD[3];
     w.write_bits(u32::from(code), u32::from(len));
     w.write_bit(false);
     w.write_bits(1, 1);

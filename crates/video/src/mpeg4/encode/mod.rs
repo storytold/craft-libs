@@ -22,10 +22,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
-mod dct;
 mod headers;
 mod picture;
-mod tables;
 
 #[cfg(test)]
 mod tests;
@@ -34,8 +32,9 @@ use craft_media::bitstream::BitWriter;
 use craft_media::{CodecId, CodecParams};
 
 use super::MAX_SIDE;
+use crate::mpeg4::common::mc::Plane;
 use headers::{Sequence, Timing, VopHeader};
-use picture::{Frame, PictureCoder, Plane};
+use picture::{Frame, PictureCoder};
 
 /// Encoder errors.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

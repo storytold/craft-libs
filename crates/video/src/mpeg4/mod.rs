@@ -10,6 +10,8 @@
 /// Largest width or height (the VOL stores 13 bits; sizes are even).
 pub const MAX_SIDE: u32 = 8190;
 
+pub(crate) mod common;
+
 #[cfg(feature = "mpeg4-decode")]
 mod decode;
 #[cfg(feature = "mpeg4-decode")]
