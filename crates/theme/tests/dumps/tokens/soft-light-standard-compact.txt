@@ -196,6 +196,7 @@ size.length.number.sm = 60
 size.length.number.md = 72
 size.row.text = 18
 size.row.menu = 24
+size.row.item = 24
 size.groove = 3
 size.ramp.bar = 10
 size.ramp.groove = 5
