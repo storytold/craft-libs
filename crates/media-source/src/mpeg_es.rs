@@ -23,8 +23,8 @@
 //!   on from the previous one without decoding again, and the most recent decoded frames are
 //!   kept ([`CACHE_FRAMES`], [`CACHE_BYTES`]). A stream without regular I pictures seeks slowly.
 //! - **Format.** Size, chroma format and frame rate come from the first sequence header (a
-//!   reserved frame rate code reads as 25 fps), which also configures the decoder for GOPs that
-//!   do not repeat it. The pixel aspect ratio follows `aspect_ratio_information` and, in MPEG-2,
+//!   reserved frame rate code reads as 25 fps). A seek to a GOP that does not repeat its
+//!   sequence header configures the decoder with the last one before it. The pixel aspect ratio follows `aspect_ratio_information` and, in MPEG-2,
 //!   the display size of the sequence display extension (H.262 §6.3.3, §6.3.6); MPEG-1 uses its
 //!   pel aspect ratio table (ISO/IEC 11172-2 §2.4.3.2). Colour comes from the sequence display
 //!   extension's colour description; without one, or for a code with no [`ColorInfo`] value, it
@@ -97,6 +97,9 @@ struct Coded {
     out: u32,
     /// A B picture without sequence or GOP headers: nothing predicts from it.
     skippable: bool,
+    /// The coded frame that carries the sequence header in effect here: this one, or the last
+    /// one before it that has one.
+    sequence: u32,
 }
 
 /// The displayed pictures and the decoding plan of each coded frame.
@@ -129,11 +132,16 @@ fn timeline(units: &[Unit], progressive_sequence: bool) -> Timeline {
     // the coded frame that carried the current GOP header, and the last I picture at or before
     // the newest and the older reference
     let mut gop_at = 0;
+    let mut sequence_at = 0;
     let mut last_key = 0;
     let (mut key_newer, mut key_older) = (0, 0);
     for (i, u) in units.iter().enumerate() {
-        let mut c = Coded { shown: NOT_SHOWN, from: index(i), out: index(i), skippable: false };
+        let mut c = Coded { shown: NOT_SHOWN, from: index(i), out: index(i), skippable: false, sequence: 0 };
         if let Some(p) = u.picture {
+            if p.sequence_header {
+                sequence_at = i;
+            }
+            c.sequence = index(sequence_at);
             if p.gop {
                 closed = p.closed_gop || p.broken_link;
                 gop_at = i;
@@ -253,6 +261,7 @@ pub struct MpegEsSource {
     field_rate: FrameRate,
     shown: Vec<Shown>,
     coded: Vec<Coded>,
+    /// The decoder configuration from the first sequence header.
     params: CodecParams,
     state: Mutex<State>,
 }
@@ -331,6 +340,18 @@ impl MpegEsSource {
         Ok(Self { source, es, info, field_rate, shown, coded, params, state: Mutex::new(State::default()) })
     }
 
+    /// The decoder configuration for decoding from coded frame `from`: the sequence header in
+    /// effect there, read from the coded frame that carries it when that is neither the first one
+    /// (the configuration at hand) nor `from` itself (which applies its own).
+    fn params_at(&self, from: usize) -> Result<CodecParams> {
+        let sequence = self.coded.get(from).map_or(0, |c| c.sequence as usize);
+        if sequence == 0 || sequence == from {
+            return Ok(self.params.clone());
+        }
+        let bytes = self.es.read_unit(&*self.source, sequence).map_err(|e| es_error("MPEG video", e))?;
+        Ok(CodecParams::new(CodecId::Mpeg2Video).with_extradata(sequence_config(&bytes)))
+    }
+
     /// The timeline index on screen at `time`.
     fn shown_at(&self, time: Tick) -> usize {
         let field = u32::try_from(self.field_rate.frame_at(time.max(Tick::ZERO))).unwrap_or(u32::MAX);
@@ -350,9 +371,10 @@ impl MpegEsSource {
         let units = self.es.units.len();
         let carry_on = state.decoder.is_some() && !state.flushed && state.started <= from && from <= state.next && state.next <= out;
         if !carry_on {
-            // a new decoder, configured with the first sequence header, rather than a reset one:
-            // a reset decoder keeps the last sequence it saw, which need not be this GOP's
-            state.decoder = Some(TrackDecoder::new(&self.params).map_err(|e| MediaError::Decode(format!("MPEG video: {e}")))?);
+            // a new decoder, configured with the sequence header in effect where decoding starts,
+            // rather than a reset one: a reset decoder keeps the last sequence it saw
+            let params = self.params_at(from)?;
+            state.decoder = Some(TrackDecoder::new(&params).map_err(|e| MediaError::Decode(format!("MPEG video: {e}")))?);
             state.started = from;
             state.next = from;
             state.flushed = false;

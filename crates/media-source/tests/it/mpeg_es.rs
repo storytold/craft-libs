@@ -165,6 +165,34 @@ fn a_stream_cut_at_a_gop_shows_what_decoding_it_from_the_start_shows() -> TestRe
 }
 
 #[test]
+fn a_seek_into_a_gop_without_a_sequence_header_uses_the_one_in_effect() -> TestResult {
+    // a second sequence with its own quantiser matrices, whose GOPs after the first one do not
+    // repeat its sequence header
+    let first = encode_pictures(open_gops(64, 48), 12, false);
+    let mut cfg = open_gops(64, 48);
+    cfg.intra_matrix = Some(std::array::from_fn(|i| if i == 0 { 8 } else { 40 + i as u8 }));
+    cfg.non_intra_matrix = Some([48; 64]);
+    let second = encode_pictures(cfg, 24, false);
+    let mut es: Vec<u8> = first.into_iter().flat_map(|(_, data)| data).collect();
+    for (k, (key, data)) in second.into_iter().enumerate() {
+        let gop = data.windows(4).position(|w| w == [0, 0, 1, 0xB8]);
+        match gop {
+            Some(at) if key && k > 0 => es.extend_from_slice(&data[at..]),
+            _ => es.extend(data),
+        }
+    }
+    let reference = sequential(&es);
+    assert_eq!(reference.len(), 36);
+    // a fresh source for each frame of the second sequence's later GOPs, so each one starts there
+    for (d, want) in reference.iter().enumerate().skip(18) {
+        let source = open("two-sequences.m2v", Arc::new(es.clone()))?;
+        let frame = source.video_frame(FrameRequest::full(FrameRate::FPS_25.tick_of(d as i64)))?;
+        assert_eq!(planes(&frame), [&want.y[..], &want.cb[..], &want.cr[..]], "frame {d}");
+    }
+    Ok(())
+}
+
+#[test]
 fn reads_stay_within_the_coded_frames_a_request_decodes() -> TestResult {
     // noise at a fine quantiser, the stream twelve times over (each copy starts with a closed
     // GOP): a few megabytes, more than one scan chunk

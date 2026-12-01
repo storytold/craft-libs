@@ -37,7 +37,8 @@ pub fn sniff_video_es(head: &[u8]) -> bool {
 }
 
 fn sequence_header_at(head: &[u8]) -> Option<usize> {
-    let zeros = head.iter().take(MAX_LEADING_ZEROS).take_while(|&&b| b == 0).count();
+    // the two zeros of the start code prefix are not padding
+    let zeros = head.iter().take(MAX_LEADING_ZEROS + 2).take_while(|&&b| b == 0).count();
     let at = zeros.saturating_sub(2);
     (head.get(at..at + 4) == Some(&[0, 0, 1, 0xB3][..])).then_some(at)
 }
