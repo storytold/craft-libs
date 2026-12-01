@@ -227,6 +227,13 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Centre the editable text horizontally in the field, including while it is focused.
+    #[must_use]
+    pub fn centred(mut self) -> Self {
+        self.options.centred = true;
+        self
+    }
+
     /// Monospace text. The field measures its text, and counts [`width_chars`](Self::width_chars), in the
     /// monospace face it draws.
     #[must_use]
