@@ -511,6 +511,25 @@ impl Bvh {
     /// the three numerators are exact expansions of the f32 inputs, so a zero determinant is a
     /// ray parallel to the plane and any other gives the hit with each quotient rounded once.
     fn hit_tri_exact(t: [DVec3; 3], o: DVec3, d: DVec3) -> Option<(f32, f32, f32)> {
+        let (det, u, v, numerator) = Self::ray_parameters_exact(t, o, d)?;
+        let (u, v, tt) = (u.quotient(&det), v.quotient(&det), numerator.quotient(&det));
+        let distance = tt as f32;
+        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+    }
+
+    /// The exact ray parameter of a hit on `t` as a numerator over a positive denominator, or
+    /// `None` when the ray misses it or is parallel to its plane.
+    fn exact_distance(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(TriangleExpansion, TriangleExpansion)> {
+        let (det, _, _, numerator) = Self::ray_parameters_exact(t.map(|v| v.as_dvec3()), o.as_dvec3(), d.as_dvec3())?;
+        let sign = TriangleExpansion::scalar(det.sign().signum());
+        Some((numerator.mul(&sign), det.mul(&sign)))
+    }
+
+    fn ray_parameters_exact(
+        t: [DVec3; 3],
+        o: DVec3,
+        d: DVec3,
+    ) -> Option<(TriangleExpansion, TriangleExpansion, TriangleExpansion, TriangleExpansion)> {
         let x = |v: DVec3| v.to_array().map(TriangleExpansion::scalar);
         let sub = |x: &[TriangleExpansion; 3], y: &[TriangleExpansion; 3]| std::array::from_fn::<_, 3, _>(|i| x[i].sub(&y[i]));
         let cross = |x: &[TriangleExpansion; 3], y: &[TriangleExpansion; 3]| {
@@ -531,9 +550,7 @@ impl Bvh {
         if u.sign() * sign < 0.0 || v.sign() * sign < 0.0 || det.sub(&u).sub(&v).sign() * sign < 0.0 {
             return None;
         }
-        let (u, v, tt) = (u.quotient(&det), v.quotient(&det), dot(&e2, &q).quotient(&det));
-        let distance = tt as f32;
-        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+        Some((det, u, v, dot(&e2, &q)))
     }
 
     fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
@@ -543,6 +560,8 @@ impl Bvh {
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
         let (oa, inv) = (Vec3A::from(o), DVec3::ONE / d.as_dvec3());
         let mut best = None;
+        let mut best_tri = None::<[Vec3; 3]>;
+        let cutoff = f64::from(tmax);
         let mut stack = Stack::default();
         stack.push((0, Self::slab(root.lo, root.hi, oa, inv, tmax)?));
         // Entries carry their ray parameter at entry: nodes behind a closer hit are skipped unopened.
@@ -552,10 +571,36 @@ impl Bvh {
                 let (f, c) = (n.first as usize, n.count as usize);
                 for i in f..(f + c).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
-                    if let Some((t, u, v)) = Self::hit_tri(tri, o, d)
-                        && t < tmax
-                        && filter(orig)
-                    {
+                    if let Some((mut t, u, v)) = Self::hit_tri(tri, o, d) {
+                        // A rounded distance within a few ulps of the cutoff or of the closest hit
+                        // so far may fall on either side of it, so the exact distances decide it,
+                        // and the reported distance is the exact one rounded once.
+                        let near_cutoff = (t - tmax).abs() <= 64.0 * f32::EPSILON * tmax.abs().min(f32::MAX);
+                        if !near_cutoff && t > tmax {
+                            continue;
+                        }
+                        if near_cutoff {
+                            let Some((numerator, denominator)) = Self::exact_distance(tri, o, d) else { continue };
+                            let nearer = match best_tri.and_then(|b| Self::exact_distance(&b, o, d)) {
+                                Some((n, d)) => TriangleExpansion::product_difference_sign(&numerator, &d, &n, &denominator) < 0.0,
+                                None => {
+                                    best_tri.is_none()
+                                        && cutoff > 0.0
+                                        && numerator.sub(&denominator.mul(&TriangleExpansion::scalar(cutoff))).sign() < 0.0
+                                }
+                            };
+                            if numerator.sign() <= 0.0 || !nearer {
+                                continue;
+                            }
+                            t = numerator.quotient(&denominator) as f32;
+                            if t <= 0.0 {
+                                continue;
+                            }
+                        }
+                        if !filter(orig) {
+                            continue;
+                        }
+                        best_tri = Some(*tri);
                         tmax = t;
                         best = Some(Hit { t, tri: orig, u, v });
                         if any {
@@ -2142,6 +2187,31 @@ mod tests {
 
     fn review_triangle(points: [Vec3; 3]) -> Bvh {
         Bvh::new(&Mesh { positions: points.to_vec(), indices: vec![0, 1, 2], ..Mesh::default() })
+    }
+
+    #[test]
+    fn ray_cutoffs_and_incumbents_compare_unrounded_distances() {
+        for y in [0.0, 0.25] {
+            let bvh = review_triangle([Vec3::ZERO, Vec3::X, Vec3::Y]);
+            let o = Vec3::new(0.5, y, 5.0);
+            let d = Vec3::new(0.0, 0.0, -25.0);
+            assert_eq!(bvh.closest(o, d, 0.2).map(|h| h.t), Some(0.2));
+            assert!(bvh.occluded(o, d, 0.2));
+            assert!(bvh.closest(o, d, 0.2_f32.next_down()).is_none());
+            assert!(!bvh.occluded(o, d, 0.2_f32.next_down()));
+            let on_cutoff = Vec3::new(0.5, y, 0.2);
+            assert!(bvh.closest(on_cutoff, Vec3::NEG_Z, 0.2).is_none());
+            assert!(!bvh.occluded(on_cutoff, Vec3::NEG_Z, 0.2));
+
+            let mut mesh = Mesh::default();
+            for z in [0.0, 2.0_f32.powi(-25), 2.0_f32.powi(-25), -2.0_f32.powi(-25)] {
+                let first = mesh.positions.len() as u32;
+                mesh.positions.extend([Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 0.0, z), Vec3::new(0.0, 1.0, z)]);
+                mesh.indices.extend([first, first + 1, first + 2]);
+            }
+            let bvh = Bvh::new(&mesh);
+            assert_eq!(bvh.closest(o, d, 0.2).map(|h| (h.t, h.tri)), Some((0.2, 1)));
+        }
     }
 
     #[test]
