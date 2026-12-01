@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::{Tab, TabStrip};
+use super::{Tab, TabAlign, TabStrip};
 use crate::contract::{
     CollectionEvent, ContextMenuRequest, DropAt, DropKind, DropPlace, ListDrag, OsFiles, Props as _, ReorderRule, ShowCollection as _,
     ShowContainer as _, Sizing,
@@ -254,6 +254,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     trailing: Option<Area<'a>>,
     sizing: Option<Sizing>,
     closes: TabCloses,
+    align: TabAlign,
 }
 
 impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> DocumentTabs<'a, D> {
@@ -273,6 +274,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             trailing: None,
             sizing: None,
             closes: TabCloses::Platform,
+            align: TabAlign::Start,
         }
     }
 
@@ -282,10 +284,16 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
-    /// Sizes the strip: [`Sizing::Content`] takes its tabs' width, so a host row aligned to its end sets the tabs
-    /// against that end (FilmCraft's sequence tabs in the Timeline's header). Unset, the strip takes its row.
+    /// Sizes the strip: [`Sizing::Content`] takes its tabs' width. Unset, the strip takes its row.
     pub fn sizing(mut self, sizing: Sizing) -> Self {
         self.sizing = Some(sizing);
+        self
+    }
+
+    /// The edge the shown tabs pack against when they leave room over: [`TabAlign::End`] sets them at the row's end
+    /// (FilmCraft's sequence tabs in the Timeline's header), and the tabs that do not fit still go to the overflow menu.
+    pub fn align(mut self, align: TabAlign) -> Self {
+        self.align = align;
         self
     }
 
@@ -361,13 +369,15 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             key: strip_key,
             sizing,
             closes,
+            align,
         } = self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
             let mut strip = TabStrip::new(label.clone())
                 .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<D>, _| true))
                 .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable))
-                .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()));
+                .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()))
+                .align(align);
             if let Some(key) = &strip_key {
                 strip = strip.automation_key(key.clone());
             }

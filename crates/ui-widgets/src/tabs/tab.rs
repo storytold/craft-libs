@@ -687,7 +687,11 @@ impl Component for Tab<'_> {
         }
         let role = if selected { style.label.role } else { style.idle_role };
         let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
-        draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
+        // A label given no room shows nothing: an elided run still paints its ellipsis, which a narrow tab clips to a
+        // stray dot.
+        if placed.label.width() > 0.0 {
+            draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
+        }
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
             draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());
         }

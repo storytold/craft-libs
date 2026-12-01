@@ -1,6 +1,6 @@
 //! Stories of `DocumentTabs`.
 
-use super::{DocumentTab, DocumentTabs};
+use super::{DocumentTab, DocumentTabs, TabAlign, TabCloses};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -28,6 +28,24 @@ fn many_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tabs: Vec<_> = (0..12).map(|i| DocumentTab::new(i, format!("Document number {i}, scanned.pdf"))).collect();
     let shown = *data.value("shown", 0_usize);
     let out = DocumentTabs::new("Documents", &tabs).selected(shown).reorderable(true).show(ui);
+    out.response.into()
+}
+
+/// Tabs packed to the strip's end; the ones that do not fit go to the overflow menu as at the start.
+#[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "End aligned")]
+fn end_aligned_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tabs = tabs();
+    let shown = *data.value("shown", 1_usize);
+    let out = DocumentTabs::new("Documents", &tabs).selected(shown).align(TabAlign::End).show(ui);
+    out.response.into()
+}
+
+/// The close button on the shown tab only, before its name; the other tabs close by command and middle click.
+#[story(DocumentTabs<'static, usize>, covers = [], drive = Drive::Never, title = "Close on shown tab")]
+fn shown_close_document_tabs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tabs = tabs();
+    let shown = *data.value("shown", 1_usize);
+    let out = DocumentTabs::new("Documents", &tabs).selected(shown).closes(TabCloses::ShownBeforeTitle).show(ui);
     out.response.into()
 }
 

@@ -156,6 +156,19 @@ impl FitMode {
     }
 }
 
+/// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
+/// same either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabAlign {
+    /// From the reading start.
+    #[default]
+    Start,
+    /// Against the reading end, the overflow button and end items after them: FilmCraft's sequence tabs at the
+    /// Timeline header's end.
+    End,
+}
+
 /// Where the overflow button sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
