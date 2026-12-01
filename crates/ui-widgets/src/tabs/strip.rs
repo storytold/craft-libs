@@ -181,7 +181,7 @@ enum Lane {
 /// the end items.
 #[derive(Clone, Debug)]
 struct Fitting {
-    first: usize,
+    first: Option<usize>,
     selected: usize,
     mode: FitMode,
     /// The contextual tabs, by position; empty when the strip has no `roles`.
@@ -310,7 +310,10 @@ impl StripLayout {
         let minimum = min.iter().copied().fold(0.0, f32::max);
         let available = (*width - ends_room).max(0.0) + tab_gap;
         let mut fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height);
-        if fitting.first > 0 && !fit.overflow.is_empty() && ghosts.is_empty() {
+        if let Some(first) = fitting.first
+            && !fit.overflow.is_empty()
+            && ghosts.is_empty()
+        {
             // Reserve the existing overflow button, including at the far end where only earlier tabs are hidden.
             let room = available - fit.overflow_width;
             let mut start = padded.len() - 1;
@@ -319,7 +322,7 @@ impl StripLayout {
                 start -= 1;
                 used += padded[start].min(minimum + tab_gap);
             }
-            let start = fitting.first.min(start);
+            let start = first.min(start);
             let visible = mode.fit(&padded[start..], 0, &[], room, minimum + tab_gap, 0.0);
             fit.shown = visible.shown.into_iter().map(|(index, width)| (start + index, width)).collect();
             fit.overflow = (0..start).chain(visible.overflow.into_iter().map(|index| start + index)).collect();
@@ -638,12 +641,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     fn browse(&self, cx: &mut Cx<'_, Self>, id: egui::Id) {
         let report = self.report();
         let ctx = cx.core.ctx.clone();
-        let (shown, mut first, mut carry) = ctx.data(|d| d.get_temp::<(Option<K>, usize, f32)>(id)).unwrap_or_default();
+        let (shown, mut first, mut carry) = ctx.data(|d| d.get_temp::<(Option<K>, Option<usize>, f32)>(id)).unwrap_or_default();
         if self.shown != shown || report.hidden.is_empty() {
-            first = 0;
+            first = None;
             carry = 0.0;
-        } else if first > 0 {
-            first = report.placed.first().map_or(0, |row| row.0);
         }
         if !report.hidden.is_empty()
             && let Some(wheel) = cx.take_wheel().filter(|w| !w.mods.ctrl && !w.mods.cmd)
@@ -658,11 +659,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                 carry += delta / notch;
                 let steps = carry.trunc() as isize;
                 carry -= steps as f32;
-                if steps != 0 {
+                if steps != 0
+                    && let Some(&(anchor, _, _)) = report.placed.first()
+                {
                     let last = self.texts.borrow().len().saturating_sub(1);
-                    let can_advance = first == 0 || report.hidden.iter().any(|&i| i > report.placed.last().map_or(0, |p| p.0));
-                    if steps < 0 || can_advance {
-                        first = first.saturating_add_signed(steps).min(last);
+                    let next = anchor.saturating_add_signed(steps).min(last);
+                    if next != anchor && (steps < 0 || report.hidden.iter().any(|&i| i > anchor)) {
+                        first = Some(next);
                         ctx.request_repaint();
                     }
                 }
@@ -1068,9 +1071,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let look = cx.env::<super::DocumentTabLook>();
         let first = self
             .wheel_browse
-            .and_then(|id| cx.frame_ctx().data(|d| d.get_temp::<(Option<K>, usize, f32)>(id)))
+            .and_then(|id| cx.frame_ctx().data(|d| d.get_temp::<(Option<K>, Option<usize>, f32)>(id)))
             .filter(|(shown, _, _)| shown == &self.shown)
-            .map_or(0, |(_, first, _)| first);
+            .and_then(|(_, first, _)| first);
         let fitting = Fitting { first, selected, mode: self.kind.fit_mode_in(look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
         // Shrinking document tabs stand apart by the inline gap; the other kinds and looks touch.
         let tab_gap = if self.kind.shrinks_in(look) { cx.tokens.space.gap.inline } else { 0.0 };
