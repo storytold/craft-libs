@@ -331,7 +331,8 @@ impl<'a> AboutDialog<'a> {
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             *view.borrow_mut() = kept;
-            let body = Stack::new().header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
+            // The section gap sets the tab strip apart from the shown tab's content.
+            let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
             let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
             body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
