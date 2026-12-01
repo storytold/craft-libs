@@ -240,6 +240,7 @@ pub fn dynamic_tag_name(tag: u64) -> String {
         0x6fff_fffe => "VERNEED",
         0x6fff_ffff => "VERNEEDNUM",
         0x7fff_fffd => "AUXILIARY",
+        0x7fff_fffe => "USED",
         0x7fff_ffff => "FILTER",
         _ => return format!("{tag:#x}"),
     }

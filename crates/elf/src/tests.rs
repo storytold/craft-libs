@@ -190,6 +190,12 @@ fn dynamic_tags_cover_standard_readelf_names() {
     // Unknown tags keep the hex rendering.
     assert_eq!(dynamic_tag_name(0x7000_0000), "0x70000000");
 }
+#[test]
+fn dynamic_tag_used_is_named_like_readelf() {
+    // DT_USED (0x7ffffffe) sits between DT_AUXILIARY and DT_FILTER; readelf prints it as (USED).
+    assert_eq!(dynamic_tag_name(0x7fff_fffe), "USED");
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn program_headers_serialize_with_hex_addresses() {
