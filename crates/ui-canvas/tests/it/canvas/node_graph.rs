@@ -110,6 +110,23 @@ fn a_node_graph_follows_the_canvas_view() {
     assert!(built(&fixture, "A") && built(&fixture, "B"), "the nodes the view shows are built");
     assert!(!built(&fixture, "C") && !built(&fixture, "D"), "the nodes far off it are not");
 
+    // The graph's transformed layer hides the canvas background even over empty space. A middle pan
+    // still belongs to the canvas, both there and on a node, and moves the picture in screen points.
+    let starting = view.get();
+    let empty = starting.rect.left_bottom() + Vec2::new(20.0, -20.0);
+    for at in [empty, starting.to_screen(middle_of(NODES[0]))] {
+        let by = Vec2::new(24.0, -12.0);
+        let doc = middle_of(NODES[0]);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::middle(at, true)]);
+        fixture.frame(vec![pointer::moved(at + by)]);
+        fixture.frame(vec![pointer::middle(at + by, false)]);
+        let moved = view.get().to_screen(doc) - starting.to_screen(doc);
+        assert!((moved - by).length() < 0.5, "the transformed graph's middle drag pans the canvas: {moved:?}");
+        view.set(starting);
+        fixture.settle();
+    }
+
     // A pan and a zoom through the wheel over a node: the ports stay on the document points they belong to.
     let over = view.get().to_screen(middle_of(NODES[0]));
     let before = view.get();
