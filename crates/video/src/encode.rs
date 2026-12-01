@@ -6,6 +6,7 @@ use crate::frame::{ColorTags, VideoFrame};
 use craft_media::{CodecId, CodecParams};
 
 /// One encoded video packet produced by [`TrackEncoder`].
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedPacket {
     /// Coded bitstream bytes of the access unit / frame.
@@ -33,6 +34,7 @@ pub enum RateControlMode {
 }
 
 /// Configuration for [`TrackEncoder::new`].
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackEncoderConfig {
     /// Target video codec.
@@ -90,6 +92,23 @@ impl TrackEncoderConfig {
         }
         Ok(())
     }
+
+    fn reject_all_intra_keyframes(&self, codec_name: &str) -> Result<(), VideoError> {
+        if self.keyframe_interval.is_some_and(|interval| interval != 1) {
+            return Err(VideoError::Unsupported(format!("{codec_name} encoder is all-intra; keyframe_interval must be 1")));
+        }
+        Ok(())
+    }
+
+    fn reject_rate_control_without_bitrate(&self, codec_name: &str) -> Result<(), VideoError> {
+        if matches!(self.rate_mode, RateControlMode::Cbr | RateControlMode::Vbr) && self.bitrate_kbps.is_none() {
+            return Err(VideoError::Unsupported(format!("{codec_name}: {rate:?} requires bitrate_kbps", rate = self.rate_mode)));
+        }
+        if self.rate_mode == RateControlMode::ConstantQuality && self.bitrate_kbps.is_some() {
+            return Err(VideoError::Unsupported(format!("{codec_name}: bitrate_kbps cannot be combined with constant-quality rate control")));
+        }
+        Ok(())
+    }
 }
 
 enum Inner {
@@ -127,6 +146,8 @@ pub struct TrackEncoder {
     codec: CodecId,
     width: u32,
     height: u32,
+    flushed: bool,
+    failed: bool,
 }
 
 impl std::fmt::Debug for TrackEncoder {
@@ -139,8 +160,8 @@ impl TrackEncoder {
     /// Builds an encoder for the track described by `cfg`.
     ///
     /// Returns [`VideoError::Unsupported`] when `cfg.codec` has no encoder in this build or when
-    /// `cfg` asks for a profile or B-frame count the codec does not support, and
-    /// [`VideoError::Malformed`] when the dimensions or frame rate are invalid for the codec.
+    /// the codec cannot honor a requested setting or configuration. Zero dimensions or frame-rate
+    /// components are [`VideoError::Malformed`].
     pub fn new(cfg: TrackEncoderConfig) -> Result<Self, VideoError> {
         if cfg.width == 0 || cfg.height == 0 {
             return Err(VideoError::Malformed("frame dimensions must be non-zero".into()));
@@ -157,6 +178,13 @@ impl TrackEncoder {
         let height = cfg.height;
         let codec = cfg.codec;
         let _ = (fps_num, fps_den);
+        cfg.reject_rate_control_without_bitrate(codec.name())?;
+        if cfg.keyframe_interval == Some(0) {
+            return Err(VideoError::Unsupported(format!("{}: keyframe_interval 0 is not supported; omit it for the codec default", codec.name())));
+        }
+        if cfg.annex_b && codec != CodecId::H264 {
+            return Err(VideoError::Unsupported(format!("{}: annex_b is an H.264-only setting", codec.name())));
+        }
 
         let inner = match codec {
             #[cfg(feature = "h264-encode")]
@@ -203,6 +231,9 @@ impl TrackEncoder {
             #[cfg(feature = "hevc-encode")]
             CodecId::Hevc => {
                 cfg.reject_unsupported("HEVC", false, true)?;
+                if cfg.rate_mode == RateControlMode::Vbr {
+                    return Err(VideoError::Unsupported("HEVC encoder supports CBR or constant quality, not VBR".into()));
+                }
                 let mut hcfg = crate::hevc::EncoderConfig::new(width, height, fps_num, fps_den);
                 hcfg.profile = match cfg.profile.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     None | Some("main") => crate::hevc::Profile::Main,
@@ -227,6 +258,9 @@ impl TrackEncoder {
             #[cfg(feature = "av1-encode")]
             CodecId::Av1 => {
                 cfg.reject_unsupported("AV1", false, false)?;
+                if matches!(cfg.rate_mode, RateControlMode::Cbr | RateControlMode::Vbr) {
+                    return Err(VideoError::Unsupported("AV1 encoder has a target-bitrate mode; use Auto with bitrate_kbps".into()));
+                }
                 let mut acfg = crate::av1::EncoderConfig::new(width, height, fps_num, fps_den);
                 acfg.bit_depth = 8;
                 acfg.rate = match (cfg.rate_mode, cfg.bitrate_kbps) {
@@ -246,7 +280,17 @@ impl TrackEncoder {
             }
             #[cfg(feature = "vp9-encode")]
             CodecId::Vp9 => {
+                const MAX_DIMENSION: u32 = 1 << 16;
                 cfg.reject_unsupported("VP9", false, false)?;
+                if matches!(cfg.rate_mode, RateControlMode::Cbr | RateControlMode::Vbr) {
+                    return Err(VideoError::Unsupported("VP9 encoder has a target-bitrate mode; use Auto with bitrate_kbps, not CBR or VBR".into()));
+                }
+                if width > MAX_DIMENSION || height > MAX_DIMENSION {
+                    return Err(VideoError::Unsupported(format!("VP9 dimensions {width}x{height} exceed {MAX_DIMENSION}")));
+                }
+                if cfg.bitrate_kbps == Some(0) {
+                    return Err(VideoError::Unsupported("VP9 bitrate_kbps must be non-zero".into()));
+                }
                 if !matches!(cfg.color.primaries, 0..=2) || !matches!(cfg.color.transfer, 0..=2) || !matches!(cfg.color.matrix, 0..=2) {
                     return Err(VideoError::Unsupported(format!(
                         "VP9: encoder signals BT.709 only (requested primaries={}, transfer={}, matrix={})",
@@ -268,20 +312,51 @@ impl TrackEncoder {
             }
             #[cfg(feature = "vp8-encode")]
             CodecId::Vp8 => {
-                if let Some(profile) = cfg.profile.as_deref() {
-                    return Err(VideoError::Unsupported(format!("VP8: profile `{profile}` cannot be selected")));
+                if cfg.bframes.is_some_and(|b| b > 0) {
+                    return Err(VideoError::Unsupported("VP8 encoder is all-intra and does not support B-frames".into()));
+                }
+                if cfg.profile.is_some() {
+                    return Err(VideoError::Unsupported("VP8 encoder has no selectable profile".into()));
+                }
+                if cfg.bitrate_kbps.is_some() || cfg.rate_mode != RateControlMode::Auto {
+                    return Err(VideoError::Unsupported(
+                        "VP8 encoder only supports its default rate control; bitrate_kbps and rate_mode are unavailable".into(),
+                    ));
+                }
+                cfg.reject_all_intra_keyframes("VP8")?;
+                if cfg.color != ColorTags::UNSPECIFIED {
+                    return Err(VideoError::Unsupported("VP8 encoder does not signal configurable colour".into()));
                 }
                 if width > crate::vp8::MAX_SIDE || height > crate::vp8::MAX_SIDE {
-                    return Err(VideoError::Malformed(format!("VP8: dimensions {width}x{height} exceed {}", crate::vp8::MAX_SIDE)));
+                    return Err(VideoError::Unsupported(format!("VP8: dimensions {width}x{height} exceed {}", crate::vp8::MAX_SIDE)));
                 }
                 Inner::Vp8 { width, height, params: crate::vp8::Vp8Params::default() }
             }
             #[cfg(feature = "mpeg2-encode")]
             CodecId::Mpeg2Video => {
+                if cfg.profile.is_some() {
+                    return Err(VideoError::Unsupported("MPEG-2 encoder profile is fixed at Main 4:2:0".into()));
+                }
+                if cfg.bframes.is_some_and(|b| b > 4) {
+                    return Err(VideoError::Unsupported(format!(
+                        "MPEG-2 encoder supports at most 4 B-frames, requested {}",
+                        cfg.bframes.unwrap_or_default()
+                    )));
+                }
+                if cfg.keyframe_interval.is_some_and(|interval| !(1..=1023).contains(&interval)) {
+                    return Err(VideoError::Unsupported("MPEG-2 keyframe_interval must be in 1..=1023".into()));
+                }
+                if cfg.bitrate_kbps.is_some_and(|kbps| !(400..=80_000).contains(&kbps)) {
+                    return Err(VideoError::Unsupported("MPEG-2 bitrate_kbps must be in 400..=80000".into()));
+                }
                 if cfg.color.full_range {
                     return Err(VideoError::Unsupported("MPEG-2: full-range samples cannot be signalled".into()));
                 }
-                let (m_num, m_den) = nearest_mpeg2_fps(fps_num, fps_den);
+                if cfg.color != ColorTags::UNSPECIFIED {
+                    return Err(VideoError::Unsupported("MPEG-2 encoder does not signal configurable colour".into()));
+                }
+                let (m_num, m_den) = exact_mpeg2_fps(fps_num, fps_den)
+                    .ok_or_else(|| VideoError::Unsupported(format!("MPEG-2: frame rate {fps_num}/{fps_den} is not an H.262 table 6-4 rate")))?;
                 let mut mcfg = crate::mpeg2::encode::EncoderConfig::new(width, height, m_num, m_den);
                 mcfg.chroma = crate::mpeg2::ChromaFormat::Yuv420;
                 mcfg.aspect = if u64::from(width) * 9 == u64::from(height) * 16 {
@@ -289,9 +364,9 @@ impl TrackEncoder {
                 } else {
                     crate::mpeg2::encode::AspectRatio::Square
                 };
-                mcfg.gop_size = cfg.keyframe_interval.unwrap_or(12).clamp(1, 1023);
-                mcfg.b_pictures = u32::from(cfg.bframes.unwrap_or(0).min(4));
-                let kbps = cfg.bitrate_kbps.unwrap_or(6000).clamp(400, 80_000);
+                mcfg.gop_size = cfg.keyframe_interval.unwrap_or(12);
+                mcfg.b_pictures = u32::from(cfg.bframes.unwrap_or(0));
+                let kbps = cfg.bitrate_kbps.unwrap_or(6000);
                 mcfg.rate = match (cfg.rate_mode, cfg.bitrate_kbps) {
                     (RateControlMode::ConstantQuality, _) | (RateControlMode::Auto, None) => crate::mpeg2::encode::RateControl::Quantiser(4),
                     (RateControlMode::Cbr, _) => crate::mpeg2::encode::RateControl::Cbr { kbps },
@@ -300,15 +375,24 @@ impl TrackEncoder {
                     }
                     (RateControlMode::Auto, Some(_)) => crate::mpeg2::encode::RateControl::Abr { kbps },
                 };
-                let enc = crate::mpeg2::encode::Encoder::new(mcfg).map_err(|e| match e {
-                    crate::mpeg2::encode::EncodeError::Config(_) => VideoError::Malformed(format!("MPEG-2: {e}")),
-                    other => VideoError::from(other),
-                })?;
+                let enc = crate::mpeg2::encode::Encoder::new(mcfg)?;
                 let enc = Box::new(enc);
                 Inner::Mpeg2 { enc, width, height }
             }
             #[cfg(feature = "mpeg4-encode")]
             CodecId::Mpeg4Video => {
+                if cfg.profile.is_some() {
+                    return Err(VideoError::Unsupported("MPEG-4 encoder profile is fixed at Simple Profile".into()));
+                }
+                if cfg.bframes.is_some_and(|b| b > 0) {
+                    return Err(VideoError::Unsupported("MPEG-4 encoder does not support B-frames".into()));
+                }
+                if cfg.rate_mode == RateControlMode::Vbr {
+                    return Err(VideoError::Unsupported("MPEG-4 encoder supports CBR or constant quality, not VBR".into()));
+                }
+                if cfg.bitrate_kbps.is_some_and(|kbps| kbps < 100) {
+                    return Err(VideoError::Unsupported("MPEG-4 bitrate_kbps must be at least 100".into()));
+                }
                 let (m_num, m_den) = reduced_mpeg4_fps(fps_num, fps_den);
                 let mut mcfg = crate::mpeg4::EncoderConfig::new(width, height, m_num, m_den);
                 mcfg.keyint = cfg.keyframe_interval.unwrap_or(250).max(1);
@@ -330,8 +414,17 @@ impl TrackEncoder {
             #[cfg(feature = "prores")]
             CodecId::ProRes => {
                 cfg.reject_unsupported("ProRes", false, true)?;
+                cfg.reject_all_intra_keyframes("ProRes")?;
+                if cfg.bitrate_kbps.is_some() || cfg.rate_mode != RateControlMode::Auto {
+                    return Err(VideoError::Unsupported(
+                        "ProRes rate control is fixed by profile; bitrate_kbps and rate_mode are unavailable".into(),
+                    ));
+                }
                 if cfg.color.full_range {
                     return Err(VideoError::Unsupported("ProRes: full-range samples cannot be signalled".into()));
+                }
+                if width > u16::MAX.into() || height > u16::MAX.into() {
+                    return Err(VideoError::Unsupported(format!("ProRes dimensions {width}x{height} exceed 65535")));
                 }
                 let profile = match cfg.profile.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     None | Some("422") | Some("standard") => crate::prores::Profile::Standard,
@@ -356,6 +449,10 @@ impl TrackEncoder {
             #[cfg(feature = "dnx")]
             CodecId::Dnxhd => {
                 cfg.reject_unsupported("DNxHR", false, true)?;
+                cfg.reject_all_intra_keyframes("DNxHR")?;
+                if cfg.bitrate_kbps.is_some() || cfg.rate_mode != RateControlMode::Auto {
+                    return Err(VideoError::Unsupported("DNxHR rate control is fixed by profile; bitrate_kbps and rate_mode are unavailable".into()));
+                }
                 if cfg.color.full_range {
                     return Err(VideoError::Unsupported("DNxHR: full-range samples cannot be signalled".into()));
                 }
@@ -380,10 +477,18 @@ impl TrackEncoder {
                 };
                 let mut dcfg = crate::dnx::EncoderConfig::new(profile, width, height);
                 dcfg.color_volume = color_volume;
-                Inner::Dnx(Box::new(crate::dnx::Encoder::with_config(dcfg)?))
+                let enc = crate::dnx::Encoder::with_config(dcfg).map_err(|e| VideoError::Unsupported(format!("DNxHR: {e}")))?;
+                Inner::Dnx(Box::new(enc))
             }
             #[cfg(feature = "apv-encode")]
             CodecId::Apv => {
+                if cfg.bframes.is_some_and(|b| b > 0) {
+                    return Err(VideoError::Unsupported("APV encoder does not support B-frames".into()));
+                }
+                cfg.reject_all_intra_keyframes("APV")?;
+                if matches!(cfg.rate_mode, RateControlMode::Cbr | RateControlMode::Vbr) {
+                    return Err(VideoError::Unsupported("APV encoder has a target-size mode; use Auto with bitrate_kbps, not CBR or VBR".into()));
+                }
                 let profile = match cfg.profile.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     None | Some("422-10") => crate::apv::Profile::P422_10,
                     Some("422-12") => crate::apv::Profile::P422_12,
@@ -404,18 +509,32 @@ impl TrackEncoder {
                     let bytes = (u64::from(kbps) * 1000 / 8).saturating_mul(u64::from(fps_den)) / u64::from(fps_num);
                     acfg.target_frame_bytes = bytes.clamp(512, 64_000_000) as u32;
                 }
-                Inner::Apv(Box::new(crate::apv::Encoder::with_config(acfg)?))
+                let enc = crate::apv::Encoder::with_config(acfg).map_err(|e| VideoError::Unsupported(format!("APV: {e}")))?;
+                Inner::Apv(Box::new(enc))
             }
             #[cfg(feature = "ffv1")]
             CodecId::Ffv1 => {
+                if cfg.profile.is_some() {
+                    return Err(VideoError::Unsupported("FFV1 encoder has no selectable profile".into()));
+                }
+                if cfg.bframes.is_some_and(|b| b > 0) {
+                    return Err(VideoError::Unsupported("FFV1 encoder does not support B-frames".into()));
+                }
+                cfg.reject_all_intra_keyframes("FFV1")?;
+                if cfg.bitrate_kbps.is_some() || cfg.rate_mode != RateControlMode::Auto {
+                    return Err(VideoError::Unsupported("FFV1 is lossless and does not support bitrate_kbps or rate_mode".into()));
+                }
+                if cfg.color != ColorTags::UNSPECIFIED {
+                    return Err(VideoError::Unsupported("FFV1 encoder does not signal configurable colour".into()));
+                }
                 let len = usize::try_from(width)
                     .ok()
                     .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
-                    .ok_or_else(|| VideoError::Malformed("FFV1: dimensions overflow".into()))?;
+                    .ok_or_else(|| VideoError::Unsupported("FFV1: dimensions overflow".into()))?;
                 // The template holds three planes of 16-bit samples; refuse sizes the decode budget would refuse.
                 let template_bytes = len.checked_mul(3 * std::mem::size_of::<u16>());
                 if template_bytes.is_none_or(|b| b as u64 > crate::budget::DECODE_MEMORY_BUDGET) {
-                    return Err(VideoError::Malformed(format!("FFV1: dimensions {width}x{height} exceed the memory budget")));
+                    return Err(VideoError::Unsupported(format!("FFV1: dimensions {width}x{height} exceed the memory budget")));
                 }
                 let template = crate::ffv1::Frame {
                     width,
@@ -425,18 +544,59 @@ impl TrackEncoder {
                     chroma_shift: (0, 0),
                     planes: vec![vec![0; len]; 3],
                 };
-                let enc = Box::new(crate::ffv1::Encoder::new(&template, crate::ffv1::EncoderConfig::default())?);
+                let enc = Box::new(
+                    crate::ffv1::Encoder::new(&template, crate::ffv1::EncoderConfig::default())
+                        .map_err(|e| VideoError::Unsupported(format!("FFV1: {e}")))?,
+                );
                 Inner::Ffv1 { enc, width, height }
             }
             #[cfg(feature = "mjpeg")]
             CodecId::Mjpeg => {
-                let enc = crate::mjpeg::Encoder::new(crate::mjpeg::EncoderConfig::default())?;
+                if cfg.profile.is_some() {
+                    return Err(VideoError::Unsupported("Motion JPEG encoder has no selectable profile".into()));
+                }
+                if cfg.bframes.is_some_and(|b| b > 0) {
+                    return Err(VideoError::Unsupported("Motion JPEG encoder does not support B-frames".into()));
+                }
+                cfg.reject_all_intra_keyframes("Motion JPEG")?;
+                if cfg.bitrate_kbps.is_some() || cfg.rate_mode != RateControlMode::Auto {
+                    return Err(VideoError::Unsupported(
+                        "Motion JPEG encoder has a fixed default quality; bitrate_kbps and rate_mode are unavailable".into(),
+                    ));
+                }
+                if cfg.color != ColorTags::UNSPECIFIED {
+                    return Err(VideoError::Unsupported("Motion JPEG encoder does not signal configurable colour".into()));
+                }
+                let enc = crate::mjpeg::Encoder::new(crate::mjpeg::EncoderConfig::default())
+                    .map_err(|e| VideoError::Unsupported(format!("Motion JPEG: {e}")))?;
                 Inner::Mjpeg { enc, width, height }
             }
-            other => return Err(VideoError::Unsupported(format!("no {} encoder in this build", other.name()))),
+            other => {
+                let name = other.name();
+                let feature = match other {
+                    CodecId::H264 => Some("h264-encode"),
+                    CodecId::Hevc => Some("hevc-encode"),
+                    CodecId::Av1 => Some("av1-encode"),
+                    CodecId::Vp8 => Some("vp8-encode"),
+                    CodecId::Vp9 => Some("vp9-encode"),
+                    CodecId::Mpeg2Video => Some("mpeg2-encode"),
+                    CodecId::Mpeg4Video => Some("mpeg4-encode"),
+                    CodecId::ProRes => Some("prores"),
+                    CodecId::Dnxhd => Some("dnx"),
+                    CodecId::Apv => Some("apv-encode"),
+                    CodecId::Ffv1 => Some("ffv1"),
+                    CodecId::Mjpeg => Some("mjpeg"),
+                    _ => None,
+                };
+                let message = feature.map_or_else(
+                    || format!("no {name} encoder is implemented by TrackEncoder"),
+                    |feature| format!("{name} encoder is disabled; enable Cargo feature `{feature}`"),
+                );
+                return Err(VideoError::Unsupported(message));
+            }
         };
 
-        Ok(Self { inner, codec, width, height })
+        Ok(Self { inner, codec, width, height, flushed: false, failed: false })
     }
 
     /// The track's codec.
@@ -504,8 +664,18 @@ impl TrackEncoder {
     /// is normalized without silently altering colour space, chroma subsampling, range, or bit
     /// depth, returning [`VideoError::Frame`] when the frame format does not match the encoder.
     /// Encoders with B-frame reordering may return zero packets until future frames or
-    /// [`TrackEncoder::flush`] arrive.
+    /// [`TrackEncoder::flush`] arrive. An encoding error makes the stream incomplete and is
+    /// terminal; later calls return an error rather than continue across the lost picture.
     pub fn encode(&mut self, frame: &VideoFrame, pts: i64) -> Result<Vec<EncodedPacket>, VideoError> {
+        self.usable()?;
+        let result = self.encode_inner(frame, pts);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn encode_inner(&mut self, frame: &VideoFrame, pts: i64) -> Result<Vec<EncodedPacket>, VideoError> {
         #[cfg(any(
             feature = "h264-encode",
             feature = "hevc-encode",
@@ -670,7 +840,11 @@ impl TrackEncoder {
     }
 
     /// Flush any delayed packets at end of stream.
+    ///
+    /// This is terminal, like an encoder's `finish`: later calls to `encode` or `flush` fail.
     pub fn flush(&mut self) -> Result<Vec<EncodedPacket>, VideoError> {
+        self.usable()?;
+        self.flushed = true;
         match &mut self.inner {
             #[cfg(feature = "h264-encode")]
             Inner::H264(enc) => {
@@ -702,21 +876,22 @@ impl TrackEncoder {
             Inner::Mjpeg { .. } => Ok(Vec::new()),
         }
     }
+
+    fn usable(&self) -> Result<(), VideoError> {
+        if self.failed {
+            Err(VideoError::Malformed("TrackEncoder already failed; its stream is incomplete".into()))
+        } else if self.flushed {
+            Err(VideoError::Malformed("TrackEncoder has already been flushed".into()))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(feature = "mpeg2-encode")]
-fn nearest_mpeg2_fps(num: u32, den: u32) -> (u32, u32) {
+fn exact_mpeg2_fps(num: u32, den: u32) -> Option<(u32, u32)> {
     const H262_RATES: [(u32, u32); 8] = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)];
-    let target = f64::from(num.max(1)) / f64::from(den.max(1));
-    H262_RATES
-        .iter()
-        .copied()
-        .min_by(|&(n1, d1), &(n2, d2)| {
-            let e1 = (f64::from(n1) / f64::from(d1) - target).abs();
-            let e2 = (f64::from(n2) / f64::from(d2) - target).abs();
-            e1.total_cmp(&e2)
-        })
-        .unwrap_or((30000, 1001))
+    H262_RATES.iter().copied().find(|&(rate_num, rate_den)| u64::from(num) * u64::from(rate_den) == u64::from(rate_num) * u64::from(den))
 }
 
 #[cfg(feature = "mpeg4-encode")]
@@ -799,6 +974,85 @@ mod tests {
         }
     }
 
+    fn mean_absolute_error(expected: &VideoFrame, actual: &VideoFrame) -> f64 {
+        fn normalized(plane: &Plane, row: u32, column: usize) -> f64 {
+            let max = (1u32 << plane.bit_depth()).saturating_sub(1) as f64;
+            if let Some(samples) = plane.row_u8(row) {
+                f64::from(samples[column]) / max
+            } else {
+                f64::from(plane.row_u16(row).unwrap()[column]) / max
+            }
+        }
+
+        assert_eq!(actual.family(), expected.family(), "decoded colour family");
+        assert_eq!(actual.subsampling(), expected.subsampling(), "decoded subsampling");
+        assert_eq!(actual.planes().len(), expected.planes().len(), "decoded plane count");
+        let mut error = 0.0;
+        let mut samples = 0;
+        for (expected_plane, actual_plane) in expected.planes().iter().zip(actual.planes()) {
+            assert_eq!(actual_plane.width(), expected_plane.width());
+            assert_eq!(actual_plane.height(), expected_plane.height());
+            for row in 0..expected_plane.height() {
+                for column in 0..expected_plane.width() as usize {
+                    error += (normalized(expected_plane, row, column) - normalized(actual_plane, row, column)).abs();
+                    samples += 1;
+                }
+            }
+        }
+        error / samples as f64
+    }
+
+    fn bt601_reference(frame: &VideoFrame) -> VideoFrame {
+        assert_eq!(frame.family(), ColorFamily::Rgb);
+        let width = frame.width();
+        let height = frame.height();
+        let planes = frame.planes();
+        let sample = |plane: &Plane, x: u32, y: u32| i32::from(plane.row_u8(y).unwrap()[x as usize]);
+        let luma = |x: u32, y: u32| {
+            let r = sample(&planes[0], x, y);
+            let g = sample(&planes[1], x, y);
+            let b = sample(&planes[2], x, y);
+            (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+        };
+        let mut y = Vec::with_capacity((width * height) as usize);
+        for row in 0..height {
+            for column in 0..width {
+                y.push(luma(column, row));
+            }
+        }
+        let (chroma_width, chroma_height) = Subsampling::S420.chroma_size(width, height);
+        let mut cb = Vec::with_capacity((chroma_width * chroma_height) as usize);
+        let mut cr = Vec::with_capacity((chroma_width * chroma_height) as usize);
+        for cy in 0..chroma_height {
+            for cx in 0..chroma_width {
+                let mut sums = [0; 3];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let x = (2 * cx + dx).min(width - 1);
+                    let y = (2 * cy + dy).min(height - 1);
+                    for channel in 0..3 {
+                        sums[channel] += sample(&planes[channel], x, y);
+                    }
+                }
+                let [r, g, b] = sums.map(|sum| (sum + 2) / 4);
+                cb.push((((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8);
+                cr.push((((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8);
+            }
+        }
+        VideoFrame::new(
+            width,
+            height,
+            ColorFamily::YCbCr,
+            Subsampling::S420,
+            vec![
+                Plane::packed(width, height, 8, Samples::U8(y)).unwrap(),
+                Plane::packed(chroma_width, chroma_height, 8, Samples::U8(cb)).unwrap(),
+                Plane::packed(chroma_width, chroma_height, 8, Samples::U8(cr)).unwrap(),
+            ],
+            None,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn track_encoder_roundtrips_enabled_codecs() {
         let codecs = [
@@ -863,8 +1117,32 @@ mod tests {
                 assert_eq!(decoded.len(), 1, "{codec:?} roundtrip frame count");
                 assert_eq!(decoded[0].width(), 64);
                 assert_eq!(decoded[0].height(), 64);
+                assert_eq!(decoded[0].pts, Some(100), "{codec:?} did not preserve the packet timestamp");
+                let converted;
+                let quality_reference = if frame.family() == ColorFamily::Rgb && decoded[0].family() == ColorFamily::YCbCr {
+                    converted = bt601_reference(&frame);
+                    &converted
+                } else {
+                    &frame
+                };
+                assert!(mean_absolute_error(quality_reference, &decoded[0]) < 0.10, "{codec:?} decoded picture is not close to its encoder input");
             }
         }
+    }
+
+    #[cfg(feature = "h264-encode")]
+    #[test]
+    fn track_encoder_terminal_after_flush_or_error() {
+        let mut flushed = TrackEncoder::new(TrackEncoderConfig::new(CodecId::H264, 32, 32, 30, 1)).unwrap();
+        flushed.flush().unwrap();
+        assert!(matches!(flushed.encode(&test_ycbcr_420_frame(32, 32), 0), Err(VideoError::Malformed(_))));
+        assert!(matches!(flushed.flush(), Err(VideoError::Malformed(_))));
+
+        let mut failed = TrackEncoder::new(TrackEncoderConfig::new(CodecId::H264, 32, 32, 30, 1)).unwrap();
+        assert!(matches!(failed.encode(&test_rgb_frame(32, 32), 0), Err(VideoError::Frame(_))));
+        let error = failed.encode(&test_ycbcr_420_frame(32, 32), 1).unwrap_err();
+        assert!(matches!(error, VideoError::Malformed(_)), "{error}");
+        assert!(matches!(failed.flush(), Err(VideoError::Malformed(_))));
     }
 
     #[cfg(feature = "h264-encode")]
@@ -874,6 +1152,7 @@ mod tests {
         let mut enc = TrackEncoder::new(TrackEncoderConfig::new(CodecId::H264, 32, 32, 30, 1)).unwrap();
         assert!(matches!(enc.encode(&rgb, 0), Err(VideoError::Frame(_))));
 
+        let mut enc = TrackEncoder::new(TrackEncoderConfig::new(CodecId::H264, 32, 32, 30, 1)).unwrap();
         let mut full_ycbcr = test_ycbcr_420_frame(32, 32);
         full_ycbcr.color.full_range = true;
         assert!(matches!(enc.encode(&full_ycbcr, 0), Err(VideoError::Frame(_))));
@@ -928,6 +1207,11 @@ mod tests {
         cfg.fps_num = 0;
         assert!(matches!(TrackEncoder::new(cfg.clone()), Err(VideoError::Malformed(_))), "zero frame-rate numerator");
         cfg.fps_num = 30;
+        cfg.bitrate_kbps = Some(1000);
+        cfg.rate_mode = RateControlMode::ConstantQuality;
+        assert!(matches!(TrackEncoder::new(cfg.clone()), Err(VideoError::Unsupported(_))), "CQ cannot be given a bitrate");
+        cfg.bitrate_kbps = None;
+        cfg.rate_mode = RateControlMode::Auto;
         cfg.profile = Some("baseline".into());
         cfg.bframes = Some(1);
         assert!(matches!(TrackEncoder::new(cfg.clone()), Err(VideoError::Unsupported(_))), "baseline has no B-frames");
@@ -940,7 +1224,7 @@ mod tests {
     fn track_encoder_mpeg2_reports_bad_sizes_without_overflow() {
         for (w, h) in [(63, 64), (500_000_000, 64)] {
             let err = TrackEncoder::new(TrackEncoderConfig::new(CodecId::Mpeg2Video, w, h, 25, 1)).unwrap_err();
-            assert!(matches!(err, VideoError::Malformed(_)), "{w}x{h}: {err:?}");
+            assert!(matches!(err, VideoError::Unsupported(_)), "{w}x{h}: {err:?}");
         }
     }
 
@@ -972,6 +1256,62 @@ mod tests {
         let mut cfg = TrackEncoderConfig::new(CodecId::Vp9, 64, 64, 25, 1);
         cfg.color.matrix = 6;
         assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "vp9-encode")]
+    #[test]
+    fn vp9_rejects_rate_selection_the_encoder_cannot_distinguish() {
+        let mut cfg = TrackEncoderConfig::new(CodecId::Vp9, 64, 64, 25, 1);
+        cfg.rate_mode = RateControlMode::Cbr;
+        cfg.bitrate_kbps = Some(1000);
+        assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "vp8-encode")]
+    #[test]
+    fn vp8_rejects_ignored_track_settings() {
+        let mut cfg = TrackEncoderConfig::new(CodecId::Vp8, 64, 64, 25, 1);
+        cfg.bitrate_kbps = Some(1000);
+        assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(all(feature = "vp8-encode", not(feature = "h264-encode")))]
+    #[test]
+    fn disabled_encoder_error_names_its_feature() {
+        let error = TrackEncoder::new(TrackEncoderConfig::new(CodecId::H264, 64, 64, 25, 1)).unwrap_err();
+        assert!(matches!(error, VideoError::Unsupported(_)));
+        assert!(error.to_string().contains("h264-encode"), "{error}");
+    }
+
+    #[cfg(feature = "ffv1")]
+    #[test]
+    fn ffv1_rejects_ignored_track_settings() {
+        let mut cfg = TrackEncoderConfig::new(CodecId::Ffv1, 64, 64, 25, 1);
+        cfg.keyframe_interval = Some(12);
+        assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "mjpeg")]
+    #[test]
+    fn mjpeg_rejects_ignored_track_settings() {
+        let mut cfg = TrackEncoderConfig::new(CodecId::Mjpeg, 64, 64, 25, 1);
+        cfg.rate_mode = RateControlMode::ConstantQuality;
+        assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "mpeg2-encode")]
+    #[test]
+    fn mpeg2_rejects_frame_rate_and_limit_clamping() {
+        let fps = TrackEncoderConfig::new(CodecId::Mpeg2Video, 64, 64, 24_500, 1000);
+        assert!(matches!(TrackEncoder::new(fps), Err(VideoError::Unsupported(_))));
+
+        let mut bitrate = TrackEncoderConfig::new(CodecId::Mpeg2Video, 64, 64, 25, 1);
+        bitrate.bitrate_kbps = Some(100_000);
+        assert!(matches!(TrackEncoder::new(bitrate), Err(VideoError::Unsupported(_))));
+
+        let mut bframes = TrackEncoderConfig::new(CodecId::Mpeg2Video, 64, 64, 25, 1);
+        bframes.bframes = Some(5);
+        assert!(matches!(TrackEncoder::new(bframes), Err(VideoError::Unsupported(_))));
     }
 
     #[cfg(feature = "prores")]

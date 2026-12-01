@@ -37,7 +37,12 @@ impl From<crate::h264::decode::Error> for VideoError {
 #[cfg(feature = "h264-encode")]
 impl From<crate::h264::Error> for VideoError {
     fn from(e: crate::h264::Error) -> Self {
-        VideoError::Malformed(format!("H.264: {e}"))
+        match e {
+            crate::h264::Error::InvalidDimensions(_, _) | crate::h264::Error::InvalidFrameRate(_, _) | crate::h264::Error::InvalidConfig(_) => {
+                VideoError::Unsupported(format!("H.264: {e}"))
+            }
+            _ => VideoError::Malformed(format!("H.264: {e}")),
+        }
     }
 }
 
@@ -54,7 +59,10 @@ impl From<crate::hevc::decode::Error> for VideoError {
 #[cfg(feature = "hevc-encode")]
 impl From<crate::hevc::Error> for VideoError {
     fn from(e: crate::hevc::Error) -> Self {
-        VideoError::Malformed(format!("HEVC: {e}"))
+        match e {
+            crate::hevc::Error::InvalidConfig(_) => VideoError::Unsupported(format!("HEVC: {e}")),
+            crate::hevc::Error::InvalidFrame(_) => VideoError::Malformed(format!("HEVC: {e}")),
+        }
     }
 }
 
@@ -81,7 +89,10 @@ impl From<crate::av1::decode::Error> for VideoError {
 #[cfg(feature = "av1-encode")]
 impl From<crate::av1::Error> for VideoError {
     fn from(e: crate::av1::Error) -> Self {
-        VideoError::Malformed(format!("AV1: {e}"))
+        match e {
+            crate::av1::Error::InvalidConfig(_) => VideoError::Unsupported(format!("AV1: {e}")),
+            crate::av1::Error::InvalidFrame(_) => VideoError::Malformed(format!("AV1: {e}")),
+        }
     }
 }
 
@@ -108,7 +119,12 @@ impl From<crate::mpeg2::encode::EncodeError> for VideoError {
 #[cfg(feature = "mpeg4-encode")]
 impl From<crate::mpeg4::Error> for VideoError {
     fn from(e: crate::mpeg4::Error) -> Self {
-        VideoError::Malformed(format!("MPEG-4: {e}"))
+        match e {
+            crate::mpeg4::Error::InvalidDimensions(_, _) | crate::mpeg4::Error::InvalidFrameRate(_, _) | crate::mpeg4::Error::InvalidConfig(_) => {
+                VideoError::Unsupported(format!("MPEG-4: {e}"))
+            }
+            crate::mpeg4::Error::BadFrame => VideoError::Malformed(format!("MPEG-4: {e}")),
+        }
     }
 }
 

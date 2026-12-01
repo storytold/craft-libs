@@ -113,6 +113,39 @@ and checks that it fits its 16-bit fields. Timestamps and the draft flag remain 
 pass timestamps separately to encoders that take them or to the container. Encoder profile and
 size restrictions still apply at encoder construction/encoding.
 
+## Encoding a track
+
+`TrackEncoder` is the codec-agnostic packet encoder for an app that writes its own container. It
+takes validated `VideoFrame`s in display order and an explicit presentation timestamp, and returns
+packets in decode order. `codec_params` describes the track, including any configuration record,
+for a muxer or `TrackDecoder`. `flush` ends the stream and returns delayed packets. A failed
+`encode`, `flush`, or `encode` after `flush` leaves no resumable stream: every later operation is
+an error rather than continuing across missing output.
+
+Settings not supported by the selected encoder are rejected at `TrackEncoder::new`; they are never
+silently clamped to another setting. A codec disabled at compile time is reported with the Cargo
+feature that enables it.
+
+| Codec | Feature | Settings honoured by `TrackEncoder` |
+|---|---|---|
+| H.264 | `h264-encode` | auto/constant-quality, CBR and VBR bitrate, keyframe interval, up to 3 B-frames, profile, colour, Annex B packet format |
+| HEVC | `hevc-encode` | auto/constant-quality, CBR bitrate, keyframe interval, profile and colour; no B-frames or VBR |
+| AV1 | `av1-encode` | auto/constant-quality, target bitrate, keyframe interval and colour; no selectable profile or B-frames |
+| VP9 | `vp9-encode` | auto/constant-quality, target bitrate, keyframe interval and range; BT.709 colour only; no profile, B-frames, CBR or VBR selection |
+| VP8 | `vp8-encode` | fixed key-frame-only default quality; no bitrate, rate mode, profile, B-frames or signalled colour |
+| MPEG-2 | `mpeg2-encode` | exact H.262 frame rate, auto/CQ/CBR/VBR bitrate, 1–1023-frame GOP and 0–4 B-frames; fixed Main 4:2:0 profile and unspecified colour |
+| MPEG-4 Part 2 | `mpeg4-encode` | auto/constant-quality, target bitrate, keyframe interval and colour; fixed Simple Profile with no B-frames or VBR |
+| ProRes | `prores` | 4:2:2 profile and colour; all-intra, with bitrate/rate fixed by profile |
+| DNxHD / DNxHR | `dnx` | profile and colour volume; all-intra, with bitrate/rate fixed by profile |
+| APV | `apv-encode` | profile, colour and target size from an `Auto` bitrate; all-intra |
+| FFV1 | `ffv1` | lossless defaults; RGB 8-bit, all-intra, with no selectable rate, profile or colour |
+| Motion JPEG | `mjpeg` | fixed default-quality baseline JPEG; all-intra, with no selectable rate, profile or colour |
+
+All packet `pts` values preserve the caller's time units; `dts` is equal to `pts` except for
+codecs/streams that reorder pictures. The table's all-intra codecs accept `keyframe_interval == 1`
+(or no interval) and `bframes == 0` (or no value), so callers can state those fixed properties
+explicitly.
+
 ## Decoding a track
 
 `TrackDecoder` is the counterpart of `craft_audio::TrackDecoder` for an app with its own demuxer.
