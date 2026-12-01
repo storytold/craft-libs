@@ -7,8 +7,8 @@
 use super::zones::ZONE;
 use super::{
     COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, LevelCodes,
-    LevelFrame, LevelScale, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView, ToneZone,
-    ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
+    LevelFrame, LevelScale, ScopeCells, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView,
+    ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
 };
 use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, hue_saturation};
 use crate::ui::histogram::ChannelColor;
@@ -17,7 +17,7 @@ use craft_behavior::Mixed;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
-use craft_ui::runtime::env::{Label, Message};
+use craft_ui::runtime::env::{Label, Message, with_env};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Ui, vec2};
 
@@ -310,6 +310,24 @@ fn video_scopes_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         ui,
         &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv, VideoScope::VectorscopeHls],
         LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+    )
+}
+
+/// The app-wide [`ScopeCells::Plot`]: each plot fills its cell, its name a caption over the plot.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never, title = "Plots edge to edge")]
+fn video_scopes_plot_cells(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ScopeCells::Plot);
+        },
+        |ui| {
+            video_story(
+                ui,
+                &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv],
+                LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+            )
+        },
     )
 }
 

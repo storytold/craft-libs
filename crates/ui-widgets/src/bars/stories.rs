@@ -1,8 +1,8 @@
 //! Stories of the bars.
 
 use super::{
-    Bar, BarBackgroundPress, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress, StatusReadout,
-    StatusValues,
+    Bar, BarBackgroundPress, BarGroup, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress,
+    StatusReadout, StatusValues,
 };
 use crate::buttons::{Button, Link};
 use crate::choice::{Checkbox, Segmented};
@@ -121,6 +121,40 @@ fn bar_wrapping(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .output
     })
     .into()
+}
+
+/// A bar of three groups whose middle drops to its own centred line: a wide stage keeps the readouts and the view
+/// choices on one line, a narrow one moves the choices under the readouts.
+fn middle_drops(ui: &mut Ui, width: f32) -> StoryOutput {
+    let entries = [Entry::new(0u8, "Fit"), Entry::new(1, "200%")];
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(width);
+        Bar::new("Monitor controls", BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+            BarGroup::Start => {
+                Text::new("00:00:01:12").show(ui);
+            }
+            BarGroup::Middle => {
+                Select::new("Zoom", Bind::given(0u8), &entries).show(ui);
+                Button::new("Settings").show(ui);
+            }
+            _ => {
+                Text::new("00:00:30:00").shade(Shade::Muted).show(ui);
+            }
+        })
+    })
+    .into()
+}
+
+/// The three groups on one line in a wide stage.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_middle_drops_wide(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    middle_drops(ui, STATUS_WIDTH)
+}
+
+/// The middle group on its own centred line in a narrow stage.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_middle_drops_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    middle_drops(ui, TOOLS_NARROW)
 }
 
 /// A bar whose members sit in ranked rows in a narrow stage: the row of the lowest rank leaves first, the unranked row

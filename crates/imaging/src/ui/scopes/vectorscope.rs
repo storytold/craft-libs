@@ -78,7 +78,8 @@ impl<'a> VectorscopeFrame<'a> {
         VectorscopeFrame { counts, hues, saturations, hover, targets: &[] }
     }
 
-    /// The targets the plot draws.
+    /// The targets the plot draws. Their captions name the hues, so the plot draws no hue letters of its own beside
+    /// them.
     pub const fn targets(mut self, targets: &'a [ScopeTarget]) -> Self {
         self.targets = targets;
         self
@@ -277,6 +278,10 @@ impl Component for VectorscopePlot<'_> {
             let color = scope_hue(hue, 1.0, style.level);
             draw.stroke(&PaintShape::Path(vec![center, point(hue, 1.0)]), StrokeWidth::Hairline, style.spoke);
             draw.data_fill(&PaintShape::Circle(point(hue, 1.0), SPOKE_DOT), DataColor::new(color));
+            // Captioned targets name the hues themselves: the letters would stand beside their captions.
+            if !frame.targets.is_empty() {
+                continue;
+            }
             let runs = [DocRun::new(letter, FontRef::proportional(), style.letter_size, DataColor::new(color))];
             let mut document = DocText::new(&runs);
             document.align = HAlign::Center;

@@ -3,7 +3,7 @@
 use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, Pad, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
-use craft_ui::display::Text;
+use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth};
 use craft_ui::runtime::access::part_key;
@@ -17,6 +17,20 @@ use super::plot::{plot_data, resolve_channel};
 use super::vectorscope::{VectorscopeFrame, VectorscopePlot};
 use super::words::ScopeWords;
 use crate::ui::histogram::{Histogram, HistogramAxis, HistogramScale};
+
+/// How a [`VideoScopes`] cell stands its plot, app-wide. An app sets it once at its root (`RootEnv::values`); the cells
+/// read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScopeCells {
+    /// Each cell a framed card, its name above the plot.
+    #[default]
+    Framed,
+    /// Each plot fills its cell edge to edge, its name a muted caption over the plot's top start corner, as an
+    /// editor's scopes panel shows them (FilmCraft's).
+    Plot,
+}
 
 /// A scope a [`VideoScopes`] cell shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,6 +179,7 @@ impl<'a> VideoScopes<'a> {
             .label(self.label)
             .fill()
             .show(ui, |ui, cx| {
+                let look = Env::of(ui).get::<ScopeCells>();
                 let cells = cells_with_inset(cx.rect, self.shown.len(), Env::of(ui).tokens.space.gap.tight);
                 let mut hdr = matches!(self.frame.scale, LevelScale::Nits { .. });
                 if self.shown.is_empty() {
@@ -185,16 +200,23 @@ impl<'a> VideoScopes<'a> {
                         None
                     };
                     let mut cell = Stack::new().label(name.clone()).fill().pad(Pad::Control);
-                    if self.shown.len() > 1 {
+                    if self.shown.len() > 1 && look == ScopeCells::Framed {
                         cell = cell.surface(SurfaceKind::Frame);
                     }
                     if let Some(owner) = self.automation_key.as_deref() {
                         cell = cell.automation_key(part_key(owner, &format!("view.{key}")));
                     }
                     cell.show_at(ui, rect, |ui, cx| {
-                        let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
-                        let mut plot_rect = cx.rect;
-                        plot_rect.min.y = title.rect.bottom().min(plot_rect.bottom());
+                        let plot_rect = match look {
+                            ScopeCells::Framed => {
+                                let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
+                                let mut plot_rect = cx.rect;
+                                plot_rect.min.y = title.rect.bottom().min(plot_rect.bottom());
+                                plot_rect
+                            }
+                            // The plot spans the whole cell, under the caption the cell's padding insets.
+                            ScopeCells::Plot => rect,
+                        };
                         match kind {
                             VideoScope::Waveform | VideoScope::Parade => {
                                 let data = if kind == VideoScope::Waveform { self.frame.levels } else { self.frame.parade };
@@ -232,6 +254,9 @@ impl<'a> VideoScopes<'a> {
                                     Text::new(words.no_data.clone()).show(ui);
                                 }
                             }
+                        }
+                        if look == ScopeCells::Plot {
+                            Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                         }
                     });
                 }
