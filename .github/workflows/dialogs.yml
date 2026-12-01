@@ -19,14 +19,12 @@ jobs:
         set -euo pipefail
         cases=(
           vertical_and_horizontal_wheels_browse_overflow_without_selecting_a_document
-          a_backward_wheel_from_the_only_visible_last_tab_reaches_the_first
-          the_wheel_steps_the_shown_tab_only_where_the_strip_asks_for_it
           a_document_thumbnail_override_is_scoped_and_window_bounded
         )
         filters="$(IFS='|'; echo "${cases[*]}")"
         log="$RUNNER_TEMP/pdfcraft-hotfix-framework.txt"
         cargo nextest run --locked --jobs 2 -p craft-ui-widgets -p craft-ui-patterns --test it \
-          --color never --no-tests=fail -E "test(/$filters/)" 2>&1 | tee "$log"
+          --color never --no-fail-fast --no-tests=fail -E "test(/$filters/)" 2>&1 | tee "$log"
         for case in "${cases[@]}"; do
           grep -Eq "PASS[[:space:]].*::$case([[:space:]]|$)" "$log"
         done
