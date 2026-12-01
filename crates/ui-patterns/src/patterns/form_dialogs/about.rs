@@ -547,7 +547,8 @@ impl Shown<'_> {
             Entry::new(true, words.table.clone()).full_key("about.credits.table"),
         ];
         let sorts: Vec<Entry<ContributorSort>> = ContributorSort::ALL.iter().map(|key| Entry::new(*key, key.labels(words).0.clone())).collect();
-        Stack::new().show(ui, |ui, _| {
+        // The tab takes the dialog's width, so its toolbar and its table spread over a wide dialog.
+        Stack::new().fill_width().show(ui, |ui, _| {
             Row::new().wrap(true).show(ui, |ui, _| {
                 Text::new(words.show.clone()).show(ui);
                 Segmented::new(words.show.clone(), Bind::bound(&mut work.names), &names).show(ui);
