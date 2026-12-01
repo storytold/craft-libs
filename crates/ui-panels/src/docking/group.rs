@@ -353,7 +353,7 @@ pub struct DockGroupStyle {
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
     focus: FocusLook,
-    /// The outline round the body of the dock's current group: `line.focus`.
+    /// The rule across the top of the body of the dock's current group: `line.focus`.
     current: StyleColor,
     header: f32,
     sizes: DockSizes,
@@ -722,8 +722,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
         if self.current && !self.minimized {
             let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
+            // A rule across the body's top edge, under the tab row, as production marked its focused panel.
             if body.is_positive() {
-                ui.draw().stroke(&PaintShape::Rect(body, egui::CornerRadius::ZERO), StrokeWidth::Thin, cx.style.current);
+                let rule = PaintShape::Path(vec![body.left_top(), body.right_top()]);
+                ui.draw().stroke(&rule, StrokeWidth::Thin, cx.style.current);
             }
         }
     }

@@ -241,6 +241,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
+    sizing: Option<Sizing>,
 }
 
 impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> DocumentTabs<'a, D> {
@@ -258,7 +259,15 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             key: None,
             leading: None,
             trailing: None,
+            sizing: None,
         }
+    }
+
+    /// Sizes the strip: [`Sizing::Content`] takes its tabs' width, so a host row aligned to its end sets the tabs
+    /// against that end (FilmCraft's sequence tabs in the Timeline's header). Unset, the strip takes its row.
+    pub fn sizing(mut self, sizing: Sizing) -> Self {
+        self.sizing = Some(sizing);
+        self
     }
 
     /// The document the group shows.
@@ -319,8 +328,20 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
 
     /// Shows the group's strip.
     pub fn show(self, ui: &mut Ui) -> DocumentTabsOutput<D> {
-        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files, wheel_selects, key: strip_key } =
-            self;
+        let DocumentTabs {
+            label,
+            tabs,
+            selected,
+            reorderable,
+            tear_off,
+            leading,
+            trailing,
+            large,
+            takes_files,
+            wheel_selects,
+            key: strip_key,
+            sizing,
+        } = self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
             let mut strip = TabStrip::new(label.clone())
@@ -329,6 +350,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()));
             if let Some(key) = &strip_key {
                 strip = strip.automation_key(key.clone());
+            }
+            if let Some(sizing) = sizing {
+                strip = strip.sizing(sizing);
             }
             if wheel_selects {
                 strip = strip.wheel_selects();

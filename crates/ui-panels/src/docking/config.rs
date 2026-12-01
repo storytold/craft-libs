@@ -125,7 +125,8 @@ pub struct DockConfig {
     /// itself, whose icons then stay beside it while it is expanded. Floating windows' icons open flyouts.
     pub iconic_mode: IconicMode,
     /// The current group, the one showing the panel the host's commands act on (`DockArea::current_panel`, else the
-    /// group that last held key focus), shows a `line.focus` outline around its body, over the panel's own content.
+    /// group that last held key focus), shows a `line.focus` rule across the top of its body, under its tab row and
+    /// over the panel's own content.
     pub current_outline: bool,
 }
 
