@@ -235,7 +235,8 @@ impl Component for IconButton<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        // A button drawn in a rect smaller than its glyph (a face a composite shrank to fit) draws the glyph inside it.
+        let glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
