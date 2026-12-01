@@ -31,23 +31,33 @@
 //! infallible allocation ends the process. Rows are generated on several threads only with the
 //! `parallel` feature.
 //!
+//! The `png`, `tiff`, `hdr` and `exr` features add the `decode` module, which turns those files'
+//! bytes into planes without reducing 16-bit or float samples to 8 bits.
+//!
 //! [`normal`] makes tangent-space normal maps from a height plane, and [`packing`] packs
 //! occlusion, roughness and metallic into one RGBA image. Both read a [`ScalarSource`] one row at
 //! a time, so a tiled surface is read in place instead of copied into a float plane.
+//!
+//! [`mip`] builds mip chains with a box filter and samples them at the level of detail of a
+//! footprint, with nearest or linear filtering between levels.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(any(feature = "dds", test))]
 pub mod dds;
+pub mod mip;
 
 use std::sync::Arc;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+#[cfg(any(feature = "png", feature = "tiff", feature = "hdr", feature = "exr"))]
+pub mod decode;
 pub mod normal;
 pub mod packing;
 mod source;
+pub mod texture_set;
 #[cfg(test)]
 mod tiled_tests;
 
