@@ -285,6 +285,9 @@ pub struct PreviewPane<'a> {
     /// dialog: the pane is a fixed sample-sized box and the view is fitted.
     #[prop]
     thumbnail: bool,
+    /// Optional width of a document thumbnail, bounded by the available window.
+    #[prop]
+    thumbnail_width: Option<f32>,
     /// The view after this pass, when the user changed it.
     moved: Option<PreviewView>,
     /// The well took the second press of a double click this pass.
@@ -323,6 +326,7 @@ impl PreviewPane<'_> {
             click_centres: true,
             aspect: None,
             thumbnail: false,
+            thumbnail_width: None,
             moved: None,
             double_clicked: false,
             clicked: None,
@@ -464,7 +468,10 @@ impl Component for PreviewPane<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if self.thumbnail {
-            let width = cx.tokens.size.thumb.sample.lg;
+            let width = self.thumbnail_width.filter(|w| w.is_finite() && *w > 0.0).map_or(cx.tokens.size.thumb.sample.lg, |width| {
+                let window = cx.ui.ctx().content_rect().size();
+                width.min(window.x * 0.45).min(window.y * 0.35 / THUMBNAIL_HEIGHT_IN_WIDTHS).max(0.0)
+            });
             return Vec2::new(width, width * THUMBNAIL_HEIGHT_IN_WIDTHS);
         }
         let least = cx.tokens.size.plot.width;

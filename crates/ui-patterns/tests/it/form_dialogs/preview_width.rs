@@ -1,7 +1,7 @@
 //! A picture in a dialog sized from its content needs no width of its own: the dialog does not follow the window,
 //! and the picture spans the width a wider sibling sets.
 
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -39,4 +39,27 @@ fn a_preview_in_a_dialog_sized_from_its_content_sets_no_width() {
     let (wide_dialog, wide_preview) = shown(small, true);
     assert!(wide_preview.width() > preview.width() + 1.0, "the preview spans the wider column: {wide_preview:?} vs {preview:?}");
     assert_eq!(wide_dialog.width(), shown(large, true).0.width());
+}
+
+/// The opt-in document thumbnail grows at normal sizes and is capped in a short window.
+#[trial]
+fn a_document_thumbnail_override_is_scoped_and_window_bounded() {
+    fn pane(room: Vec2, width: Option<f32>) -> Rect {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut pane = PreviewPane::state("Page preview", PreviewState::Pending(None), &PreviewView::fixed()).thumbnail(true);
+            if let Some(width) = width {
+                pane = pane.thumbnail_width(width);
+            }
+            pane.show(ui);
+        });
+        fixture.room(room).settle();
+        fixture.by_label("Page preview").expect("the preview").rect
+    }
+    let normal = vec2(1000.0, 800.0);
+    let original = pane(normal, None);
+    let larger = pane(normal, Some(142.5));
+    assert!(larger.width() > original.width(), "only the opted-in thumbnail grows: {original:?} {larger:?}");
+    assert!((larger.height() / larger.width() - 4.0 / 3.0).abs() < 0.01);
+    let short = pane(vec2(500.0, 240.0), Some(142.5));
+    assert!(short.height() <= 240.0 * 0.35 + 1.0, "short windows bound the thumbnail: {short:?}");
 }
