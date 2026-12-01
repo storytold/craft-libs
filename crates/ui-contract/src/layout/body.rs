@@ -194,6 +194,21 @@ pub(crate) fn held_kind(ctx: &egui::Context, column: Id, child: Id) -> Option<He
     pass_state::with::<HeldWidths, _>(ctx, |held| held.0.get(&column).and_then(|children| children.get(&child)).map(|(kind, _)| *kind))
 }
 
+/// The width the labelled rows of each content-sized `Stack` column take at their label group's widest label, from
+/// the column's first sweep in its measuring run, by column id (`report_rows_extent`).
+#[derive(Default)]
+pub(crate) struct RowsExtents(IdMap<f32>);
+
+/// Reports `extent`, the width the rows of the body laid out as the column `column` take at the widest label of their
+/// own group (`ColumnGroup::scope_measured`). A column with no first sweep open takes no report.
+pub(crate) fn report_rows_extent(ctx: &egui::Context, column: Id, extent: f32) {
+    pass_state::with::<RowsExtents, _>(ctx, |extents| {
+        if let Some(widest) = extents.0.get_mut(&column) {
+            *widest = widest.max(extent);
+        }
+    });
+}
+
 /// What the first child a measuring sweep placed in flow in each open target reported (`Scoped::first_line`): the y
 /// of its first line's centre, or `None` for a child with no line of its own. A container's measuring sweep opens and
 /// closes its header's and body's targets; a body's sweep starts its own target afresh.
@@ -1270,6 +1285,11 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 /// column's width and the others reuse their records; else the first sweep stands, and each held child keeps the record
 /// it made at its own width, which is the column's. It records which (`sub(id, "column")`): the real run gives the held
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
+///
+/// The column's width counts the rows' label group (`report_rows_extent`): a row that ran before the widest label
+/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one, and is swept
+/// again at that width when it is wider than the first sweep found. A row swept at the narrower width would wrap where
+/// the real run, at the container's width, gives it one line.
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
@@ -1289,12 +1309,14 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         let column = across.then(|| ColumnSweep::Column(id, flow_room(ui, env).x));
         return sweep(ui, column, &mut body);
     }
-    let (inner, rect, again) = crate::contract::keeping_ids(&ctx, || {
+    let (inner, rect, again, column) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
+        pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.insert(id, 0.0));
         let env = column_env(Some(ColumnSweep::Count(id)));
         let installed = Env::install_for(ui, env.clone());
         let (inner, rect) = measure_sharing(ui, &env, id, Axis::Y, layout, &mut body);
         Env::restore(&ctx, installed);
+        let extent = pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.remove(&id)).unwrap_or(0.0);
         let (narrowest, laid_out) = pass_state::with::<HeldWidths, _>(&ctx, |held| {
             held.0.get(&id).map_or((f32::INFINITY, false), |children| {
                 children
@@ -1304,10 +1326,10 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let again = narrowest < rect.width() - 0.5 || laid_out;
-        ((inner, rect, again), again)
+        let column = rect.width().max(extent);
+        let again = narrowest < column - 0.5 || laid_out || extent > rect.width() + 0.5;
+        ((inner, rect, again, column), again)
     });
-    let column = rect.width();
     // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
     found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
     // The second sweep reads the held children's kinds (`held_kind`); the column's record closes after it.

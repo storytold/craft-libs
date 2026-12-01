@@ -663,10 +663,11 @@ pub(super) struct LabelsFound {
 /// Runs `body`, offered `room`, under the label columns `columns`: in a column group named `labels` under the container
 /// `id`, so the labelled rows directly inside share the widest label; through to the group around; as a field's
 /// control, which shares the group's columns other than its labels; or behind a barrier.
-/// An own group opens at the `seed` widths a first run of the rows settled.
+/// An own group opens at the `seed` widths a first run of the rows settled, and reports the width its rows take at its
+/// widest label to the body's layout `layout` (`layout::report_rows_extent`).
 pub(super) fn shared_labels<R>(
     ui: &mut Ui,
-    id: Id,
+    (id, layout): (Id, Id),
     columns: LabelColumns,
     room: f32,
     seed: Option<Columns>,
@@ -674,7 +675,13 @@ pub(super) fn shared_labels<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     match columns {
-        LabelColumns::Own => own_labels(ui, id, (room, seed), found, body),
+        LabelColumns::Own => {
+            let result = own_labels(ui, id, (room, seed), found, body);
+            if let Some(extent) = found.extent {
+                crate::layout::report_rows_extent(ui.ctx(), layout, extent);
+            }
+            result
+        }
         LabelColumns::Through { sized } => through_labels(ui, id, (room, sized), found, body),
         LabelColumns::Field => ColumnGroup::field(ui, body),
         LabelColumns::Apart => ColumnGroup::barrier(ui, body),

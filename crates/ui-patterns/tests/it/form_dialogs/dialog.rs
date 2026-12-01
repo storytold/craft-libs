@@ -328,6 +328,37 @@ fn the_stacked_layout_stacks_sliders_and_puts_the_buttons_across_the_foot() {
     assert!(above(ok, preview), "the Preview box is under the buttons");
 }
 
+/// A form dialog with a radio row whose options follow its caption, then a number row captioned `caption`. Returns the
+/// tops of the radio options, the number field's rect and OK's rect.
+fn radio_then_number(caption: &'static str) -> (Vec<f32>, egui::Rect, egui::Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        let options = vec![("mono".to_owned(), Label::from("Mono")), ("stereo".to_owned(), Label::from("Stereo"))];
+        let rows = vec![
+            Param::new("format", "Channel Format:", ParamKind::radio(options, Some("mono".to_owned()))).options_after_caption(),
+            Param::new("count", caption, ParamKind::int(Some(1), Some(4), 1)),
+        ];
+        ParamDialog::new("channels", "Audio Channels", rows).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 900.0));
+    fixture.settle();
+    let radios = fixture.by_role(Role::RADIO_BUTTON).into_iter().map(|target| target.rect.top()).collect();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the count row has a number field").rect;
+    let ok = fixture.by_label("OK").expect("the footer has OK").rect;
+    (radios, field, ok)
+}
+
+// A row measured before the widest caption of its form measured beside a narrower caption column: the dialog's
+// content column takes the width the rows need at the widest caption, so a radio row that shows on one line was not
+// measured wrapped, and the dialog leaves no band above its footer (production's Audio Channels dialog has none).
+#[trial]
+fn a_radio_row_before_a_wider_caption_leaves_no_band_over_the_footer() {
+    let (_, field, ok) = radio_then_number("Clips:");
+    let gap = ok.top() - field.bottom();
+    let (radios, field, ok) = radio_then_number("Number of Audio Clips:");
+    assert!(radios.iter().all(|top| (top - radios[0]).abs() <= 1.0), "the options show on one line: {radios:?}");
+    assert!(ok.top() - field.bottom() <= gap + 1.0, "no band over the footer: {field:?} {ok:?}, against a gap of {gap}");
+}
+
 /// The notes and whether the dialog answered OK after typing "a", Enter, "b" in a Notes row of `lines` lines.
 fn enter_in_notes(lines: Option<usize>) -> (String, bool) {
     let values = Rc::new(RefCell::new(DialogFields::new()));

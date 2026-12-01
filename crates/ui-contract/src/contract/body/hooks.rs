@@ -1724,7 +1724,7 @@ impl BodyHooks<'_> {
             None => {
                 let (body, settle) = (&mut *self.body, &self.settle);
                 let (_, natural) = layout::run_body_measured(&mut body_ui, run.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
-                    shared_labels(ui, run.id, run.columns, run.room_x, settle.clone(), &mut labels, |ui| body(ui, bcx))
+                    shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| body(ui, bcx))
                 });
                 natural.map(|width| Vec2::new(width, body_ui.min_rect().height()))
             }
@@ -1783,7 +1783,7 @@ impl BodyHooks<'_> {
         let mut region = self.scroll_region(run, scroll, body_ui, at);
         let (body, settle) = (&mut *self.body, &self.settle);
         layout::run_body_measured(&mut region.ui, &region.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
-            shared_labels(ui, run.id, run.columns, run.room_x, settle.clone(), labels, |ui| body(ui, bcx))
+            shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), labels, |ui| body(ui, bcx))
         });
         self.scrolled(run, scroll, at, region, bars)
     }
