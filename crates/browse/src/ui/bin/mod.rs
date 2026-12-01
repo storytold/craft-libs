@@ -911,7 +911,8 @@ where
             let shown = local.shown.clone();
             let _ = Bar::new(Label::Empty, BarKind::Tool).rows(TWO_ROWS).show(ui, |ui, _| {
                 Row::new().fill_width().show(ui, |ui, _| {
-                    let up = IconButton::new(IconId::new("chevron_up")).label(words.up.clone()).enabled(shown.is_some());
+                    // The suite's one glyph for going up to the parent folder, as the file browsers draw it.
+                    let up = IconButton::new(IconId::new("arrow_up")).label(words.up.clone()).enabled(shown.is_some());
                     let up = if let Some(key) = key(prefix.as_deref(), "up") { up.automation_key(key) } else { up };
                     let up = up.show(ui);
                     if clicked(&up) {
