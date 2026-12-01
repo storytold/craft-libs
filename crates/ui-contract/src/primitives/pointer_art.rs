@@ -47,6 +47,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             cursor,
             PaintedCursor::Arrow { .. }
                 | PaintedCursor::Hand
+                | PaintedCursor::RotateView
                 | PaintedCursor::Crosshair
                 | PaintedCursor::Tool { .. }
                 | PaintedCursor::PointerTool { .. }
@@ -83,6 +84,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
         PaintedCursor::Hand => hand(&pen, closed),
+        PaintedCursor::RotateView => rotate_view(&pen),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
@@ -184,6 +186,9 @@ const SKEW_BACK: f32 = 2.5;
 /// The open hand: the offset of its box from the pointer, the palm's centre, half size and corner radius, the
 /// fingers' x and tip heights, where the fingers start, their radius, and the thumb's ends and radius.
 const HAND_SHIFT: [f32; 2] = [2.0, 0.5];
+/// The Rotate View arrow sits above the open hand, leaving its hotspot in the same part of the palm.
+const ROTATE_VIEW_ARROW_CENTER: [f32; 2] = [1.0, -11.0];
+const ROTATE_VIEW_ARROW_RADIUS: f32 = 9.0;
 const PALM_CENTER: [f32; 2] = [0.0, 4.5];
 const PALM_HALF: [f32; 2] = [6.8, 5.5];
 const PALM_ROUND: f32 = 3.0;
@@ -363,6 +368,20 @@ pub(crate) fn hand(pen: &Pen, closed: bool) {
             crease([x, a.max(b) + 1.0], [x, CREASE_END]);
         }
     }
+}
+
+/// Rotate View keeps an open hand during the drag, with its own clockwise arrow above the fingertips.
+pub(crate) fn rotate_view(pen: &Pen) {
+    hand(pen, false);
+    let on_arc = |angle: f32| v(ROTATE_VIEW_ARROW_CENTER) + Vec2::new(angle.cos(), angle.sin()) * ROTATE_VIEW_ARROW_RADIUS;
+    let points = (0..=ARC_SEGMENTS).map(|step| on_arc(-5.0 * PI / 6.0 + 2.0 * PI / 3.0 * step as f32 / ARC_SEGMENTS as f32)).collect();
+    pen.marks(&[Line::Polyline(points)]);
+    let end = -PI / 6.0;
+    let tangent = Vec2::new(-end.sin(), end.cos());
+    let normal = Vec2::new(end.cos(), end.sin());
+    let tip = on_arc(end) + tangent * 1.5;
+    let base = on_arc(end) - tangent * 2.0;
+    pen.polygon(vec![tip, base + normal * 2.0, base - normal * 2.0]);
 }
 
 /// The magnifier with a plus, or a minus when `out`.

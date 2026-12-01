@@ -770,7 +770,7 @@ impl CanvasTool for RotateViewTool {
     fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        PaintedCursor::Hand.into()
+        PaintedCursor::RotateView.into()
     }
 
     fn autoscrolls(&self) -> bool {

@@ -142,6 +142,8 @@ pub enum PaintedCursor {
     },
     /// An open hand.
     Hand,
+    /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
+    RotateView,
     /// A magnifier.
     #[non_exhaustive]
     Zoom {
