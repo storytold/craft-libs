@@ -69,21 +69,37 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     }
     let mut name = None;
     let mut os2 = None;
+    let mut has_fvar = false;
     for i in 0..n {
         let rec = &dir[i * 16..i * 16 + 16];
         let (o, l) = (be32(rec, 8)? as u64, be32(rec, 12)? as usize);
         match &rec[0..4] {
             b"name" => name = Some((o, l)),
             b"OS/2" => os2 = Some((o, l)),
+            b"fvar" => has_fvar = true,
             _ => {}
         }
     }
     let (no, nl) = name?;
     let nb = read_at(r, no, nl)?;
     let get = |id: u16| name_string(&nb, id);
-    let family = get(16).or_else(|| get(1))?;
-    let style = get(17).or_else(|| get(2)).unwrap_or_else(|| "Regular".into());
-    let full_name = get(4).unwrap_or_else(|| format!("{family} {style}"));
+    let (id16, id1, id17, id2, id4) = (get(16), get(1), get(17), get(2), get(4));
+    let use_typographic = id16.as_deref().is_some_and(|t| {
+        id1.as_deref().is_none_or(|l| {
+            crate::scan::typographic_family_matches(&crate::scan::NameFields {
+                id16: t,
+                id1: l,
+                id2: id2.as_deref(),
+                id17: id17.as_deref(),
+                id4: id4.as_deref(),
+                has_named_instances: has_fvar,
+            })
+        })
+    });
+    let rejected_id16 = (!use_typographic).then(|| id16.clone()).flatten();
+    let (family, style) = if use_typographic { (id16?, id17.or(id2)) } else { (id1.or(id16)?, id2.or(id17)) };
+    let style = style.unwrap_or_else(|| "Regular".into());
+    let full_name = crate::scan::non_stale_alias(id4, rejected_id16.as_deref(), &family).unwrap_or_else(|| format!("{family} {style}"));
     let (mut weight, mut italic) = (400u16, false);
     if let Some((oo, ol)) = os2
         && let Some(ob) = read_at(r, oo, ol.min(78))
@@ -96,11 +112,36 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     Some(FaceNames { index, family, style, full_name, weight, italic })
 }
 
+fn name_record_rank(plat: u16, enc: u16, lang: u16) -> Option<u8> {
+    match (plat, enc, lang) {
+        (3, 10, 0x0409) => Some(0),
+        (3, 1, 0x0409) => Some(1),
+        (3, 10, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(2),
+        (3, 1, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(3),
+        (3, 1 | 10, _) => Some(4),
+        (0, _, _) => Some(5),
+        (1, 0, _) => Some(6),
+        _ => None,
+    }
+}
+
+fn decode_name_record(plat: u16, raw: &[u8]) -> Option<String> {
+    match plat {
+        0 | 3 => {
+            let units = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c));
+            crate::scan::clean_name(char::decode_utf16(units).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)))
+        }
+        1 => crate::scan::clean_name(raw.iter().map(|&c| if c < 128 { c as char } else { '?' })),
+        _ => None,
+    }
+}
+
 /// A name-table string by id, preferring Windows Unicode English, then any Unicode, then Mac Roman.
 fn name_string(b: &[u8], id: u16) -> Option<String> {
     let count = be16(b, 2)? as usize;
     let storage = be16(b, 4)? as usize;
     let mut best: Option<(u8, String)> = None;
+    let mut decoded = 0usize;
     for i in 0..count {
         let r = 6 + i * 12;
         let (plat, enc, lang, nid, len, off) =
@@ -108,45 +149,26 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
         if nid != id {
             continue;
         }
-        let rank = match plat {
-            3 if enc == 1 || enc == 10 => {
-                if best.as_ref().is_some_and(|(current, _)| *current <= if lang == 0x409 { 0 } else { 1 }) {
-                    continue;
-                }
-                if lang == 0x409 { 0 } else { 1 }
-            }
-            0 => {
-                if best.as_ref().is_some_and(|(current, _)| *current <= 2) {
-                    continue;
-                }
-                2
-            }
-            1 if enc == 0 => {
-                if best.as_ref().is_some_and(|(current, _)| *current <= 3) {
-                    continue;
-                }
-                3
-            }
-            _ => continue,
-        };
+        let Some(rank) = name_record_rank(plat, enc, lang) else { continue };
+        if best.as_ref().is_some_and(|(current, _)| *current <= rank) {
+            continue;
+        }
+        if decoded >= crate::scan::MAX_NAME_RECORD_DECODES {
+            break;
+        }
+        decoded += 1;
         // Only decode a record that can improve the selected name. A hostile name table may
         // point thousands of records at the same huge string.
-        let raw = b.get(storage + off..storage + off + len)?;
-        let s = match plat {
-            3 => {
-                let u: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                String::from_utf16_lossy(&u)
-            }
-            0 => {
-                let u: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                String::from_utf16_lossy(&u)
-            }
-            1 => raw.iter().map(|&c| if c < 128 { c as char } else { '?' }).collect(),
-            _ => return None,
+        let Some(raw) = storage.checked_add(off).and_then(|start| start.checked_add(len).and_then(|end| b.get(start..end))) else {
+            continue;
         };
+        let Some(s) = decode_name_record(plat, raw) else { continue };
         best = Some((rank, s));
+        if rank == 0 {
+            break;
+        }
     }
-    best.map(|(_, s)| s).filter(|s| !s.trim().is_empty())
+    best.map(|(_, s)| s)
 }
 
 #[cfg(test)]

@@ -201,10 +201,13 @@ fn width_class_percent(class: u16) -> Option<f32> {
     PERCENT.get(usize::from(class).checked_sub(1)?).copied()
 }
 
-fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
-    ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty()))
-}
-
+/// The longest name read from a font's `name` table, in characters.
+const MAX_NAME_CHARS: usize = 128;
+/// Maximum characters inspected from a single `name` record before trimming, so a hostile
+/// 64 KB whitespace-only record cannot force O(32K) work per record.
+const MAX_NAME_SCAN_CHARS: usize = MAX_NAME_CHARS * 2;
+/// Maximum matching `name` records decoded for one `StringId` lookup.
+pub(crate) const MAX_NAME_RECORD_DECODES: usize = 256;
 /// Name records read per name ID. A font has one per platform and language, a few dozen at most;
 /// a damaged or hostile `name` table can repeat a record tens of thousands of times.
 const MAX_NAME_RECORDS: usize = 512;
@@ -215,13 +218,93 @@ const MAX_NAMES: usize = 128;
 /// legacy family name that appears only in them gets no alias (intended: bounded work on hostile fonts).
 const MAX_LEGACY_PAIRS: usize = 256;
 
-/// Every distinct string of `id`, with its language, in the order the font lists them (at most
-/// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records).
-fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
+/// Trim leading and trailing whitespace while bounding both inspected and stored characters so a
+/// hostile 64K-character record never spends unbounded CPU or memory.
+pub(crate) fn clean_name(chars: impl Iterator<Item = char>) -> Option<String> {
+    let mut s: String = chars.take(MAX_NAME_SCAN_CHARS).skip_while(|c| c.is_whitespace()).take(MAX_NAME_CHARS).collect();
+    s.truncate(s.trim_end().len());
+    (!s.is_empty()).then_some(s)
+}
+
+/// Priority rank for Windows Unicode English `name` records: UCS-4 en-US, BMP en-US, then any
+/// other Windows English sublanguage (primary language ID `0x0009`). Language IDs `>= 0x8000`
+/// are OpenType format-1 `langTagRecord` indices, not Windows LCIDs.
+fn win_english_rank(platform: u16, encoding: u16, language: u16) -> Option<u8> {
+    match (platform, encoding, language) {
+        (3, 10, 0x0409) => Some(0),
+        (3, 1, 0x0409) => Some(1),
+        (3, 10, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(2),
+        (3, 1, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(3),
+        _ => None,
+    }
+}
+
+/// Best non-empty Windows Unicode English string for `id`, if present.
+fn win_english_name(font: &skrifa::FontRef<'_>, id: StringId) -> Option<String> {
+    let table = font.name().ok()?;
+    let data = table.string_data();
+    let mut best: Option<(u8, String)> = None;
+    let mut decoded = 0usize;
+    for rec in table.name_record().iter().filter(|r| r.name_id() == id) {
+        let Some(rank) = win_english_rank(rec.platform_id(), rec.encoding_id(), rec.language_id()) else { continue };
+        if best.as_ref().is_some_and(|(r, _)| *r <= rank) {
+            continue;
+        }
+        if decoded >= MAX_NAME_RECORD_DECODES {
+            break;
+        }
+        decoded += 1;
+        let Some(clean) = rec.string(data).ok().and_then(|s| clean_name(s.chars())) else { continue };
+        best = Some((rank, clean));
+        if rank == 0 {
+            break;
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// Bounded fallback when no Windows Unicode English record exists: prefers `en-US`, `en`,
+/// language-less Unicode, then the first non-empty record, skipping whitespace-only entries.
+fn fallback_english_name(font: &skrifa::FontRef<'_>, id: StringId) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for s in font.localized_strings(id).take(MAX_NAME_RECORD_DECODES) {
+        let rank = match s.language() {
+            Some("en-US") => 0,
+            Some("en") => 1,
+            None => 2,
+            Some(_) => 3,
+        };
+        if best.as_ref().is_some_and(|(r, _)| *r <= rank) {
+            continue;
+        }
+        let Some(clean) = clean_name(s.chars()) else { continue };
+        best = Some((rank, clean));
+        if rank == 0 {
+            break;
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// Best English name for one OpenType `name` ID: Windows Unicode English records first (so
+/// UTF-16 Windows names beat stale Mac Roman records), falling back to bounded language ranking.
+fn name_for_id(font: &skrifa::FontRef<'_>, id: StringId) -> Option<String> {
+    win_english_name(font, id).or_else(|| fallback_english_name(font, id))
+}
+
+fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
+    ids.iter().find_map(|id| name_for_id(font, *id))
+}
+
+fn collect_localized(table: &skrifa::raw::tables::name::Name<'_>, id: StringId, unicode_only: bool) -> Vec<(Option<String>, String)> {
     let mut out: Vec<(Option<String>, String)> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let entry = (s.language().map(str::to_owned), s.to_string());
-        if !entry.1.is_empty() && !out.contains(&entry) {
+    let records =
+        table.name_record().iter().filter(|r| r.name_id() == id && (!unicode_only || matches!(r.platform_id(), 0 | 3))).take(MAX_NAME_RECORDS);
+    for rec in records {
+        let s = skrifa::string::LocalizedString::new(table, rec);
+        let Some(text) = clean_name(s.chars()) else { continue };
+        let entry = (s.language().map(str::to_owned), text);
+        if !out.contains(&entry) {
             out.push(entry);
             if out.len() == MAX_NAMES {
                 break;
@@ -231,13 +314,23 @@ fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, S
     out
 }
 
-/// Every distinct non-empty string of `id`, ignoring language (at most [`MAX_NAMES`], from the
-/// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out another.
-fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
+/// Every distinct string of `id`, with its language, in the order the font lists them (at most
+/// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records). Prefers Unicode platforms (0 and 3)
+/// when present so stale 1-byte Mac Roman records do not leak into Unicode fonts.
+fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
+    let Ok(table) = font.name() else { return Vec::new() };
+    let out = collect_localized(&table, id, true);
+    if out.is_empty() { collect_localized(&table, id, false) } else { out }
+}
+
+fn collect_names(table: &skrifa::raw::tables::name::Name<'_>, id: StringId, unicode_only: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let text = s.to_string();
-        if !text.is_empty() && !out.contains(&text) {
+    let records =
+        table.name_record().iter().filter(|r| r.name_id() == id && (!unicode_only || matches!(r.platform_id(), 0 | 3))).take(MAX_NAME_RECORDS);
+    for rec in records {
+        let s = skrifa::string::LocalizedString::new(table, rec);
+        let Some(text) = clean_name(s.chars()) else { continue };
+        if !out.contains(&text) {
             out.push(text);
             if out.len() == MAX_NAMES {
                 break;
@@ -245,6 +338,276 @@ fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
         }
     }
     out
+}
+
+/// Every distinct non-empty string of `id`, ignoring language (at most [`MAX_NAMES`], from the
+/// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out
+/// another. Prefers Unicode platforms (0 and 3) when present.
+fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
+    let Ok(table) = font.name() else { return Vec::new() };
+    let out = collect_names(&table, id, true);
+    if out.is_empty() { collect_names(&table, id, false) } else { out }
+}
+
+const RIBBI: &[&str] = &["regular", "normal", "bold", "italic", "oblique"];
+
+fn is_ribbi_word(w: &str) -> bool {
+    RIBBI.iter().any(|r| w.eq_ignore_ascii_case(r))
+}
+
+fn is_ribbi_style(style: &str) -> bool {
+    let s = style.trim();
+    s.split_whitespace().all(is_ribbi_word)
+        || matches!(norm(s).as_str(), "" | "regular" | "normal" | "bold" | "italic" | "oblique" | "bolditalic" | "boldoblique")
+}
+
+/// The slice of `s` following the leading alphanumeric characters whose normalized form equals
+/// `norm_prefix`, or `None` if `s` does not start with `norm_prefix`.
+fn suffix_after_prefix<'a>(s: &'a str, norm_prefix: &str) -> Option<&'a str> {
+    let mut matched = 0;
+    for (idx, c) in s.char_indices() {
+        if !c.is_alphanumeric() {
+            continue;
+        }
+        for lc in c.to_lowercase() {
+            if norm_prefix.get(matched..)?.starts_with(lc) {
+                matched += lc.len_utf8();
+            } else {
+                return None;
+            }
+        }
+        if matched == norm_prefix.len() {
+            return s.get(idx + c.len_utf8()..);
+        }
+    }
+    None
+}
+
+fn full_name_confirms_typographic(id4: Option<&str>, n16: &str, n1: &str) -> bool {
+    id4.is_some_and(|full| {
+        let nf = norm(full);
+        nf.starts_with(n16) && !nf.starts_with(n1)
+    })
+}
+
+/// OpenType `name` table fields consulted when deciding whether name ID 16 is authoritative.
+pub(crate) struct NameFields<'a> {
+    pub id16: &'a str,
+    pub id1: &'a str,
+    pub id2: Option<&'a str>,
+    pub id17: Option<&'a str>,
+    pub id4: Option<&'a str>,
+    pub has_named_instances: bool,
+}
+
+/// Whether a font's typographic family name (name ID 16) agrees with its legacy family name
+/// (name ID 1), rather than being a stale parent-family string left behind when a font was forked
+/// (e.g. `TH SarabunIT๙` carrying its ancestor's `id16 = "TH SarabunPSK"`).
+pub(crate) fn typographic_family_matches(fields: &NameFields<'_>) -> bool {
+    if fields.id1.eq_ignore_ascii_case(fields.id16) {
+        return true;
+    }
+    let (n16, n1) = (norm(fields.id16), norm(fields.id1));
+    if n16.is_empty() || n1.is_empty() {
+        return false;
+    }
+    if n1 == n16 {
+        return true;
+    }
+    if n1.starts_with(&n16) {
+        // Variable fonts with a non-RIBBI default instance often omit name ID 17 while placing
+        // all styles in `fvar` named instances (e.g. id1 = "MyVar Light", id16 = "MyVar").
+        if fields.has_named_instances && fields.id17.is_none() {
+            return true;
+        }
+        let style_for_check = fields.id17.or(fields.id2).unwrap_or("Regular");
+        let same_subfamily = fields.id17.is_none_or(|s17| norm(fields.id2.unwrap_or("Regular")) == norm(s17));
+        if !same_subfamily || !is_ribbi_style(style_for_check) {
+            return true;
+        }
+        return suffix_after_prefix(fields.id1, &n16)
+            .map(|s| s.trim_start_matches(|c: char| !c.is_alphanumeric()))
+            .is_some_and(|s| !s.is_empty() && is_ribbi_style(s));
+    }
+    if n16.starts_with(&n1) {
+        // Accept 31-char Windows GDI truncation of `id1`, or a shortened legacy alias confirmed by
+        // the face's full name; reject shorter-named forks (e.g. "TH Sarabun" forked from "TH SarabunPSK").
+        return fields.id1.encode_utf16().count() >= 30 || fields.id4.is_some_and(|full| norm(full).starts_with(&n16));
+    }
+    if full_name_confirms_typographic(fields.id4, &n16, &n1) {
+        return true;
+    }
+    if fields.id4.is_some_and(|full| {
+        let nf = norm(full);
+        nf.starts_with(&n1) && !nf.starts_with(&n16)
+    }) {
+        return false;
+    }
+    fields.id17.is_some_and(|s17| norm(fields.id2.unwrap_or("Regular")) != norm(s17))
+}
+
+const STYLE_WORDS: &[&str] = &[
+    "regular",
+    "normal",
+    "roman",
+    "book",
+    "bold",
+    "italic",
+    "oblique",
+    "thin",
+    "hairline",
+    "extralight",
+    "ultralight",
+    "light",
+    "medium",
+    "semibold",
+    "demibold",
+    "extrabold",
+    "ultrabold",
+    "black",
+    "heavy",
+    "condensed",
+    "semicondensed",
+    "extracondensed",
+    "ultracondensed",
+    "narrow",
+    "expanded",
+    "semiexpanded",
+    "extraexpanded",
+    "ultraexpanded",
+    "extended",
+    "wide",
+    "bolditalic",
+    "boldoblique",
+    "semibolditalic",
+    "extrabolditalic",
+    "lightitalic",
+    "mediumitalic",
+    "thinitalic",
+    "blackitalic",
+    "heavyitalic",
+];
+
+fn is_style_suffix(s: &str) -> bool {
+    let trimmed = s.trim_matches(|c: char| !c.is_alphanumeric());
+    if trimmed.is_empty() {
+        return true;
+    }
+    trimmed.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| STYLE_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
+}
+
+/// Whether `alias` still names a rejected stale typographic family (rather than `family`), so it
+/// must be dropped from full/PostScript lookup tables to avoid hijacking the parent family. Only
+/// strips aliases whose remainder after the rejected family is empty or style-only (e.g.
+/// `"Garuda"`, `"Garuda-Regular"`, `"THSarabunPSK-Bold"`), keeping ASCII-transliterated fork
+/// PostScript names such as `"GarudaIT9-Regular"`.
+fn is_stale_alias(alias: &str, rejected_id16: Option<&str>, family: &str) -> bool {
+    let Some(stale) = rejected_id16 else { return false };
+    let (ns, nf) = (norm(stale), norm(family));
+    if ns.is_empty() || ns == nf {
+        return false;
+    }
+    let Some(rest) = suffix_after_prefix(alias, &ns) else { return false };
+    is_style_suffix(rest)
+}
+
+/// Drop a full or PostScript alias that still names a rejected stale typographic family.
+pub(crate) fn non_stale_alias(alias: Option<String>, rejected_id16: Option<&str>, family: &str) -> Option<String> {
+    alias.filter(|a| !is_stale_alias(a, rejected_id16, family))
+}
+
+struct ResolvedNames {
+    family: String,
+    style: String,
+    id1: Option<String>,
+    id2: Option<String>,
+    id4: Option<String>,
+    use_typographic: bool,
+    rejected_id16: Option<String>,
+}
+
+fn resolve_names(font: &skrifa::FontRef<'_>) -> Option<ResolvedNames> {
+    let id16 = name_for_id(font, StringId::TYPOGRAPHIC_FAMILY_NAME);
+    let id1 = name_for_id(font, StringId::FAMILY_NAME);
+    let id17 = name_for_id(font, StringId::TYPOGRAPHIC_SUBFAMILY_NAME);
+    let id2 = name_for_id(font, StringId::SUBFAMILY_NAME);
+    let id4 = name_for_id(font, StringId::FULL_NAME);
+    let has_named_instances = !font.named_instances().is_empty();
+    let use_typographic = id16.as_deref().is_some_and(|t| {
+        id1.as_deref().is_none_or(|l| {
+            typographic_family_matches(&NameFields {
+                id16: t,
+                id1: l,
+                id2: id2.as_deref(),
+                id17: id17.as_deref(),
+                id4: id4.as_deref(),
+                has_named_instances,
+            })
+        })
+    });
+    let rejected_id16 = (!use_typographic).then(|| id16.clone()).flatten();
+    let (family, style) = if use_typographic { (id16?, id17.or_else(|| id2.clone())) } else { (id1.clone().or(id16)?, id2.clone().or(id17)) };
+    Some(ResolvedNames { family, style: style.unwrap_or_else(|| "Regular".into()), id1, id2, id4, use_typographic, rejected_id16 })
+}
+
+fn build_legacy_pairs(legacy_family: &[(Option<String>, String)], legacy_style: &[(Option<String>, String)]) -> Vec<(String, String)> {
+    // Sorted and distinct; the budget counts distinct pairs, so repeats across languages do not
+    // crowd out real ones.
+    let mut legacy_pairs: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let pairs = legacy_family
+        .iter()
+        .flat_map(|(lf, f)| legacy_style.iter().filter(move |(ls, _)| ls == lf).map(move |(_, s)| (norm(f), norm(s))))
+        .filter(|(f, s)| !f.is_empty() && !s.is_empty());
+    for pair in pairs {
+        legacy_pairs.insert(pair);
+        if legacy_pairs.len() == MAX_LEGACY_PAIRS {
+            break;
+        }
+    }
+    legacy_pairs.into_iter().collect()
+}
+
+fn build_name_keys(
+    font: &skrifa::FontRef<'_>,
+    resolved: &ResolvedNames,
+    full_name: Option<&str>,
+    postscript_name: Option<&str>,
+) -> (Vec<LocalizedName>, Keys) {
+    let has_typo_family = resolved.use_typographic;
+    let typo_family = if has_typo_family { localized(font, StringId::TYPOGRAPHIC_FAMILY_NAME) } else { Vec::new() };
+    let typo_style = if has_typo_family { all_names(font, StringId::TYPOGRAPHIC_SUBFAMILY_NAME) } else { Vec::new() };
+    let legacy_family = localized(font, StringId::FAMILY_NAME);
+    let legacy_style = localized(font, StringId::SUBFAMILY_NAME);
+
+    let family_records = if has_typo_family { &typo_family } else { &legacy_family };
+    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
+    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
+    let mut localized_families: Vec<LocalizedName> = Vec::new();
+    for (language, n) in family_records.iter().chain(legacy_only) {
+        if *n != resolved.family && !localized_families.iter().any(|l| l.name == *n) {
+            localized_families.push(LocalizedName { language: language.clone(), name: n.clone() });
+        }
+    }
+    let mut families: Vec<String> =
+        std::iter::once(resolved.family.as_str()).chain(family_records.iter().map(|(_, f)| f.as_str())).map(norm).collect();
+    // A legacy style names the face beside its legacy family only when the font has a
+    // typographic style: every weight of `Hiragino Sans` is `Regular` in its own legacy family.
+    let style_names: Vec<String> = if typo_style.is_empty() { legacy_style.iter().map(|(_, s)| s.clone()).collect() } else { typo_style };
+    let mut styles: Vec<String> = std::iter::once(resolved.style.as_str()).chain(style_names.iter().map(String::as_str)).map(norm).collect();
+    let legacy = if has_typo_family { build_legacy_pairs(&legacy_family, &legacy_style) } else { Vec::new() };
+
+    let rejected = resolved.rejected_id16.as_deref();
+    let mut postscript: Vec<String> =
+        all_names(font, StringId::POSTSCRIPT_NAME).iter().filter(|n| !is_stale_alias(n, rejected, &resolved.family)).map(|n| norm(n)).collect();
+    let mut full_names: Vec<String> =
+        all_names(font, StringId::FULL_NAME).iter().filter(|n| !is_stale_alias(n, rejected, &resolved.family)).map(|n| norm(n)).collect();
+    // `all_names` is capped; the names `FaceInfo` reports stay findable even when the cap cut them.
+    postscript.extend(postscript_name.map(norm));
+    full_names.extend(full_name.map(norm));
+    for v in [&mut families, &mut styles, &mut full_names, &mut postscript] {
+        sort_dedup(v);
+    }
+    (localized_families, Keys { families, styles, legacy, full_names, postscript })
 }
 
 fn sort_dedup(v: &mut Vec<String>) {
@@ -256,53 +619,11 @@ fn sort_dedup(v: &mut Vec<String>) {
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
 pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
-    let Some(family) = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]) else { return vec![] };
-    let style = name(font, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
-    let typo_family = localized(font, StringId::TYPOGRAPHIC_FAMILY_NAME);
-    let typo_style = all_names(font, StringId::TYPOGRAPHIC_SUBFAMILY_NAME);
-    let legacy_family = localized(font, StringId::FAMILY_NAME);
-    let legacy_style = localized(font, StringId::SUBFAMILY_NAME);
-
-    // `name` read past the record cap `localized` keeps, so it decides whether a typographic family exists.
-    let has_typo_family = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME]).is_some();
-    let family_records = if has_typo_family { &typo_family } else { &legacy_family };
-    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
-    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
-    let mut localized_families: Vec<LocalizedName> = Vec::new();
-    for (language, n) in family_records.iter().chain(legacy_only) {
-        if *n != family && !localized_families.iter().any(|l| l.name == *n) {
-            localized_families.push(LocalizedName { language: language.clone(), name: n.clone() });
-        }
-    }
-    let mut families: Vec<String> = std::iter::once(family.as_str()).chain(family_records.iter().map(|(_, f)| f.as_str())).map(norm).collect();
-    // A legacy style names the face beside its legacy family only when the font has a
-    // typographic style: every weight of `Hiragino Sans` is `Regular` in its own legacy family.
-    let style_names: Vec<String> = if typo_style.is_empty() { legacy_style.iter().map(|(_, s)| s.clone()).collect() } else { typo_style };
-    let mut styles: Vec<String> = std::iter::once(style.as_str()).chain(style_names.iter().map(String::as_str)).map(norm).collect();
-    // Sorted and distinct; the budget counts distinct pairs, so repeats across languages do not
-    // crowd out real ones.
-    let mut legacy_pairs: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
-    if has_typo_family {
-        let pairs = legacy_family
-            .iter()
-            .flat_map(|(lf, f)| legacy_style.iter().filter(move |(ls, _)| ls == lf).map(move |(_, s)| (norm(f), norm(s))))
-            .filter(|(f, s)| !f.is_empty() && !s.is_empty());
-        for pair in pairs {
-            legacy_pairs.insert(pair);
-            if legacy_pairs.len() == MAX_LEGACY_PAIRS {
-                break;
-            }
-        }
-    }
-    let legacy: Vec<(String, String)> = legacy_pairs.into_iter().collect();
-    let mut postscript: Vec<String> = all_names(font, StringId::POSTSCRIPT_NAME).iter().map(|n| norm(n)).collect();
-    let mut full_names: Vec<String> = all_names(font, StringId::FULL_NAME).iter().map(|n| norm(n)).collect();
-    // `all_names` is capped; the names `FaceInfo` reports stay findable even when the cap cut them.
-    postscript.extend(name(font, &[StringId::POSTSCRIPT_NAME]).map(|n| norm(&n)));
-    full_names.extend(name(font, &[StringId::FULL_NAME]).map(|n| norm(&n)));
-    for v in [&mut families, &mut styles, &mut full_names, &mut postscript] {
-        sort_dedup(v);
-    }
+    let Some(resolved) = resolve_names(font) else { return vec![] };
+    let rejected = resolved.rejected_id16.as_deref();
+    let full_name = non_stale_alias(resolved.id4.clone(), rejected, &resolved.family);
+    let postscript_name = non_stale_alias(name_for_id(font, StringId::POSTSCRIPT_NAME), rejected, &resolved.family);
+    let (localized_families, mut keys) = build_name_keys(font, &resolved, full_name.as_deref(), postscript_name.as_deref());
 
     let os2 = font.os2().ok();
     let weight = os2
@@ -310,8 +631,8 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         .map(|t| t.us_weight_class())
         .map(|w| if (1..10).contains(&w) { w * 100 } else { w })
         .filter(|w| (1..=1000).contains(w))
-        .map_or_else(|| style_weight(&style), f32::from);
-    let width = os2.as_ref().and_then(|t| width_class_percent(t.us_width_class())).unwrap_or_else(|| style_width(&style));
+        .map_or_else(|| style_weight(&resolved.style), f32::from);
+    let width = os2.as_ref().and_then(|t| width_class_percent(t.us_width_class())).unwrap_or_else(|| style_width(&resolved.style));
     let selection_italic = os2.as_ref().is_some_and(|t| {
         let f = t.fs_selection();
         f.contains(skrifa::raw::tables::os2::SelectionFlags::ITALIC) || f.contains(skrifa::raw::tables::os2::SelectionFlags::OBLIQUE)
@@ -328,23 +649,20 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     }
     let fixed_pitch = font.post().ok().is_some_and(|p| p.is_fixed_pitch() != 0);
     let axes = font.axes();
-    let legacy_pair = has_typo_family
-        .then(|| name(font, &[StringId::FAMILY_NAME]))
-        .flatten()
-        .filter(|f| *f != family)
-        .map(|f| (f, name(font, &[StringId::SUBFAMILY_NAME])));
+    let legacy_pair =
+        resolved.use_typographic.then(|| resolved.id1.clone()).flatten().filter(|f| *f != resolved.family).map(|f| (f, resolved.id2.clone()));
 
     let info = FaceInfo {
-        family: family.clone(),
-        style: style.clone(),
+        family: resolved.family,
+        style: resolved.style.clone(),
         legacy_family: legacy_pair.as_ref().map(|(f, _)| f.clone()),
         legacy_style: legacy_pair.and_then(|(_, s)| s),
         localized_families,
-        full_name: name(font, &[StringId::FULL_NAME]),
-        postscript_name: name(font, &[StringId::POSTSCRIPT_NAME]),
+        full_name,
+        postscript_name,
         weight,
         width,
-        italic: selection_italic || style_italic(&style),
+        italic: selection_italic || style_italic(&resolved.style),
         variations: vec![],
         variable: !axes.is_empty(),
         outlines,
@@ -360,7 +678,6 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         source,
         blob: None,
     };
-    let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
     std::iter::once(Face { info, keys }).chain(instances).collect()
 }
