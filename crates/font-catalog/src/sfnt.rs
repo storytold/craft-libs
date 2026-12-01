@@ -56,6 +56,30 @@ pub fn read_faces_bytes(data: &[u8]) -> Vec<FaceNames> {
     read_faces(&mut std::io::Cursor::new(data))
 }
 
+fn has_fvar_instances<R: Read + Seek>(r: &mut R, fvar: Option<(u64, usize)>) -> bool {
+    let Some((fo, fl)) = fvar else { return false };
+    if fl < 16 {
+        return false;
+    }
+    let Some(fb) = read_at(r, fo, 16) else { return false };
+    let (Some(major), Some(axes_off), Some(axis_count), Some(axis_size), Some(inst_count), Some(inst_size)) =
+        (be16(&fb, 0), be16(&fb, 4), be16(&fb, 8), be16(&fb, 10), be16(&fb, 12), be16(&fb, 14))
+    else {
+        return false;
+    };
+    if major != 1 || axes_off < 16 || axis_count == 0 || axis_size != 20 || inst_count == 0 {
+        return false;
+    }
+    let Some(min_inst) = usize::from(axis_count).checked_mul(4).and_then(|n| n.checked_add(4)) else { return false };
+    let inst_size = usize::from(inst_size);
+    if inst_size != min_inst && inst_size != min_inst + 2 {
+        return false;
+    }
+    let Some(axes_bytes) = usize::from(axis_count).checked_mul(usize::from(axis_size)) else { return false };
+    let Some(inst_bytes) = usize::from(inst_count).checked_mul(inst_size) else { return false };
+    usize::from(axes_off).checked_add(axes_bytes).and_then(|n| n.checked_add(inst_bytes)).is_some_and(|end| end <= fl)
+}
+
 fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceNames> {
     let h = read_at(r, off, 12)?;
     let tag = &h[0..4];
@@ -69,14 +93,14 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     }
     let mut name = None;
     let mut os2 = None;
-    let mut has_fvar = false;
+    let mut fvar = None;
     for i in 0..n {
         let rec = &dir[i * 16..i * 16 + 16];
         let (o, l) = (be32(rec, 8)? as u64, be32(rec, 12)? as usize);
         match &rec[0..4] {
             b"name" => name = Some((o, l)),
             b"OS/2" => os2 = Some((o, l)),
-            b"fvar" => has_fvar = true,
+            b"fvar" => fvar = Some((o, l)),
             _ => {}
         }
     }
@@ -84,6 +108,7 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     let nb = read_at(r, no, nl)?;
     let get = |id: u16| name_string(&nb, id);
     let (id16, id1, id17, id2, id4) = (get(16), get(1), get(17), get(2), get(4));
+    let has_named_instances = id16.is_some() && id1.is_some() && has_fvar_instances(r, fvar);
     let use_typographic = id16.as_deref().is_some_and(|t| {
         id1.as_deref().is_none_or(|l| {
             crate::scan::typographic_family_matches(&crate::scan::NameFields {
@@ -92,14 +117,14 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
                 id2: id2.as_deref(),
                 id17: id17.as_deref(),
                 id4: id4.as_deref(),
-                has_named_instances: has_fvar,
+                has_named_instances,
             })
         })
     });
     let rejected_id16 = (!use_typographic).then(|| id16.clone()).flatten();
-    let (family, style) = if use_typographic { (id16?, id17.or(id2)) } else { (id1.or(id16)?, id2.or(id17)) };
-    let style = style.unwrap_or_else(|| "Regular".into());
-    let full_name = crate::scan::non_stale_alias(id4, rejected_id16.as_deref(), &family).unwrap_or_else(|| format!("{family} {style}"));
+    let family = if use_typographic { id16? } else { id1.or(id16)? };
+    let style = if rejected_id16.is_some() { id2.or(id17) } else { id17.or(id2) }.unwrap_or_else(|| "Regular".into());
+    let full_name = crate::scan::non_stale_alias(id4, rejected_id16.as_deref(), &family, &style).unwrap_or_else(|| format!("{family} {style}"));
     let (mut weight, mut italic) = (400u16, false);
     if let Some((oo, ol)) = os2
         && let Some(ob) = read_at(r, oo, ol.min(78))
