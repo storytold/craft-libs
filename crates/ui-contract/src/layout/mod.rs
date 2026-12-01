@@ -19,6 +19,14 @@ pub(crate) use column_group::{
 pub use label::{control_baseline, place_label, record_control_baseline};
 pub use slot::measure_slot;
 
+/// Whether a control of `role` shown in `ui` stands in the body of a beside label whose control fills the width the
+/// label leaves: any control in an inspector's row, a select or a text field in a form's under
+/// `FormControls::Fill`. A composite whose root is a container (a picker whose face sits in a `Stack`) asks it for
+/// the role its face plays, and fills as that control would.
+pub fn cell_fills(ui: &egui::Ui, role: crate::runtime::access::Role) -> bool {
+    crate::runtime::env::Env::of(ui).cell_fills.reaches(role)
+}
+
 pub(crate) use crate::runtime::env::Shrink;
 
 #[cfg(feature = "testing")]

@@ -4,8 +4,10 @@
 
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_runs, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -174,4 +176,36 @@ fn keyed_picker_keeps_its_key_when_reborrowed() {
     });
     fixture.settle();
     assert_eq!(fixture.tree().find_key("preset").len(), 1);
+}
+
+/// In a form of an app that sets `FormControls::Fill`, a preset picker beside its caption fills the width the caption
+/// leaves and ends where a select of the same form ends, as production's export Preset row does; without it, the
+/// picker keeps its own width.
+#[trial]
+fn a_preset_picker_in_a_filling_form_ends_with_its_selects() {
+    let shown = |controls: FormControls| {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(1u32, "Match Source", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC")];
+            FieldGroup::new("Export").show(ui, |ui, _| {
+                Field::new("Format").show(ui, |ui, _| {
+                    Select::new("Format", Bind::given(0u8), &formats).show(ui);
+                });
+                Field::new("Preset").show(ui, |ui, _| {
+                    let _ = PresetPicker::new("Preset", Bind::given(Some(1)), &rows, Bind::bound(&mut state)).show(ui);
+                });
+            });
+        });
+        fixture.root_value(controls);
+        fixture.room(Vec2::new(600.0, 400.0));
+        fixture.settle();
+        let boxes: Vec<egui::Rect> = fixture.by_role(Role::COMBO_BOX).into_iter().map(|target| target.rect).collect();
+        assert_eq!(boxes.len(), 2, "the select and the picker show: {boxes:?}");
+        (boxes[0], boxes[1])
+    };
+    let (_, own) = shown(FormControls::Own);
+    let (select, preset) = shown(FormControls::Fill);
+    assert!(preset.width() > own.width() + 1.0, "the picker widens: {preset:?} from {own:?}");
+    assert!((preset.max.x - select.max.x).abs() <= 1.0, "and ends where the select ends: {preset:?} {select:?}");
 }

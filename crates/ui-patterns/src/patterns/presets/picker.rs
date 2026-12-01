@@ -387,7 +387,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             automation_key,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
-        let shown = Stack::new().show(ui, |ui, cx| {
+        // The face is the picker's control: where a label's cell fills a select (an inspector's row, a form's under
+        // `FormControls::Fill`), the picker and its face fill it as a select does; the `Stack` ends that fill.
+        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX);
+        let stack = if fills { Stack::new().fill_width() } else { Stack::new() };
+        let shown = stack.show(ui, |ui, cx| {
             let mut session = cx.memory::<Session>().clone();
             // Without the field (`open_at`) the face does not run, so no field shows in the tree; the popover hangs
             // from the point instead of from the face.
@@ -413,6 +417,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         edit_requested: false,
                     }
                     .label(label.clone());
+                    let face = if fills { face.sizing(crate::contract::Sizing::FillWidth) } else { face };
                     let face = match automation_key.clone() {
                         Some(key) => face.automation_key(key),
                         None => face,
