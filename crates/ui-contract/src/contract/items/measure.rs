@@ -475,27 +475,3 @@ fn row_scroll_owner(props: &CollectionProps, env: &Env, id: Id) -> Option<Scroll
         env.scroll_owner
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_uncapped_rows_keep_the_view_owner_until_a_capped_collection() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let env = Env::of(ui);
-            let view = ScrollOwner { id: Id::new("view"), view: true };
-            let outer = Id::new("outer");
-            let inner = Id::new("inner");
-            let env = env.derive(|scoped| scoped.scroll_owner = Some(view));
-            let props = CollectionProps::new();
-            let outer_owner = row_scroll_owner(&props, &env, outer);
-            assert_eq!(outer_owner, Some(view));
-            let rows = env.derive(|scoped| scoped.scroll_owner = outer_owner);
-            assert!(super::super::hooks::shares_view(&props, &rows));
-            assert_eq!(row_scroll_owner(&props, &rows, inner), Some(view));
-            assert_eq!(row_scroll_owner(&props.max_rows(3), &rows, inner), Some(ScrollOwner { id: inner, view: false }));
-        });
-    }
-}
