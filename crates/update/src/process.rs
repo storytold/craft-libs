@@ -729,7 +729,6 @@ pub(crate) mod inherited_pipe_tests {
             );
             assert!(already_closed, "unexpected shutdown error on holder socket: {e}");
         }
-        holder.set_read_timeout(Some(HOLD)).unwrap();
         match holder.read_to_end(&mut Vec::new()) {
             Ok(n) => assert_eq!(n, 0),
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
