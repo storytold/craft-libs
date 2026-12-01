@@ -505,7 +505,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
             .map(|heights| heights.default + sizes.strip)
             .fold(sizes.strip + sizes.least, f32::max);
-        group.flyout_height.filter(|height| height.is_finite() && *height > 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -533,7 +533,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
         let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
-        let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height > 0.0);
+        let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
         let top = (icons + offset).min(bounds.bottom() - height).max(bounds.top());

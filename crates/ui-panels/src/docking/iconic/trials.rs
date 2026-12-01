@@ -360,6 +360,12 @@ fn flyout_height_does_not_follow_the_docked_group_height() {
     d.apply(Action::resize_group(1, Some(300.0)));
     assert_eq!(d.group(0).flyout_height, flyout_height);
     assert!(near(d.rect().height(), before.height() + 60.0));
+
+    let mut zero = Flyouts::new(&[&[1]], true, screen());
+    zero.apply(Action::resize_flyout_height(1, Some(0.0)));
+    zero.open("Brushes");
+    let minimum = zero.sizes();
+    assert!(near(zero.rect().height(), minimum.strip + minimum.least));
 }
 
 /// The top grip is the standard one, inside the edge: a press inside it resizes; a press below it reaches the
@@ -417,11 +423,7 @@ fn a_top_edge_drag_down_stops_at_the_minimum_height() {
     let group = d.group(1);
     let icons = d.icon_rect("Swatches").top();
     assert!(group.flyout_offset.is_some_and(|offset| near(offset, small.top() - icons)), "{:?} for {small:?}", group.flyout_offset);
-    assert!(
-        group.flyout_height.is_some_and(|height| near(height, small.height())),
-        "{:?} for {small:?}",
-        group.flyout_height
-    );
+    assert!(group.flyout_height.is_some_and(|height| near(height, small.height())), "{:?} for {small:?}", group.flyout_height);
     d.open("Brushes");
     d.open("Swatches");
     assert_eq!(d.rect(), small);
