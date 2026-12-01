@@ -577,6 +577,12 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
     /// Fills the footer region.
     fn footer(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// The labels of the column buttons that may stand in a row in an end-region footer, or `None` when the footer
+    /// keeps its layout. The fit cache compares these labels with the measured sizes.
+    fn footer_reflow_labels(&self) -> Option<Vec<crate::runtime::env::Label>> {
+        None
+    }
+
     /// Fills the region under the body and above the footer, whatever the footer's place.
     fn body_end(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
