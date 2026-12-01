@@ -63,8 +63,8 @@ pub use frames::{CancelToken, FrameRenderer, FrameServer, FrameStats, PlaybackRe
 pub use interchange::{Error, ExportOptions, FcpxmlVersion, Format, ImportOptions, Result, decode_text, detect_text};
 pub use markers::{Marker, MarkerColor, MarkerId, Srgb8};
 pub use model::{
-    ActionId, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo, TrackKind, TrackPane,
-    ValueKey, ValueLineInfo,
+    ActionId, ActionKind, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo, TrackKind,
+    TrackPane, ValueKey, ValueLineInfo,
 };
 pub use rates::{FrameRate, PixelAspect, SampleRate};
 pub use report::{Level, Report, ReportEntry};
