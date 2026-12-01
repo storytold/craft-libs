@@ -320,7 +320,7 @@ impl Bvh {
     /// when its rounding error bound is below 2^-26 of its size, and otherwise summed exactly from
     /// its products of `f32` coordinates. The ray parameter is that numerator over the sum of the
     /// edge functions, and the barycentrics are the edge functions over their sum.
-    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f32, f32, f32)> {
+    fn hit_tri(t: &[Vec3; 3], o: Vec3, d: Vec3) -> Option<(f64, f32, f32)> {
         let [a, b, c] = t.map(|p| p.as_dvec3());
         let (o, d) = (o.as_dvec3(), d.as_dvec3());
         let [pa, pb, pc] = [a, b, c].map(|p| p - o);
@@ -350,14 +350,20 @@ impl Bvh {
         let u = (wb / total).clamp(0.0, 1.0);
         let v = (wc / total).clamp(0.0, 1.0 - u);
         let volume = certain(pa.dot(pb.cross(pc)), 6.0 * m * m * m).unwrap_or_else(|| exact_sum(&volume_terms(a, b, c, o)));
-        let distance = (volume / total) as f32;
-        (distance > 0.0 && distance.is_finite()).then_some((distance, u as f32, v as f32))
+        // The distance stays in `f64` so that two hits closer together than an `f32` step are
+        // still told apart; a distance that rounds to zero or past the range as `f32` is a miss.
+        let distance = volume / total;
+        let rounded = distance as f32;
+        (rounded > 0.0 && rounded.is_finite()).then_some((distance, u as f32, v as f32))
     }
 
-    fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
+    fn traverse(&self, o: Vec3, d: Vec3, tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         if !o.is_finite() || !d.is_finite() || d == Vec3::ZERO || tmax.is_nan() {
             return None;
         }
+        // Hits are compared in `f64` and rounded to `f32` only in the returned `Hit`.
+        let mut tmax_wide = f64::from(tmax);
+        let mut tmax = tmax;
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
         let (oa, da) = (Vec3A::from(o), Vec3A::from(d));
         let inv = Vec3A::ONE / da;
@@ -366,17 +372,19 @@ impl Bvh {
         stack.push((0, Self::slab(root.lo, root.hi, oa, da, inv, tmax)?));
         // Entries carry their ray parameter at entry: nodes behind a closer hit are skipped unopened.
         while let Some((ni, tn)) = stack.pop() {
-            let Some(n) = self.nodes.get(ni as usize).filter(|_| tn <= tmax) else { continue };
+            let Some(n) = self.nodes.get(ni as usize).filter(|_| f64::from(tn) <= tmax_wide) else { continue };
             if n.count > 0 {
                 let (f, c) = (n.first as usize, n.count as usize);
                 for i in f..(f + c).min(self.tris.len()) {
                     let (Some(tri), Some(&orig)) = (self.tris.get(i), self.order.get(i)) else { continue };
                     if let Some((t, u, v)) = Self::hit_tri(tri, o, d)
-                        && t < tmax
+                        && t < tmax_wide
                         && filter(orig)
                     {
-                        tmax = t;
-                        best = Some(Hit { t, tri: orig, u, v });
+                        tmax_wide = t;
+                        // The slab test's relative margin covers this rounding.
+                        tmax = t as f32;
+                        best = Some(Hit { t: t as f32, tri: orig, u, v });
                         if any {
                             return best;
                         }
@@ -612,6 +620,45 @@ fn volume_terms(a: DVec3, b: DVec3, c: DVec3, o: DVec3) -> [f64; 48] {
     terms
 }
 
+/// The point at fraction `near / (near + far)` from `s` to `e`, both parts at least zero. A point
+/// past the middle is measured back from `e`, so that a fraction that rounds to 1 still gives a
+/// point next to `e` rather than `e` itself.
+fn along(s: DVec3, e: DVec3, near: f64, far: f64) -> DVec3 {
+    let total = near + far;
+    if near <= far { s + (e - s) * (near / total) } else { e + (s - e) * (far / total) }
+}
+
+/// The point of the segment `s → e` nearest to `p`, and its fraction from `s`.
+fn closest_on_segment(p: DVec3, s: DVec3, e: DVec3) -> (DVec3, f64) {
+    let se = e - s;
+    let (near, far) = (se.dot(p - s), -se.dot(p - e));
+    if near <= 0.0 {
+        (s, 0.0)
+    } else if far <= 0.0 {
+        (e, 1.0)
+    } else {
+        (along(s, e, near, far), near / (near + far))
+    }
+}
+
+/// Whether the plain `f64` cross product `a × b + b × c + c × a` of `f32` coordinates has a
+/// component larger than its rounding error bound, which shows the triangle has area. The six
+/// products of a component are exact, and the five sums move it by less than 4 ε of the sum of
+/// their magnitudes.
+fn area_is_certain(a: DVec3, b: DVec3, c: DVec3) -> bool {
+    let pairs = [(a, b), (b, c), (c, a)];
+    let component = |f: &dyn Fn(DVec3, DVec3) -> (f64, f64)| {
+        let (mut value, mut permanent) = (0.0, 0.0);
+        for (x, y) in pairs {
+            let (plus, minus) = f(x, y);
+            value += plus - minus;
+            permanent += plus.abs() + minus.abs();
+        }
+        value.abs() > 8.0 * f64::EPSILON * permanent
+    };
+    component(&|x, y| (x.y * y.z, x.z * y.y)) || component(&|x, y| (x.z * y.x, x.x * y.z)) || component(&|x, y| (x.x * y.y, x.y * y.x))
+}
+
 /// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
 /// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5), in `f64` so the region
 /// products of `f32` coordinates neither overflow nor underflow. `None` for a triangle with no
@@ -619,9 +666,27 @@ fn volume_terms(a: DVec3, b: DVec3, c: DVec3, o: DVec3) -> [f64; 48] {
 fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
     let [a, b, c] = t.map(|v| v.as_dvec3());
     let (ab, ac, ap) = (b - a, c - a, p - a);
-    // Edges of a triangle far from the origin can round to parallel vectors.
-    if ab.cross(ac) == DVec3::ZERO && has_no_area(a, b, c) {
+    if !area_is_certain(a, b, c) && has_no_area(a, b, c) {
         return None;
+    }
+    // Edges of a triangle far from the origin can round to nearly parallel vectors, and the region
+    // tests below then cannot tell the regions apart. Such a triangle is thinner than the rounding
+    // of its edges, so its nearest point is the nearest point of its edges.
+    let n = ab.cross(ac);
+    if n.length() <= 64.0 * f64::EPSILON * ab.length() * ac.length() {
+        let candidates = [(a, b, 0), (a, c, 1), (b, c, 2)].map(|(s, e, which)| {
+            let (q, f) = closest_on_segment(p, s, e);
+            let (u, v) = match which {
+                0 => (f, 0.0),
+                1 => (0.0, f),
+                _ => (1.0 - f, f),
+            };
+            (q, u, v)
+        });
+        return candidates
+            .into_iter()
+            .filter(|(q, _, _)| q.is_finite())
+            .min_by(|x, y| (x.0 - p).length_squared().total_cmp(&(y.0 - p).length_squared()));
     }
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
@@ -635,7 +700,7 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        return Some((a + ab * v, v, 0.0));
+        return Some((along(a, b, d1, -d3), v, 0.0));
     }
     let cp = p - c;
     let (d5, d6) = (ab.dot(cp), ac.dot(cp));
@@ -645,12 +710,12 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64)> {
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        return Some((a + ac * w, 0.0, w));
+        return Some((along(a, c, d2, -d6), 0.0, w));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return Some((b + (c - b) * w, 1.0 - w, w));
+        return Some((along(b, c, d4 - d3, d5 - d6), 1.0 - w, w));
     }
     let denom = 1.0 / (va + vb + vc);
     let (v, w) = (vb * denom, vc * denom);
@@ -916,6 +981,34 @@ mod tests {
         let bvh = review_triangle([Vec3::new(h, h, 0.0), Vec3::X, Vec3::Y]);
         let hit = bvh.nearest(Vec3::new(1.0, 0.0, 1.0), 2.0, &|_| true).unwrap();
         assert_eq!((hit.t, hit.u, hit.v), (1.0, 1.0, 0.0));
+        // The nearest point is the middle of the edge between vertices 1 and 2.
+        let hit = bvh.nearest(Vec3::new(0.5, 0.5, 1.0), 1.125, &|_| true).unwrap();
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.5, 0.5));
+    }
+
+    #[test]
+    fn nearest_skips_collinear_triangles_whose_cross_product_rounds_to_nonzero() {
+        let h = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::new(3.0 * h, 9.0 * h, 0.0), Vec3::new(512.0, 1536.0, 0.0), Vec3::ZERO]);
+        assert!(bvh.nearest(Vec3::new(512.0, 1536.0, 0.0), 1.0, &|_| true).is_none());
+    }
+
+    #[test]
+    fn nearest_edge_points_near_the_far_end_keep_their_offset() {
+        let h = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::new(h, 0.0, 0.0), Vec3::ZERO, Vec3::new(0.0, h, 0.0)]);
+        let hit = bvh.nearest(Vec3::new(1.0, 0.0, 1.0), 1.125, &|_| true).unwrap();
+        assert_eq!(hit.t, 1.0);
+    }
+
+    #[test]
+    fn closest_tells_apart_hits_closer_than_an_f32_step() {
+        let z = 2.0_f32.powi(-26);
+        let tri = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let positions = [tri, tri.map(|p| p + Vec3::Z * z)].concat();
+        let bvh = Bvh::new(&Mesh { positions, indices: vec![0, 1, 2, 3, 4, 5], ..Mesh::default() });
+        let hit = bvh.closest(Vec3::new(0.25, 0.25, 1.0), -Vec3::Z, 2.0).unwrap();
+        assert_eq!(hit.tri, 1);
     }
 
     #[test]
@@ -1034,6 +1127,7 @@ mod tests {
             for t in 0..m.triangle_count() {
                 let [x, y, z] = m.tri(t).unwrap();
                 if let Some((tt, _, _)) = Bvh::hit_tri(&[m.positions[x], m.positions[y], m.positions[z]], o, d) {
+                    let tt = tt as f32;
                     slow = Some(slow.map_or(tt, |s: f32| s.min(tt)));
                 }
             }
