@@ -77,6 +77,33 @@ pub(crate) struct FooterSlotOf {
     pub size: egui::Vec2,
 }
 
+/// Which control shown in the body of a beside label fills the width the label leaves (`Scoped::cell_fills`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CellFill {
+    /// None: the control keeps its own width.
+    #[default]
+    Own,
+    /// Any control: an inspector's row.
+    Every,
+    /// A select or a text field; a number field, a button or any other control keeps its own width: a form's row
+    /// under `FormControls::Fill`.
+    Fields,
+}
+
+impl CellFill {
+    /// Whether a control of `role` fills the cell.
+    pub(crate) fn reaches(self, role: crate::runtime::access::Role) -> bool {
+        match self {
+            CellFill::Own => false,
+            CellFill::Every => true,
+            CellFill::Fields => {
+                use crate::runtime::access::Role;
+                matches!(role, Role::COMBO_BOX | Role::TEXT_INPUT | Role::MULTILINE_TEXT_INPUT)
+            }
+        }
+    }
+}
+
 /// The flow facts of the body around a memoized view that its content is laid out by: whether that body is a
 /// content-sized or a given column, the axes it sizes from its content, the axis it shares among the children that fill
 /// it, whether the view runs in a least measure, the
@@ -93,7 +120,7 @@ pub(crate) struct Flow {
     shares: Option<craft_behavior::Axis>,
     least: bool,
     unbounded: (bool, bool),
-    cell_fills: bool,
+    cell_fills: CellFill,
     fits: bool,
     egui_cell: bool,
     start: Option<bool>,
@@ -253,9 +280,10 @@ pub struct Scoped {
     /// The inside label of the side label whose control the scope shows (`FieldLayout::Inside`). Only that control
     /// sees it: a component's children and a container's regions start without one.
     pub(crate) inside_label: Option<Held>,
-    /// The scope is the body of a beside label in an inspector (`LabelScheme::Inspector`): the control shown there
-    /// fills the width the label leaves. Only that control sees it, as with `inside_label`.
-    pub(crate) cell_fills: bool,
+    /// Whether the scope is the body of a beside label whose control fills the width the label leaves: an inspector's
+    /// (`LabelScheme::Inspector`), or a form's under `FormControls::Fill`. Only that control sees it, as with
+    /// `inside_label`.
+    pub(crate) cell_fills: CellFill,
     /// The scope lays out in a cell of an `egui::Grid` that egui code made below the body around it: the grid places
     /// each child from its cell's left edge in any direction, and gives the column the width the child takes from the
     /// next frame. `Env::of` sets it where the stack between a `Ui` and its entry holds a grid's `Ui`; a scope that
@@ -470,7 +498,7 @@ impl Scoped {
         self.direction = self.layer_direction();
         self.start_room();
         self.inside_label = None;
-        self.cell_fills = false;
+        self.cell_fills = CellFill::Own;
         self.least = false;
         self.bracket = None;
         self.measure = None;
@@ -823,7 +851,7 @@ impl Env {
                 row: None,
                 item_facts: None,
                 inside_label: None,
-                cell_fills: false,
+                cell_fills: CellFill::Own,
                 egui_cell: false,
             }),
         }

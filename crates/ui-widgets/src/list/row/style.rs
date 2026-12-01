@@ -28,6 +28,8 @@ pub struct ListRowStyle {
     /// The row's trailing icons.
     #[style(icon)]
     pub(super) trailing_icon: IconLook,
+    /// The ink of a disabled trailing text part (`part_enabled(.., false)`): `text.disabled`.
+    pub(super) part_disabled: StyleColor,
     /// The glyph of a toggle cell that is on and of a link between thumbnails that links: `text.muted` at rest, the
     /// normal ink under the pointer.
     #[style(icon)]

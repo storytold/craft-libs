@@ -452,6 +452,30 @@ fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     StoryOutput::from(shown).readout(words)
 }
 
+/// Icon-only toggles in the glyph-only on looks, off and on: [`ActiveLook::Ink`] (the glyph in the accent while on, a
+/// keyframe stopwatch) and [`ActiveLook::Bare`] (no change but the on icon, an effect's on/off switch).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Glyph-only on looks")]
+fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (look, name) in [(super::ActiveLook::Ink, "ink"), (super::ActiveLook::Bare, "bare")] {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys: [(&'static str, bool); 2] =
+                        if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
+                    for (key, on) in keys {
+                        ToggleButton::new(key, data.bind(key, on)).icon(IconId::new("eye")).icon_only().id_salt(key).show(ui);
+                    }
+                },
+            );
+        }
+    });
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);
@@ -501,6 +525,32 @@ fn toggle_button_stacked_in_ribbon(ui: &mut Ui, data: &mut StoryData) -> StoryOu
                     .icon(IconId::new("eye"))
                     .arrangement(Arrangement::Stacked)
                     .id_salt("select")
+                    .show(ui);
+            })
+        },
+    );
+    shown.into()
+}
+
+/// A strip's Mute, Solo and Record under the status look (`SwitchTones::Status`): small filled tiles, Mute and Record on
+/// in their own tones, Solo off; and a transport's icon-only Record lit in its tone.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Status tones")]
+fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwitchTones::Status);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                ToggleButton::new("M", data.bind("mute", true)).meaning(super::SwitchMeaning::Mute).id_salt("mute").show(ui);
+                ToggleButton::new("S", data.bind("solo", false)).meaning(super::SwitchMeaning::Solo).id_salt("solo").show(ui);
+                ToggleButton::new("R", data.bind("arm", true)).meaning(super::SwitchMeaning::Record).id_salt("arm").show(ui);
+                ToggleButton::new("Record", data.bind("record", true))
+                    .icon(IconId::new("circle_filled"))
+                    .icon_only()
+                    .meaning(super::SwitchMeaning::Record)
+                    .id_salt("record")
                     .show(ui);
             })
         },

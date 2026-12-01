@@ -1,6 +1,7 @@
 //! `ToggleButton`: a button that stays pressed while on.
 
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
+use super::{SwitchMeaning, SwitchTones};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, Pointer as _, Props, Role,
 };
@@ -8,7 +9,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Variant};
@@ -73,6 +74,11 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// What the button switches (Mute, Solo, Record), for an app that lights those in their own tones
+    /// (`SwitchTones::Status`); elsewhere it changes nothing.
+    #[style_key]
+    #[prop]
+    meaning: Option<SwitchMeaning>,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -89,6 +95,7 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
         }
         .label(label)
     }
@@ -106,6 +113,7 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -143,13 +151,30 @@ impl Component for ToggleButton<'_> {
         // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
         // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
-        let cx = &if key.icon_only { super::over_picture(&cx.with_variant(Variant::GHOST)) } else { super::placed(cx) };
-        let (off, on) = (face::arranged_look(cx, key.arrangement), face::on_parts(cx));
+        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
+        // labelled one is then a small filled tile at rest.
+        let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        let tile = tone.is_some() && !key.icon_only;
+        let cx = &if key.icon_only {
+            super::over_picture(&cx.with_variant(Variant::GHOST))
+        } else if tile {
+            cx.with_variant(super::FILLED)
+        } else {
+            super::placed(cx)
+        };
+        let (off, on) = (face::arranged_look(cx, key.arrangement), tone.map_or_else(|| face::on_parts(cx), |tone| face::tone_parts(cx, tone)));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
-            let face = face::icon_face(cx);
+            // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
+            let face = match tone {
+                Some(tone) => face::tone_icon_face(cx, tone),
+                None => face::icon_face(cx),
+            };
             icon = face.glyph;
             (face.surface, face.metrics)
+        } else if tile {
+            icon.color = icon.color.on(on.text.off);
+            (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))
         } else {
             icon.color = icon.color.on(on.text.off);
             (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))

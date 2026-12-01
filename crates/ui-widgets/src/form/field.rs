@@ -1,7 +1,8 @@
 //! `Field` (16.3): a container that shows one control with a side label, and a help line under it.
 
 use crate::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, FieldLayout, FooterRegion, Gap, Props as _, Role, Show as _, SideLabel, Sizing,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FieldLayout, FooterRegion, Gap, Props as _, Role, Show as _, SideLabel,
+    Sizing,
 };
 use crate::display::{Shade, Text};
 use crate::runtime::access::Access;
@@ -10,6 +11,9 @@ use crate::style::{ComponentStyle, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+
+/// The controls a field pins to its row's end (`Field::trailing`).
+type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 /// The text under a field's control.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,10 +46,10 @@ pub struct FieldRowStyle {
 /// One control with a side label: beside it, above it, as a caption or after it (`Field::layout`). The label step
 /// names the control by the label, runs the label's scrub and reset, and focuses the control when the label is
 /// clicked. The control is the body's one child and returns its own output. `Field::help` adds a help line under
-/// the control.
+/// the control. `Field::trailing` pins controls to the row's end, so the fields of a group line them up in one column.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
-pub struct Field {
+pub struct Field<'a> {
     #[common]
     common: Common,
     #[container]
@@ -58,9 +62,11 @@ pub struct Field {
     /// `Text` in the body closure). The value is read by assistive technology and by tests; it is not editable.
     #[prop(into)]
     value: Option<String>,
+    /// The controls at the row's end edge (`Field::trailing`).
+    trailing: Option<TrailingFn<'a>>,
 }
 
-impl Field {
+impl<'a> Field<'a> {
     /// A field labelled `label`, beside its control, filling the width offered; among the members of a bar it takes
     /// its content width. `sizing` overrides both.
     pub fn new(label: impl Into<Label>) -> Self {
@@ -69,7 +75,7 @@ impl Field {
             .content_in_bar()
             .footer(FooterRegion::new().gap(Gap::Tight).status())
             .label(SideLabel::new());
-        Field { common: Common::new(), props, help: None, layout: None, value: None }.label(label)
+        Field { common: Common::new(), props, help: None, layout: None, value: None, trailing: None }.label(label)
     }
 
     /// Where the label sits relative to the control.
@@ -101,9 +107,19 @@ impl Field {
         });
         self
     }
+
+    /// Pins `group` to the end edge of the row, after the control: the control keeps its own width, and the room
+    /// between them stays empty, so the trailing controls of the fields in a column (an inspector's keyframe buttons)
+    /// stand one under another wherever each control ends. The group gets the field's body context.
+    #[must_use]
+    pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.trailing = Some(Box::new(group));
+        self.props = self.props.end(EndRegion::new().gap(Gap::Item));
+        self
+    }
 }
 
-impl Component for Field {
+impl Component for Field<'_> {
     const ROLE: Role = Role::GROUP;
     const PARTS: bool = false;
     const STOPS: bool = false;
@@ -129,7 +145,13 @@ impl Component for Field {
     }
 }
 
-impl Container for Field {
+impl Container for Field<'_> {
+    fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(group) = &mut self.trailing {
+            group(ui, cx);
+        }
+    }
+
     fn footer(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some((message, tone)) = cx.field_message() {
             Text::new(message.text.clone()).role(TypeRole::Caption).tone(tone).show(ui);

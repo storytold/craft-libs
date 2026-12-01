@@ -69,7 +69,7 @@ pub use new_document::{
 pub(crate) mod about;
 
 pub use about::{
-    AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords, CommitShare,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutOutput, AboutTab, AboutWords, CommitShare,
     Contributor, ContributorSort, Credits, HostedAbout, ModelCredit, NameMode,
 };
 

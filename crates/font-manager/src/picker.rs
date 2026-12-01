@@ -1036,7 +1036,10 @@ impl Component for FontPicker<'_> {
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let widest = if compact { Vec2::new(cx.tokens.size.length.short, widest.y) } else { widest };
+        // Compact, and at its least (a row too narrow for the whole name beside its label), the field is a short field
+        // that shows the start of the name, as a text field narrows, so the row keeps its label beside it.
+        let least = cx.proposal == craft_behavior::Proposal::Min;
+        let widest = if compact || least { Vec2::new(cx.tokens.size.length.short.min(widest.x), widest.y) } else { widest };
         let name = cx.words::<FontPickerWords>().list.clone();
         let note = self.missing_note(current, &cx.words::<MissingFontsWords>());
         Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, note.is_some(), cx.env.get())), widest.y)

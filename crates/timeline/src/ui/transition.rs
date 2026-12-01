@@ -19,7 +19,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
-use super::clips::{ClipLane, ClipLook, context_menu};
+use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
 use super::time_axis;
 use super::view::TimeAxis;
 use crate::clips::{SnapTargets, edge_zone, snap_time};
@@ -35,6 +35,19 @@ pub enum TransitionKind {
     Video,
     /// An audio transition.
     Audio,
+}
+
+/// How a transition's span is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TransitionFace {
+    /// On the raised surface, crossed corner to corner (one stroke for audio), outlined when selected: a track row's
+    /// transition.
+    #[default]
+    Crossed,
+    /// On the sunken surface with an accent outline and no cross: the one transition an inspector's mini timeline is
+    /// about.
+    Outlined,
 }
 
 /// Which sides of the cut a transition has.
@@ -182,6 +195,7 @@ pub struct TransitionSpans<'a> {
     snap: Option<&'a SnapTargets>,
     lane: bool,
     roll_enabled: bool,
+    face: TransitionFace,
 }
 
 const A: PartKey = PartKey::new("a");
@@ -255,7 +269,12 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None, lane: false, roll_enabled: true }
+        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed }
+    }
+
+    fn face(mut self, face: TransitionFace) -> Self {
+        self.face = face;
+        self
     }
 
     /// The snap targets of the drags; `None` turns snapping off.
@@ -474,6 +493,12 @@ impl<'a> TransitionSpans<'a> {
             if !rect.is_positive() {
                 continue;
             }
+            if self.face == TransitionFace::Outlined {
+                draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.sunken));
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+                draw.text(rect, &TextRun::new(info.name.as_str()).elide());
+                continue;
+            }
             let fill = draw.role(|c| c.surface.raised);
             let ink = draw.role(|c| c.text.muted);
             draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
@@ -534,6 +559,12 @@ pub struct TransitionLane<'a> {
     /// Snap span drags to the reachable targets.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
+    /// What fills the outgoing and incoming clips: their label colours, or one neutral surface.
+    #[prop]
+    fill: ClipFill,
+    /// How the transition's span is drawn.
+    #[prop]
+    face: TransitionFace,
     event: Option<EditEvent<TransitionEdit>>,
 }
 
@@ -541,7 +572,18 @@ impl<'a> TransitionLane<'a> {
     /// A lane named `label` for `transition`, with the clips `a` before and `b` after the cut.
     pub fn new(label: impl Into<Label>, transition: &'a TransitionInfo, a: Option<&'a ClipInfo<'a>>, b: Option<&'a ClipInfo<'a>>) -> Self {
         use craft_ui::contract::Props as _;
-        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label).ltr_axis()
+        Self {
+            common: craft_ui::contract::Common::new(),
+            transition,
+            a,
+            b,
+            snap: None,
+            fill: ClipFill::Label,
+            face: TransitionFace::Crossed,
+            event: None,
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     fn rows(rect: Rect, style: &TransitionLaneStyle) -> [Rect; 3] {
@@ -653,11 +695,11 @@ impl Component for TransitionLane<'_> {
                 } else {
                     TimeRange::from_bounds((clip.range.start + roll).min(clip.range.end()), clip.range.end())
                 };
-                ClipLane::new(std::slice::from_ref(&shown)).lane_paint(ui, row, &axis, &cx.style.clip, cx);
+                ClipLane::new(std::slice::from_ref(&shown)).fill(self.fill).lane_paint(ui, row, &axis, &cx.style.clip, cx);
             }
         }
         let info = self.transition.clone();
-        TransitionSpans::new(std::slice::from_ref(&info)).paint(ui, rows[1], &axis, &cx.style.clip, cx);
+        TransitionSpans::new(std::slice::from_ref(&info)).face(self.face).paint(ui, rows[1], &axis, &cx.style.clip, cx);
         let x = axis.x_of(info.cut + roll, cx.rect.left());
         let draw = ui.draw();
         draw.stroke(&PaintShape::Path(vec![pos2(x, cx.rect.top()), pos2(x, cx.rect.bottom())]), StrokeWidth::Hairline, draw.role(|c| c.text.muted));

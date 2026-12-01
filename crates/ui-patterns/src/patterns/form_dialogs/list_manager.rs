@@ -841,7 +841,10 @@ impl<'a> ListManager<'a> {
                         under(ui);
                     }
                     let target = Target::of(independent_selection, entries, selected.borrow().as_deref());
-                    if let Some(entry) = target.current(entries, &folder, &text).map(|at| &entries[at]) {
+                    // An entry without a description shows no Description heading over nothing.
+                    if let Some(entry) =
+                        target.current(entries, &folder, &text).map(|at| &entries[at]).filter(|entry| !entry.description.as_str().is_empty())
+                    {
                         Text::new(words.description.clone()).show(ui);
                         Text::new(entry.description.clone()).shade(Shade::Muted).show(ui);
                     }

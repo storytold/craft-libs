@@ -1191,14 +1191,29 @@ impl<'p> Pass<'p> {
 
     fn check(&mut self, ui: &mut Ui, line: &Line<'_>, default: bool) {
         let value = self.work.bool(line.key).unwrap_or(default);
-        let mut check = Checkbox::new(line.bind(value, Some(default))).label(line.name.clone()).id_salt(line.key).enabled(line.enabled);
-        if let Some(key) = &line.automation_key {
-            check = check.automation_key(key.clone());
-        }
-        if let Some(tip) = line.param.tooltip_text() {
-            check = check.tooltip(tip.clone());
-        }
-        let shown = check.show(ui);
+        let check = || {
+            let mut check = Checkbox::new(line.bind(value, Some(default))).label(line.name.clone()).id_salt(line.key).enabled(line.enabled);
+            if let Some(key) = &line.automation_key {
+                check = check.automation_key(key.clone());
+            }
+            if let Some(tip) = line.param.tooltip_text() {
+                check = check.tooltip(tip.clone());
+            }
+            check
+        };
+        let shown = match line.param.option().check_caption() {
+            // A captioned check row is a field: its caption, then the box with its own text in a row, as a field shows
+            // a check box's text only there.
+            Some(caption) if !line.bare && !line.compact => {
+                let mut shown = None;
+                Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| shown = Some(check().show(ui)));
+                });
+                let Some(shown) = shown else { return };
+                shown
+            }
+            _ => check().show(ui),
+        };
         self.note(&shown.events, |v| Some(FieldValue::Bool(v)));
         if let Some(v) = shown.value().cloned() {
             self.work.set(line.key, FieldValue::Bool(v));

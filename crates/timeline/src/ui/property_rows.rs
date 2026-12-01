@@ -10,7 +10,7 @@ use craft_behavior::{
     SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::ControlSize;
-use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component,
     ContainerProps, Cx, ItemKeys, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Scroll, SelectMode,
@@ -19,7 +19,7 @@ use craft_ui::contract::{
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
 use craft_ui::primitives::{IconSpec, Mirror, PaintShape, RectSide, RuleKind, TextRun};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2, vec2};
 
@@ -38,8 +38,13 @@ const NAME: PartKey = PartKey::new("name");
 const SEPARATOR: PartKey = PartKey::new("separator");
 /// The role the row names paint in.
 const NAME_ROLE: TypeRole = TypeRole::Label;
-/// A value cell is this many button sides wide.
+/// The face of a heading row's name.
+const HEADING_ROLE: TypeRole = TypeRole::BodyStrong;
+/// A plain row's value cell is this many button sides wide.
 const VALUE_SIDES: f32 = 6.0;
+/// A property's value cell is at least this many button sides wide: a row whose parts leave less starts its value
+/// before the value column.
+const LEAST_VALUE_SIDES: f32 = 3.0;
 
 /// A row's stable key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,6 +107,9 @@ pub enum RowKind<'a> {
     },
     /// A row with only a name and content.
     Plain,
+    /// A heading over the rows that follow (a clip's Video or Audio rows): its name in the strong body face at the
+    /// list's edge, whatever its depth, and its content cell, one button wide, at the row's end.
+    Heading,
     /// A row with a detail list and lane.
     Detail,
 }
@@ -213,7 +221,7 @@ impl<'a> PropertyRowInfo<'a> {
 pub enum Cell {
     /// The value cell.
     Value,
-    /// The trailing cell.
+    /// The trailing cell of a group row.
     Trailing,
     /// The content of a plain row.
     Content,
@@ -224,8 +232,8 @@ pub enum Cell {
 }
 
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`]: the `LIST`
-/// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
-/// [`KeyGroup`] and the marquee is resolved after the rows.
+/// column resizable and frozen, the `LANE` column filling on the rows' surface, with no zoom bar (the host fits the
+/// view); every property row's lane joins one [`KeyGroup`] and the marquee is resolved after the rows.
 #[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
@@ -287,10 +295,12 @@ impl<'a> PropertyRows<'a> {
     pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
         let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width, divider_key } = self;
         let env = Env::of(ui);
-        let sizes = RowSizes::of(&env.tokens);
+        let sizes = RowSizes::of(&env.tokens).column(value_column(ui, &env, rows, list_width));
         let words = env.words::<PropertyRowsWords>();
         let key_words = env.words::<KeyframeWords>();
-        // A detail row is as tall as the taller of its two cells measures.
+        // A detail row is as tall as the taller of its two cells measures; a heading a control tall, without the gap
+        // that stands the fields of neighbouring property rows apart.
+        let heading = StyleCx::of_env(ui.ctx(), &env).control().height;
         let heights: Vec<Option<f32>> = rows
             .iter()
             .enumerate()
@@ -303,7 +313,20 @@ impl<'a> PropertyRows<'a> {
                     let list = measure(Cell::DetailList);
                     Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
                 }
+                RowKind::Heading => Some(heading),
                 _ => None,
+            })
+            .collect();
+        // What each property's value takes at its least: a value cell keeps at least that much, so a value is not cut.
+        let needs: Vec<f32> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| match row.kind {
+                RowKind::Property { .. } => {
+                    let mut stack = Stack::new().id_salt(("propertyRows.value", at));
+                    stack.measure_in(ui, Proposal::Min, |ui, _| cell(ui, row.key, Cell::Value)).x
+                }
+                _ => 0.0,
             })
             .collect();
 
@@ -315,11 +338,17 @@ impl<'a> PropertyRows<'a> {
         let group = group.shown(dragged);
 
         let overlay = Overlay::keyed(None);
-        let area = TimelineView::new(label.clone(), view, format, end).header_extent(list_width).overlay(&overlay);
+        // The lanes stand on the rows' surface and show the host's view of the clip: no sunken area and no zoom bar.
+        // The playhead's line runs down the lanes; the host's view stays where it is.
+        let area = TimelineView::new(label.clone(), view, format, end)
+            .plain()
+            .follow(crate::clock::FollowMode::None, false, playhead)
+            .header_extent(list_width)
+            .overlay(&overlay);
         type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
         let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), &heights, sizes);
+            let mut response = show_rows(ui, rows, &label, (list_width, divider_key), (&heights, &needs), sizes);
             let mut gathered = Gathered::default();
             let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
             let clip = response.response.rect;
@@ -328,14 +357,15 @@ impl<'a> PropertyRows<'a> {
             let previous_clip = ui.clip_rect();
             ui.set_clip_rect(previous_clip.intersect(clip));
             for at in &response.shown {
-                let Some(row) = rows.iter().find(|row| row.key == at.key) else { continue };
+                let Some(index) = rows.iter().position(|row| row.key == at.key) else { continue };
+                let row = &rows[index];
                 let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
                 let (Some(list), lane) = (cell_of(&LIST), cell_of(&LANE)) else { continue };
                 lane_left = lane_left.or(lane.map(|lane| lane.left()));
-                let places = Places::of(list, row, &sizes, Env::of(ui).view().direction().is_rtl());
+                let places = Places::of(list, row, &sizes, needs[index], Env::of(ui).view().direction().is_rtl());
                 show_controls(ui, row, &places, &words, &key_words, &mut |event| added.push((row.key, event)));
                 for (part, rect) in places.host_cells(row, list, lane) {
-                    Stack::new().show_at(ui, rect, |ui, _| cell(ui, row.key, part));
+                    Stack::new().enabled(row.enabled).show_at(ui, rect, |ui, _| cell(ui, row.key, part));
                 }
                 if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
                     // The lane is `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
@@ -450,16 +480,41 @@ struct RowSizes {
     pad: f32,
     /// The gap between neighbouring parts.
     gap: f32,
-    /// The width of a value cell.
+    /// The width of a plain row's value cell.
     value: f32,
+    /// The least width of a property's value cell.
+    least_value: f32,
+    /// Where the property values start, from the list cell's leading edge: the value column.
+    column: f32,
 }
 
 impl RowSizes {
     fn of(tokens: &UiTokens) -> Self {
         let side = tokens.size.control.sm;
         let pad = tokens.space.pad.regular;
-        RowSizes { side, pad, gap: pad / 2.0, value: tokens.size.control.md * VALUE_SIDES }
+        let md = tokens.size.control.md;
+        RowSizes { side, pad, gap: pad / 2.0, value: md * VALUE_SIDES, least_value: md * LEAST_VALUE_SIDES, column: 0.0 }
     }
+
+    /// The sizes with the value column at `column`.
+    fn column(self, column: f32) -> Self {
+        RowSizes { column, ..self }
+    }
+}
+
+/// The value column of `rows` in a list `list_width` wide: past the longest property name, so the names show whole
+/// and the values line up, as a form's label column lines its controls up.
+fn value_column(ui: &Ui, env: &Env, rows: &[PropertyRowInfo<'_>], list_width: f32) -> f32 {
+    let sizes = RowSizes::of(&env.tokens);
+    let style = StyleCx::of_env(ui.ctx(), env);
+    let list = Rect::from_min_size(pos2(0.0, 0.0), vec2(list_width, sizes.side));
+    rows.iter()
+        .filter(|row| matches!(row.kind, RowKind::Property { .. }))
+        .filter_map(|row| {
+            let name = Places::of(list, row, &sizes, 0.0, false).name?;
+            Some(name.left() + style.text_width(NAME_ROLE, row.label.as_str()) + sizes.gap)
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Where the parts of one row sit in its list cell: the one layout the row's painting and the controls shown over it
@@ -508,11 +563,11 @@ impl Cursor {
 }
 
 impl Places {
-    /// The parts of `row` in its list cell `list`.
-    fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes, rtl: bool) -> Places {
+    /// The parts of `row` in its list cell `list`, its value `need` wide at least.
+    fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes, need: f32, rtl: bool) -> Places {
         let mut places = Places::default();
         let mut cursor = Cursor {
-            left: list.left() + sizes.pad + f32::from(row.depth) * sizes.side,
+            left: list.left() + sizes.pad * (1.0 + f32::from(row.depth)),
             right: list.right() - sizes.pad,
             mid: list.center().y,
             side: sizes.side,
@@ -528,20 +583,32 @@ impl Places {
                 places.name = Some(cursor.rest());
             }
             RowKind::Property { animation, graphs, navigator, reset } => {
-                places.stopwatch = animation.map(|_| cursor.lead(sizes.side));
+                places.graphs = graphs.map(|_| cursor.lead(sizes.side));
+                // A property that cannot animate keeps the stopwatch's place, so the names of a group line up.
+                let stopwatch = cursor.lead(sizes.side);
+                places.stopwatch = animation.map(|_| stopwatch);
+                places.reset = reset.then(|| cursor.trail(sizes.side));
                 if navigator.is_some() {
                     places.next = Some(cursor.trail(sizes.side));
                     places.add = Some(cursor.trail(sizes.side));
                     places.previous = Some(cursor.trail(sizes.side));
                 }
-                places.graphs = graphs.map(|_| cursor.trail(sizes.side));
-                places.reset = reset.then(|| cursor.trail(sizes.side));
-                places.trailing = Some(cursor.trail(sizes.side));
-                places.value = Some(cursor.trail(sizes.value));
-                places.name = Some(cursor.rest());
+                // The value starts at the value column, or earlier where the row's parts leave the value less than it
+                // needs.
+                // A value that measured its need keeps that; the least value width stands in for one that did not.
+                let least = if need > 0.0 { need } else { sizes.least_value };
+                let column = (list.left() + sizes.column).min(cursor.right - least).max(cursor.left);
+                let rest = cursor.rest();
+                places.value = Some(Rect::from_min_max(pos2(column, rest.top()), rest.max));
+                places.name = Some(Rect::from_min_max(rest.min, pos2((column - sizes.gap).max(rest.left()), rest.bottom())));
             }
             RowKind::Plain => {
                 places.value = Some(cursor.trail(sizes.value));
+                places.name = Some(cursor.rest());
+            }
+            RowKind::Heading => {
+                cursor.left = list.left() + sizes.pad;
+                places.value = Some(cursor.trail(sizes.side));
                 places.name = Some(cursor.rest());
             }
             _ => {}
@@ -578,11 +645,8 @@ impl Places {
         let mut cells = Vec::new();
         match &row.kind {
             RowKind::Group { .. } => cells.extend(self.trailing.map(|rect| (Cell::Trailing, rect))),
-            RowKind::Property { .. } => {
-                cells.extend(self.value.map(|rect| (Cell::Value, rect)));
-                cells.extend(self.trailing.map(|rect| (Cell::Trailing, rect)));
-            }
-            RowKind::Plain => cells.extend(self.value.map(|rect| (Cell::Content, rect))),
+            RowKind::Property { .. } => cells.extend(self.value.map(|rect| (Cell::Value, rect))),
+            RowKind::Plain | RowKind::Heading => cells.extend(self.value.map(|rect| (Cell::Content, rect))),
             _ => {
                 cells.push((Cell::DetailList, list));
                 cells.extend(lane.map(|rect| (Cell::DetailLane, rect)));
@@ -634,8 +698,16 @@ fn show_controls(
                 }
             }
             if let (Some(on), Some(rect)) = (gate, places.gate) {
+                // The switch is its glyph, `fx` or the struck-out `fx`, with no plate.
                 let gate = toggle(row, "gate", &words.gate, *on, "fx_off", "fx");
-                if let Some(on) = gate.show_at(ui, rect).value() {
+                let gate = with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ActiveLook::Bare);
+                    },
+                    |ui| gate.show_at(ui, rect),
+                );
+                if let Some(on) = gate.value() {
                     report(RowEvent::Gate(*on));
                 }
             }
@@ -648,8 +720,16 @@ fn show_controls(
         }
         RowKind::Property { animation, graphs, navigator, reset } => {
             if let (Some(on), Some(rect)) = (animation, places.stopwatch) {
+                // The stopwatch is its glyph with no plate, in the accent while the property animates.
                 let watch = toggle(row, "stopwatch", &keys.toggle_animation, *on, "clock", "clock");
-                if let Some(on) = watch.show_at(ui, rect).value() {
+                let watch = with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ActiveLook::Ink);
+                    },
+                    |ui| watch.show_at(ui, rect),
+                );
+                if let Some(on) = watch.value() {
                     report(RowEvent::Animate(*on));
                 }
             }
@@ -675,10 +755,10 @@ fn show_controls(
                     report(RowEvent::Next);
                 }
             }
-            if let (Some(on), Some(rect)) = (graphs, places.graphs) {
-                let graphs = toggle(row, "graphs", &words.graphs, *on, "chart_line", "chart_line");
-                if let Some(on) = graphs.show_at(ui, rect).value() {
-                    report(RowEvent::Graphs(*on));
+            if let (Some(open), Some(rect)) = (graphs, places.graphs) {
+                let twirl = keyed(Disclosure::new(Bind::given(*open)).label(words.graphs.clone()).enabled(row.enabled), row, "graphs");
+                if let Some(open) = twirl.show_at(ui, rect).value() {
+                    report(RowEvent::Graphs(*open));
                 }
             }
             if let (true, Some(rect)) = (*reset, places.reset) {
@@ -698,7 +778,7 @@ fn show_rows(
     rows: &[PropertyRowInfo<'_>],
     label: &Label,
     (list_width, divider_key): (f32, Option<&'static str>),
-    heights: &[Option<f32>],
+    (heights, needs): (&[Option<f32>], &[f32]),
     sizes: RowSizes,
 ) -> CollectionResponse<RowKey, RowEvent> {
     let list = ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen();
@@ -711,7 +791,7 @@ fn show_rows(
     let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
         let row = &rows[icx.at];
-        let item = RowItem::new(row, icx.cells().to_vec(), sizes, rtl);
+        let item = RowItem::new(row, icx.cells().to_vec(), sizes, (needs[icx.at], rtl));
         match &row.automation_key {
             Some(key) => item.automation_key(key.clone()),
             None => item,
@@ -771,7 +851,7 @@ pub struct RowsCollection {
     #[container]
     props: ContainerProps,
     items: CollectionProps,
-    /// The height of each row that is not the control height: a detail row's.
+    /// The height of each row that is not a control and the tight gap tall: a detail row's and a heading's.
     heights: Vec<Option<f32>>,
 }
 
@@ -821,9 +901,10 @@ impl Collection for RowsCollection {
         &self.items
     }
 
-    /// The column widths come from the specs; a row is a control tall unless it is a detail row.
+    /// The column widths come from the specs; a row is a control and the tight gap tall, so the fields of neighbouring
+    /// rows stand apart, unless it is a detail row.
     fn item_layout(&self, source: &dyn ItemSource<RowKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        let own = cx.control().height;
+        let own = cx.control().height + cx.tokens.space.gap.tight;
         let heights = self.heights.iter().map(|height| height.unwrap_or(own)).collect();
         SpanLayout::sized(&Heights { source, heights }, width, own)
     }
@@ -860,13 +941,15 @@ pub struct RowItem<'r> {
     info: &'r PropertyRowInfo<'r>,
     cells: Vec<(ColumnKey, Rect)>,
     sizes: RowSizes,
+    /// The width the row's value takes.
+    need: f32,
     rtl: bool,
     event: Option<RowEvent>,
 }
 
 impl<'r> RowItem<'r> {
-    fn new(info: &'r PropertyRowInfo<'r>, cells: Vec<(ColumnKey, Rect)>, sizes: RowSizes, rtl: bool) -> Self {
-        RowItem { common: Common::new(), info, cells, sizes, rtl, event: None }.label(info.label.clone()).enabled(info.enabled)
+    fn new(info: &'r PropertyRowInfo<'r>, cells: Vec<(ColumnKey, Rect)>, sizes: RowSizes, (need, rtl): (f32, bool)) -> Self {
+        RowItem { common: Common::new(), info, cells, sizes, need, rtl, event: None }.label(info.label.clone()).enabled(info.enabled)
     }
 
     fn cell(&self, column: &ColumnKey) -> Option<Rect> {
@@ -878,13 +961,13 @@ impl<'r> RowItem<'r> {
     }
 
     fn places(&self) -> Option<Places> {
-        self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes, self.rtl))
+        self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes, self.need, self.rtl))
     }
 
-    /// The thin band over the row's top where its separator rule stands.
+    /// The thin band over the top of the row's list cell where its separator rule stands; the lane runs on unbroken.
     fn separator(&self, thickness: f32) -> Rect {
-        let row = self.row();
-        Rect::from_min_size(row.min, vec2(row.width(), thickness))
+        let list = self.cell(&LIST).unwrap_or_else(|| self.row());
+        Rect::from_min_size(list.min, vec2(list.width(), thickness))
     }
 }
 
@@ -976,7 +1059,8 @@ impl Component for RowItem<'_> {
             draw.icon(rect, &icon.clone().color(style.icon));
         }
         if let Some(name) = places.name {
-            draw.text(name, &TextRun::new(self.info.label.as_str()).role(NAME_ROLE).elide());
+            let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
+            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).elide());
         }
     }
 

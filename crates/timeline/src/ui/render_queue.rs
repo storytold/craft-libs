@@ -8,9 +8,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange};
+use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
 use craft_theme::{ControlSize, Variant, variant::Tone};
-use craft_ui::buttons::{Button, ButtonOutput};
+use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, BodyCx, CollectionEvent, Held, NoValue, Outcome, Pattern, Props, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _,
@@ -267,8 +267,10 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     } else {
         (format!("{} \u{2192} {}", item.source, item.file), format!("{} \u{b7} {status}", item.preset))
     };
+    // A job list reads a finished job by its full bar, so its Done is plain text.
     let tone = match item.status {
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
+        RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Done => Tone::Good,
         RenderStatus::Failed(_) => Tone::Bad,
         _ => Tone::Neutral,
@@ -280,7 +282,16 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     if style == RenderQueueStyle::Queue {
         row = row.trailing_field(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
     }
-    if matches!(item.status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. }) {
+    let running = matches!(item.status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. });
+    if running && style == RenderQueueStyle::Jobs {
+        // A job ends its row with a cancel glyph named Cancel.
+        let glyph = IconButton::new(IconId::new("close")).label(words.cancel.clone());
+        let glyph = match &row_key {
+            Some(key) => glyph.automation_key(format!("{key}.cancel")),
+            None => glyph,
+        };
+        row = row.trailing_field(glyph, on_click(RenderQueueEvent::Cancel(id)));
+    } else if running {
         row = row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)));
     } else if style == RenderQueueStyle::Queue {
         row = row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)));
@@ -310,6 +321,8 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         RenderStatus::Working { progress, .. } => {
             row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)).detail_tabular();
         }
+        // A finished job keeps its bar, full.
+        RenderStatus::Done if style == RenderQueueStyle::Jobs => row = row.progress(1.0),
         _ => {}
     }
     row

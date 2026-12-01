@@ -52,8 +52,8 @@ pub mod waveform;
 
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
 pub use clips::{
-    ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool,
-    eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
+    ClipContent, ClipFace, ClipFill, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode,
+    TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
@@ -65,7 +65,7 @@ pub use keyframes::{
     KeyframeNavigatorOutput, KeyframeWords,
 };
 pub use markers::{
-    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerSpan, MarkerStrip,
+    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerSpan, MarkerStrip,
     MarkerStripOutput, MarkerWords,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
@@ -87,18 +87,19 @@ pub use script::{
     ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget, ScriptView, ScriptWords,
 };
 pub use slip::{SlipFrame, SlipMonitor, SlipWords};
-pub use stack::{HeaderColumns, SOURCE_PATCH, TrackRow, TrackStack};
+pub use stack::{HeaderColumns, SOURCE_PATCH, SwitchFaces, TrackRow, TrackStack};
 pub use timecode::{
     TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
     TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
 pub use transition::{
-    TransitionEdit, TransitionEnds, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents, TransitionSpans,
+    TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,
+    TransitionSpans,
 };
 pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook};
-pub use view::{PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+pub use view::{Overlay, PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

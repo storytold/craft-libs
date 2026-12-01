@@ -432,7 +432,14 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control),
         ActiveLook::Solid => solid_parts(cx),
+        ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
+        ActiveLook::Bare => glyph_parts(cx, None),
     };
+    icon_face_on(cx, &on)
+}
+
+/// [`icon_face`] with `on` as its on look in place of the place's (a toggle lit in its meaning's tone).
+pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let off = cx.variant_look();
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
@@ -449,7 +456,7 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     }
     let radius = tile_corners(cx, &off);
     IconFace {
-        surface: on_surface(cx, &off, &on).radius(radius),
+        surface: on_surface(cx, &off, on).radius(radius),
         metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
@@ -465,6 +472,46 @@ pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
 }
 
+/// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid
+/// variant of that tone writes on it, with no edge.
+pub(super) fn tone_parts(cx: &StyleCx<'_>, tone: Tone) -> VariantParts {
+    let soft = on_parts(cx);
+    let solid = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
+    let (fill, ink) = (solid.fill.off.rest, solid.text.off.rest);
+    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), edge: None, ..soft }
+}
+
+/// The metrics of a labelled switch lit in a status tone (`SwitchTones::Status`): a small tile, a small control high
+/// and at least as wide, its letter a small control's gap from each side, as audio editors draw a strip's M, S and R.
+pub(super) fn tile_metrics(cx: &StyleCx<'_>) -> Metrics {
+    let small = cx.control_of(craft_theme::ControlSize::Sm);
+    Metrics::new().padding(Insets::horizontal(small.gap)).min_size(Vec2::splat(small.height)).gap(small.gap)
+}
+
+/// The icon face of an icon-only switch lit in a status `tone` (a transport's Record under `SwitchTones::Status`): no
+/// plate, the glyph in the tone's quieter step at rest (its edge colour) and in its solid while on, as players light their
+/// record dot.
+pub(crate) fn tone_icon_face(cx: &StyleCx<'_>, tone: Tone) -> IconFace {
+    let off = cx.variant_look();
+    let colors = match tone {
+        Tone::Good => &cx.tokens.color.status.good,
+        Tone::Warn => &cx.tokens.color.status.warn,
+        Tone::Info => &cx.tokens.color.status.info,
+        _ => &cx.tokens.color.status.bad,
+    };
+    let (rest, lit) = (cx.color(colors.border), cx.color(colors.solid));
+    let on = VariantParts {
+        fill: off.fill.clone(),
+        text: Stateful::new(lit).off(States::new(lit, lit, lit, off.text.off.disabled)),
+        edge: None,
+        ..off.clone()
+    };
+    let mut face = icon_face_on(cx, &on);
+    face.glyph.color.off.rest = rest;
+    face.glyph.color.off.hover = rest;
+    face
+}
+
 /// The on look under `ActiveLook::Pressed` and `ActiveLook::Control`: `fill` with no edge, the normal text colour.
 fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
     let soft = on_parts(cx);
@@ -475,6 +522,21 @@ fn filled_parts(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> VariantParts {
 /// The on look under `ActiveLook::Solid`: the solid accent variant's fill and text, with no edge.
 fn solid_parts(cx: &StyleCx<'_>) -> VariantParts {
     VariantParts { edge: None, ..cx.with_variant(Variant::look(Emphasis::Solid, Tone::Accent)).variant_look() }
+}
+
+/// The on look under `ActiveLook::Ink` and `ActiveLook::Bare`: no fill and no edge, the glyph in `ink` while on, or
+/// in the variant's own text colour.
+fn glyph_parts(cx: &StyleCx<'_>, ink: Option<craft_theme::Rgba>) -> VariantParts {
+    let off = cx.variant_look();
+    let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
+    let text = match ink {
+        Some(ink) => {
+            let ink = cx.color(ink);
+            Stateful::new(ink).off(States::new(ink, ink, ink, off.text.off.disabled))
+        }
+        None => off.text.clone(),
+    };
+    VariantParts { fill: Stateful::new(clear), text, edge: None, ..off }
 }
 
 /// The focus ring of a button.

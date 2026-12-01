@@ -27,7 +27,7 @@ fn fixture() -> Fixture {
             ListManagerAction::new("pin", "Pin", ActionEnabled::OnValidName).keeps_open(),
             ListManagerAction::new("lock", "Lock", ActionEnabled::Never).reason("Locking is not available.").keeps_open(),
         ];
-        let entries = vec![ListManagerEntry::new("a", "Alpha")];
+        let entries = vec![ListManagerEntry::new("a", "Alpha").description("The first mark.")];
         let _ = ListManager::new("Marks", "Name:", entries, actions)
             .name_check(plain_name)
             .cancel_label("Close")

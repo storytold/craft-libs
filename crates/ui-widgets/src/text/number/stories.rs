@@ -1,12 +1,13 @@
 //! Stories of `NumberField`.
 
-use super::{NamedOr, NumberField, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
+use super::{NamedOr, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::text::FieldLook;
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
 use egui::{Key, Modifiers, Ui};
@@ -47,7 +48,7 @@ fn number_field_inline_plain_hover(ui: &mut Ui, data: &mut StoryData) -> StoryOu
 }
 
 /// A row of the states story, in the group's form rows.
-fn row(label: &'static str) -> Field {
+fn row(label: &'static str) -> Field<'static> {
     Field::new(label).id_salt(label)
 }
 
@@ -306,6 +307,29 @@ fn number_field_inline_typed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     inline_fields(ui, data)
 }
 
+/// A pair of inline fields fitted to their values ([`NumberFit::Value`]), as a property row's "960.0 540.0": each takes
+/// the room of its number, not of its range's ends. The drive types a longer number into the first, which widens.
+#[story(NumberField<'static>, covers = [], drive = Drive::Type("12345.5"), title = "Fitted to the value")]
+fn number_field_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = Row::new().show(ui, |ui, _| {
+        let first = NumberField::new("Position X", data.bind("x", Some(960.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui)
+            .edit;
+        NumberField::new("Position Y", data.bind("y", Some(540.0)))
+            .range(-100_000.0..=100_000.0)
+            .fixed_decimals(1)
+            .look(FieldLook::Inline)
+            .fit(NumberFit::Value)
+            .show(ui);
+        first
+    });
+    out.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
 /// Focuses the first field with Tab: its whole run selected.
 fn focus_first(fixture: &mut Fixture) {
     fixture.key(Key::Tab, Modifiers::NONE);
@@ -347,6 +371,31 @@ fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecisio
                     row("Length").show(ui, |ui, _| {
                         let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
                         NumberField::length("X", data.bind("x", Some(357.1138)), lengths).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// Fields at the stepped precision ([`NumberPrecision::Stepped`]): each writes its step's decimals in full.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Stepped precision")]
+fn number_field_stepped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberPrecision::Stepped);
+        },
+        |ui| {
+            FieldGroup::new("Stepped precision")
+                .show(ui, |ui, _| {
+                    let first = row("Tenths").show(ui, |ui, _| {
+                        NumberField::new("Level", data.bind("level", Some(0.0))).range(-96.0..=15.0).step(0.1).unit("dB").show(ui).edit
+                    });
+                    row("Hundredths").show(ui, |ui, _| {
+                        NumberField::new("Ratio", data.bind("ratio", Some(1.0))).range(RANGE).step(0.01).show(ui);
                     });
                     first.inner
                 })

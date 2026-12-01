@@ -1591,9 +1591,15 @@ impl BodyHooks<'_> {
         plan.label_extra = label_extra_of(plan.regions.body, plan.body_rect, plan.label_rect, plan.rtl);
         // The body's control shows an inside label in its slot, in the measuring run and the real run alike.
         let inside = props.label.as_ref().and_then(|side| label::inside(env.view(), side, core.resolved.enabled));
-        // In an inspector the control beside its label fills the width the label leaves.
-        let cell_fills = props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside)
-            && env.values.get::<label::LabelScheme>() == label::LabelScheme::Inspector;
+        // In an inspector the control beside its label fills the width the label leaves, and so does a form's select
+        // or text field under `FormControls::Fill`.
+        let beside = props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside);
+        let cell_fills = match env.values.get::<label::LabelScheme>() {
+            _ if !beside => crate::runtime::env::CellFill::Own,
+            label::LabelScheme::Inspector => crate::runtime::env::CellFill::Every,
+            label::LabelScheme::Form if env.values.get::<label::FormControls>() == label::FormControls::Fill => crate::runtime::env::CellFill::Fields,
+            _ => crate::runtime::env::CellFill::Own,
+        };
         let (room, content_column, scroll, beside, label_width) =
             (plan.room, plan.content_column, plan.scroll, plan.regions.beside, plan.label_extra.x);
         let (first_body, layout_id) = (plan.first.1, plan.layout_id);

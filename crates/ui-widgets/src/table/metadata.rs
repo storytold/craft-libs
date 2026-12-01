@@ -126,7 +126,9 @@ impl Outcome for MetadataTableOutput {
 /// A key and value table in groups: a search field over the rows keeps the fields whose name or value matches the
 /// typed text, and a check column marks the keys the app shows as columns. The search field drives the rows: ArrowDown moves
 /// the lead to the first row and Enter activates it, while focus stays in the field. The name column is as wide as its
-/// widest name, at most a third of the table; the values take the rest and wrap.
+/// widest name, at most a third of the table; the values take the rest and wrap. A table whose fields all have empty
+/// values (a field picker) shows the names alone, the column as wide as the widest name. With the check column each
+/// field is a row to pick from, an item row high (`size.row.item`); without it each row is a text line.
 ///
 /// ```ignore
 /// let out = MetadataTable::new("All metadata", &groups).filter(Bind::bound(&mut dialog.search)).show(ui);
@@ -142,6 +144,10 @@ pub struct MetadataTable<'a> {
     /// key and unchecking removes it. A locked field shows checked whatever the list holds.
     #[prop]
     choose: Option<Bind<'a, Vec<String>>>,
+    /// The most rows the table shows: past them it is as tall as that many rows and scrolls the rest (the
+    /// collection's `max_rows`). Unset, it is as tall as all its rows.
+    #[prop]
+    max_rows: Option<u16>,
     /// The whole keys the host gives field rows ([`MetadataTable::field_key`]).
     field_keys: Vec<(FieldKey, Arc<str>)>,
 }
@@ -207,7 +213,7 @@ impl ItemSource<FieldKey> for Fields<'_> {
 impl<'a> MetadataTable<'a> {
     /// A table of `groups` named `label`, with no search field and no check column.
     pub fn new(label: impl Into<Label>, groups: &'a [MetadataGroup]) -> Self {
-        MetadataTable { label: label.into(), groups, filter: None, choose: None, field_keys: Vec::new() }
+        MetadataTable { label: label.into(), groups, filter: None, choose: None, max_rows: None, field_keys: Vec::new() }
     }
 
     /// Keys the row of `field` (a [`FieldKey::Field`]) with the whole key `key`, as a host keys a list row's parts
@@ -224,7 +230,7 @@ impl<'a> MetadataTable<'a> {
 
     /// Shows the table and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> MetadataTableOutput {
-        let MetadataTable { label, groups, mut filter, mut choose, field_keys } = self;
+        let MetadataTable { label, groups, mut filter, mut choose, max_rows, field_keys } = self;
         let env = Env::of(ui);
         let words = env.words::<MetadataWords>();
         let rows = ui.scope_id().with("rows");
@@ -272,19 +278,34 @@ impl<'a> MetadataTable<'a> {
             }
             let empty = if groups.iter().all(|group| group.rows.is_empty()) { words.none.clone() } else { words.no_match.clone() };
 
-            let mut columns = vec![
-                ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
-                ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
-            ];
+            // A table of names alone (a field picker, whose fields carry no values) has one names column as wide as its
+            // widest name, uncapped: in a column sized from its content the table asks for that width, so no name is cut.
+            let valued = groups.iter().any(|group| group.rows.iter().any(|row| !row.value.is_empty()));
+            let mut columns = if valued {
+                vec![
+                    ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content).at_most(NAME_SHARE),
+                    ColumnSpec::new(VALUE, words.value.clone(), ColumnWidth::fill(1.0)),
+                ]
+            } else {
+                vec![ColumnSpec::new(NAME, words.name.clone(), ColumnWidth::Content)]
+            };
             if checks {
                 columns.insert(0, ColumnSpec::toggle(SHOW, words.show.clone(), ToggleColumn::sweepable()));
             }
             let source = Fields { keys, entries, chosen: held.as_deref() };
-            let table = Table::<FieldKey>::new(label.clone(), columns)
+            let table = Table::<FieldKey>::new(label.clone(), columns);
+            let table = match max_rows {
+                Some(most) => table.max_rows(most),
+                None => table,
+            };
+            // A check column makes each field a row to pick from, an item row; a listing of values is read, a text row
+            // apiece.
+            let (size, row_height) = if checks { (ControlSize::Md, RowHeight::Control) } else { (ControlSize::Sm, RowHeight::Text) };
+            let table = table
                 .id(rows)
                 .select(SelectMode::Single)
-                .size(ControlSize::Sm)
-                .row_height(RowHeight::Text)
+                .size(size)
+                .row_height(row_height)
                 .striped(true)
                 .header(false)
                 .rows_stamp(query_stamp(query.as_str()))

@@ -4,7 +4,7 @@
 use crate::contract::{NoValue, Outcome, Politeness};
 use crate::runtime::env::{Label, WindowKey, WordSet};
 use crate::runtime::memory::{SaveKey, saved_value, set_saved_value, unique, with_session};
-use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
+use crate::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId, ToastKind};
 use crate::runtime::words::CommonWords;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
@@ -50,6 +50,9 @@ pub struct PostedNotice {
     /// The part name of the notice's own action under the card's key.
     #[prop]
     action_key: &'static str,
+    /// What the notice is for: a passing message, or a decision drawn as a card with button actions and a Close.
+    #[prop]
+    kind: ToastKind,
 }
 
 impl PostedNotice {
@@ -66,7 +69,16 @@ impl PostedNotice {
             message: None,
             automation_key: None,
             action_key: "action",
+            kind: ToastKind::Passing,
         }
+    }
+
+    /// The notice asks the user to decide (a fallback mode with a way back): it shows as a floating card with its
+    /// action and a Close as buttons, not as a passing toast.
+    #[must_use]
+    pub fn card(mut self) -> Self {
+        self.kind = ToastKind::Decision;
+        self
     }
 }
 
@@ -230,7 +242,7 @@ impl NoticeCenter {
         let timeout = if notice.sticky { None } else { self.timeout };
         let message = notice.message.clone().map_or(Label::Empty, Label::from);
         let mut card = Toast::new(message).title(notice.title.clone()).lines(notice.lines.clone());
-        card = card.tone(notice.tone).timeout(timeout).politeness(politeness);
+        card = card.tone(notice.tone).timeout(timeout).politeness(politeness).kind(notice.kind);
         if let Some(fraction) = notice.progress {
             card = card.progress(fraction);
         }

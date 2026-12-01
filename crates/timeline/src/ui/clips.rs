@@ -353,6 +353,10 @@ pub struct ClipLook {
     hatch: StyleColor,
     /// The clip's name; the disabled state is a disabled clip's.
     name: Stateful<StyleColor>,
+    /// The body of a clip in a [`ClipFill::Neutral`] lane.
+    neutral: StyleColor,
+    /// The name of a clip in a [`ClipFill::Neutral`] lane; the disabled state is a disabled clip's.
+    neutral_name: Stateful<StyleColor>,
     /// The hit sizes of the edges.
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
@@ -400,13 +404,20 @@ impl ClipLook {
             through_outline: cx.color(tokens.color.surface.canvas),
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
-            outline: cx.color(tokens.color.accent.solid),
+            // As light as the name: the accent would vanish on a clip of the accent's own hue.
+            outline: cx.color(tokens.color.text.on_strong),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
             name: {
                 let on_strong = cx.color(tokens.color.text.on_strong);
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(on_strong).off(States::new(on_strong, on_strong, on_strong, disabled))
+            },
+            neutral: cx.color(tokens.color.surface.raised),
+            neutral_name: {
+                let normal = cx.color(tokens.color.text.normal);
+                let disabled = cx.color(tokens.color.text.disabled);
+                Stateful::new(normal).off(States::new(normal, normal, normal, disabled))
             },
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
@@ -568,6 +579,18 @@ impl Default for Pressed {
     }
 }
 
+/// What fills the clips of a [`ClipLane`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ClipFill {
+    /// Each clip in its colour label, as a track row shows it.
+    #[default]
+    Label,
+    /// Every clip on the raised surface with its name in the normal text colour: a lane that stands for where a clip
+    /// sits rather than which clip it is (an inspector's lane header, a transition's mini timeline).
+    Neutral,
+}
+
 /// The clips of one track row.
 ///
 /// - Draws each [`ClipInfo`] as a block: label colour, name, a selected outline, dimmed when disabled; the app paints
@@ -585,7 +608,7 @@ impl Default for Pressed {
 ///   Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the linked partners out).
 /// - Track Select reports the press time and moves what the host picked; Hand and a middle drag pan; Zoom reports a
 ///   click's time (Alt: out); Pen adds keys on the value lines.
-/// - A locked track draws stripes over its clips: a click still picks and a secondary click still asks for a menu, but a
+/// - A locked track draws stripes over its whole lane: a click still picks and a secondary click still asks for a menu, but a
 ///   drag of an editing tool starts no gesture and is reported as [`refused`](ClipLaneEvents::refused).
 /// - Each clip is a focusable part: Enter and Space pick it. AccessKit: a button per clip, named by its name, valued by
 ///   its start and duration.
@@ -611,7 +634,7 @@ pub struct ClipLane<'a> {
     /// The snap targets for drags; `None` turns snapping off.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
-    /// Whether the track is locked: clips draw hatched, and their drags are refused while clicks still pick.
+    /// Whether the track is locked: the lane draws hatched, and their drags are refused while clicks still pick.
     #[prop]
     locked: bool,
     /// The selected clips; none selected without it.
@@ -620,6 +643,9 @@ pub struct ClipLane<'a> {
     /// The track's colour label: it tints the lane.
     #[prop(optional)]
     track_label: Option<MarkerColor>,
+    /// What fills a clip's body: its label colour, or one neutral surface.
+    #[prop]
+    fill: ClipFill,
     /// Paints a clip's content into its body.
     #[prop]
     content: Option<ClipContent<'a>>,
@@ -674,6 +700,7 @@ impl<'a> ClipLane<'a> {
             locked: false,
             selection: &[],
             track_label: None,
+            fill: ClipFill::Label,
             content: None,
             edit_points: &[],
             gap: None,
@@ -1205,7 +1232,14 @@ impl<'a> ClipLane<'a> {
     /// the edge under the pointer.
     pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let palette = label_palette(&cx.env);
-        let fill_of = |clip: &ClipInfo<'_>| DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]);
+        let fill_of = |clip: &ClipInfo<'_>| match self.fill {
+            ClipFill::Label => DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]),
+            ClipFill::Neutral => DataColor::new(look.neutral.egui()),
+        };
+        let name_look = match self.fill {
+            ClipFill::Label => &look.name,
+            ClipFill::Neutral => &look.neutral_name,
+        };
         let geometry = self.geometry(axis, lane, look);
         if let Some(label) = self.track_label {
             let tint = palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH);
@@ -1218,13 +1252,16 @@ impl<'a> ClipLane<'a> {
             let Some(body) = geometry.body(clip) else { continue };
             ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), fill_of(clip));
         }
+        let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
+        let faces: Vec<(&ClipInfo<'_>, Rect, ClipFace)> = self
+            .clips
+            .iter()
+            .filter_map(|clip| Some((clip, geometry.body(clip)?, geometry.face(clip, fill_of(clip), look.name_band, hairline))))
+            .collect();
         if let Some(content) = &self.content {
             let painter = ui.content_painter(cx);
-            let hairline = painter.stroke_width(StrokeWidth::Hairline);
-            for clip in self.clips {
-                let Some(visible) = geometry.body(clip) else { continue };
-                let face = geometry.face(clip, fill_of(clip), look.name_band, hairline);
-                (content.0)(&painter, &face, visible, clip);
+            for (clip, visible, face) in &faces {
+                (content.0)(&painter, face, *visible, clip);
             }
         }
         {
@@ -1232,22 +1269,24 @@ impl<'a> ClipLane<'a> {
             if let Some(range) = self.in_out.and_then(|range| geometry.span(range)) {
                 draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
             }
-            for clip in self.clips {
-                let Some(body) = geometry.body(clip) else { continue };
-                let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
-                let room = Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()));
+            for (clip, body, face) in &faces {
+                let name_color = cx.resolve_part(CLIP.at(clip.id.0), name_look);
+                // The name stands in the clip's name band, from the part of the clip in view.
+                let band = face.name_band;
+                let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
                 if room.width() > 0.0 {
                     draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
                 }
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
-                if self.locked {
-                    stripes(&draw, body, look);
-                }
                 if self.selection.contains(&clip.id) {
-                    draw.stroke(&PaintShape::Rect(body, CornerRadius::ZERO), StrokeWidth::Medium, look.outline);
+                    draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Thick, look.outline);
                 }
+            }
+            // A locked track is striped over its whole lane, its empty time as well as its clips.
+            if self.locked {
+                stripes(&draw, lane, look);
             }
             self.paint_through_edits(&draw, &geometry, look);
         }
@@ -1492,7 +1531,7 @@ fn bracket(draw: &Draw<'_>, x: f32, edge: ClipEdge, lane: Rect, look: &ClipLook,
     draw.stroke(&PaintShape::Path(path), StrokeWidth::Thick, color);
 }
 
-/// The locked stripes over `body`: diagonal lines `look.hatch_step` apart, cut at the body's sides.
+/// The locked stripes over `body` (a locked track's lane): diagonal lines `look.hatch_step` apart, cut at its sides.
 fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &ClipLook) {
     if look.hatch_step <= 0.0 {
         return;

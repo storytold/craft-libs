@@ -616,6 +616,8 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in one row after its caption ([`Param::options_after_caption`]).
     options_after_caption: bool,
+    /// A check row's caption, before the box that keeps its own text ([`Param::check_caption`]).
+    check_caption: Option<Label>,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
     /// A radio row's options are keyed under the dialog's key, not the row's ([`Param::options_keyed_by_dialog`]).
@@ -1480,6 +1482,15 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Bool`] row: `caption` names the row as a field's caption does, and the check box after it
+    /// keeps the row's label as its own text; where the rows share a label column, the caption stands in it
+    /// (production's AAF export Rendering: before Trim audio files). Other kinds are unchanged.
+    #[must_use]
+    pub fn check_caption(mut self, caption: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().check_caption = Some(caption.into());
+        self
+    }
+
     /// For a [`ParamKind::Radio`] row: the options stand in a column with no caption over or beside them, in a document
     /// dialog too (production's Split); the label still names the group for assistive technology. Other kinds are
     /// unchanged.
@@ -1765,6 +1776,11 @@ impl RowOptions {
     /// Whether a radio row's options stand in one row after its caption.
     pub(crate) fn options_after_caption(&self) -> bool {
         self.options_after_caption
+    }
+
+    /// A check row's caption before its box.
+    pub(crate) fn check_caption(&self) -> Option<&Label> {
+        self.check_caption.as_ref()
     }
 
     /// Whether a radio row's options stand in a column with no caption.

@@ -190,3 +190,31 @@ fn a_strip_drops_its_fader_region_when_it_has_no_room_for_a_usable_fader() {
     assert!(tall.0 && tall.1, "the tall strip shows the fader and value");
     assert!(!short.0 && short.1, "the short strip keeps the value but drops the fader");
 }
+
+/// The tops of a strip's mode and pan regions, as a strip of `kind` draws them.
+fn mode_and_pan_tops(kind: StripKind) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        ChannelStrip::new("A1", "Audio")
+            .kind(kind)
+            .pan(|ui, _| {
+                Text::new("Pan").show(ui);
+            })
+            .mode(|ui, _| {
+                Text::new("Mode").show(ui);
+            })
+            .show(ui);
+    });
+    fixture.room(Vec2::new(180.0, 300.0)).settle();
+    let top = |label: &str| fixture.by_label(label).expect("the region shows").rect.min.y;
+    (top("Mode"), top("Pan"))
+}
+
+/// A clip's strip heads with its automation mode over its pan, as the Clip Mixer draws it; a track's strip keeps its
+/// mode under its pan.
+#[trial]
+fn a_clip_strip_heads_with_its_mode_and_a_track_strip_keeps_it_under_its_pan() {
+    let (mode, pan) = mode_and_pan_tops(StripKind::Clip);
+    assert!(mode < pan, "a clip strip's mode is over its pan: {mode} against {pan}");
+    let (mode, pan) = mode_and_pan_tops(StripKind::Track);
+    assert!(pan < mode, "a track strip's mode is under its pan: {mode} against {pan}");
+}

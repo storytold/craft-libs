@@ -9,7 +9,7 @@ use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
-    SplitMenuEnablement, ToggleButton,
+    SplitMenuEnablement, SwitchMeaning, SwitchTones, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -679,6 +679,79 @@ fn a_ribbons_buttons_are_flat_at_rest_unless_they_ask_for_a_variant() {
     );
     assert_ne!(Some(ribbon), standard, "a ribbon toggle is not the outlined default");
     assert!(narrow < wide - 0.5, "a ribbon's flat toggle sits close: {narrow} against {wide}");
+}
+
+/// A toggle that says what it switches lights in its own tone only where the app asks for that (`SwitchTones::Status`):
+/// there Mute, Solo and Record each fill apart from each other and from a plain toggle while on; elsewhere the meaning
+/// changes nothing.
+#[trial]
+fn a_switchs_meaning_lights_its_own_tone_only_under_the_status_look() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let on_fill = |meaning: Option<SwitchMeaning>, status: bool| {
+        let (surface, _) = seen(toggle, "M", move |ui| {
+            let show = |ui: &mut Ui| {
+                let mut on = true;
+                let face = ToggleButton::new("M", Bind::bound(&mut on));
+                let _ = match meaning {
+                    Some(meaning) => face.meaning(meaning),
+                    None => face,
+                }
+                .show(ui);
+            };
+            if status {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(SwitchTones::Status);
+                    },
+                    show,
+                );
+            } else {
+                show(ui);
+            }
+        });
+        surface.expect("a toggle has a surface").fill.on
+    };
+    let plain = on_fill(None, true);
+    assert!(plain.is_some(), "a toggle shows an on plate");
+    let [mute, solo, record] = [SwitchMeaning::Mute, SwitchMeaning::Solo, SwitchMeaning::Record].map(|meaning| on_fill(Some(meaning), true));
+    for (name, lit) in [("Mute", &mute), ("Solo", &solo), ("Record", &record)] {
+        assert_ne!(*lit, plain, "{name} lights apart from a plain toggle under the status look");
+    }
+    assert!(mute != solo && solo != record && mute != record, "each meaning lights its own tone");
+    assert_eq!(on_fill(Some(SwitchMeaning::Mute), false), on_fill(None, false), "without the status look a meaning changes nothing");
+}
+
+/// Under the status look a labelled switch that says what it switches is a small filled tile at rest: a fill with no
+/// edge, and narrower than the same toggle without its meaning, so a strip's M, S and R sit in a tight row.
+#[trial]
+fn a_status_switch_is_a_small_filled_tile_at_rest() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let face = |meaning: Option<SwitchMeaning>| {
+        seen(toggle, "M", move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SwitchTones::Status);
+                },
+                |ui| {
+                    let mut on = false;
+                    let face = ToggleButton::new("M", Bind::bound(&mut on));
+                    let _ = match meaning {
+                        Some(meaning) => face.meaning(meaning),
+                        None => face,
+                    }
+                    .show(ui);
+                },
+            );
+        })
+    };
+    let (tile, tile_width) = face(Some(SwitchMeaning::Mute));
+    let (_, plain_width) = face(None);
+    let tile = tile.expect("a toggle has a surface");
+    assert!(tile.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0), "a status switch shows no edge at rest");
+    assert!(tile.fill.off.rest.egui().a() > 0, "a status switch is filled at rest");
+    assert!(tile_width < plain_width - 0.5, "a status switch is a tile, narrower than a plain toggle: {tile_width} against {plain_width}");
 }
 
 /// Under an app's `PushButtonLook::Filled` a push or split button that asks for no variant draws the filled tile: a fill

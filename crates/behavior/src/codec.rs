@@ -226,7 +226,7 @@ pub fn decimals_for_step(step: f64) -> usize {
     let mut scale = 1.0;
     for places in 0..MAX_STEP_DECIMALS {
         let scaled = step * scale;
-        if (scaled - scaled.round()).abs() <= scaled.max(1.0) * STEP_TOLERANCE {
+        if (scaled - scaled.round()).abs() <= scaled * STEP_TOLERANCE {
             return places;
         }
         scale *= 10.0;
@@ -237,8 +237,10 @@ pub fn decimals_for_step(step: f64) -> usize {
 /// The most places `decimals_for_step` reports.
 const MAX_STEP_DECIMALS: usize = 12;
 
-/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole.
-const STEP_TOLERANCE: f64 = 1e-9;
+/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole: a
+/// single-precision float's epsilon, so a step that came from an `f32` (0.1 widened to 0.10000000149) counts as the
+/// decimal it was written as.
+const STEP_TOLERANCE: f64 = f32::EPSILON as f64;
 
 /// The widest number a field is sized for.
 const NUMBER_SAMPLE: &str = "0000.00";
@@ -446,6 +448,16 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
+    /// was written with, and a tiny step still needs all of its own.
+    #[test]
+    fn a_single_precision_step_needs_the_places_it_was_written_with() {
+        let tenth = f64::from(0.1_f32);
+        assert!(decimals_for_step(tenth) < decimals_for_step(0.001), "0.1 as an f32 needs fewer places than a thousandth");
+        assert_eq!(decimals_for_step(tenth), decimals_for_step(0.1));
+        assert!(decimals_for_step(1e-7) > decimals_for_step(0.001), "a tiny step is not taken for a whole one");
+    }
 
     #[test]
     fn a_value_that_rounds_to_zero_is_written_without_a_sign() {

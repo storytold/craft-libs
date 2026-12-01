@@ -2,9 +2,9 @@
 //! titled panel shows it in a `TitleRow` header with optional icon, subtitle and actions. Its body scrolls vertically
 //! and an optional footer sits under the body. The panel is one pane for F6.
 
-use super::FooterBar;
 use super::title_row::{HeaderAction, HeaderCommand, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
+use super::{FooterBar, FooterEdge};
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
@@ -68,7 +68,8 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 /// - Body: scrolls vertically; the panel fills the width and height offered.
 /// - Selected: `selected(true)` draws an accent ring inside the panel's edge, so a host can mark the picked panel.
 /// - Framed: `framed()` outlines the panel's edge in the border line colour.
-/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it.
+/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it,
+///   and `footer_edge(FooterEdge::Ruled)` rules off any other footer.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Panel<'a> {
@@ -94,6 +95,9 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
+    /// What separates the footer from the body.
+    #[prop]
+    footer_edge: FooterEdge,
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     closed: Option<CloseReason>,
@@ -125,6 +129,7 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
+            footer_edge: FooterEdge::Open,
             taken: None,
             menu_opener: None,
             closed: None,
@@ -290,7 +295,7 @@ impl Container for Panel<'_> {
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         if let Some(content) = self.footer.as_mut() {
-            FooterBar::body().show(ui, |ui, bar| content(ui, bar));
+            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
         }
     }
 

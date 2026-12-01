@@ -112,6 +112,55 @@ pub enum ActiveLook {
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
     /// button's look: FilmCraft's current tool, a filled accent square with a white glyph.
     Solid,
+    /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
+    /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
+    Ink,
+    /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
+    /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
+    Bare,
+}
+
+/// What a toggle switches, where that has a colour of its own in some apps: a track's or a mixer strip's Mute and Solo,
+/// and Record (a strip's record arm, a transport's Record). The host says what the switch is
+/// (`ToggleButton::meaning`); whether it shows in a colour of its own is the app's choice ([`SwitchTones`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SwitchMeaning {
+    /// Silences a track or a strip.
+    Mute,
+    /// Plays a track or a strip alone.
+    Solo,
+    /// Records, or arms a track for recording.
+    Record,
+}
+
+impl SwitchMeaning {
+    /// The status tone the meaning lights in under [`SwitchTones::Status`]: Mute the good tone, Solo the warning
+    /// tone, Record the bad one.
+    pub fn tone(self) -> craft_theme::variant::Tone {
+        use craft_theme::variant::Tone;
+        match self {
+            SwitchMeaning::Mute => Tone::Good,
+            SwitchMeaning::Solo => Tone::Warn,
+            SwitchMeaning::Record => Tone::Bad,
+        }
+    }
+}
+
+/// How a toggle with a [`SwitchMeaning`] shows that it is on. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwitchTones {
+    /// As every other toggle: the on look of the place (`ActiveLook`).
+    #[default]
+    Accent,
+    /// The meaning's status tone ([`SwitchMeaning::tone`]) as a solid fill with its ink, no edge: Mute lights green,
+    /// Solo yellow and Record red, as audio and video editors draw them. A labelled switch is a small square tile,
+    /// filled neutral with no edge at rest (as `PushButtonLook::Filled`), so a strip's M, S and R sit in a tight row.
+    /// The face still shows the state in its access
+    /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
+    Status,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);

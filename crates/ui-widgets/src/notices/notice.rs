@@ -5,7 +5,7 @@
 use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
-    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
+    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show, Sizing,
     Styled as _, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
@@ -27,8 +27,8 @@ pub enum NoticeLayout {
     Inline,
     /// A full-width status surface with button actions, above a document or workspace.
     Bar,
-    /// The inline layout on a floating surface, the card width wide where the room allows: a toast. A card of a status
-    /// tone draws its edge and title in the tone's colour.
+    /// A floating card, the card width wide where the room allows, its text above a row of secondary buttons: a notice
+    /// that asks for a decision. A card of a status tone draws its edge and title in the tone's colour.
     Card,
     /// The card on the inverse surface (`surface.inverse`, with `text.on_inverse`): light on a dark theme, dark on a
     /// light one. Toasts use it. The size and layout are the card's; a status tone draws its icon and edge in the
@@ -209,9 +209,8 @@ pub struct Notice<'a> {
     /// The tone: the icon and the colours.
     #[style_key]
     tone: Tone,
-    /// The layout.
+    /// The layout (`Notice::layout`).
     #[style_key]
-    #[prop]
     layout: NoticeLayout,
     /// A title above the message.
     #[prop(into)]
@@ -309,6 +308,14 @@ struct Texts<'t> {
 }
 
 impl<'a> Notice<'a> {
+    /// The layout. A centred notice is an empty state: it fills the room offered, so it stands in the middle of the
+    /// panel or view it stands in for; a sizing set after this wins.
+    #[must_use]
+    pub fn layout(mut self, layout: NoticeLayout) -> Self {
+        self.layout = layout;
+        if layout == NoticeLayout::Centred { self.sizing(Sizing::Fill) } else { self }
+    }
+
     /// A notice of `tone` saying `message`.
     pub fn new(tone: Tone, message: impl Into<Label>) -> Self {
         Notice {
@@ -415,12 +422,19 @@ impl<'a> Notice<'a> {
         self.layout != NoticeLayout::Centred
     }
 
-    /// The face of a centred notice's action `at`: the first is the primary button.
-    fn button(at: usize, label: Label) -> Button<'static> {
-        Button::new(label).variant(if at == 0 { Variant::PRIMARY } else { Variant::SECONDARY })
+    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's actions are all
+    /// secondary buttons, alike, as a decision offers its choices side by side.
+    fn button(&self, at: usize, label: Label) -> Button<'static> {
+        let primary = at == 0 && self.layout != NoticeLayout::Card;
+        Button::new(label).variant(if primary { Variant::PRIMARY } else { Variant::SECONDARY })
     }
 
-    /// The face of an inline or card notice's action; a toast's reads in the card's text color.
+    /// The actions are links (an inline notice, a toast), not buttons.
+    fn links(&self) -> bool {
+        matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Toast)
+    }
+
+    /// The face of an inline or toast notice's action; a toast's reads in the card's text color.
     fn link(&self, role: TypeRole, label: Label) -> Link {
         let link = Link::new(label).role(role);
         if self.layout == NoticeLayout::Toast { link.on_inverse() } else { link }
@@ -428,11 +442,11 @@ impl<'a> Notice<'a> {
 
     /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width.
     fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction]) -> Vec<Vec2> {
-        if self.row() && self.layout != NoticeLayout::Bar {
+        if self.links() {
             return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
         }
-        let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(Self::button(at, action.label.clone()))).collect();
-        if self.layout == NoticeLayout::Bar {
+        let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(self.button(at, action.label.clone()))).collect();
+        if self.row() {
             return sizes;
         }
         let widest = sizes.iter().map(|size| size.x).fold(0.0, f32::max);
@@ -894,10 +908,10 @@ impl Component for Notice<'_> {
         }
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
-            if self.row() && self.layout != NoticeLayout::Bar {
+            if self.links() {
                 ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
             } else {
-                ui.face(part, Self::button(at, action.label.clone()).enabled(action.enabled));
+                ui.face(part, self.button(at, action.label.clone()).enabled(action.enabled));
             }
         }
         if placed.dismiss.is_some() {

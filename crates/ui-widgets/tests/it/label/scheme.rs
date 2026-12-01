@@ -3,12 +3,14 @@
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
-    Bind, FieldLayout, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel,
+    Bind, Entry, FieldLayout, FormControls, GlyphColon, GlyphLabel, LabelGap, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _,
+    SideLabel,
 };
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::pickers::Select;
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{HexField, NumberField};
+use craft_ui::text::{HexField, NumberField, TextField};
 use egui::{Rect, Ui};
 
 const SHORT: &str = "Size";
@@ -205,4 +207,37 @@ fn a_forms_check_box_row_starts_in_the_control_column() {
     let (alone, fielded, _, _, _) = check(LabelScheme::Form, false);
     assert!((alone.min.x - inspector.min.x).abs() <= SLACK, "with no labelled row the box stays at the row's start: {alone:?}");
     assert!((fielded.min.x - inspector.min.x).abs() <= SLACK, "and so does a field's: {fielded:?}");
+}
+
+/// Under `FormControls::Fill` a form's select and text field fill the width their captions leave, so they end at one
+/// edge past where they ended on their own; a number field keeps its own width. An inspector's rows are the same either
+/// way.
+#[trial]
+fn form_controls_fill_widens_a_forms_word_controls_and_keeps_its_number_fields() {
+    let form = |scheme: LabelScheme, controls: FormControls| {
+        let mut fixture = Fixture::new(move |ui| {
+            let formats = [Entry::new(0u8, "H.264"), Entry::new(1, "HEVC")];
+            FieldGroup::new("Export").labels(scheme).show(ui, |ui, _| {
+                Field::new("File Name").show(ui, |ui, _| {
+                    TextField::new("File Name", Bind::given(String::from("Main Edit"))).show(ui);
+                });
+                Field::new("Format").show(ui, |ui, _| {
+                    Select::new("Format", Bind::given(0u8), &formats).show(ui);
+                });
+                Field::new(SHORT).show(ui, |ui, _| {
+                    NumberField::new(SHORT, Bind::given(Some(8.0))).show(ui);
+                });
+            });
+        });
+        fixture.root_value(controls);
+        fixture.settle();
+        (control(&fixture, "File Name"), control(&fixture, "Format"), control(&fixture, SHORT))
+    };
+    let (own_name, own_format, own_number) = form(LabelScheme::Form, FormControls::Own);
+    let (name, format, number) = form(LabelScheme::Form, FormControls::Fill);
+    assert!(name.width() > own_name.width() + SLACK && format.width() > own_format.width() + SLACK, "the word controls widen: {name:?} {format:?}");
+    assert!((name.max.x - format.max.x).abs() <= SLACK, "they end at one edge: {name:?} {format:?}");
+    assert!((number.width() - own_number.width()).abs() <= SLACK, "the number field keeps its width: {number:?} {own_number:?}");
+    let inspector = form(LabelScheme::Inspector, FormControls::Own);
+    assert_eq!(form(LabelScheme::Inspector, FormControls::Fill), inspector, "an inspector's rows do not change");
 }

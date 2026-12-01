@@ -7,7 +7,7 @@ use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{EditEvents, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarBackgroundPress, BarKind, BarLook, BarWords};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, WordSetCx as _};
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
@@ -175,21 +175,21 @@ impl TransportButton {
     /// The button's icon; Play shows as Pause while `playing`.
     pub fn icon(&self, playing: bool) -> IconId {
         match self {
-            Self::AddMarker => IconId::new("flag"),
+            Self::AddMarker => IconId::new("marker"),
             Self::MarkIn => IconId::new("mark_in"),
             Self::MarkOut => IconId::new("mark_out"),
-            Self::GoToIn => IconId::new("chevrons_left"),
+            Self::GoToIn => IconId::new("go_to_in"),
             Self::StepBack => IconId::new("step_back"),
             Self::PlayStop if playing => IconId::new("pause"),
             Self::PlayStop => IconId::new("play"),
             Self::StepForward => IconId::new("step_forward"),
-            Self::GoToOut => IconId::new("chevrons_right"),
+            Self::GoToOut => IconId::new("go_to_out"),
             Self::Insert => IconId::new("insert_clip"),
             Self::Overwrite => IconId::new("overwrite_clip"),
             Self::Lift => IconId::new("lift_clip"),
             Self::Extract => IconId::new("extract_clip"),
-            Self::ExportFrame => IconId::new("image"),
-            Self::Loop => IconId::new("refresh"),
+            Self::ExportFrame => IconId::new("camera"),
+            Self::Loop => IconId::new("loop"),
             Self::Record => IconId::new("circle_filled"),
             Self::Custom { icon, .. } => icon.clone(),
         }
@@ -301,6 +301,13 @@ struct TransportItems {
     button_prefix: Option<std::sync::Arc<str>>,
 }
 
+/// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
+/// Record in its own tone (`SwitchTones::Status`) shows it so.
+fn toggle_face(entry: &TransportEntry, on: bool) -> ToggleButton<'static> {
+    let face = ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only();
+    if entry.button == TransportButton::Record { face.meaning(SwitchMeaning::Record) } else { face }
+}
+
 impl TransportItems {
     /// Keys the node of the button `id`: under the button prefix as a whole key, else relative to the items' key.
     fn key_button(&self, node: &mut craft_ui::runtime::access::SubNode, id: &str) {
@@ -317,7 +324,7 @@ impl TransportItems {
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
         let entry = &self.entries[at];
         if let Some(on) = entry.toggle {
-            cx.face(ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only())
+            cx.face(toggle_face(entry, on))
         } else {
             cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()))
         }
@@ -434,7 +441,7 @@ impl Component for TransportItems {
         for &(at, _) in &self.shown {
             let entry = &self.entries[at];
             if let Some(on) = entry.toggle {
-                ui.face(TRANSPORT_ITEM.at(at as u64), ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only());
+                ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on));
             } else {
                 ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()));
             }

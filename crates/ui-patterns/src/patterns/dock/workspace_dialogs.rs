@@ -542,12 +542,11 @@ const OVERRIDDEN: u32 = 2;
 /// The id of the Restore Original action.
 const RESTORE: &str = "restoreOriginal";
 
-/// The rows of Edit Workspaces: the built-in workspaces, then the saved ones, each with its kind. A saved row is one
+/// The rows of Edit Workspaces: every workspace in the set's order, each with its kind. A saved row is one
 /// [`can_delete`] accepts, so Delete follows the one delete rule.
 fn edit_entries<P>(set: &WorkspaceSet<P>) -> Vec<ListManagerEntry> {
-    set.builtin
-        .iter()
-        .chain(&set.saved)
+    set.listed()
+        .into_iter()
         .map(|w| {
             let kind = if can_delete(set, &w.id) {
                 SAVED

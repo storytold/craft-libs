@@ -109,7 +109,7 @@ fn param_rows_plain_prose(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// Radio rows whose options stand in a row after their caption, under the label column a number row shares, beside an
-/// uncaptioned check box row.
+/// uncaptioned check box row and a check box row whose caption stands in the label column.
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Radio options after their caption")]
 fn param_rows_options_after_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rates = vec![("44100".to_owned(), "44100".into()), ("48000".to_owned(), "48000".into()), ("96000".to_owned(), "96000".into())];
@@ -118,6 +118,7 @@ fn param_rows_options_after_caption(ui: &mut Ui, data: &mut StoryData) -> StoryO
         Param::new("mixdown", "Mixdown video", ParamKind::bool(false)),
         Param::new("rate", "Sample Rate:", ParamKind::radio(rates, Some("48000".to_owned()))).options_after_caption(),
         Param::new("bits", "Bits per Sample:", ParamKind::radio(bits, Some("16".to_owned()))).options_after_caption(),
+        Param::new("trim", "Trim audio files", ParamKind::bool(false)).check_caption("Rendering:"),
         Param::new("handles", "Handle Frames:", ParamKind::int(Some(0), Some(1000), 0)),
     ];
     rows_story(ui, data, &params, |_| {})

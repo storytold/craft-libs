@@ -6,7 +6,7 @@ mod words;
 // Inspector.
 pub(crate) mod inspector;
 
-pub use inspector::Inspector;
+pub use inspector::{Inspector, InspectorEmptyLook};
 
 // History and modifier keys.
 pub(crate) mod history;

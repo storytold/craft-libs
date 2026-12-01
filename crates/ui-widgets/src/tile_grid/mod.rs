@@ -15,7 +15,8 @@ mod words;
 
 use crate::runtime::env::Label;
 use craft_behavior::IconId;
-use craft_theme::variant::Tone;
+use craft_theme::Variant;
+use craft_theme::variant::{Emphasis, Tone};
 use std::sync::Arc;
 
 pub use fit::fit_columns;
@@ -165,12 +166,27 @@ pub struct TileBadge {
     pub part: Option<Arc<str>>,
     /// The outline of a text badge.
     pub shape: crate::display::BadgeShape,
+    /// How a text badge fills in its tone: solid unless set.
+    pub emphasis: Emphasis,
 }
 
 impl TileBadge {
     /// A badge of `kind` in `slot`, in `tone`, with the tooltip `tip`.
     pub fn new(slot: BadgeSlot, kind: BadgeKind, tone: Tone, tip: Option<Label>) -> Self {
-        TileBadge { slot, kind, tone, tip, part: None, shape: crate::display::BadgeShape::Pill }
+        TileBadge { slot, kind, tone, tip, part: None, shape: crate::display::BadgeShape::Pill, emphasis: Emphasis::Solid }
+    }
+
+    /// How a text badge fills in its tone: `Emphasis::Filled` with `Tone::Neutral` is a control tile's fill under
+    /// the normal ink (FilmCraft's grey proxy tag), in place of the solid tone fill.
+    #[must_use]
+    pub fn emphasis(mut self, emphasis: Emphasis) -> Self {
+        self.emphasis = emphasis;
+        self
+    }
+
+    /// The variant a text badge is drawn in: its emphasis in its tone.
+    pub fn variant(&self) -> Variant {
+        Variant::look(self.emphasis, self.tone)
     }
 
     /// The outline of a text badge: a pill unless set.

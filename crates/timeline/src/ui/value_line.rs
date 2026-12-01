@@ -108,14 +108,14 @@ pub struct ValueLineLook {
 }
 
 impl ValueLineLook {
-    /// The look the tokens give: the line in `color.overlay.line` over a `surface.canvas` shadow, keys in
-    /// `text.on_strong`, a hovered key in `accent.solid`.
+    /// The look the tokens give: the line and its keys in `text.on_strong` (they lie on the clip's strong fill, as its
+    /// name does) over a `surface.canvas` shadow, a hovered key in `accent.solid`.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         let rest = cx.color(tokens.color.text.on_strong);
         let hot = cx.color(tokens.color.accent.solid);
         ValueLineLook {
-            line: cx.color(tokens.color.overlay.line),
+            line: rest,
             shadow: cx.color(tokens.color.surface.canvas),
             key: Stateful::new(rest).off(States::new(rest, hot, hot, rest)),
             glyph: tokens.size.icon.sm,

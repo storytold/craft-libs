@@ -34,7 +34,7 @@ pub enum ChoiceLook {
     Accent,
     /// `accent.strong` with a white `text.on_strong` mark: VectorCraft's.
     Strong,
-    /// No on fill: the sunken well in both states, edged with `line.control_edge` as a field is, and the mark in
+    /// No on fill: the sunken well in both states, edged with `line.control_edge` in a hairline as a field is, and the mark in
     /// `text.normal`, so the mark alone tells the state; a switch's track lights in `text.normal` while on, under a knob
     /// of the panel's colour that is ringed while off: FilmCraft's.
     Well,
@@ -49,9 +49,11 @@ fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
     let fill = if well_only { well(cx) } else { well(cx).on(on_fill(cx).off) };
     let mut look = SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
     if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
-        let edge = if well_only { field_edge(cx) } else { outline(cx).on(on_fill(cx).off) };
+        // The bare well is edged as a field is, in a field's hairline; the outline beside an on fill is the standard line.
+        let (edge, width) =
+            if well_only { (field_edge(cx), cx.tokens.stroke.thin) } else { (outline(cx).on(on_fill(cx).off), cx.tokens.stroke.medium) };
         let edge = edge.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-        look = look.border(edge, cx.tokens.stroke.medium);
+        look = look.border(edge, width);
     }
     look
 }
@@ -64,7 +66,7 @@ fn lit_track(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crat
     let mut look = SurfaceLook::new(well(cx).on(ink)).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
     if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
         let edge = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-        look = look.border(edge, cx.tokens.stroke.medium);
+        look = look.border(edge, cx.tokens.stroke.thin);
     }
     look
 }

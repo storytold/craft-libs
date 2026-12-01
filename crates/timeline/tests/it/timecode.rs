@@ -134,9 +134,9 @@ fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
     let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
     fixture.room(Vec2::new(300.0, 110.0));
     fixture.settle();
-    let first_name = "Current Time \u{b7} Program: CurrentTime";
-    let second_name = "Duration \u{b7} Program: Duration";
-    let third_name = "Remaining \u{b7} Program: Remaining";
+    let first_name = "Program \u{b7} Current Time: CurrentTime";
+    let second_name = "Program \u{b7} Duration: Duration";
+    let third_name = "Program \u{b7} Remaining: Remaining";
     let small = fixture.by_label(first_name).expect("the first row remains").rect;
     let small_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
     let add = fixture.by_label("Add a timecode row").expect("the add button remains").rect;
@@ -186,7 +186,7 @@ fn a_rows_menu_opens_from_a_secondary_click_or_the_menu_keys_and_acts_on_that_ro
     // The Menu key is a PC key: a Mac keyboard has none, and the shell does not read it there.
     fixture.os(Platform::Linux);
     fixture.settle();
-    let second = "Duration \u{b7} Program: Duration";
+    let second = "Program \u{b7} Duration: Duration";
     let target = fixture.by_label(second).expect("the second readout");
     fixture.click(&target);
     fixture.settle();
@@ -203,15 +203,36 @@ fn a_rows_menu_opens_from_a_secondary_click_or_the_menu_keys_and_acts_on_that_ro
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [CurrentTime, Remaining], "Remove Row removed the row the menu opened from");
 
-    open_menu_by_key(&mut fixture, "Remaining \u{b7} Program: Remaining", Key::F10, Modifiers::SHIFT);
+    open_menu_by_key(&mut fixture, "Program \u{b7} Remaining: Remaining", Key::F10, Modifiers::SHIFT);
     let media = fixture.by_label("Media Time").expect("Shift+F10 on the focused row opens its menu");
     fixture.click(&media);
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [CurrentTime, MediaTime], "the menu Shift+F10 opened acted on its row");
 
-    open_menu_by_key(&mut fixture, "Current Time \u{b7} Program: CurrentTime", Key::Menu, Modifiers::NONE);
+    open_menu_by_key(&mut fixture, "Program \u{b7} Current Time: CurrentTime", Key::Menu, Modifiers::NONE);
     let duration = fixture.by_label("Duration").expect("the Menu key on the focused row opens its menu");
     fixture.click(&duration);
     fixture.settle();
     assert_eq!(kinds(&mut fixture), [Duration, MediaTime], "the menu the Menu key opened acted on its row");
+}
+
+/// An Active row names, first in its caption, the monitor the app read it from; one that read nothing names no monitor.
+#[trial]
+fn an_active_row_names_the_monitor_it_was_read_from() {
+    use craft_timeline::ui::TimecodeShown;
+    fn active(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        let settings = TimecodePanelSettings::new(vec![TimecodeRow::new(TimecodeRowKind::CurrentTime), TimecodeRow::new(TimecodeRowKind::Duration)]);
+        let text = TimecodeText::new(|row| match row.kind {
+            TimecodeRowKind::CurrentTime => TimecodeShown::new("01").subject("Edit").monitor(Some(TimecodeSource::Source)),
+            _ => TimecodeShown::new("--").subject("no sequence").monitor(None),
+        });
+        TimecodePanel::new("Timecode", data.bind("settings", settings), text).show(ui).into()
+    }
+    let mut fixture = Fixture::story(&Story::new("timecode panel", active));
+    fixture.room(Vec2::new(400.0, 300.0));
+    fixture.settle();
+    let painted: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(painted.iter().any(|text| text == "Source \u{b7} Current Time \u{b7} Edit"), "the resolved monitor comes first: {painted:?}");
+    assert!(painted.iter().any(|text| text == "Duration \u{b7} no sequence"), "nothing read names no monitor: {painted:?}");
+    assert!(!painted.iter().any(|text| text.contains("Active Monitor")), "no caption names the Active Monitor: {painted:?}");
 }

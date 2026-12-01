@@ -342,13 +342,13 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
             let given = if along == Axis::X { !content.0 } else { !content.1 };
             crate::layout::fill_size(ui, place, id, along, measured, offered, given)
         };
-        // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
-        // content.
+        // The control beside an inspector's label (or a form's, under `FormControls::Fill`) fills the cell the label
+        // leaves, unless its caller sized it to its content.
         let sizing = comp.common(super::Internal::new()).sizing;
         if sizing == Some(super::Sizing::Fill) {
             return Vec2::new(fill(size.x, room.x, Axis::X), fill(size.y, room.y, Axis::Y));
         }
-        let in_cell = place.cell_fills && sizing != Some(super::Sizing::Content);
+        let in_cell = place.cell_fills.reaches(C::ROLE) && sizing != Some(super::Sizing::Content);
         match comp.fills().or(in_cell.then_some(Axis::X)) {
             Some(Axis::X) => Vec2::new(fill(size.x, room.x, Axis::X), size.y),
             Some(Axis::Y) => Vec2::new(size.x, fill(size.y, room.y, Axis::Y)),

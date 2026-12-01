@@ -29,7 +29,7 @@ fn text_field_grows_from_one_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
 }
 
 /// A row of the states story, in the group's inspector rows.
-fn row(label: &'static str) -> Field {
+fn row(label: &'static str) -> Field<'static> {
     Field::new(label).id_salt(label)
 }
 

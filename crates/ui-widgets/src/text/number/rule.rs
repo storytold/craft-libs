@@ -159,9 +159,11 @@ impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
     /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
-    /// width they take in the face it paints.
-    pub(super) fn samples(&self, current: &V) -> impl Iterator<Item = String> {
-        let samples: Vec<String> = if current.named().is_none() && self.rule.low.is_finite() && self.rule.high.is_finite() {
+    /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
+    /// the value alone.
+    pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
+        let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
+        let samples: Vec<String> = if current.named().is_none() && ranged {
             // A field that rounds what it commits shows no more places than that.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
             let (low, high) = (self.rule.low, self.rule.high);
@@ -281,6 +283,6 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
-        Cow::Owned(self.samples(current).max_by_key(|text| text.chars().count()).unwrap_or_default())
+        Cow::Owned(self.samples(current, super::NumberFit::Range).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }
