@@ -790,8 +790,8 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
 /// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
 /// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
 /// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
-/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A window
-/// layer with a focus scope of its own (a bar shown over a canvas) is neither, so palettes stay while it shows.
+/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
+/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
 fn follow_overlays(ctx: &Context) {
     let shows = overlay::popup_or_modal_open(ctx);
     if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {

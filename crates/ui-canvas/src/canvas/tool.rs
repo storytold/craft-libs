@@ -526,6 +526,16 @@ impl<'a> ToolContext<'a> {
         offset
     }
 
+    /// [`snap_rect`](Self::snap_rect) by the rect's edges only, never its centre, and only to the lines that run along
+    /// an axis in `along` (`Axis::Y` lines move it across x): a frame moved onto other layers' edges, or held to one
+    /// direction with Shift. Zero when Control suspends snapping or the canvas has no snap.
+    pub fn snap_rect_edges(&mut self, rect: kurbo::Rect, along: &[Axis]) -> kurbo::Vec2 {
+        let Some(snap) = self.snap else { return kurbo::Vec2::ZERO };
+        let (offset, lines) = snap.rect_edges_of(rect, self.mods, SnapKinds::ALL, along);
+        self.requests.snapped.extend(lines);
+        offset
+    }
+
     /// Adds the snap lines a canvas control the tool shows snapped this pass, handed to the host in the same pass.
     pub fn add_snapped(&mut self, lines: impl IntoIterator<Item = SnapLine>) {
         self.requests.snapped.extend(lines);
