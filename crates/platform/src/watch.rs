@@ -166,10 +166,10 @@ type WatchEntry<K> = (K, PathBuf, Option<FileStamp>, u64);
 enum Message<K> {
     /// The files to watch from now on.
     Watch(Vec<WatchEntry<K>>),
-    /// The system reported a change at these paths; empty when it can't say where (its queue
-    /// overflowed, or it failed).
+    /// The system reported a change at these paths (empty when it can't say where: its queue
+    /// overflowed, or it failed); `removed`: they were removed.
     #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
-    Touched(Vec<PathBuf>),
+    Touched { paths: Vec<PathBuf>, removed: bool },
     /// The app is gone.
     Stop,
 }
@@ -585,7 +585,11 @@ fn run<K: Clone + Eq + Hash + Send + 'static>(
                 }
                 // A burst of events is one look, SETTLE after the first.
                 #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
-                Message::Touched(paths) => {
+                Message::Touched { paths, removed } => {
+                    // A removed folder's registration ended with it.
+                    if removed {
+                        system.lost(&paths);
+                    }
                     if watcher.concerns(&paths) {
                         let soon = Instant::now() + SETTLE;
                         due = Some(due.map_or(soon, |at| at.min(soon)));
@@ -606,10 +610,9 @@ fn run<K: Clone + Eq + Hash + Send + 'static>(
             out.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
             wake.wake();
         }
-        if !system.covers_all() {
-            // A folder that couldn't be watched may be watchable now (a drive came back).
-            system.follow(&watcher.folders());
-        }
+        // A folder that is gone loses its registration; one that couldn't be watched, or came
+        // back, may be watchable now.
+        system.follow(&watcher.folders());
         let wait = if settling {
             SETTLE
         } else if system.covers_all() {
@@ -621,9 +624,9 @@ fn run<K: Clone + Eq + Hash + Send + 'static>(
     }
 }
 
-/// The folder a file is in (`None` for a bare file name).
+/// The folder a file is in: `.` for a bare file name.
 fn folder_of(path: &Path) -> Option<PathBuf> {
-    path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+    path.parent().map(|p| if p.as_os_str().is_empty() { PathBuf::from(".") } else { p.to_path_buf() })
 }
 
 #[cfg(all(feature = "watch-events", not(target_arch = "wasm32")))]
@@ -633,7 +636,7 @@ mod events {
     use std::path::PathBuf;
     use std::sync::mpsc::Sender;
 
-    use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+    use notify::{RecommendedWatcher, RecursiveMode, Watcher as _, WatcherKind};
 
     use super::Message;
 
@@ -650,11 +653,11 @@ mod events {
         pub(super) fn new<K: Send + 'static>(inbox: Sender<Message<K>>) -> Self {
             let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 // An error or a full queue says nothing of where: look at every file.
-                let paths = match event {
-                    Ok(event) if !event.need_rescan() => event.paths,
-                    Ok(_) | Err(_) => Vec::new(),
+                let (paths, removed) = match event {
+                    Ok(event) if !event.need_rescan() => (event.paths, event.kind.is_remove()),
+                    Ok(_) | Err(_) => (Vec::new(), false),
                 };
-                let _ = inbox.send(Message::Touched(paths));
+                let _ = inbox.send(Message::Touched { paths, removed });
             });
             if let Err(e) = &watcher {
                 log::warn!("file watch: the system's change notifications are unavailable ({e}); polling instead");
@@ -662,11 +665,13 @@ mod events {
             Self { watcher: watcher.ok(), watched: Vec::new(), failed: Vec::new() }
         }
 
-        /// Watches `folders` from now on (each non-recursively), and no others.
+        /// Watches `folders` from now on (each non-recursively), and no others. A folder that is
+        /// gone loses its registration (inotify, kqueue and Windows end it) and is registered again
+        /// once it is back.
         pub(super) fn follow(&mut self, folders: &[PathBuf]) {
             let Some(watcher) = &mut self.watcher else { return };
             self.watched.retain(|folder| {
-                let keep = folders.contains(folder);
+                let keep = folders.contains(folder) && folder.is_dir();
                 if !keep {
                     let _ = watcher.unwatch(folder);
                 }
@@ -684,9 +689,16 @@ mod events {
             }
         }
 
-        /// Whether the system reports changes in every watched folder.
+        /// The system reported these paths removed: a watched folder among them is no longer
+        /// watched, until [`follow`](Self::follow) registers it again.
+        pub(super) fn lost(&mut self, paths: &[PathBuf]) {
+            self.watched.retain(|folder| !paths.contains(folder));
+        }
+
+        /// Whether the system reports changes to the files in every watched folder. kqueue
+        /// reports a folder's entries, not its files' contents, so the files are still polled.
         pub(super) fn covers_all(&self) -> bool {
-            self.watcher.is_some() && self.failed.is_empty()
+            self.watcher.is_some() && self.failed.is_empty() && RecommendedWatcher::kind() != WatcherKind::Kqueue
         }
     }
 }
