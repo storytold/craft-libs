@@ -61,6 +61,11 @@ fn has_fvar_instances<R: Read + Seek>(r: &mut R, fvar: Option<(u64, usize)>) -> 
     if fl < 16 {
         return false;
     }
+    let Ok(file_len) = r.seek(SeekFrom::End(0)) else { return false };
+    let Some(table_end) = u64::try_from(fl).ok().and_then(|l| fo.checked_add(l)) else { return false };
+    if table_end > file_len {
+        return false;
+    }
     let Some(fb) = read_at(r, fo, 16) else { return false };
     let (Some(major), Some(axes_off), Some(axis_count), Some(axis_size), Some(inst_count), Some(inst_size)) =
         (be16(&fb, 0), be16(&fb, 4), be16(&fb, 8), be16(&fb, 10), be16(&fb, 12), be16(&fb, 14))
@@ -124,7 +129,12 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     let rejected_id16 = (!use_typographic).then(|| id16.clone()).flatten();
     let family = if use_typographic { id16? } else { id1.or(id16)? };
     let style = if rejected_id16.is_some() { id2.or(id17) } else { id17.or(id2) }.unwrap_or_else(|| "Regular".into());
-    let full_name = crate::scan::non_stale_alias(id4, rejected_id16.as_deref(), &family, &style).unwrap_or_else(|| format!("{family} {style}"));
+    let full_name = if rejected_id16.is_some() {
+        non_stale_name_string(&nb, 4, |text| !crate::scan::is_stale_alias(text, rejected_id16.as_deref(), &family, &style))
+    } else {
+        id4
+    }
+    .unwrap_or_else(|| format!("{family} {style}"));
     let (mut weight, mut italic) = (400u16, false);
     if let Some((oo, ol)) = os2
         && let Some(ob) = read_at(r, oo, ol.min(78))
@@ -137,16 +147,52 @@ fn read_face<R: Read + Seek>(r: &mut R, off: u64, index: u32) -> Option<FaceName
     Some(FaceNames { index, family, style, full_name, weight, italic })
 }
 
-fn name_record_rank(plat: u16, enc: u16, lang: u16) -> Option<u8> {
-    match (plat, enc, lang) {
-        (3, 10, 0x0409) => Some(0),
-        (3, 1, 0x0409) => Some(1),
-        (3, 10, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(2),
-        (3, 1, l) if l < 0x8000 && (l & 0x03FF) == 0x0009 => Some(3),
-        (3, 1 | 10, _) => Some(4),
-        (0, _, _) => Some(5),
-        (1, 0, _) => Some(6),
-        _ => None,
+/// Maximum byte length accepted for a format-1 BCP 47 `langTagRecord` (32 UTF-16 code units).
+const MAX_LANG_TAG_BYTES: usize = 64;
+
+fn format1_lang_tag(b: &[u8], count: usize, storage: usize, lang: u16) -> Option<String> {
+    if be16(b, 0)? != 1 || lang < 0x8000 {
+        return None;
+    }
+    let tag_idx = usize::from(lang - 0x8000);
+    let lang_tags_off = 6usize.checked_add(count.checked_mul(12)?)?;
+    let lang_tag_count = usize::from(be16(b, lang_tags_off)?);
+    if tag_idx >= lang_tag_count {
+        return None;
+    }
+    let rec_off = lang_tags_off.checked_add(2)?.checked_add(tag_idx.checked_mul(4)?)?;
+    let tag_len = usize::from(be16(b, rec_off)?);
+    if tag_len == 0 || tag_len > MAX_LANG_TAG_BYTES {
+        return None;
+    }
+    let tag_off = usize::from(be16(b, rec_off.checked_add(2)?)?);
+    let start = storage.checked_add(tag_off)?;
+    let end = start.checked_add(tag_len)?;
+    decode_name_record(3, b.get(start..end)?)
+}
+
+fn english_lang_tag_rank(tag: &str) -> Option<u8> {
+    if tag.eq_ignore_ascii_case("en-us") {
+        Some(0)
+    } else if tag.eq_ignore_ascii_case("en") || tag.as_bytes().get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"en-")) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn fallback_lang_rank(plat: u16, lang: u16, tag: Option<&str>) -> u8 {
+    if lang >= 0x8000 {
+        return match tag {
+            Some(t) => english_lang_tag_rank(t).unwrap_or(3),
+            None if plat == 0 => 2,
+            None => 3,
+        };
+    }
+    match (plat, lang) {
+        (1, 0) => 1,
+        (0, _) => 2,
+        _ => 3,
     }
 }
 
@@ -161,8 +207,7 @@ fn decode_name_record(plat: u16, raw: &[u8]) -> Option<String> {
     }
 }
 
-/// A name-table string by id, preferring Windows Unicode English, then any Unicode, then Mac Roman.
-fn name_string(b: &[u8], id: u16) -> Option<String> {
+fn name_string_pass(b: &[u8], id: u16, mut rank_of: impl FnMut(u16, u16, u16) -> Option<u8>, keep: &impl Fn(&str) -> bool) -> Option<String> {
     let count = be16(b, 2)? as usize;
     let storage = be16(b, 4)? as usize;
     let mut best: Option<(u8, String)> = None;
@@ -174,7 +219,7 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
         if nid != id {
             continue;
         }
-        let Some(rank) = name_record_rank(plat, enc, lang) else { continue };
+        let Some(rank) = rank_of(plat, enc, lang) else { continue };
         if best.as_ref().is_some_and(|(current, _)| *current <= rank) {
             continue;
         }
@@ -188,12 +233,59 @@ fn name_string(b: &[u8], id: u16) -> Option<String> {
             continue;
         };
         let Some(s) = decode_name_record(plat, raw) else { continue };
+        if !keep(&s) {
+            continue;
+        }
         best = Some((rank, s));
         if rank == 0 {
             break;
         }
     }
     best.map(|(_, s)| s)
+}
+
+fn fallback_pass(b: &[u8], id: u16, unicode_only: bool, keep: &impl Fn(&str) -> bool) -> Option<String> {
+    let count = be16(b, 2)? as usize;
+    let storage = be16(b, 4)? as usize;
+    let mut tag_checks = 0usize;
+    name_string_pass(
+        b,
+        id,
+        |plat, enc, lang| {
+            if unicode_only && !matches!(plat, 0 | 3) {
+                return None;
+            }
+            if !matches!((plat, enc), (3, 1 | 10) | (0, _) | (1, 0)) {
+                return None;
+            }
+            if crate::scan::win_english_rank(plat, enc, lang).is_some() {
+                return None;
+            }
+            let tag = if lang >= 0x8000 && tag_checks < crate::scan::MAX_NAME_RECORD_DECODES {
+                tag_checks += 1;
+                format1_lang_tag(b, count, storage, lang)
+            } else {
+                None
+            };
+            Some(fallback_lang_rank(plat, lang, tag.as_deref()))
+        },
+        keep,
+    )
+}
+
+/// Best English name for `id`, matching `scan::name_for_id`: Windows Unicode English first (with
+/// its own decode budget), then bounded fallback language ranking across all supported platforms.
+fn name_string(b: &[u8], id: u16) -> Option<String> {
+    let keep = |_: &str| true;
+    name_string_pass(b, id, crate::scan::win_english_rank, &keep).or_else(|| fallback_pass(b, id, false, &keep))
+}
+
+/// Best non-stale name for `id`, matching `scan::non_stale_name_for_id`: Windows Unicode English
+/// first, then Unicode platforms (0 and 3), then all supported platforms.
+fn non_stale_name_string(b: &[u8], id: u16, keep: impl Fn(&str) -> bool) -> Option<String> {
+    name_string_pass(b, id, crate::scan::win_english_rank, &keep)
+        .or_else(|| fallback_pass(b, id, true, &keep))
+        .or_else(|| fallback_pass(b, id, false, &keep))
 }
 
 #[cfg(test)]

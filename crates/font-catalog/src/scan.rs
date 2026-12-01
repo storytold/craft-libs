@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use skrifa::raw::{FileRef, TableProvider};
 use skrifa::{MetadataProvider, string::StringId};
+use unicode_normalization::UnicodeNormalization;
 
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,7 +147,7 @@ pub(crate) const MAX_FACES: u32 = 256;
 const MAX_TABLE: u32 = 1 << 20;
 
 pub(crate) fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    s.nfc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// The weight a style name implies (400 when it names none).
@@ -229,7 +230,7 @@ pub(crate) fn clean_name(chars: impl Iterator<Item = char>) -> Option<String> {
 /// Priority rank for Windows Unicode English `name` records: UCS-4 en-US, BMP en-US, then any
 /// other Windows English sublanguage (primary language ID `0x0009`). Language IDs `>= 0x8000`
 /// are OpenType format-1 `langTagRecord` indices, not Windows LCIDs.
-fn win_english_rank(platform: u16, encoding: u16, language: u16) -> Option<u8> {
+pub(crate) fn win_english_rank(platform: u16, encoding: u16, language: u16) -> Option<u8> {
     match (platform, encoding, language) {
         (3, 10, 0x0409) => Some(0),
         (3, 1, 0x0409) => Some(1),
@@ -266,17 +267,21 @@ fn win_english_name_filtered(font: &skrifa::FontRef<'_>, id: StringId, keep: imp
     best.map(|(_, s)| s)
 }
 
-/// Bounded fallback when no Windows Unicode English record matches: prefers `en-US`, `en`,
+/// Bounded fallback when no Windows Unicode English record matches: prefers `en-US`, `en*`,
 /// language-less, then the first non-empty record satisfying `keep`, skipping whitespace-only entries.
 fn fallback_english_name_filtered(font: &skrifa::FontRef<'_>, id: StringId, unicode_only: bool, keep: impl Fn(&str) -> bool) -> Option<String> {
     let table = font.name().ok()?;
     let mut best: Option<(u8, String)> = None;
     let mut decoded = 0usize;
-    for rec in table.name_record().iter().filter(|r| r.name_id() == id && (!unicode_only || matches!(r.platform_id(), 0 | 3))) {
+    for rec in table.name_record().iter().filter(|r| {
+        r.name_id() == id
+            && (!unicode_only || matches!(r.platform_id(), 0 | 3))
+            && win_english_rank(r.platform_id(), r.encoding_id(), r.language_id()).is_none()
+    }) {
         let s = skrifa::string::LocalizedString::new(&table, rec);
         let rank = match s.language() {
-            Some("en-US") => 0,
-            Some("en") => 1,
+            Some(l) if l.eq_ignore_ascii_case("en-us") => 0,
+            Some(l) if l.eq_ignore_ascii_case("en") || l.as_bytes().get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"en-")) => 1,
             None => 2,
             Some(_) => 3,
         };
@@ -389,7 +394,7 @@ fn is_ribbi_word(w: &str) -> bool {
 fn is_ribbi_style(style: &str) -> bool {
     let s = style.trim();
     s.split_whitespace().all(is_ribbi_word)
-        || matches!(norm(s).as_str(), "" | "regular" | "normal" | "bold" | "italic" | "oblique" | "bolditalic" | "boldoblique")
+        || matches!(family_norm(s).as_str(), "" | "regular" | "normal" | "bold" | "italic" | "oblique" | "bolditalic" | "boldoblique")
 }
 
 fn is_family_char(c: char) -> bool {
@@ -410,8 +415,11 @@ fn is_family_char(c: char) -> bool {
                 | 0x06E7..=0x06E8
                 | 0x06EA..=0x06ED
                 | 0x08D3..=0x08FF
-                | 0x0E3A
+                | 0x0E31
+                | 0x0E34..=0x0E3A
                 | 0x0E47..=0x0E4E
+                | 0x0EB1
+                | 0x0EB4..=0x0EB9
                 | 0x0EBC
                 | 0x0EC8..=0x0ECE
                 | 0x1AB0..=0x1AFF
@@ -421,14 +429,18 @@ fn is_family_char(c: char) -> bool {
 }
 
 fn family_norm(s: &str) -> String {
-    s.chars().filter(|c| is_family_char(*c)).flat_map(char::to_lowercase).collect()
+    s.nfc().filter(|c| is_family_char(*c)).flat_map(char::to_lowercase).collect()
 }
 
-/// The slice of `s` following the leading family characters whose normalized form equals
-/// `norm_prefix`, or `None` if `s` does not start with `norm_prefix`.
-fn suffix_after_prefix<'a>(s: &'a str, norm_prefix: &str) -> Option<&'a str> {
+/// The substring of NFC-normalized `s` following the leading family characters whose normalized
+/// form equals `norm_prefix`, or `None` if `s` does not start with `norm_prefix`.
+fn suffix_after_prefix(s: &str, norm_prefix: &str) -> Option<String> {
+    if norm_prefix.is_empty() {
+        return None;
+    }
+    let nfc: String = s.nfc().collect();
     let mut matched = 0;
-    for (idx, c) in s.char_indices() {
+    for (idx, c) in nfc.char_indices() {
         if !is_family_char(c) {
             continue;
         }
@@ -440,7 +452,7 @@ fn suffix_after_prefix<'a>(s: &'a str, norm_prefix: &str) -> Option<&'a str> {
             }
         }
         if matched == norm_prefix.len() {
-            return s.get(idx + c.len_utf8()..);
+            return nfc.get(idx + c.len_utf8()..).map(str::to_owned);
         }
     }
     None
@@ -477,6 +489,76 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
     needle.chars().all(|c| hay.any(|h| h == c))
 }
 
+fn style_word_abbrevs(word: &str) -> &'static [&'static str] {
+    match word {
+        "roman" => &["rg", "reg", "rm", "rom", "roman"],
+        "regular" => &["rg", "reg", "regular"],
+        "normal" => &["nm", "nrm", "rg", "reg", "normal"],
+        "italic" => &["it", "ita", "ital", "italic", "ob", "obl"],
+        "oblique" => &["ob", "obl", "oblique", "it", "ita"],
+        "bold" => &["bd", "bld", "bold"],
+        "semibold" => &["sb", "smb", "smbd", "semibold"],
+        "demibold" => &["db", "dmb", "dmbd", "demibold"],
+        "extrabold" => &["xb", "eb", "xbd", "ebd", "extrabold"],
+        "ultrabold" => &["ub", "ubd", "ultrabold"],
+        "light" => &["lt", "lgt", "light"],
+        "semilight" => &["sl", "slt", "semilight"],
+        "extralight" => &["xl", "el", "xlt", "elt", "extralight"],
+        "ultralight" => &["ul", "ult", "ultralight"],
+        "medium" => &["md", "med", "medium"],
+        "thin" => &["th", "thn", "thin"],
+        "black" => &["bk", "blk", "black"],
+        "heavy" => &["hv", "hvy", "heavy"],
+        "book" => &["bk", "book"],
+        "condensed" => &["cn", "cnd", "cond", "condensed"],
+        "semicondensed" => &["scn", "scnd", "semicondensed"],
+        "extracondensed" => &["xcn", "ecn", "extracondensed"],
+        "ultracondensed" => &["ucn", "ultracondensed"],
+        "extended" => &["ex", "ext", "extended"],
+        "expanded" => &["ex", "exp", "expanded"],
+        "narrow" => &["nr", "nar", "narrow"],
+        "wide" => &["wd", "wide"],
+        _ => &[],
+    }
+}
+
+fn match_word_abbrevs(abbr: &str, words: &[String], matched_any: bool) -> bool {
+    if abbr.is_empty() {
+        return matched_any;
+    }
+    let Some((first, rest_words)) = words.split_first() else {
+        return false;
+    };
+    if abbr.strip_prefix(first.as_str()).is_some_and(|after| match_word_abbrevs(after, rest_words, true)) {
+        return true;
+    }
+    if style_word_abbrevs(first).iter().any(|cand| abbr.strip_prefix(cand).is_some_and(|after| match_word_abbrevs(after, rest_words, true))) {
+        return true;
+    }
+    if let Some((second, tail_words)) = rest_words.split_first() {
+        let joined = format!("{first}{second}");
+        return style_word_abbrevs(&joined)
+            .iter()
+            .any(|cand| abbr.strip_prefix(cand).is_some_and(|after| match_word_abbrevs(after, tail_words, true)));
+    }
+    false
+}
+
+fn matches_abbreviated_style_words(abbr: &str, style_words_str: &str) -> bool {
+    if abbr.is_empty() || !abbr.is_ascii() {
+        return false;
+    }
+    let words: Vec<String> =
+        style_words_str.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(6).map(str::to_ascii_lowercase).collect();
+    !words.is_empty() && match_word_abbrevs(abbr, &words, false)
+}
+
+fn strip_leading_digits<'a>(s: &'a str, digits: &str) -> Option<&'a str> {
+    let trimmed = s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let rest = trimmed.strip_prefix(digits)?;
+    Some(rest.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()))
+}
+
 fn hyphen_tail_matches_style(tail: &str, id17: Option<&str>) -> bool {
     if !tail.is_ascii() || tail.is_empty() || tail.chars().any(char::is_whitespace) {
         return false;
@@ -484,16 +566,26 @@ fn hyphen_tail_matches_style(tail: &str, id17: Option<&str>) -> bool {
     if is_compact_style_token(tail) {
         return true;
     }
-    let Some(n17) = id17.map(family_norm).filter(|s| !s.is_empty()) else { return false };
+    let Some(id17_raw) = id17 else { return false };
+    let n17 = family_norm(id17_raw);
     let nt = family_norm(tail);
-    if nt.is_empty() {
+    if nt.is_empty() || n17.is_empty() {
         return false;
     }
-    if is_subsequence(&nt, &n17) {
-        return true;
+    let digit_len = nt.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len > 0 {
+        let digits = &nt[..digit_len];
+        if !n17.starts_with(digits) || n17.as_bytes().get(digit_len).is_some_and(u8::is_ascii_digit) {
+            return false;
+        }
+        let tail_rest = &nt[digit_len..];
+        if tail_rest.is_empty() {
+            return true;
+        }
+        let Some(style_rest) = strip_leading_digits(id17_raw, digits) else { return false };
+        return matches_abbreviated_style_words(tail_rest, style_rest);
     }
-    let digits: String = nt.chars().take_while(char::is_ascii_digit).collect();
-    !digits.is_empty() && n17.starts_with(&digits)
+    matches_abbreviated_style_words(&nt, id17_raw) || (nt.chars().next() == n17.chars().next() && is_subsequence(&nt, &n17))
 }
 
 fn legacy_base_abbreviates(id1: &str, id17: Option<&str>, n16: &str) -> bool {
@@ -549,9 +641,10 @@ pub(crate) fn typographic_family_matches(fields: &NameFields<'_>) -> bool {
             return true;
         }
         // Variable fonts with a non-RIBBI default instance often omit name ID 17 while placing
-        // all styles in `fvar` named instances (e.g. id1 = "MyVar Light", id16 = "MyVar").
+        // all styles in `fvar` named instances (e.g. id1 = "MyVar Light", id16 = "MyVar", or
+        // id1 = "Test Gothic W3", id2 = "W3", id16 = "Test Gothic").
         if fields.has_named_instances && fields.id17.is_none() {
-            return is_style_suffix(suffix);
+            return suffix_matches_subfamily(suffix, fields.id1, fields.id2, fields.id17) || is_style_suffix(suffix);
         }
         let style_for_check = fields.id17.or(fields.id2).unwrap_or("Regular");
         if !has_same_subfamily(fields.id2, fields.id17) || !is_ribbi_style(style_for_check) {
@@ -560,9 +653,16 @@ pub(crate) fn typographic_family_matches(fields: &NameFields<'_>) -> bool {
         return is_ribbi_style(suffix);
     }
     if n16.starts_with(&n1) {
-        // Accept 31-char Windows GDI truncation of `id1`, or a shortened legacy alias confirmed by
-        // the face's full name; reject shorter-named forks (e.g. "TH Sarabun" forked from "TH SarabunPSK").
-        return (30..=31).contains(&fields.id1.encode_utf16().count()) || fields.id4.is_some_and(|full| family_norm(full).starts_with(&n16));
+        // Accept a shortened legacy alias confirmed by the face's full name; reject when ID 4
+        // explicitly identifies the shorter legacy family (a fork rather than GDI truncation).
+        // When ID 4 is absent (or names neither), allow the 30..=31 UTF-16 Windows GDI cap.
+        if fields.id4.is_some_and(|full| family_norm(full).starts_with(&n16)) {
+            return true;
+        }
+        if fields.id4.is_some_and(|full| family_norm(full).starts_with(&n1)) {
+            return false;
+        }
+        return (30..=31).contains(&fields.id1.encode_utf16().count());
     }
     if full_name_confirms_typographic(fields.id4, &n16, &n1) {
         return true;
@@ -570,13 +670,7 @@ pub(crate) fn typographic_family_matches(fields: &NameFields<'_>) -> bool {
     if has_same_subfamily(fields.id2, fields.id17) {
         return false;
     }
-    if fields.id4.is_some_and(|full| {
-        let nf = family_norm(full);
-        nf.starts_with(&n1) && !nf.starts_with(&n16)
-    }) {
-        return legacy_base_abbreviates(fields.id1, fields.id17, &n16);
-    }
-    true
+    legacy_base_abbreviates(fields.id1, fields.id17, &n16)
 }
 
 const STYLE_ATOMS: &[&str] = &[
@@ -646,29 +740,35 @@ fn is_style_suffix(s: &str) -> bool {
     trimmed.split(|c: char| !is_family_char(c)).filter(|w| !w.is_empty()).all(is_compact_style_token)
 }
 
+fn canonical_style_norm(s: &str) -> String {
+    family_norm(s).replace("oblique", "italic").replace("roman", "regular").replace("normal", "regular")
+}
+
 /// Whether `alias` still names a rejected stale typographic family (rather than `family`), so it
-/// must be dropped from full/PostScript lookup tables to avoid hijacking the parent family. Only
-/// strips aliases whose remainder after the rejected family is empty, style-only, or matches the
-/// face's own style (e.g. `"Garuda"`, `"Garuda-Regular"`, `"Garuda-SemiboldOblique"`,
-/// `"THSarabunPSK-Bold"`), keeping ASCII-transliterated fork PostScript names such as
+/// must be dropped from full/PostScript lookup tables to avoid hijacking the parent family. Keeps
+/// aliases that identify the resolved fork itself (e.g. `"GarudaBook-Regular"` or
+/// `"GarudaBook-Oblique"` for fork `"Garuda Book"` with rejected `"Garuda"`, or `"Acme-Light"` for
+/// fork `"Acme-Light"`), as well as ASCII-transliterated fork PostScript names such as
 /// `"GarudaIT9-Regular"`.
-fn is_stale_alias(alias: &str, rejected_id16: Option<&str>, family: &str, style: &str) -> bool {
+pub(crate) fn is_stale_alias(alias: &str, rejected_id16: Option<&str>, family: &str, style: &str) -> bool {
     let Some(stale) = rejected_id16 else { return false };
     let (ns, nf) = (family_norm(stale), family_norm(family));
     if ns.is_empty() || ns == nf {
         return false;
     }
-    let Some(rest) = suffix_after_prefix(alias, &ns) else { return false };
-    if is_style_suffix(rest) {
-        return true;
+    let na = family_norm(alias);
+    let nstyle = canonical_style_norm(style);
+    if na != ns
+        && !nf.is_empty()
+        && let Some(fork_rest) = suffix_after_prefix(alias, &nf)
+    {
+        let nr = canonical_style_norm(&fork_rest);
+        if nr.is_empty() || (!nstyle.is_empty() && nr == nstyle) {
+            return false;
+        }
     }
-    let nstyle = family_norm(style);
-    !nstyle.is_empty() && family_norm(rest) == nstyle
-}
-
-/// Drop a full or PostScript alias that still names a rejected stale typographic family.
-pub(crate) fn non_stale_alias(alias: Option<String>, rejected_id16: Option<&str>, family: &str, style: &str) -> Option<String> {
-    alias.filter(|a| !is_stale_alias(a, rejected_id16, family, style))
+    let Some(rest) = suffix_after_prefix(alias, &ns) else { return false };
+    is_style_suffix(&rest) || (!nstyle.is_empty() && canonical_style_norm(&rest) == nstyle)
 }
 
 struct ResolvedNames {
