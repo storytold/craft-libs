@@ -545,6 +545,9 @@ match craft_audio::decode(&bytes, None) {
   that changes the stream's sample rate, profile or channel configuration.
 - A seek into AAC with PNS gives the same samples each time, but its noise differs from a continuous
   decode's, at the same band energy.
+- A seek into Opus decodes 320 ms before its target (RFC 7845 §4.6 asks for at least 80 ms), as
+  CELT predicts each band's energy from the frame before. The samples after it are then about
+  90 dB from a continuous decode's, not identical.
 - MP4 gapless information outside an edit list is not read: a file from Apple's encoders with
   `iTunSMPB` and no `elst` decodes with its priming and padding.
 - A Matroska track with no block durations (AAC from ffmpeg 6) ends at its `DURATION` tag, when
