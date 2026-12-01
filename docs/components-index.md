@@ -56,7 +56,7 @@ Grouped by gallery level, then shape, then name.
 |---|---|---|---|
 | `AltTextField` | Leaf | `craft_ui_widgets::text::alt_text` | An alt text editor: a multi-line description box and a Mark as decorative check |
 | `AngleDial` | Leaf | `craft_ui_widgets::value_drag::angle_dial` | An angle in degrees: a dial whose needle points where the pointer is |
-| `Badge` | Leaf | `craft_ui_widgets::display::badge` | A small label in a tone: a soft tint by default, a solid fill with a solid variant, an edge without fill with the secondary variant (a chip) |
+| `Badge` | Leaf | `craft_ui_widgets::display::badge` | A small label in a tone: a soft tint by default, a solid fill with a solid variant, an edge without fill with the secondary variant (a chip), a control tile's fill under the normal ink with the filled neutral variant |
 | `BreadcrumbBar` | Leaf | `craft_ui_widgets::bars::breadcrumb` | A path of crumbs, the root first |
 | `Button` | Leaf | `craft_ui_widgets::buttons::button` | A push button |
 | `Calendar` | Leaf | `craft_ui_widgets::pickers::date::calendar` | The page of a date picker's popover |
