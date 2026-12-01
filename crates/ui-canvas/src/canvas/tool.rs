@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, march_shift};
+use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -275,6 +275,7 @@ pub struct ToolContext<'a> {
     /// pass, not a count of key presses.
     pub caps_lock: bool,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     gesture: Option<GestureId>,
     down: &'a [Key],
     painter: Option<&'a ContentPainterCx<'a>>,
@@ -332,6 +333,7 @@ impl<'a> ToolContext<'a> {
             time: 0.0,
             slop: 0.0,
             space,
+            view_target: None,
             gesture: None,
             down: &[],
             caps_lock: false,
@@ -344,6 +346,20 @@ impl<'a> ToolContext<'a> {
             over_drop_target: false,
             pointer_moved: false,
         }
+    }
+
+    /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
+    pub fn fit_view(&self) -> Option<CanvasView> {
+        let space = self.space?;
+        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let mut view = space.target();
+        ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
+        Some(view)
+    }
+
+    pub(crate) fn view_target(mut self, target: Option<ViewTarget>) -> Self {
+        self.view_target = target;
+        self
     }
 
     /// The pointer's last sample.

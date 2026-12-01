@@ -91,7 +91,7 @@ use super::navigate::Autoscroll;
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
 use super::zoom_motion::{self, Steer};
-use super::{CanvasSpace, Snap, ToolPass, context_click};
+use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::paint_lines;
 use crate::canvas_controls::{SmartGuides, SmartLine};
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
@@ -621,6 +621,7 @@ impl<'m> ToolHost<'m> {
             stand_ins: momentary_tool.is_none(),
             momentary: momentary_tool,
             space,
+            view_target: pass.scroll_bounds,
             canvas: pass.id,
             kind: input.kind,
             slop: input.slop,
@@ -1032,6 +1033,7 @@ struct Run<'a, 't> {
     /// The momentary set: its tool in `momentary` runs in place of the selected one.
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
+    view_target: Option<ViewTarget>,
     /// The canvas's id: the source of the drag sessions its tool starts.
     canvas: Id,
     /// The device kind of the pass's pointer.
@@ -1080,6 +1082,7 @@ struct Run<'a, 't> {
 impl<'a, 't: 'a> Run<'a, 't> {
     fn context(&self, pointer: Option<ToolPointer>) -> ToolContext<'a> {
         let cx = ToolContext::new(self.rect, self.space)
+            .view_target(self.view_target)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
             .mods(self.mods)

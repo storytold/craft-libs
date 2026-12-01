@@ -6,18 +6,18 @@
 //! the app copies it into its own view (through a [`ZoomAnimation`](super::ZoomAnimation) when the response says the
 //! change eases).
 
-use super::navigate::{FlickPan, NavigationOptions, pan};
+use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, pan};
 use super::readout::angle_row;
 use super::rotate::ViewTurn;
 use super::zoom_motion::{HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use crate::primitives::Draw;
+use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
-use craft_behavior::PointerButton;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
+use craft_behavior::{PointerButton, PointerKind};
 use craft_keymap::{Key, Mods};
 use egui::Pos2;
 
@@ -369,6 +369,7 @@ pub struct HandTool {
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
     flick: FlickPan,
+    birds_eye: Option<BirdsEyeView>,
     /// Lent by the momentary set: a secondary press pans too.
     lent: bool,
     /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
@@ -378,7 +379,12 @@ pub struct HandTool {
 impl HandTool {
     /// A Hand tool under `options`.
     pub fn new(options: NavigationOptions) -> Self {
-        Self { options, start: None, last: Pos2::ZERO, flick: FlickPan::default(), lent: false, scroll_all: false }
+        Self { options, start: None, last: Pos2::ZERO, flick: FlickPan::default(), birds_eye: None, lent: false, scroll_all: false }
+    }
+
+    /// The captured overview while H was held before the primary mouse press.
+    pub fn birds_eye_view(&self) -> Option<BirdsEyeView> {
+        self.birds_eye
     }
 
     /// This tool as the momentary set lends it: a secondary press pans as well.
@@ -435,12 +441,25 @@ impl CanvasTool for HandTool {
         self.flick.stop();
         self.start = cx.space().map(|space| (space.view, pointer.pos));
         self.last = pointer.pos;
+        self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
+            cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))
+        } else {
+            None
+        };
+        if let Some(overview) = self.birds_eye {
+            cx.set_view(overview.fitted());
+        }
         // Chosen here so a Shift released during the drag or the glide does not change where the pan goes.
         self.scroll_all = self.options.scroll_all_windows || pointer.mods.shift;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.as_mut() {
+            overview.move_to(pointer.pos);
+            cx.request_repaint();
+            return;
+        }
         let Some((view, from)) = self.start else { return };
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
@@ -454,6 +473,12 @@ impl CanvasTool for HandTool {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(mut overview) = self.birds_eye.take() {
+            overview.move_to(pointer.pos);
+            self.start = None;
+            cx.set_view(overview.restored());
+            return;
+        }
         let Some((view, from)) = self.start.take() else { return };
         let mut next = view;
         pan(&mut next, pointer.pos - from);
@@ -468,7 +493,12 @@ impl CanvasTool for HandTool {
         cx.pan_view(next, self.scroll_all);
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.take() {
+            self.start = None;
+            // Escape accepts the temporary Fit; host/focus cancellation restores the pre-gesture view.
+            cx.set_view(if reason == CancelReason::Escape { overview.fitted() } else { overview.original() });
+        }
         if let Some((view, _)) = self.start.take() {
             cx.set_view(view);
         }
@@ -480,7 +510,14 @@ impl CanvasTool for HandTool {
         false
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(overview), Some(style)) = (self.birds_eye, cx.style()) else { return };
+        draw.stroke(
+            &PaintShape::Polygon(overview.frame().to_vec()),
+            StrokeWidth::Hairline,
+            style.color(style.tokens.color.overlay.halo.with_alpha(255)),
+        );
+    }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
         PaintedCursor::Hand.into()
