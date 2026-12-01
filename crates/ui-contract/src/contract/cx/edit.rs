@@ -81,11 +81,11 @@ pub(crate) use crate::runtime::edit::gesture_key;
 
 /// The value half of a `Cx`: the pass core with the shown value and the pass's edit events, without the component
 /// type. The edit methods run on it, so they compile once per value type rather than once per component type.
-struct ValueCx<'r, 'a, V> {
-    core: &'r mut CxCore<'a>,
-    shown: &'r mut Option<Arc<V>>,
-    mixed: &'r mut bool,
-    events: &'r mut Vec<EditEvent<V>>,
+pub(crate) struct ValueCx<'r, 'a, V> {
+    pub(crate) core: &'r mut CxCore<'a>,
+    pub(crate) shown: &'r mut Option<Arc<V>>,
+    pub(crate) mixed: &'r mut bool,
+    pub(crate) events: &'r mut Vec<EditEvent<V>>,
 }
 
 impl<'a, C: Component> Cx<'a, C> {
@@ -97,11 +97,6 @@ impl<'a, C: Component> Cx<'a, C> {
     fn gesture_slot(&mut self) -> &mut Gesture<ValueOf<C>> {
         let id = gesture_key(self.core.id);
         self.core.memory.shown(id)
-    }
-
-    /// [`ValueCx::absorb`] for this component's value.
-    pub(crate) fn absorb(&mut self, event: EditEvent<ValueOf<C>>) -> Option<EditEvent<ValueOf<C>>> {
-        self.vals().absorb(event)
     }
 }
 
@@ -132,9 +127,19 @@ impl<V: Value> ValueCx<'_, '_, V> {
         self.core.memory.shown(id)
     }
 
+    /// [`Edit::value`].
+    pub(crate) fn value(&self) -> Option<&V> {
+        self.shown.as_deref()
+    }
+
+    /// [`Edit::gesture`].
+    pub(crate) fn gesture(&self) -> Option<GesturePhase> {
+        gesture_phase(self.core, self.events)
+    }
+
     /// [`propose`](Edit::propose), saying whether the component took the proposal: `false` when it refuses edits or
     /// the gesture was cancelled under its press.
-    fn take_proposal(&mut self, v: V) -> bool {
+    pub(crate) fn take_proposal(&mut self, v: V) -> bool {
         if self.refuses_edits() {
             return false;
         }
@@ -182,7 +187,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// and `cancel` do for the component's own. The composite's gesture takes a fresh id; its `Commit` and `Cancel`
     /// carry the value the gesture began with, not the latest proposal. An event with no gesture of the composite's
     /// to end is dropped.
-    fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
+    pub(crate) fn absorb(&mut self, event: EditEvent<V>) -> Option<EditEvent<V>> {
         let dead = self.core.press_held();
         let fresh = crate::runtime::edit::next_gesture_id(&self.core.ctx);
         let slot = self.gesture_slot();
@@ -229,7 +234,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::set`].
-    fn set(&mut self, v: V) {
+    pub(crate) fn set(&mut self, v: V) {
         if self.refuses_edits() {
             return;
         }
@@ -241,7 +246,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::begin`].
-    fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         if self.refuses_edits() {
             return;
         }
@@ -258,7 +263,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::commit`].
-    fn commit(&mut self) {
+    pub(crate) fn commit(&mut self) {
         let slot = self.gesture_slot();
         if !slot.is_running() {
             return;
@@ -274,7 +279,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     }
 
     /// [`Edit::cancel`].
-    fn cancel(&mut self, reason: CancelReason) {
+    pub(crate) fn cancel(&mut self, reason: CancelReason) {
         let dead = self.core.press_held();
         let slot = self.gesture_slot();
         if !slot.is_running() {
