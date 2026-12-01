@@ -104,6 +104,9 @@ pub enum ColumnWidth {
     Fill {
         /// The column's weight among the `Fill` columns.
         weight: f32,
+        /// The least the column's share goes down to, whatever its cells take at their least: a sidebar that keeps
+        /// its buttons whole. The other `Fill` columns give up the difference.
+        least: f32,
     },
 }
 
@@ -118,7 +121,20 @@ impl ColumnWidth {
 
     /// A share of the remaining width with `weight` among the `Fill` columns.
     pub const fn fill(weight: f32) -> Self {
-        Self::Fill { weight }
+        Self::Fill { weight, least: 0.0 }
+    }
+
+    /// A share of the remaining width with `weight` among the `Fill` columns, never narrower than `least`.
+    pub const fn fill_at_least(weight: f32, least: f32) -> Self {
+        Self::Fill { weight, least }
+    }
+
+    /// The least width the app gave the column: a `Fill` column's `least`, else none.
+    pub const fn least(self) -> f32 {
+        match self {
+            Self::Fill { least, .. } => least,
+            _ => 0.0,
+        }
     }
 }
 

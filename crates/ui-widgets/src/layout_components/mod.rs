@@ -372,6 +372,16 @@ impl Default for Row {
 impl Grid {
     /// A grid over `columns` that takes the size of its cells.
     pub fn new(columns: &'static [ColumnWidth]) -> Self {
+        Self::built(columns.into())
+    }
+
+    /// A grid over columns built in the pass (a column whose least comes from the theme), that takes the size of its
+    /// cells.
+    pub fn of_columns(columns: Vec<ColumnWidth>) -> Self {
+        Self::built(columns.into())
+    }
+
+    fn built(columns: std::borrow::Cow<'static, [ColumnWidth]>) -> Self {
         Grid {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Content).layout(BodyLayout::grid(columns)),

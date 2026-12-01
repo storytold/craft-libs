@@ -710,7 +710,8 @@ impl Component for TimelineView<'_> {
     fn style(cx: &StyleCx<'_>, _: TimelineViewStyleKey) -> TimelineViewStyle {
         TimelineViewStyle {
             metrics: Metrics::new(),
-            look: cx.scroll_bar_of(ScrollBarKind::Docked),
+            // The bar's thumb ends zoom; the app's root look says whether they show grips.
+            look: cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
             playhead: cx.color(cx.tokens.color.accent.solid),
             snap: cx.color(cx.tokens.color.overlay.line),
             marquee_fill: cx.color(cx.tokens.color.accent.soft),

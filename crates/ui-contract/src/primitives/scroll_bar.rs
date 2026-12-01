@@ -98,10 +98,24 @@ impl ScrollBar {
         let full = Self::thumb(look.min_thumb, track, axis, rtl, span);
         let thumb = Self::along_edge(full, state.resolve(&look.thumb_width), axis, rtl);
         let round = |rect: Rect| CornerRadius::from(rect.width().min(rect.height()) / 2.0);
-        vec![
+        let mut shapes = vec![
             Shape::rect_filled(track, round(full), state.resolve(&look.track).egui()),
             Shape::rect_filled(thumb, round(thumb), state.resolve(&look.thumb).egui()),
-        ]
+        ];
+        // A thumb whose ends zoom shows a round grip at each end, a circle as thick as the bar, inside the thumb.
+        if let Some((fill, ring, width)) = look.grips.filter(|_| span.resize_ends.is_some()) {
+            let radius = thumb.width().min(thumb.height()) / 2.0;
+            let ends = if axis == Axis::X {
+                [pos2(thumb.min.x + radius, thumb.center().y), pos2(thumb.max.x - radius, thumb.center().y)]
+            } else {
+                [pos2(thumb.center().x, thumb.min.y + radius), pos2(thumb.center().x, thumb.max.y - radius)]
+            };
+            for centre in ends {
+                shapes.push(Shape::circle_filled(centre, radius - width / 2.0, fill.egui()));
+                shapes.push(Shape::circle_stroke(centre, radius - width / 2.0, egui::Stroke::new(width, ring.egui())));
+            }
+        }
+        shapes
     }
 
     /// The thumb `width` thick along the outer edge of the full thumb `full`, at most `full`.

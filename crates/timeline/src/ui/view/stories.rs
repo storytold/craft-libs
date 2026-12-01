@@ -90,6 +90,19 @@ fn strip_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip_with_bar_around_a_ruler(ui, data, true, None)
 }
 
+/// The app-wide [`ZoomEnds::Grips`](craft_ui::style::ZoomEnds): the bar's thumb, whose ends zoom, shows a round grip
+/// at each end.
+#[story(TimelineView<'static>, covers = [], title = "Strip with zoom grips", drive = Drive::Never)]
+fn strip_with_zoom_grips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft_ui::style::ZoomEnds::Grips);
+        },
+        |ui| strip_with_bar_around_a_ruler(ui, data, false, None),
+    )
+}
+
 /// A monitor's strip: fitted exactly from its source's origin, 10 s, to the end.
 #[story(TimelineView<'static>, covers = [], title = "Strip fitted from an origin", drive = Drive::Never)]
 fn strip_fitted_from_an_origin(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

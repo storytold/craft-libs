@@ -202,6 +202,18 @@ pub struct ScrollBarLook {
     pub thumb_width: Stateful<f32>,
     /// The shortest the thumb gets along the bar.
     pub min_thumb: f32,
+    /// The round grips at the thumb's ends when its ends zoom ([`ZoomEnds::Grips`](super::ZoomEnds)): their fill
+    /// and ring, and the ring's width. `None` draws no grips.
+    pub grips: Option<(StyleColor, StyleColor, f32)>,
+}
+
+impl ScrollBarLook {
+    /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
+    pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
+        self.grips = (ends == super::ZoomEnds::Grips)
+            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        self
+    }
 }
 
 /// The shortest a scroll bar's thumb gets along the bar, whatever the bar's kind.
@@ -249,6 +261,7 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
         thickness,
         thumb_width: Stateful::new(rest).off(craft_theme::States::new(rest, thickness, thickness, rest)),
         min_thumb: min_thumb(tokens),
+        grips: None,
     }
 }
 

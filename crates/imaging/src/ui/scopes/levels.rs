@@ -126,6 +126,7 @@ pub struct LevelPlotStyle {
     metrics: Metrics,
     well: StyleColor,
     ring: StyleColor,
+    caption: StyleColor,
     warn: StyleColor,
     tints: [StyleColor; 4],
     radius: CornerRadius,
@@ -146,12 +147,16 @@ pub struct LevelPlot<'a> {
     /// Multiplier of the counts' intensity, defaulting to one.
     #[prop(quantity = "gain")]
     gain: f32,
+    /// A name written inside the plot's top start corner, after the scale's numbers and under its top line, as an
+    /// editor's scope cell names its plot (`ScopeCells::Plot`).
+    #[prop]
+    caption: Option<Label>,
 }
 
 impl<'a> LevelPlot<'a> {
     /// A level plot for `frame` and `scale`.
     pub fn new(label: impl Into<Label>, frame: LevelFrame<'a>, scale: LevelScale) -> Self {
-        Self { common: Common::new(), frame, scale, gain: 1.0 }.label(label)
+        Self { common: Common::new(), frame, scale, gain: 1.0, caption: None }.label(label)
     }
 }
 
@@ -172,6 +177,7 @@ impl Component for LevelPlot<'_> {
             metrics: Metrics::new(),
             well: cx.color(colors.data.scope),
             ring: cx.color(colors.text.faint.faded(RING_ALPHA)),
+            caption: cx.color(colors.text.muted),
             warn: cx.color(colors.status.warn.fg),
             tints: [cx.color(colors.data.red), cx.color(colors.data.green), cx.color(colors.data.blue), cx.color(colors.data.luma)],
             radius: cx.surface(SurfaceKind::Well).radius,
@@ -284,6 +290,10 @@ impl Component for LevelPlot<'_> {
                     false,
                 );
             }
+        }
+        if let Some(caption) = &self.caption {
+            let caption = cx.env.resolve(caption);
+            text(&painter, plot, pos2(plot.left() + style.gap, plot.top() + style.font), caption.as_str(), style.font, style.caption, false);
         }
     }
 
