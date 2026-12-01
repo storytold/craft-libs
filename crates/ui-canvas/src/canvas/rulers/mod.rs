@@ -140,6 +140,8 @@ pub struct RulersStyle {
     pitch: f32,
     /// The face: the prop's, else the component set's.
     face: RulerFace,
+    /// How the left strip writes its numbers: the scope's [`RulerNumbers`].
+    numbers: RulerNumbers,
     /// The strips and the corner.
     fill: StyleColor,
     /// The well: the edge face's margin bands, the centred face's bar.
@@ -154,6 +156,19 @@ pub struct RulersStyle {
     halo: StyleColor,
     /// The side of the "+" the corner shows to mark the draggable zero point.
     origin_mark: f32,
+}
+
+/// How the left ruler writes its numbers, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RulerNumbers {
+    /// One character under the next, down the strip, as an image editor's rulers write them.
+    #[default]
+    Stacked,
+    /// Upright, reading across the strip below each labelled tick and cut at its edge, as a video monitor's rulers
+    /// write them (FilmCraft's).
+    Upright,
 }
 
 /// The type role of the tick labels.
@@ -411,6 +426,7 @@ impl Component for Rulers<'_> {
             pad: cx.tokens.space.gap.tight,
             pitch: cx.tokens.typography.get(LABEL_ROLE).size,
             face: key.face.unwrap_or(RulerFace::of(cx.set())),
+            numbers: cx.env::<RulerNumbers>(),
             fill: cx.color(c.surface.chrome),
             well: cx.color(c.surface.sunken),
             shade: cx.color(c.surface.canvas),
@@ -582,9 +598,14 @@ impl Component for Rulers<'_> {
         draw.fill(&rect(top), style.fill);
         draw.fill(&rect(left), style.fill);
 
-        // The corner: its fill and the "+" that marks the zero point a drag from it moves.
+        // The corner: its fill and the "+" that marks the zero point a drag from it moves. A locked zero point does not
+        // move, so its corner shows no "+".
+        let movable = !self.origin_locked;
         let paint_corner = || {
             draw.fill(&rect(corner), style.fill);
+            if !movable {
+                return;
+            }
             let (c, arm) = (corner.center(), style.origin_mark / 2.0);
             for (from, to) in [(c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)), (c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm))] {
                 draw.stroke(&PaintShape::Path(vec![from, to]), StrokeWidth::Thin, style.marker);
@@ -673,9 +694,24 @@ impl Component for Rulers<'_> {
                     })
             };
             let mut galleys = Vec::new();
+            let stacked = vertical && style.numbers == RulerNumbers::Stacked;
             for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
-                if vertical {
+                if vertical && !stacked {
+                    // Upright: the number reads across the strip just below its tick, cut at the strip's edge.
+                    let layout = draw.layout(&TextRun::new(text).role(label.role).color(color), f32::INFINITY);
+                    let boxed = match face {
+                        RulerFace::Edge => Rect::from_min_size(Pos2::new(strip.left() + style.pad, at + style.pad), layout.size()),
+                        RulerFace::Centred => Rect::from_center_size(Pos2::new(bar.center().x, *at), layout.size()),
+                    };
+                    let column = boxed.intersect(strip);
+                    let clear = face == RulerFace::Edge || !bands.iter().any(|band| band.intersects(column));
+                    // The ticks between labels run past an upright number as they do in a video monitor's rulers, so
+                    // no shorter tick leaves it out (only a stacked column is cut in two by one).
+                    if column.is_positive() && cx.rect.contains_rect(column) && clear && fits(boxed) {
+                        galleys.push((boxed.min, layout));
+                    }
+                } else if vertical {
                     // One character per line, centred in the strip: a narrow "1" lines up with a "0".
                     let layouts: Vec<_> =
                         text.chars().map(|ch| draw.layout(&TextRun::new(ch.to_string()).role(label.role).color(color), f32::INFINITY)).collect();
@@ -722,8 +758,16 @@ impl Component for Rulers<'_> {
             let boxes: Vec<Rect> = galleys.iter().map(|(at, layout)| Rect::from_min_size(*at, layout.size())).collect();
             let marks = face.beside_numbers(edge, origin, marks, &boxes, style.pad);
             painter.ticks(bar, edge, face, &marks);
-            for (at, layout) in &galleys {
-                draw.galley(*at, layout);
+            if vertical && !stacked {
+                draw.clipped(strip, |draw| {
+                    for (at, layout) in &galleys {
+                        draw.galley(*at, layout);
+                    }
+                });
+            } else {
+                for (at, layout) in &galleys {
+                    draw.galley(*at, layout);
+                }
             }
         }
 

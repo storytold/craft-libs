@@ -2,7 +2,8 @@
 //! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A tall submenu of a
 //! low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
 //! for, but fits the window covers its anchor instead of scrolling; a menu a control opened hangs below it, or above
-//! it where only that side fits; a tooltip at the pointer never covers the pointer.
+//! it where only that side fits, or slides over it where neither fits, and then a click without a drag runs no row; a
+//! tooltip at the pointer never covers the pointer.
 
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
@@ -229,6 +230,67 @@ fn a_control_menu_taller_than_the_window_stays_inside_it_and_scrolls() {
     let rect = menu_rect(&fixture);
     assert!(room.contains_rect(rect), "the menu {rect:?} stays inside the window {room:?}");
     assert!(strips(&fixture, menu).is_some() && !in_view(&fixture, menu, ROWS - 1), "the menu {rect:?} over {opener:?} scrolls to its last row");
+}
+
+#[trial]
+fn a_control_menu_that_fits_neither_side_but_the_window_slides_over_its_opener_and_shows_every_row() {
+    let rows = 18;
+    let (fixture, menu, opener) = control_menu(290.0, rows);
+    let room = fixture.ctx().content_rect();
+    let rect = menu_rect(&fixture);
+    let (first, last) = ends(&fixture, rows);
+    let tall = last.bottom() - first.top();
+    assert!(tall > opener.top() - room.top() && tall > room.bottom() - opener.bottom(), "the rows ({tall}) fit on neither side of {opener:?}");
+    assert!(strips(&fixture, menu).is_none(), "the menu {rect:?} fits the window {room:?}: no strips");
+    assert!(room.contains_rect(rect) && rect.contains_rect(first) && rect.contains_rect(last), "every row shows inside the window: {rect:?}");
+    assert!(rect.intersects(opener), "the menu {rect:?} slides over its opener {opener:?}");
+}
+
+/// A menu of 18 rows that slides over the button opening it, `290` down the window, counting the rows it runs: the
+/// fixture, the count and the button's centre. Nothing is open yet.
+fn sliding_menu() -> (Fixture, Rc<Cell<usize>>, egui::Pos2) {
+    let ran = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(290.0);
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Control menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for at in 0..18 {
+                if MenuItem::new(row(at)).show(ui).ran {
+                    count.set(count.get() + 1);
+                }
+            }
+        });
+    });
+    fixture.settle();
+    let at = fixture.by_label("Open").expect("the opener").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    (fixture, ran, at)
+}
+
+/// The press opens the menu over its opener, so its release lands on a row: a click that did not move picks nothing.
+#[trial]
+fn a_plain_click_on_an_opener_whose_menu_slides_over_it_runs_no_row() {
+    let (mut fixture, ran, at) = sliding_menu();
+    fixture.frame(vec![pointer::press(at)]).settle();
+    let under = fixture.by_role(Role::MENU_ITEM).into_iter().find(|item| item.rect.contains(at)).map(|item| item.rect);
+    assert!(under.is_some(), "the menu slid over the pointer at {at:?}, so the release lands on a row");
+    fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(ran.get(), 0, "the release of a click that did not move runs no row");
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "the menu stays open after the click");
+}
+
+/// Press on the opener, drag to a row and release there: the row runs, wherever the menu was placed.
+#[trial]
+fn press_drag_release_from_an_opener_whose_menu_slides_over_it_runs_the_row() {
+    let (mut fixture, ran, at) = sliding_menu();
+    fixture.frame(vec![pointer::press(at)]).settle();
+    let target = fixture.by_label(&row(2)).expect("the third row").center();
+    assert!(target.distance(at) > 20.0, "the third row {target:?} lies away from the press at {at:?}");
+    fixture.frame(vec![pointer::moved(target)]).settle();
+    fixture.frame(vec![pointer::release(target)]).settle();
+    assert_eq!(ran.get(), 1, "the release after the drag runs the row under it");
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the pick closes the menu");
 }
 
 /// A tooltip at the pointer too tall for either side of it stays off the pointer: it opens on its preferred side,

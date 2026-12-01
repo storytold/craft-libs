@@ -13,7 +13,7 @@ use crate::runtime::shift::Shift;
 use craft_behavior::OwnerClass;
 use craft_behavior::overlay::Side;
 use egui::emath::TSTransform;
-use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, ViewportId};
+use egui::{Context, Id, IdMap, Pos2, Rect, ViewportId};
 use smallvec::SmallVec;
 
 /// A modal's backdrop.
@@ -327,7 +327,7 @@ pub(crate) struct Persist {
     /// A popup stands over a modal layer here, as of the last finished pass.
     popup_over_modal: bool,
     /// The layers that first showed while the primary button was held, until that press ends.
-    held_open: IdSet,
+    held_open: IdMap<HeldOpen>,
     /// The root frame and pass each shown layer first ran its body in, and for a layer of this window that shows in a
     /// popup window of its own, the pass it first asked for it in; gone with the layer's last entry.
     appeared: IdMap<(u64, u64)>,
@@ -626,20 +626,26 @@ pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side
             pass.sides.push((id, side));
         }
     });
-    let (down, released) = pointer::with_pass_raw(ctx, |read| {
+    let (down, released, at, slop) = pointer::with_pass_raw(ctx, |read| {
         let released = read.frame.as_ref().filter(|frame| frame.release == Some(craft_behavior::PointerButton::Primary)).map(|frame| frame.pos);
-        (read.primary_down, released)
+        (read.primary_down, released, read.frame.as_ref().and_then(|frame| frame.pos), read.frame.as_ref().map(|frame| frame.slop))
     });
+    let origin = if new && down { pointer::held_press_origin(ctx).or(at) } else { None };
     let release = with_persist(ctx, pass::current_viewport(ctx), |persist| {
         if exiting {
             return None;
         }
         // A layer that first shows while the primary button is held was opened by that press.
         if new && down {
-            persist.held_open.insert(id);
+            persist.held_open.insert(id, HeldOpen { origin, moved: false });
+        }
+        // The opening press counts as a drag once the pointer went past the slop from where it went down, even if it
+        // came back: as a native menu, only such a press's release picks the row under it.
+        if let (Some(held), Some(at), Some(slop)) = (persist.held_open.get_mut(&id), at, slop) {
+            held.moved |= held.origin.is_none_or(|origin| origin.distance(at) > slop);
         }
         match released {
-            Some(at) => persist.held_open.contains(&id).then_some(at).flatten(),
+            Some(at) => persist.held_open.get(&id).filter(|held| held.moved).and(at),
             None => {
                 if !down {
                     persist.held_open.remove(&id);
@@ -696,6 +702,13 @@ fn family_in(ctx: &Context, viewport: ViewportId, id: Id) -> Vec<Id> {
         }
     }
     out
+}
+
+/// The press that opened a layer while it is held: where it went down and whether it has gone past the slop since.
+#[derive(Clone, Copy, Debug)]
+struct HeldOpen {
+    origin: Option<Pos2>,
+    moved: bool,
 }
 
 /// Records that a primary press landed outside the layer `id`, its anchor and its family in this pass.

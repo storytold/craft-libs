@@ -63,7 +63,8 @@ impl Component for SafeMargins<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: SafeMarginsStyleKey) -> SafeMarginsStyle {
-        SafeMarginsStyle { metrics: Metrics::new(), color: cx.color(cx.tokens.color.overlay.line), cross: cx.tokens.size.handle.md }
+        // Reference marks over the picture, as the canvas grid is: in the grid's quiet ink, not the edit line's accent.
+        SafeMarginsStyle { metrics: Metrics::new(), color: cx.color(cx.tokens.color.overlay.grid), cross: cx.tokens.size.handle.md }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {

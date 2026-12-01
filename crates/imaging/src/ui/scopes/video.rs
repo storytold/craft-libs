@@ -284,6 +284,8 @@ impl<'a> VideoScopes<'a> {
 fn no_data(ui: &mut egui::Ui, look: ScopeCells, text: &Label, room: Rect) {
     let mut line = Text::new(text.clone());
     if look == ScopeCells::Plot {
+        // A placeholder in the dark field, in the muted ink the cell's name takes.
+        line = line.shade(Shade::Muted);
         let size = line.measure_in(ui, Proposal::Ideal).min(room.size());
         line.show_at(ui, Rect::from_center_size(room.center(), size));
     } else {
