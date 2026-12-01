@@ -635,7 +635,7 @@ impl<'a> Canvas<'a> {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
                 WheelAction::Pan(delta) if self.navigation.eased_wheel && wheel.unit == WheelUnit::Line => read.line_pan = delta,
                 // The eased wheel zoom owes a notch's zoom, which `settle` pays over this pass and the ones after.
-                WheelAction::Zoom(factor) if self.navigation.eased_wheel_zoom && eases_zoom(wheel) => {
+                WheelAction::Zoom(factor) if self.navigation.eased_wheel_zoom && eases_zoom(wheel, self.navigation.wheel) => {
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
                     let frame_dt = f64::from(cx.core.ctx.input(|input| input.stable_dt));
                     motion.wheel_zoom.feed(factor, at, now, frame_dt);
@@ -1174,10 +1174,13 @@ fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
     }
 }
 
-/// Whether the eased wheel zoom takes `wheel`'s zoom: a wheel notch under the zoom modifier (Cmd or Ctrl), whose
-/// deltas the wheel service turns into the share's zoom and never into scroll. A pinch (no modifier), a trackpad's
-/// steps and a step under 8 points of egui's wheel zoom speed (which egui leaves unsmoothed too) zoom at once.
-fn eases_zoom(wheel: &Wheel) -> bool {
+/// Whether the eased wheel zoom takes `wheel`'s zoom. Zoom with Scroll Wheel uses unmodified wheel notches
+/// that arrive as scroll. The zoom modifier (Cmd or Ctrl) sends its notches as a zoom factor.
+fn eases_zoom(wheel: &Wheel, scheme: WheelScheme) -> bool {
+    if scheme == WheelScheme::Zoom && !wheel.mods.cmd && !wheel.mods.ctrl && !wheel.mods.alt {
+        return matches!(wheel.unit, WheelUnit::Line | WheelUnit::Page) && !wheel.source.fingers() && wheel.zoom == 1.0 && wheel.touch_zoom == 1.0;
+    }
+
     /// The log of the factor of 8 points at egui's default wheel zoom speed (1/200 a point).
     const SMALLEST: f32 = 8.0 / 200.0;
     (wheel.mods.cmd || wheel.mods.ctrl) && wheel.source != WheelSource::Trackpad && wheel.zoom.ln().abs() >= SMALLEST

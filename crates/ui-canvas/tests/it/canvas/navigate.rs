@@ -853,6 +853,29 @@ fn an_eased_wheel_zoom_spreads_a_notch_over_the_frames_after_it_and_lands_where_
 }
 
 #[trial]
+fn zoom_with_scroll_wheel_eases_a_line_and_leaves_a_pinch_immediate() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::NONE);
+    let partial = view.get().zoom;
+    let target = before * WheelNavigation::NOTCH;
+    assert!(partial > before && partial < target, "the first frame pays part of the notch: {partial}");
+    fixture.idle(1);
+    assert!(view.get().zoom > partial, "the notch continues to zoom after the input frame");
+    fixture.idle(60);
+    let settled = view.get().zoom;
+    assert!((settled - target).abs() < 1e-3, "the wheel eases to exactly one notch: {settled}");
+    fixture.frame(vec![egui::Event::Zoom(1.2)]);
+    let pinched = view.get().zoom;
+    assert!((pinched / settled - 1.2).abs() < 1e-3, "the pinch applies its whole factor: {pinched}");
+    fixture.idle(5);
+    assert_eq!(view.get().zoom, pinched, "there is no remaining pinch motion");
+}
+
+#[trial]
 fn a_held_alt_key_is_in_the_wheels_modifiers_when_the_wheel_events_miss_it() {
     // Windows can report a held Alt in its key events and not in the wheel's modifier state.
     let alt_key = |pressed: bool, repeat: bool| egui::Event::Key {
