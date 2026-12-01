@@ -1,8 +1,8 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile,
-    TileBadge, TileFlag, TileMark, TilePartEvent, TileStatus, TileZoom,
+    BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge,
+    TileFlag, TileMark, TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};

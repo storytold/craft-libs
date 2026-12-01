@@ -292,7 +292,12 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
     let flow = Flow::new(input.row, env.direction.is_rtl());
     let content = input.trailing.x > 0.0;
     if input.side.shows_no_leaf(content) {
-        return Placed { label: Rect::NOTHING, control: hidden_control(&ctx, env, input, flow, label_gap(env)), trailing: Rect::NOTHING, caption: 0.0 };
+        return Placed {
+            label: Rect::NOTHING,
+            control: hidden_control(&ctx, env, input, flow, label_gap(env)),
+            trailing: Rect::NOTHING,
+            caption: 0.0,
+        };
     }
     let reset = scope::last_reset(&ctx, input.scope);
     let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };
