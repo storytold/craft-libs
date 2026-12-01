@@ -35,6 +35,9 @@ pub struct NavigationOptions {
     /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
     /// zooming; a trackpad and motion finer than a notch still zoom. Off.
     pub ctrl_wheel_sideways: bool,
+    /// Under Scroll on Windows/Linux, Ctrl+Shift and a discrete vertical mouse wheel pan one view width minus
+    /// 16 screen points. Independent of `ctrl_wheel_sideways`; other gestures retain their existing behavior. Off.
+    pub ctrl_shift_wheel_pages: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
     /// How many points a key move of the view steps. [`PageKey::SMALL_STEP`].
@@ -107,6 +110,7 @@ impl Default for NavigationOptions {
             touch_gestures: true,
             wheel: WheelScheme::default(),
             ctrl_wheel_sideways: false,
+            ctrl_shift_wheel_pages: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,

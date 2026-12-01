@@ -101,3 +101,123 @@ fn ctrl_shift_page_scrolling_leaves_unmeasured_devices_and_modifiers_independent
         assert_eq!(results.first(), results.last(), "{os:?} {modifiers:?} {source:?} lines={lines} enabled={enabled}");
     }
 }
+
+#[trial]
+fn the_narrow_page_option_works_without_the_broad_sideways_option() {
+    for os in [Platform::Windows, Platform::Linux] {
+        for source in [MouseWheelSource::Wheel, MouseWheelSource::Unknown] {
+            for zoom in [0.25, 1.0, 2.0] {
+                let mut options = NavigationOptions::default();
+                options.ctrl_shift_wheel_pages = true;
+                assert!(!options.ctrl_wheel_sideways);
+                let (mut fixture, view) = rig(os, 1456.0, zoom, options);
+                let before = view.get();
+                wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT, source);
+                let after = view.get();
+                assert!(((after.center.x - before.center.x) * zoom - (1456.0 - 16.0)).abs() < 1e-3);
+                assert_eq!(after.center.y, before.center.y);
+                assert_eq!(after.zoom, before.zoom);
+            }
+        }
+    }
+}
+
+#[trial]
+fn the_narrow_page_option_preserves_every_other_carrier_and_modifier() {
+    use craft_ui::canvas::WheelScheme;
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    for (os, scheme, delta, modifiers, source, unit) in [
+        (Platform::Windows, WheelScheme::Scroll, Vec2::new(0.0, -1.0), ctrl, MouseWheelSource::Wheel, MouseWheelUnit::Line),
+        (Platform::Linux, WheelScheme::Scroll, Vec2::new(0.0, -1.0), Modifiers::SHIFT, MouseWheelSource::Wheel, MouseWheelUnit::Line),
+        (Platform::Windows, WheelScheme::Scroll, Vec2::new(-1.0, 0.0), ctrl | Modifiers::SHIFT, MouseWheelSource::Wheel, MouseWheelUnit::Line),
+        (Platform::Linux, WheelScheme::Scroll, Vec2::new(-1.0, -1.0), ctrl | Modifiers::SHIFT, MouseWheelSource::Wheel, MouseWheelUnit::Line),
+        (
+            Platform::Windows,
+            WheelScheme::Scroll,
+            Vec2::new(0.0, -1.0),
+            ctrl | Modifiers::SHIFT | Modifiers::ALT,
+            MouseWheelSource::Wheel,
+            MouseWheelUnit::Line,
+        ),
+        (
+            Platform::Mac,
+            WheelScheme::Scroll,
+            Vec2::new(0.0, -1.0),
+            Modifiers::MAC_CMD | Modifiers::COMMAND | Modifiers::SHIFT,
+            MouseWheelSource::Wheel,
+            MouseWheelUnit::Line,
+        ),
+        (Platform::Windows, WheelScheme::Scroll, Vec2::new(0.0, -1.0), ctrl | Modifiers::SHIFT, MouseWheelSource::Trackpad, MouseWheelUnit::Line),
+        (Platform::Linux, WheelScheme::Scroll, Vec2::new(0.0, -0.5), ctrl | Modifiers::SHIFT, MouseWheelSource::Unknown, MouseWheelUnit::Line),
+        (Platform::Windows, WheelScheme::Scroll, Vec2::new(0.0, -16.0), ctrl | Modifiers::SHIFT, MouseWheelSource::Wheel, MouseWheelUnit::Point),
+        (Platform::Windows, WheelScheme::Zoom, Vec2::new(0.0, -1.0), ctrl | Modifiers::SHIFT, MouseWheelSource::Wheel, MouseWheelUnit::Line),
+    ] {
+        let mut results = Vec::new();
+        for enabled in [false, true] {
+            let mut options = NavigationOptions::default();
+            options.wheel = scheme;
+            options.ctrl_shift_wheel_pages = enabled;
+            let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
+            let before = view.get();
+            fixture.frame(vec![pointer::moved(before.rect.center())]);
+            fixture.frame(vec![egui::Event::MouseWheel { unit, delta, phase: TouchPhase::Move, modifiers, source }]);
+            results.push((view.get().center - before.center, view.get().zoom));
+        }
+        assert_eq!(results.first(), results.last(), "{os:?} {scheme:?} {delta:?} {modifiers:?} {source:?} {unit:?}");
+    }
+}
+
+#[trial]
+fn the_narrow_page_option_reads_raw_scroll_and_keeps_fine_gestures_fine() {
+    let ctrl_shift = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT;
+    for raw_scroll in [false, true] {
+        let mut options = NavigationOptions::default();
+        options.ctrl_shift_wheel_pages = true;
+        let (mut fixture, view) = rig(Platform::Windows, 1456.0, 1.0, options);
+        if raw_scroll {
+            fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::ALT);
+        }
+        let before = view.get();
+        wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), ctrl_shift, MouseWheelSource::Unknown);
+        assert!((view.get().center.x - before.center.x - 1440.0).abs() < 1e-3, "raw_scroll={raw_scroll}");
+
+        // A rounded whole step in the same fine gesture must not suddenly turn into a page.
+        wheel(&mut fixture, &view, Vec2::new(0.0, -0.5), ctrl_shift, MouseWheelSource::Unknown);
+        let fine = view.get();
+        wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), ctrl_shift, MouseWheelSource::Unknown);
+        assert!((view.get().center.x - fine.center.x).abs() < 100.0, "fine gesture is retained, raw_scroll={raw_scroll}");
+        fixture.advance(0.5);
+        let before_new_gesture = view.get();
+        wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), ctrl_shift, MouseWheelSource::Unknown);
+        assert!(
+            ((view.get().center.x - before_new_gesture.center.x) * before_new_gesture.zoom - 1440.0).abs() < 1e-3,
+            "a fresh whole-notch gesture pages again, raw_scroll={raw_scroll}"
+        );
+        fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = if raw_scroll { Modifiers::COMMAND } else { Modifiers::ALT });
+        fixture.advance(0.5);
+        let before_new_carrier = view.get();
+        wheel(&mut fixture, &view, Vec2::new(0.0, -1.0), ctrl_shift, MouseWheelSource::Unknown);
+        assert!(
+            ((view.get().center.x - before_new_carrier.center.x) * before_new_carrier.zoom - 1440.0).abs() < 1e-3,
+            "a new carrier does not inherit the legacy zoom timer, raw_scroll={raw_scroll}"
+        );
+    }
+}
+
+#[trial]
+fn the_narrow_page_option_preserves_native_pinch() {
+    for os in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut results = Vec::new();
+        for enabled in [false, true] {
+            let mut options = NavigationOptions::default();
+            options.ctrl_shift_wheel_pages = enabled;
+            let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
+            let before = view.get();
+            fixture.hold(Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT);
+            fixture.frame(vec![pointer::moved(before.rect.center()), egui::Event::Zoom(1.25)]);
+            results.push((view.get().center - before.center, view.get().zoom));
+        }
+        assert_eq!(results.first(), results.last(), "native pinch on {os:?}");
+        assert!(results[0].1 > 1.0, "native pinch still zooms");
+    }
+}
