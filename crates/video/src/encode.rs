@@ -93,6 +93,7 @@ impl TrackEncoderConfig {
         Ok(())
     }
 
+    #[cfg(any(feature = "vp8-encode", feature = "prores", feature = "dnx", feature = "apv-encode", feature = "ffv1", feature = "mjpeg"))]
     fn reject_all_intra_keyframes(&self, codec_name: &str) -> Result<(), VideoError> {
         if self.keyframe_interval.is_some_and(|interval| interval != 1) {
             return Err(VideoError::Unsupported(format!("{codec_name} encoder is all-intra; keyframe_interval must be 1")));
