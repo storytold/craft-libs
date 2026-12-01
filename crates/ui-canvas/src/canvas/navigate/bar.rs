@@ -126,7 +126,10 @@ impl<'a> NavigateBar<'a> {
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
             }),
             Members::Hand { options } => row.show(ui, |ui, _| {
-                Checkbox::new(Bind::bound(&mut options.scroll_all_windows)).label(words.navigate_scroll_all.clone()).show(ui);
+                Checkbox::new(Bind::bound(&mut options.scroll_all_windows))
+                    .label(words.navigate_scroll_all.clone())
+                    .tooltip(words.navigate_scroll_all_tooltip.clone())
+                    .show(ui);
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),
