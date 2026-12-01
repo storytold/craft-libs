@@ -91,7 +91,7 @@ pub struct RunWord<K> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WordRunStyle {
-    /// The gap between words on a line.
+    /// The run's metrics; words on a line sit the font's own space apart.
     #[style(metrics)]
     metrics: Metrics,
     #[style(focus)]
@@ -111,10 +111,6 @@ pub struct WordRunStyle {
     match_fill: StyleColor,
     /// The corners of a word's fill.
     radius: CornerRadius,
-    /// The room on each side of a word's text, inside its fill.
-    pad: f32,
-    /// The room a word's text leaves in its fill on both sides together.
-    pad_total: f32,
 }
 
 /// A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and
@@ -259,7 +255,7 @@ fn place(wants: &[f32], room: f32, gap: f32) -> Placement {
 
 /// The words measured and placed.
 struct Arranged {
-    /// The width each word wants: its text and padding.
+    /// The width each word wants: its text.
     wants: Vec<f32>,
     /// A line's height: the tallest word.
     line: f32,
@@ -280,16 +276,18 @@ impl Arranged {
     }
 }
 
-/// Measures `words` in the run's role and flows them into `room`. At the least proposal the room is the widest word,
-/// so each word keeps its whole text.
+/// Measures `words` in the run's role and flows them into `room`, a space of the role's font apart, as text sets its
+/// words. At the least proposal the room is the widest word, so each word keeps its whole text.
 fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
     let role = cx.style.text.role;
     let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, role), f32::INFINITY).size()).collect();
-    let pad_total = cx.style.pad_total;
-    let wants: Vec<f32> = sizes.iter().map(|size| size.x + pad_total).collect();
-    let line = sizes.iter().map(|size| size.y).fold(cx.layout_at(&TextRun::new("x").role(role), f32::INFINITY).size().y, f32::max);
+    let wants: Vec<f32> = sizes.iter().map(|size| size.x).collect();
+    let one = cx.layout_at(&TextRun::new("x").role(role), f32::INFINITY).size();
+    // The space's own advance: a lone or trailing space may be laid out as nothing, so it is read between two letters.
+    let space = (cx.layout_at(&TextRun::new("x x").role(role), f32::INFINITY).size().x - 2.0 * one.x).max(0.0);
+    let line = sizes.iter().map(|size| size.y).fold(one.y, f32::max);
     let room = if cx.proposal == Proposal::Min { wants.iter().copied().fold(0.0, f32::max).min(room) } else { room };
-    Arranged { placement: place(&wants, room, cx.gap()), wants, line }
+    Arranged { placement: place(&wants, room, space), wants, line }
 }
 
 impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> {
@@ -310,11 +308,9 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
         let fill = Stateful::new(clear)
             .off(States::new(clear, cx.color(state.hover), cx.color(state.pressed), clear))
             .on(States::new(picked, picked, picked, picked));
-        let gap = cx.tokens.space.gap.tight;
-        // A word's fill is a chip, not a control: its text sits at the chip padding, so the words read spaced as text.
-        let pad = cx.tokens.space.pad.chip;
+        // A word's fill lies under its text alone, as a text selection does; the words keep text spacing.
         WordRunStyle {
-            metrics: Metrics::new().gap(gap),
+            metrics: Metrics::new(),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             faint: TextLook::new(TypeRole::Body, Stateful::new(faint).off(States::new(faint, faint, faint, off))),
@@ -330,8 +326,6 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
             fill,
             match_fill: cx.color(state.r#match),
             radius: UiTokens::corner(cx.tokens.shape.radius.sm),
-            pad,
-            pad_total: 2.0 * pad,
         }
     }
 
@@ -460,8 +454,7 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
             };
             let color = cx.resolve_part(part, &look.color);
             let run = word_text(word, look.role).color(color).elide();
-            let text = rect.shrink2(vec2(style.pad, 0.0));
-            draw.text(text, &run);
+            draw.text(rect, &run);
         }
     }
 
