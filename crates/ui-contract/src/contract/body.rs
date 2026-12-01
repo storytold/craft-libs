@@ -23,6 +23,7 @@ mod reorder;
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
+mod view;
 mod window;
 
 pub(crate) use open::unshown;
