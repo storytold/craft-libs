@@ -1201,3 +1201,25 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_composition() {
         assert_eq!(values[1].get(), Some(13.0), "the new target still accepts fresh input");
     }
 }
+
+/// A click on the text of a font size box (`PresetClick::OpensList`) opens its presets list, by pointer and by an
+/// accessibility click alike; a plain field with presets keeps the click for the caret.
+#[trial]
+fn a_click_on_the_text_opens_the_presets_list_when_the_field_asks_for_it() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PresetClick;
+    let open_after_click = |preset_click: PresetClick| {
+        let presets: Vec<Entry<NumberPick>> = [8, 12, 18].map(|n| Entry::new(NumberPick::Number(f64::from(n)), format!("{n}"))).to_vec();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = Some(START);
+            NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).preset_click(preset_click).show(ui);
+        });
+        fixture.in_room(craft_ui::testing::Room::Window);
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.by_label("12").is_some()
+    };
+    assert!(!open_after_click(PresetClick::Caret), "a plain field keeps a click on its text for the caret");
+    assert!(open_after_click(PresetClick::OpensList), "a font size box opens its list on a click on its text");
+}

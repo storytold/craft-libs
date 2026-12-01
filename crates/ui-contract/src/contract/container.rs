@@ -400,6 +400,10 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
+    /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
+    /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
+    pub os_title: bool,
 }
 
 impl HeaderRegion {
@@ -415,7 +419,14 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            os_title: false,
         }
+    }
+
+    /// Whether the OS title bar stands for the header (see [`HeaderRegion::os_title`]).
+    pub const fn os_title(mut self, on: bool) -> Self {
+        self.os_title = on;
+        self
     }
 
     /// The surface of a band behind the header.
