@@ -313,7 +313,7 @@ impl<'a> AboutDialog<'a> {
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
         // FilmCraft's production sized it; the tab shown in the last pass decides.
-        let wide_id = ui.id().with("about-dialog-wide");
+        let wide_id = ui.scope_id().with("about-dialog-wide");
         let wide_tab = layout == AboutLayout::Column && ui.data(|data| data.get_temp::<bool>(wide_id)).unwrap_or(false);
         if layout == AboutLayout::Listed || wide_tab {
             dialog = dialog.least_width(LeastWidth::WideDialog);
