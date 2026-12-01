@@ -4,7 +4,7 @@ use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, Granularity, MoveMods, NavMove};
 use craft_ui::canvas::{Canvas, NavigationOptions, PageKey};
 use craft_ui::contract::ShowContainer as _;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -88,6 +88,29 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
             } else {
                 assert_eq!(home.center, Point::new(1500.0, 1000.0), "ordinary navigation resumes the fitting-document clamp");
             }
+
+            let wheel = |modifiers| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND);
+            let before_pan = view.get();
+            fixture.frame(vec![pointer::moved(before_pan.rect.center()), wheel(Modifiers::NONE)]).idle(3);
+            let panned = view.get();
+            assert_ne!(panned.center, before_pan.center, "the ordinary wheel can leave the corner jump");
+            fixture.idle(3);
+            assert_eq!(view.get(), panned, "the pan stays settled after leaving the corner jump");
+
+            fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND);
+            let before_zoom = view.get();
+            fixture.frame(vec![pointer::moved(before_zoom.rect.center()), wheel(Modifiers::ALT)]).idle(3);
+            let zoomed = view.get();
+            assert!(zoomed.zoom > before_zoom.zoom, "Alt-wheel can zoom after the corner jump");
+            fixture.idle(3);
+            assert_eq!(view.get(), zoomed, "the zoom stays settled after the corner jump");
         }
     }
 }
