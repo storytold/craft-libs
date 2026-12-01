@@ -84,6 +84,18 @@ pub enum PictureEdge {
     Fill,
 }
 
+/// Where a card shows that it is selected or current.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+pub enum CardMark {
+    /// The accent ring round the card's picture.
+    #[default]
+    Picture,
+    /// The accent outline round the whole card, picture and caption, with no ring round the picture: a library whose
+    /// card is the thing chosen (graphics templates).
+    Card,
+}
+
 /// How a text glyph sizes its cell.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -496,6 +508,10 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     picture_edge: PictureEdge,
+    /// Where a card shows that it is selected or current: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    card_mark: CardMark,
     /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
     #[prop(into)]
     paper: Option<DataColor>,
@@ -619,6 +635,7 @@ impl<'a> Tile<'a> {
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
             picture_edge: PictureEdge::Open,
+            card_mark: CardMark::Picture,
             paper: None,
             icon_zoom: None,
             detail: None,
@@ -1049,7 +1066,11 @@ impl Component for Tile<'_> {
             .when(Flags::CURRENT, accent);
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         let rest = if framed { thin } else { 0.0 };
-        let ring_width = if key.action_place == TileActionPlace::Band || filled {
+        let page_card = key.card && key.card_text.page();
+        // A card marked as a whole (`CardMark::Card`) has no ring round its picture; it is outlined as a band tile is.
+        let card_marked = key.card && key.card_mark == CardMark::Card;
+        let whole = key.action_place == TileActionPlace::Band || page_card || card_marked;
+        let ring_width = if key.action_place == TileActionPlace::Band || filled || card_marked {
             Stateful::new(0.0)
         } else {
             Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
@@ -1058,16 +1079,15 @@ impl Component for Tile<'_> {
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
         let gap = if framed { tokens.space.gap.tight } else { 0.0 };
         let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
-        let halo_width = if key.action_place == TileActionPlace::Band || framed || filled {
+        let halo_width = if key.action_place == TileActionPlace::Band || framed || filled || card_marked {
             Stateful::new(0.0)
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
         };
         let radius = UiTokens::corner(tokens.shape.radius.control);
         let mut surface = SurfaceLook::new(fill).radius(radius);
-        let page_card = key.card && key.card_text.page();
-        if key.action_place == TileActionPlace::Band || page_card {
-            // A band tile or a page card has no ring round its picture: the selected tile is outlined as a whole.
+        if whole {
+            // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
             let (line, accent) = (c(clear), c(colors.accent.solid));
             surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
         }

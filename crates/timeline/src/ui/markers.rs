@@ -48,6 +48,51 @@ pub enum MarkerNames {
     Tooltip,
 }
 
+/// Where a timeline's markers stand against its [`TimelineRuler`](super::TimelineRuler), app-wide. An app sets it once
+/// at its root (`RootEnv::values`); the ruler and [`show_ruler_with_markers`] read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MarkerPlacement {
+    /// The marker strip is its own row over the ruler.
+    #[default]
+    Beside,
+    /// The flags stand in a row along the ruler's top, on its fill, over the work-area bar; their hit areas reach over
+    /// the bar's top edge, and a press where they overlap takes the marker (Premiere's, FilmCraft's).
+    InRuler,
+}
+
+/// The marker strip's height under the app's [`MarkerNames`]: a control high with names beside the flags, a small icon
+/// with flags only. The ruler's marker row under [`MarkerPlacement::InRuler`] is as high.
+pub(crate) fn strip_height(cx: &StyleCx<'_>) -> f32 {
+    match cx.env::<MarkerNames>() {
+        MarkerNames::Beside => cx.control().height,
+        MarkerNames::Tooltip => cx.tokens.size.icon.sm,
+    }
+}
+
+/// Shows `strip` and `ruler` as the app's [`MarkerPlacement`] places them, in a vertical layout: beside, the strip
+/// over the ruler; in the ruler, the ruler and then the strip over the ruler's marker row
+/// ([`TimelineRulerResponse::markers`](super::ruler::TimelineRulerResponse::markers)), so the flags lie above the
+/// ruler's parts and a press where they overlap takes the marker.
+pub fn show_ruler_with_markers(
+    ui: &mut egui::Ui,
+    strip: MarkerStrip<'_>,
+    ruler: super::TimelineRuler<'_>,
+) -> (MarkerStripOutput, super::ruler::TimelineRulerResponse) {
+    use craft_ui::contract::Show as _;
+    if craft_ui::runtime::env::Env::of(ui).view().get::<MarkerPlacement>() == MarkerPlacement::InRuler {
+        let ruler = ruler.show(ui);
+        if let Some(row) = ruler.markers {
+            return (strip.show_at(ui, row), ruler);
+        }
+        // A ruler with no marker row (the lane look) keeps the strip beside it.
+        return (strip.show(ui), ruler);
+    }
+    let strip = strip.show(ui);
+    (strip, ruler.show(ui))
+}
+
 craft_ui::words! {
     /// The marker strip's and the Marker dialog's words, English by default.
     #[non_exhaustive]
@@ -332,16 +377,13 @@ impl Component for MarkerStrip<'_> {
         MarkerStripStyle {
             metrics: Metrics::new(),
             names,
+            height: strip_height(cx),
             name: cx.color(tokens.color.text.normal),
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
             bin_idle: cx.color(tokens.color.text.muted),
             bin_hot: cx.color(tokens.color.accent.solid),
             flag_width: tokens.size.handle.md,
-            height: match names {
-                MarkerNames::Beside => cx.control().height,
-                MarkerNames::Tooltip => tokens.size.icon.sm,
-            },
             reach: tokens.size.hit.target,
             pad: tokens.space.gap.inline,
             cap_gap: tokens.space.gap.tight,
@@ -372,7 +414,9 @@ impl Component for MarkerStrip<'_> {
             let x = axis.x_of(marker.start, rect.left());
             // A range marker whose flag is out of view keeps its end and band in view: only the flag goes.
             if reached.contains(&x) {
-                let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.top() + height));
+                // A flag's and an end's hit areas fill the strip's rect, which a host may reach over what lies under the
+                // drawn flags (the work-area bar's top edge, `MarkerPlacement::InRuler`).
+                let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom()));
                 let tip =
                     [marker.name.as_str(), marker.comment.as_str()].iter().filter(|text| !text.is_empty()).copied().collect::<Vec<_>>().join("\n");
                 let part = cx
@@ -387,7 +431,7 @@ impl Component for MarkerStrip<'_> {
                 any = true;
             }
             if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| reached.contains(end)) {
-                let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.top() + height));
+                let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.bottom()));
                 cx.part(MARKER_END.at(marker.id.0), hit)
                     .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Handle, 0))

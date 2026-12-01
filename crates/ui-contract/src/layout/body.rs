@@ -1287,9 +1287,11 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
 ///
 /// The column's width counts the rows' label group (`report_rows_extent`): a row that ran before the widest label
-/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one, and is swept
-/// again at that width when it is wider than the first sweep found. A row swept at the narrower width would wrap where
-/// the real run, at the container's width, gives it one line.
+/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one. It counts
+/// the least width its container shows it at too (`Scoped::shown_least`): a dialog wider than its rows shows them
+/// across its own width. It is swept again at that width when it is wider than the first sweep found. A row swept at
+/// the narrower width would wrap, or a multi-line field there grow taller, where the real run, at the container's
+/// width, gives it fewer lines.
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
@@ -1326,8 +1328,8 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let column = rect.width().max(extent);
-        let again = narrowest < column - 0.5 || laid_out || extent > rect.width() + 0.5;
+        let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
+        let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5;
         ((inner, rect, again, column), again)
     });
     // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.

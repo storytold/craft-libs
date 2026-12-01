@@ -7,12 +7,12 @@ use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::DragEvent;
-use crate::ui::markers::MarkerStrip;
+use crate::ui::markers::{MarkerNames, MarkerPlacement, MarkerStrip, show_ruler_with_markers};
 use crate::ui::view::TimelineView;
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::layout_components::Stack;
-use craft_ui::runtime::env::Message;
+use craft_ui::runtime::env::{Message, with_env};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -116,6 +116,31 @@ fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
             })
             .inner
     })
+}
+
+/// The flags in the ruler under [`MarkerPlacement::InRuler`], names in their tooltips: they stand in a row along the
+/// ruler's top, over the work-area bar, and a press where they overlap takes the marker.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Markers in the ruler")]
+fn markers_in_the_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, work_area, render } = data.value("inRuler", Demo::at(Tick::ZERO, SECOND_ZOOM));
+    let markers = markers();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(MarkerPlacement::InRuler);
+            overrides.values.set(MarkerNames::Tooltip);
+        },
+        |ui| {
+            in_view(ui, view, |ui| {
+                Stack::new()
+                    .show(ui, |ui, _| {
+                        let strip = MarkerStrip::new("Markers", &markers);
+                        show_ruler_with_markers(ui, strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).1
+                    })
+                    .inner
+            })
+        },
+    )
 }
 
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Frames")]

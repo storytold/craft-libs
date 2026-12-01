@@ -94,6 +94,42 @@ fn a_panel_menu_command_reaches_the_group_whose_button_opened_it() {
     assert_eq!(floated, vec![2], "Float reaches the group whose menu ran it");
 }
 
+/// A host whose panels have one row of their own, a submenu named Host Rows.
+struct Hosted;
+
+impl DockPanels<usize> for Hosted {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Submenu("Host Rows".into(), Vec::new())]
+    }
+}
+
+/// `DockMenuOrder::DockFirst` lists the dock's rows before the host's, Close Panel before Undock Panel; the default
+/// lists the host's rows first.
+#[trial]
+fn a_dock_first_panel_menu_lists_closing_then_floating_then_the_host_rows() {
+    use craft_ui::docking::DockMenuOrder;
+    let tops = |config: DockConfig| {
+        let root = Node::tabs(vec![0usize, 1], 0);
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(Specs);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Hosted, config.clone()).show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+        fixture.click(&button).idle(2);
+        let top = |label: &str| fixture.by_label(label).map(|row| row.rect.top()).unwrap_or_else(|| panic!("the menu lists {label}"));
+        (top("Host Rows"), top("Close Panel"), top("Undock Panel"))
+    };
+    let (host, close, undock) = tops(DockConfig::default());
+    assert!(host < undock && host < close, "by default the host's rows come first: {host} {close} {undock}");
+    let (host, close, undock) = tops(DockConfig::default().menu_order(DockMenuOrder::DockFirst));
+    assert!(close < undock, "Close Panel comes before Undock Panel: {close} {undock}");
+    assert!(undock < host, "the dock's rows come before the host's: {undock} {host}");
+}
+
 /// The group's header parts at its end edge come after its tabs in Tab order, in the order they sit: the drag band,
 /// then the panel menu button.
 #[trial]
