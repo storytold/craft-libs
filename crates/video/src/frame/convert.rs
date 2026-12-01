@@ -700,7 +700,6 @@ impl TryFrom<crate::vc2::Frame> for VideoFrame {
             FieldOrder::BottomFieldFirst
         };
         f.sar = sar(p.par_num, p.par_den);
-        f.pts = Some(i64::from(p.picture_number));
         Ok(f)
     }
 }
