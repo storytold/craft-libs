@@ -530,15 +530,15 @@ impl UvGBuffer {
                             // and edges that merely cross. A texel counts once however many
                             // triangles write it. The inside test above takes centers within its
                             // tolerance. Exact orientation classifies a center strictly inside the
-                            // triangle as an interior hit. A center outside it covers the texel only
-                            // when no other triangle has, and never counts as an overlap.
+                            // triangle as an interior hit. A center outside it writes the texel only
+                            // when no geometric hit has written it, and never counts as an overlap.
                             // The half-integer center and scaled UVs are exact texel coordinates.
                             let p_f64 = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
                             let exact = [orientation(pb_f64, pc_f64, p_f64), orientation(pc_f64, pa_f64, p_f64), orientation(pa_f64, pb_f64, p_f64)]
                                 .map(|v| v * sign);
                             if exact.iter().any(|v| *v < 0.0) {
                                 if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i))
-                                    && *slot == NO_TRI
+                                    && (*slot == NO_TRI || *seen == Contact::Outside)
                                 {
                                     *seen = Contact::Outside;
                                     *slot = t;
@@ -759,6 +759,21 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
         assert_eq!((g.covered_count(), g.overlaps), (1, 0));
         assert_eq!(g.tri[0], 1);
+    }
+
+    #[test]
+    fn tolerance_only_hits_use_the_last_listed_triangle() {
+        let d = 2.0f32.powi(-23);
+        let uv = [Vec2::new(0.0, 0.5 + d), Vec2::new(1.0, 0.5 + d), Vec2::new(0.5, 1.0)].repeat(2);
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!(g.tri[0], 1);
+        assert_eq!(g.overlaps, 0);
+        let (a, b) = (SubMesh { start: 0, count: 3, ..m.submeshes[0].clone() }, SubMesh { start: 3, count: 3, ..m.submeshes[0].clone() });
+        m.submeshes = vec![b, a];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!(g.tri[0], 0);
+        assert_eq!(g.overlaps, 0);
     }
 
     #[test]
