@@ -204,8 +204,7 @@ pub(crate) fn parse_qt_palette(table: &[u8]) -> Option<[u8; 768]> {
     let mut palette = [0; 768];
     for position in 0..entries.min(256) {
         let entry = &payload[position * 8..(position + 1) * 8];
-        let index =
-            if flags & 0x8000 != 0 { position } else { usize::from(u16::from_be_bytes([entry[0], entry[1]])) };
+        let index = if flags & 0x8000 != 0 { position } else { usize::from(u16::from_be_bytes([entry[0], entry[1]])) };
         if index >= 256 {
             continue;
         }

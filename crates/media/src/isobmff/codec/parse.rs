@@ -131,7 +131,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
         v.depth = c.u16()?;
         let ctab = c.i16()?;
-        let color_table = if matches!(f, b"cvid" | b"CVID") && ctab == 0 { parse_qt_color_table(&mut c) } else { None };
+        let color_table = parse_sample_entry_color_table(&mut c, f, ctab);
         let mut codec = None;
         let mut bitrate = None;
         let mut log_seen = false;
@@ -285,6 +285,10 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
 fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
     *slot = if *seen { None } else { value };
     *seen = true;
+}
+
+fn parse_sample_entry_color_table(c: &mut Cur<'_>, fourcc: &[u8; 4], ctab: i16) -> Option<Vec<u8>> {
+    (matches!(fourcc, b"cvid" | b"CVID") && ctab == 0).then(|| parse_qt_color_table(c)).flatten()
 }
 
 fn parse_qt_color_table(c: &mut Cur<'_>) -> Option<Vec<u8>> {
