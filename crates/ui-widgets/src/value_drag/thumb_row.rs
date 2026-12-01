@@ -1318,7 +1318,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             let state = cx.core.part_state_lit(part, track::lit(running, hovered, i));
             if blocks {
                 let line = PaintShape::Path(vec![pos2(xs[i], top), pos2(xs[i], thumbs.bottom())]);
-                let width = if matches!(state.state, craft_theme::State::Hover | craft_theme::State::Pressed) { StrokeWidth::Thick } else { StrokeWidth::Medium };
+                let width = if matches!(state.state, craft_theme::State::Hover | craft_theme::State::Pressed) {
+                    StrokeWidth::Thick
+                } else {
+                    StrokeWidth::Medium
+                };
                 match rules.thumbs[i].face {
                     Some(face) => draw.stroke(&line, width, face),
                     None => draw.stroke(&line, width, state.resolve(&style.face)),
