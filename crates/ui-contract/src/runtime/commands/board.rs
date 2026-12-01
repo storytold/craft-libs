@@ -2091,7 +2091,7 @@ pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
             let home = board.scope_of(command);
             keys.keymap.bindings(command).iter().any(|binding| {
                 let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
-                binding.trigger.effective(platform) == trigger && keys.scopes.iter().any(|around| *around == scope)
+                binding.trigger.effective(platform) == trigger && keys.scopes.contains(&scope)
             })
         };
         let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
