@@ -505,7 +505,7 @@ crates/raster3d/tests/it/reference/pdfcraft.rs are adapted from:
 
 The disc image writers and readers in crates/udf (craft-udf) are ported from:
 - DiscCraft, crates/udf (disccraft-udf: src/desc.rs, udf250.rs, iso9660.rs, image.rs, tree.rs,
-  rom.rs, read.rs and their tests), revision 50d8ea9e.
+  rom.rs, read.rs and their tests), revision d010580.
   https://github.com/mOqOm/DiscCraft
   Copyright (c) 2026 the DiscCraft contributors.
   Licensed MIT OR Apache-2.0. The format code is clean-room work from ECMA-167, OSTA UDF 1.02 and
