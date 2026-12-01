@@ -4093,6 +4093,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-sbs-eval"
+version = "0.1.0"
+dependencies = [
+ "craft-material-graph",
+ "craft-mcmat",
+ "craft-sbs",
+ "roxmltree 0.21.2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-scopes"
 version = "0.1.0"
 dependencies = [

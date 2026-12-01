@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-sbs-eval (new)
+
+- Evaluates the SBS entry graph of an MCMAT v3 material to floating-point texture maps on the
+  shared node-graph evaluator, with node, size, input and resource limits. Moved from ModelCraft.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs
