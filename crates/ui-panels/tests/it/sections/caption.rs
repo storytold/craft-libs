@@ -43,6 +43,41 @@ fn an_overline_section_shows_its_title_in_capitals_with_no_rule() {
     assert!(section_lines > lines, "no rule above an overline");
 }
 
+/// The header's height, and the filled shapes as wide as most of the room and as high as the header that a collapsible
+/// section paints with the pointer over its title, under `look`.
+fn header_under_pointer(look: craft_ui::sections::SectionHeaderLook) -> (f32, usize) {
+    let mut fixture = Fixture::new(|ui| {
+        Section::new("Audio").show(ui, |ui, _| {
+            ui.label("body");
+        });
+    });
+    fixture.root_value(look).room(ROOM).settle();
+    let header = fixture.by_role(craft_ui::contract::Role::HEADING).first().expect("the header is a heading").rect;
+    let over = vec![egui::Event::PointerMoved(header.center())];
+    fixture.frame_shapes_with(over.clone());
+    let fills = fixture
+        .frame_shapes_with(over)
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect.rect),
+            _ => None,
+        })
+        .filter(|rect| rect.width() >= ROOM.x / 2.0 && rect.height() >= header.height() / 2.0 && rect.contains(header.center()))
+        .count();
+    (header.height(), fills)
+}
+
+/// An app whose section headers are one wide button (`SectionHeaderLook::Row`) gets a header lower than a panel header
+/// that tints its whole row under the pointer; the panel look leaves the row unfilled.
+#[trial]
+fn a_row_look_header_is_lower_and_tints_its_row_under_the_pointer() {
+    use craft_ui::sections::SectionHeaderLook;
+    let ((panel_height, panel_fills), (row_height, row_fills)) =
+        (header_under_pointer(SectionHeaderLook::Panel), header_under_pointer(SectionHeaderLook::Row));
+    assert!(row_fills > panel_fills, "the hovered header row takes a fill under Row ({row_fills}) that it lacks under Panel ({panel_fills})");
+    assert!(row_height < panel_height, "the Row header ({row_height}) is lower than the panel-high one ({panel_height})");
+}
+
 /// The height of a sub-heading's title row under `row`.
 fn subheading_height(row: craft_ui::sections::QuietTitleRow) -> f32 {
     let mut fixture = Fixture::new(|ui| {

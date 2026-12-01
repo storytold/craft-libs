@@ -11,10 +11,10 @@ use crate::contract::{
 };
 use crate::controls::disclosure::Disclosure;
 use crate::menu::Menu;
-use crate::primitives::{IconSpec, Span, TextRun};
+use crate::primitives::{IconSpec, PaintShape, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, Stateful, States};
@@ -70,6 +70,19 @@ pub enum QuietTitleRow {
     /// A text row (`size.row.text`): VectorCraft's, whose sub-headings and kind line are a line of text over their
     /// fields.
     Text,
+}
+
+/// The row a `Section`-strength header stands in. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SectionHeaderLook {
+    /// A panel header high (`size.panel_header`); the disclosure's own glyph shows the hover.
+    #[default]
+    Panel,
+    /// One wide button a control high: the whole row of a header that opens and shuts its section takes the hover tint
+    /// (`state.hover`) while the pointer is over it, as a list row does. FilmCraft's.
+    Row,
 }
 
 /// Where a title row's title stands along the row.
@@ -205,6 +218,8 @@ pub struct TitleRowStyle {
     /// Whether the row is a quiet title's text row (`QuietTitleRow::Text`), as tall as it must be to hold its title
     /// on its centre line.
     text_row: bool,
+    /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
+    hover: Option<StyleColor>,
 }
 
 /// An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional
@@ -407,9 +422,11 @@ impl Component for TitleRow<'_> {
         let text = &cx.tokens.color.text;
         let text_row = !key.strength.ruled() && cx.env::<QuietTitleRow>() == QuietTitleRow::Text;
         let quiet = if text_row { cx.tokens.size.row.text } else { cx.control().height };
+        let row_look = key.strength == HeaderStrength::Section && cx.env::<SectionHeaderLook>() == SectionHeaderLook::Row;
         let (height, role, shade) = match key.strength {
             HeaderStrength::Normal => (cx.control().height, TypeRole::Label, text.normal),
             HeaderStrength::Strong => (cx.tokens.size.panel_header, TypeRole::Title, text.normal),
+            HeaderStrength::Section if row_look => (cx.control().height, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Section => (cx.tokens.size.panel_header, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Heading => (cx.tokens.size.panel_header, TypeRole::Heading, text.normal),
             HeaderStrength::Caption => (quiet, TypeRole::Label, text.faint),
@@ -431,6 +448,7 @@ impl Component for TitleRow<'_> {
             focus: cx.focus_look(),
             action: cx.control().height,
             text_row,
+            hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
         }
     }
 
@@ -539,6 +557,12 @@ impl Component for TitleRow<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<SectionWords>();
         let value = cx.value().copied().unwrap_or(false);
+        // Under the hover tint the whole disclosure row, lead and title band, is one target: it tints as one.
+        if let (Lead::Disclosure(_), Some(hover)) = (&self.lead, cx.style.hover)
+            && (cx.part(TITLE).hovered || cx.part(LEAD).hovered)
+        {
+            ui.draw().fill(&PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), hover);
+        }
         match &self.lead {
             Lead::None => {}
             Lead::Disclosure(_) => {
