@@ -3,7 +3,7 @@
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CanvasView, MotionMode};
 use craft_keymap::Platform;
-use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewTarget, tool_pass};
+use craft_ui::canvas::{Canvas, CanvasScrollbars, HandTool, NavigationOptions, ScrollBounds, ToolHost, ViewTarget, easing_view, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
@@ -132,7 +132,8 @@ fn overscroll_off_one_axis_strip_stays_visible_during_animated_zoom() {
             let view = Rc::new(Cell::new(start));
             let space = Rc::new(Cell::new(None));
             let ease = Rc::new(Cell::new(None));
-            let (given, seen, asked) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&ease));
+            let recorded = Rc::new(Cell::new(None));
+            let (given, seen, asked, saved) = (Rc::clone(&view), Rc::clone(&space), Rc::clone(&ease), Rc::clone(&recorded));
             let mut navigation = NavigationOptions::default();
             navigation.overscroll = false;
             navigation.animated_zoom = true;
@@ -145,6 +146,7 @@ fn overscroll_off_one_axis_strip_stays_visible_during_animated_zoom() {
                 let output = canvas.show_at(ui, rect, |_, _| {});
                 given.set(output.output.view.unwrap_or(given.get()));
                 seen.set(output.output.space);
+                saved.set(easing_view(ui.ctx(), output.response.id));
             });
             fixture.motion(MotionMode::Full).pixels_per_point(1.0).room(room).settle();
             let mut target = start;
@@ -153,13 +155,37 @@ fn overscroll_off_one_axis_strip_stays_visible_during_animated_zoom() {
             view.set(target);
             ease.set(Some(start));
             let mut intermediate = 0;
+            let mut restart_from = None;
+            let mut restarted = None;
             for _ in 0..60 {
                 fixture.frame(vec![]);
                 let space = space.get().expect("the canvas publishes its display view");
                 assert_eq!(space.target(), target, "the retained target stays unchanged");
+                if let Some(previous) = restart_from.take() {
+                    assert_eq!(space.view, previous, "a restarted ease begins at the view actually displayed");
+                }
+                if let Some(from) = restarted {
+                    let from: CanvasView = from;
+                    let fraction = (space.view.zoom - from.zoom) / (target.zoom - from.zoom);
+                    let expected = from.center.lerp(target.center, fraction);
+                    assert!((space.view.center - expected).hypot() < 1e-6, "a restarted ease follows the camera actually displayed");
+                }
                 if space.easing() && space.view.zoom > 1.56 && space.view.zoom < 1.79 {
                     intermediate += 1;
-                    assert_corner_strip(space.view, document, end);
+                    let corner = if end { Point::new(document.width, document.height) } else { Point::ZERO };
+                    let at = space.view.to_screen(corner);
+                    let kept = if end { at - rect.min } else { rect.max - at };
+                    assert!(kept.x >= 99.9 && kept.y >= 99.9, "the displayed image retains at least a 100-point strip: {kept:?}");
+                    assert_eq!(recorded.get(), Some(space.view), "outside-pass coordinate consumers see the displayed view");
+                    if intermediate == 1 {
+                        target.zoom = 1.75;
+                        target.center = Point::new(document.width / 2.0, document.height / 2.0);
+                        CanvasScrollbars::clamp_image(&mut target, document_rect);
+                        view.set(target);
+                        ease.set(Some(space.view));
+                        restart_from = Some(space.view);
+                        restarted = Some(space.view);
+                    }
                 }
                 if !space.easing() {
                     break;
