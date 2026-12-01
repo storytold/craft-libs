@@ -205,8 +205,23 @@ impl Extras<'_> {
     }
 }
 
+/// How every prompt is laid out. An app sets it once at its root (`RootEnv::values`); the default is the app's dialog
+/// look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum PromptLook {
+    /// As the app's other dialogs: its title alignment, frame margin and line spacing.
+    #[default]
+    Dialog,
+    /// A message box apart from the app's form dialogs: the title at the start edge whatever `DialogTitleAlign` the
+    /// app sets, the larger frame margin, the message and paragraphs a section gap apart, and content at least a
+    /// paragraph's line wide (`size.dialog.wrap`). FilmCraft's.
+    Message,
+}
+
 /// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer.
+/// and one footer button per answer. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and
@@ -366,26 +381,47 @@ impl<'a> Prompt<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
+        let message_look = Env::of(ui).get::<PromptLook>() == PromptLook::Message;
+        let gap = if message_look {
+            // A message box: the dialog is as wide as a paragraph's line (the token a palette's box also takes).
+            dialog = dialog.roomy(true).least_width(crate::contract::LeastWidth::Palette);
+            Gap::Section
+        } else {
+            Gap::Stack
+        };
         let mut extras = extras;
-        let shown = dialog.show(ui, |ui, _| {
-            // The message and each paragraph stand a paragraph apart.
-            Stack::new().gap(Gap::Stack).show(ui, |ui, _| {
-                match &icon {
-                    Some(icon) => {
-                        Row::new().show(ui, |ui, _| {
-                            Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
+        let show = |ui: &mut Ui| {
+            dialog.show(ui, |ui, _| {
+                // The message and each paragraph stand a paragraph apart.
+                Stack::new().gap(gap).show(ui, |ui, _| {
+                    match &icon {
+                        Some(icon) => {
+                            Row::new().show(ui, |ui, _| {
+                                Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
+                                Text::new(message.clone()).show(ui);
+                            });
+                        }
+                        None => {
                             Text::new(message.clone()).show(ui);
-                        });
+                        }
                     }
-                    None => {
-                        Text::new(message.clone()).show(ui);
+                    if !extras.is_empty() {
+                        extras.show(ui);
                     }
-                }
-                if !extras.is_empty() {
-                    extras.show(ui);
-                }
-            });
-        });
+                });
+            })
+        };
+        let shown = if message_look {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(super::DialogTitleAlign::Start);
+                },
+                show,
+            )
+        } else {
+            show(ui)
+        };
         let DialogOutput { response, closed, picked } = shown.output;
         let picked = picked.or(match closed {
             Some(CloseReason::Enter) => enter_at,

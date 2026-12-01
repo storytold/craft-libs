@@ -32,7 +32,7 @@ pub use host::dialog_probe;
 pub use host::{ChildDialog, DialogHost, DialogResult, FieldRefusal, OpenDialog, StackDialog, StartupStage};
 pub use job_progress::{JobAnswer, JobProgress, JobProgressOutput};
 pub use modal::{ButtonPlace, Dialog, DialogStyle};
-pub use prompt::{Prompt, PromptOutput};
+pub use prompt::{Prompt, PromptLook, PromptOutput};
 pub use prompts::{PromptAnswer, PromptChoice, PromptKind, StandardPrompt, StandardPromptOutput};
 pub use recovery::{RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, RecoveryOutput};
 pub use serde_fields::{serde_fields, set_serde_field};
