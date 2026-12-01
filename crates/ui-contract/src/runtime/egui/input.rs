@@ -1,6 +1,7 @@
 //! Raw input in the input hook, key events converted to craft-keymap's key types, `InputOptions`.
 
 use super::control_click::ControlClick;
+use crate::runtime::commands::ClipContent;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::pen::PenPass;
 use craft_behavior::one_press::split_after_first_press;
@@ -8,6 +9,7 @@ use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerS
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
 use egui::{Context, Event, Id, ImeEvent, Key, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
+use std::sync::Arc;
 
 pub use egui::RawInput;
 
@@ -62,6 +64,11 @@ impl HeldInput {
     #[cfg(feature = "testing")]
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    /// The held events the frame `frame`'s input gets: none once that frame took them.
+    pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
+        if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
 }
 
@@ -124,7 +131,8 @@ pub(crate) fn request_repaint_of(ctx: &Context, viewport: ViewportId) {
     ctx.request_repaint_of(viewport);
 }
 
-/// The options the runtime owns at install: interface scale and quit are commands, so egui's own shortcuts go.
+/// The options the runtime owns at install: the interface scale is the app's `RootEnv::scale` and quit is a command
+/// (`QuitCommand`), so egui's own keyboard zoom and quit shortcuts go.
 pub(crate) fn clear_shortcuts(ctx: &Context) {
     ctx.options_mut(|options| {
         options.zoom_with_keyboard = false;
@@ -153,8 +161,8 @@ pub(crate) enum KeyEvent {
     Release { input: KeyInput },
     /// Typed text.
     Text(String),
-    /// egui's own clipboard events; a paste carries its text.
-    Clip { command: craft_behavior::EditCommand, text: Option<String> },
+    /// egui's own clipboard events; a paste carries its text or image. `mods` are the modifiers held at the event.
+    Clip { command: craft_behavior::EditCommand, pasted: Option<ClipContent>, mods: craft_keymap::Mods },
     /// A pointer press, which ends keyboard modality.
     PointerPress,
     /// An AccessKit action request.
@@ -167,8 +175,28 @@ pub(crate) enum KeyEvent {
     Other,
 }
 
-/// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters.
-pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)]) -> KeyEvent {
+/// A raw event as a host that reads what nothing took (`keys::leftover_events`) sorts it.
+pub(crate) enum Leftover {
+    /// A key press (an auto-repeat when `repeat`) or release.
+    Key { pressed: bool, repeat: bool },
+    /// Text or a clipboard event (a pasted image too), which stands for itself.
+    Plain,
+    /// Any other event, which that host does not read.
+    Other,
+}
+
+/// How `leftover_events` sorts `event`.
+pub(crate) fn leftover(event: &Event) -> Leftover {
+    match event {
+        Event::Key { pressed, repeat, .. } => Leftover::Key { pressed: *pressed, repeat: *repeat },
+        Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Leftover::Plain,
+        _ => Leftover::Other,
+    }
+}
+
+/// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers
+/// held at the event, which a clipboard event carries.
+pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held: Mods) -> KeyEvent {
     let read = |event: &Event| {
         let mut input = KeyInput::from_egui(event, os)?;
         if let Event::Key { physical_key: Some(physical), .. } = event {
@@ -186,9 +214,19 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)]) -> K
         Event::Key { pressed: false, .. } => read(event).map_or(KeyEvent::Other, |input| KeyEvent::Release { input }),
         Event::Text(text) => KeyEvent::Text(text.clone()),
         Event::ModifiersChanged(modifiers) => KeyEvent::Modifiers(Mods::from_egui(modifiers, os)),
-        Event::Copy => KeyEvent::Clip { command: craft_behavior::EditCommand::Copy, text: None },
-        Event::Cut => KeyEvent::Clip { command: craft_behavior::EditCommand::Cut, text: None },
-        Event::Paste(text) => KeyEvent::Clip { command: craft_behavior::EditCommand::Paste, text: Some(text.clone()) },
+        Event::Copy => KeyEvent::Clip { command: craft_behavior::EditCommand::Copy, pasted: None, mods: held },
+        Event::Cut => KeyEvent::Clip { command: craft_behavior::EditCommand::Cut, pasted: None, mods: held },
+        // A pasted image is the same Paste as pasted text: the command runs, and its reader takes the image.
+        Event::Paste(text) => KeyEvent::Clip {
+            command: craft_behavior::EditCommand::Paste,
+            pasted: Some(ClipContent { text: Some(Arc::from(text.as_str())), ..ClipContent::default() }),
+            mods: held,
+        },
+        Event::PasteImage(image) => KeyEvent::Clip {
+            command: craft_behavior::EditCommand::Paste,
+            pasted: Some(ClipContent { image: Some(Arc::clone(image)), ..ClipContent::default() }),
+            mods: held,
+        },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
         Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone())),
         _ => KeyEvent::Other,
@@ -237,10 +275,35 @@ impl Action {
         matches!(self.0.action, A::ScrollIntoView | A::ScrollUp | A::ScrollDown | A::ScrollLeft | A::ScrollRight | A::SetScrollOffset)
     }
 
+    /// Whether the request acts on its node: activates, opens or closes it, shows its context menu, steps or sets its
+    /// value, edits its text or runs one of its custom actions. A disabled node takes none of these.
+    pub(crate) fn acts(&self) -> bool {
+        use accesskit::Action as A;
+        matches!(
+            self.0.action,
+            A::Click
+                | A::Expand
+                | A::Collapse
+                | A::ShowContextMenu
+                | A::Increment
+                | A::Decrement
+                | A::SetValue
+                | A::ReplaceSelectedText
+                | A::CustomAction
+        )
+    }
+
     /// The request as an `Intent::Access` payload for the sub-node `part`.
     pub(crate) fn request(&self, part: Option<craft_behavior::PartRef>) -> craft_behavior::AccessRequest {
         craft_behavior::AccessRequest::new(self.0.action, part, self.0.data.clone())
     }
+}
+
+/// One finger event of the pass: which finger, its phase and where it was.
+pub(crate) struct Finger {
+    pub id: egui::TouchId,
+    pub phase: TouchPhase,
+    pub pos: Pos2,
 }
 
 /// What the running pass's pointer input says, converted once.
@@ -259,20 +322,29 @@ pub(crate) struct PointerRead {
     pub buttons: Buttons,
     /// The button that went up last in the pass, any button.
     pub release: Option<PointerButton>,
+    /// Where the pass's last button release went up, and its modifiers.
+    pub released_at: Option<(Pos2, Mods)>,
+    /// The modifiers of the release that ended the primary press, whatever else went up in the pass after it: a
+    /// primary click reads these.
+    pub click_mods: Option<Mods>,
     /// The last press of a button other than the primary one: the button and where it went down.
     pub other_press: Option<(PointerButton, Pos2)>,
     /// Whether the primary button went down in this pass.
     pub primary_pressed: bool,
     /// The modifiers held.
     pub mods: Mods,
+    /// Modifiers carried by this pass's press, if any.
+    pub press_mods: Option<Mods>,
     /// The pass's time in seconds.
     pub time: f64,
     pub kind: PointerKind,
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered in this pass.
+    /// Whether a held modifier or key changed in this pass. The begin hook adds the pass's moves to a new position.
     pub stirred: bool,
+    /// The pass's finger events, in arrival order.
+    pub touches: Vec<Finger>,
     /// The zoom factor of the pass's own events: `Event::Zoom` and wheel deltas under egui's zoom modifier. The
     /// fingers' factor is `multi_touch`'s alone.
     pub zoom: f32,
@@ -320,6 +392,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         Some(sample) => Some(PenPass::injected(sample)),
         None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
     };
+    let keys_stirred = crate::runtime::keys::stirred(ctx);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
         let mut moves = Vec::new();
@@ -328,6 +401,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut touched = false;
         let mut touch_sample = None;
         let mut release = None;
+        let mut released_at = None;
+        let mut click_mods = None;
+        let mut touches = Vec::new();
         let mut other_press = None;
         let mut rotation = 0.0;
         // The pass's own zoom: its pinch steps and its zoom-modifier wheel deltas, each applied once. egui's eased
@@ -335,9 +411,13 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         let mut zoom = 1.0_f32;
         let mut barrel_press = tablet.as_ref().is_some_and(|tablet| tablet.barrel_press);
         let mut barrel_pressed = false;
+        let mut press_mods = None;
         for event in &input.raw.events {
+            if let Event::PointerButton { pressed: true, modifiers, .. } = event {
+                press_mods = Some(Mods::from_egui(modifiers, os));
+            }
             match event {
-                Event::PointerButton { pos, button, pressed, .. } if *button != egui::PointerButton::Primary => {
+                Event::PointerButton { pos, button, pressed, modifiers } if *button != egui::PointerButton::Primary => {
                     let button = button_of(*button);
                     if matches!(button, PointerButton::Middle | PointerButton::Secondary) {
                         events.push(if *pressed {
@@ -352,10 +432,10 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         }
                     } else {
                         release = Some(button);
+                        released_at = Some((*pos, Mods::from_egui(modifiers, os)));
                     }
                 }
                 Event::PointerMoved(pos) => {
-                    stirred = true;
                     moves.push(events.len());
                     events.push(PointerEvent::moved(*pos, None));
                 }
@@ -370,24 +450,31 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                         events.push(PointerEvent::pressed(*pos, input.time, 1));
                     }
                 }
-                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => {
+                    released_at = Some((*pos, Mods::from_egui(modifiers, os)));
                     if barrel_press {
+                        // The contact that ends here was the barrel's, whose press went down as the secondary one.
                         barrel_press = false;
                         release = Some(PointerButton::Secondary);
                         events.push(PointerEvent::released_by(PointerButton::Secondary, *pos));
                     } else {
+                        // The primary press ends here, so a click of it reads this release's modifiers even when
+                        // another button's release overwrites `released_at` in the same pass.
+                        click_mods = Some(Mods::from_egui(modifiers, os));
                         release = Some(PointerButton::Primary);
                         events.push(PointerEvent::released(*pos));
                     }
                 }
                 Event::PointerGone => events.push(PointerEvent::Gone),
                 Event::WindowFocused(false) => focus_lost = true,
-                Event::Touch { phase, force, .. } => {
+                Event::Touch { id, phase, pos, force, .. } => {
                     touched = true;
+                    touches.push(Finger { id: *id, phase: *phase, pos: *pos });
                     if *phase != TouchPhase::End {
                         touch_sample = force.map(PointerSample::new);
                     }
                 }
+                Event::ModifiersChanged(_) => stirred = true,
                 Event::Rotate(radians) if radians.is_finite() => rotation += *radians,
                 // A hostile factor (NaN, infinite, not positive) zooms nowhere: it is left out.
                 Event::Zoom(factor) if factor.is_finite() && *factor > 0.0 => zoom *= *factor,
@@ -437,14 +524,18 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
             primary_down: input.pointer.primary_down() && !barrel_press,
             buttons,
             release,
+            released_at,
+            click_mods,
+            touches,
             other_press,
             primary_pressed: input.pointer.primary_pressed() && !barrel_pressed,
             mods: Mods::from_egui(&input.modifiers, os),
+            press_mods,
             time: input.time,
             kind,
             sample,
             focus_lost,
-            stirred,
+            stirred: stirred || keys_stirred,
             zoom,
             rotation,
             multi_touch,
@@ -461,6 +552,88 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
 /// press's own hit test when the pass carries a press as its last pointer event (H0).
 pub(crate) fn hit_targets(ctx: &Context) -> (Option<Id>, Option<Id>) {
     ctx.viewport(|viewport| (viewport.hits.click.map(|widget| widget.id), viewport.hits.drag.map(|widget| widget.id)))
+}
+
+/// The events of a pass that `pass_held_mods` reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldSpan {
+    /// Every event, and the modifiers held at the pass's end.
+    Pass,
+    /// The events from the first wheel, zoom, rotation or touch onward, and the modifiers held at the pass's end.
+    FromWheel,
+    /// The events up to and including the first primary press, with the modifiers of a Ctrl+wheel folded into a pinch
+    /// step before it; no modifiers when the pass has no such press.
+    ToPress,
+}
+
+/// The position of the pass's first primary press in `events`.
+fn first_primary_press(events: &[Event]) -> Option<usize> {
+    events.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }))
+}
+
+/// Whether a wheel or zoom event of the pass arrived before its first primary press; `false` when the pass has no
+/// such press.
+pub(crate) fn wheel_before_press(ctx: &Context) -> bool {
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        first_primary_press(all).is_some_and(|press| all[..press].iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))))
+    })
+}
+
+/// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
+/// modifier event of the pass carries, so a key pressed and released within the pass counts, and an Alt key's press.
+/// `span` narrows the events that count.
+pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
+    let os = crate::runtime::windows::os_of(ctx);
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.folded_mods);
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        let (events, mut held) = match span {
+            HeldSpan::Pass => (all, Mods::from_egui(&(input.modifiers | folded), os)),
+            HeldSpan::FromWheel => {
+                // Every event form that moves a wheel share begins a gesture.
+                let from = all
+                    .iter()
+                    .position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::Touch { .. }))
+                    .unwrap_or(all.len());
+                (&all[from..], Mods::from_egui(&(input.modifiers | folded), os))
+            }
+            HeldSpan::ToPress => {
+                let Some(press) = first_primary_press(all) else {
+                    return Mods::NONE;
+                };
+                // A folded Ctrl+wheel is an `Event::Zoom` now, which carries no modifiers. An input with a native zoom
+                // folds none, so a zoom of a pass with folded modifiers is a folded step.
+                let folded_before = all[..press].iter().any(|event| matches!(event, Event::Zoom(_)));
+                (&all[..=press], if folded_before { Mods::from_egui(&folded, os) } else { Mods::NONE })
+            }
+        };
+        // The first Alt event from the span's start onward tells whether Alt was down there.
+        let rest = if span == HeldSpan::ToPress { all } else { events };
+        held.alt |= rest
+            .iter()
+            .find_map(|event| match event {
+                Event::Key { key: Key::AltLeft | Key::AltRight, pressed, repeat, .. } => Some(!*pressed || *repeat),
+                _ => None,
+            })
+            .unwrap_or_else(|| input.key_down(Key::AltLeft) || input.key_down(Key::AltRight));
+        for event in events {
+            // On Windows an Alt key's own events can arrive while the modifier flags miss it, as in `wheel_read`.
+            if let Event::Key { key: Key::AltLeft | Key::AltRight, pressed: true, .. } = event {
+                held.alt = true;
+            }
+            let modifiers = match event {
+                Event::Key { modifiers, .. }
+                | Event::PointerButton { modifiers, .. }
+                | Event::MouseWheel { modifiers, .. }
+                | Event::ModifiersChanged(modifiers) => modifiers,
+                _ => continue,
+            };
+            let mods = Mods::from_egui(modifiers, os);
+            held = Mods { cmd: held.cmd || mods.cmd, ctrl: held.ctrl || mods.ctrl, alt: held.alt || mods.alt, shift: held.shift || mods.shift };
+        }
+        held
+    })
 }
 
 /// The wheel input of the pass: the summed scroll in points (`line` and `page` points per line and page), the
@@ -525,13 +698,62 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
     })
 }
 
+/// The wheel motion of the pass that zooms instead of scrolling, in wheel lines (`Wheel::zoom_lines`): its wheel events
+/// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
+/// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
+/// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
+/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
+/// whole line before summing, or was folded into a pinch.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool) {
+    let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
+    let page = ctx.content_rect().height();
+    let speed = crate::runtime::frame::root_input(ctx).wheel;
+    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
+    ctx.input(|input| {
+        input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
+            Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
+                let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
+                (sum + lines, fine || lines.x.fract() != 0.0 || lines.y.fract() != 0.0)
+            }
+            _ => (sum, fine),
+        })
+    })
+}
+
+/// `delta` of a wheel event in `unit` with `modifiers` as the device sent it, before `scale_wheel` multiplied it by the
+/// user's `speed`.
+fn unscaled(unit: MouseWheelUnit, delta: Vec2, modifiers: &egui::Modifiers, speed: crate::runtime::env::WheelSpeed) -> Vec2 {
+    if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+        return delta;
+    }
+    let factor = match unit {
+        MouseWheelUnit::Line => speed.line,
+        MouseWheelUnit::Point => speed.point,
+        MouseWheelUnit::Page => return delta,
+    };
+    if factor.is_finite() && factor > 0.0 { delta / factor } else { delta }
+}
+
+/// `delta` of a wheel event in `unit` as wheel lines of `line` points, pages being `page` points; zero when it is not
+/// finite.
+fn wheel_lines(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32) -> Vec2 {
+    let lines = match unit {
+        MouseWheelUnit::Line => delta,
+        MouseWheelUnit::Point => delta / line,
+        MouseWheelUnit::Page => delta * page / line,
+    };
+    if lines.is_finite() { lines } else { Vec2::ZERO }
+}
+
 /// Removes the events a modal layer in another viewport blocks: button and key presses, wheel, text, clipboard and
 /// touch. Pointer moves and releases stay, so the pointer position stays right and no press or key sticks down. The
 /// events `keep` admits stay too (the canvas the modal leaves open, `runtime::sampler`); `pointer` is where the pointer
-/// stood before `events`. Returns whether anything went and whether a pointer press did or was kept.
-pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool) {
+/// stood before `events`. Returns whether anything went, whether a pointer press did or was kept, and whether a wheel
+/// event went.
+pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::runtime::sampler::Hole>, pointer: Option<Pos2>) -> (bool, bool, bool) {
     let before = events.len();
     let mut press = false;
+    let mut wheel = false;
     let mut at = pointer;
     events.retain(|Arrived { event, .. }| {
         match event {
@@ -550,23 +772,28 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
                 | Event::Touch { .. }
         );
         press |= matches!(event, Event::PointerButton { pressed: true, .. });
-        !blocked || keep.is_some_and(|hole| hole.admits(event, at))
+        let admitted = !blocked || keep.is_some_and(|hole| hole.admits(event, at));
+        wheel |= !admitted && matches!(event, Event::MouseWheel { .. });
+        admitted
     });
-    (events.len() != before, press)
+    (events.len() != before, press, wheel)
 }
 
-/// Adds a release of the primary button at `pos` after the events of `input`.
-pub(crate) fn push_primary_release(input: &mut RawInput, pos: Pos2) {
-    input.events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+/// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.
+pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, pos: Pos2) {
+    input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
 }
 
-/// Follows the primary button and the pointer through `events`: `down` ends as the button's last state and `last`
-/// as the last position any pointer event named.
-pub(crate) fn follow_primary(events: &[Event], down: &mut bool, last: &mut Option<Pos2>) {
+/// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
+/// position any pointer event named.
+pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
     for event in events {
         match event {
-            Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => {
-                *down = *pressed;
+            Event::PointerButton { pos, button, pressed, .. } => {
+                down.retain(|held| held != button);
+                if *pressed {
+                    down.push(*button);
+                }
                 *last = Some(*pos);
             }
             Event::PointerMoved(pos) => *last = Some(*pos),
@@ -634,7 +861,7 @@ const PINCH_CONTINUES: f64 = 0.25;
 
 /// Windows and Linux: turns a fractional Ctrl+wheel (or a Wayland point-unit one) into `Event::Zoom` at egui's Ctrl-scroll
 /// speed; a whole notch stays a wheel event unless within 0.25 s of a pinch step. An input that carries `Event::Zoom`
-/// already is left alone and ends the run of pinch steps.
+/// already is left alone and ends the run of pinch steps. Runs while `RootEnv::ctrl_wheel_pinch` is on.
 pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
     let os = crate::runtime::windows::os_of(ctx);
     if os == Os::Mac {
@@ -667,6 +894,9 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
             }
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
             *event = Event::Zoom((speed * (points.x + points.y)).exp());
+            state.folded_lines += wheel_lines(unit, delta, line, 0.0);
+            state.folded_zoom_fine = true;
+            state.folded_mods |= modifiers;
             state.last_pinch = now.or(state.last_pinch);
         }
     });
@@ -677,12 +907,20 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
 pub(crate) struct RawState {
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
+    /// The wheel lines of the Ctrl+wheel events folded into pinch steps in the running pass's input (`zoom_wheel_lines`).
+    folded_lines: Vec2,
+    /// A Ctrl+wheel event was folded into a pinch in the running pass's input (`zoom_wheel_lines`).
+    folded_zoom_fine: bool,
+    /// The modifiers of the Ctrl+wheel events folded into pinch steps in the running pass's input (`pass_held_mods`).
+    folded_mods: egui::Modifiers,
     control_click: ControlClick,
     /// The Alt+numpad entry in progress.
     alt_code: super::alt_code::AltCodeEntry,
     /// An Alt release in this hook's input ended an Alt code: the key stage takes it (`take_alt_code_ended`) in the
     /// same hook call, so it never carries to another pass.
     alt_code_ended: bool,
+    /// The host took digits typed in the Alt hold under way out of the input (`alt_code_digits_taken`).
+    host_alt_code: bool,
 }
 
 /// The input hook's raw-input step for every viewport, after the injected step joined the input and before the key
@@ -693,23 +931,40 @@ pub(crate) struct RawState {
 /// A frame's raw events reach only its first pass; a second pass's input holds none, so each wheel delta is scaled
 /// once and each digit folded once, with nothing to replay or remember between passes.
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
-    fold_legacy_pinch(ctx, input);
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
-    // PLAN: assumed `pub(crate) fn root_input(ctx: &Context) -> (WheelSpeed, AltCodePages)` in `runtime/frame.rs` (platform-w3).
-    let (wheel, pages) = crate::runtime::frame::root_input(ctx);
-    scale_wheel(&mut input.events, wheel);
+    let root = crate::runtime::frame::root_input(ctx);
+    // Each pass's input folds its own steps: a later pass of the frame, whose input holds no events, reads none.
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        (state.folded_lines, state.folded_mods, state.folded_zoom_fine) = (Vec2::ZERO, egui::Modifiers::NONE, false);
+    });
+    if root.ctrl_wheel_pinch {
+        fold_legacy_pinch(ctx, input);
+    }
+    let (pages, keys) = (root.alt_codes, root.alt_code_keys);
+    scale_wheel(&mut input.events, root.wheel);
     let os = crate::runtime::windows::os_of(ctx);
     let macos = os == Os::Mac;
-    // A chord a component claims or a capture holds goes to its owner before Alt-code entry.
+    // A chord the key target claims or a capture holds goes to its owner before Alt-code entry.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
-        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, os, &claimed);
+        // A hold whose digits the host took out ends a code the host composed, on every platform.
+        let folded = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, keys, os, &claimed);
+        state.alt_code_ended = super::alt_code::host_hold_ended(&mut state.host_alt_code, events) || folded;
     });
     cap_text(&mut input.events);
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| state.control_click.normalize(events, macos));
+}
+
+/// For a host that composes Alt codes itself and takes the digits typed with Alt held out of `viewport`'s input
+/// before egui reads it: tells the raw-input step that the Alt hold under way had digits typed in it. The key stage
+/// then does not read that hold's Alt release as a lone Alt, which would alert in a text field that holds drafts or
+/// focus the menu bar. Call it while Alt is held, before egui reads the input the digits were taken out of; a focus
+/// loss before the release clears it.
+pub fn alt_code_digits_taken(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<RawState>::with(ctx, viewport, |state| state.host_alt_code = true);
 }
 
 /// Takes whether an Alt release in this hook's input of `viewport` ended an Alt code (`prepare`), so the key stage
@@ -742,6 +997,11 @@ fn scale_wheel(events: &mut [Event], speed: crate::runtime::env::WheelSpeed) {
 /// The widget egui holds a drag on.
 pub(crate) fn dragged(ctx: &Context) -> Option<Id> {
     ctx.dragged_id()
+}
+
+/// Whether a pointer button is down.
+pub(crate) fn button_down(ctx: &Context) -> bool {
+    ctx.input(|input| input.pointer.any_down())
 }
 
 /// Where the press that is held down began, while a button is down.

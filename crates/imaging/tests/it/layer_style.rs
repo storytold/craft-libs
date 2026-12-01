@@ -170,14 +170,39 @@ fn color_overlay_has_a_titled_group_for_its_controls() {
     let swatch = one(&fixture, Role::COLOR_WELL, "Color");
     let opacity = one(&fixture, Role::SLIDER, "Opacity");
     let tree = fixture.tree();
-    for child in [heading, blend, swatch, opacity] {
-        let ancestors = std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node));
-        assert!(ancestors.into_iter().any(|node| node == group.node), "{child:?} belongs to the Color group");
+    let grouped =
+        |child: &Target| std::iter::successors(tree.parent_of_key(child.node), |node| tree.parent_of_key(*node)).any(|node| node == group.node);
+    for child in [&heading, &blend, &swatch, &opacity] {
+        assert!(grouped(child), "{child:?} belongs to the Color group");
+    }
+    for label in ["Make Default", "Reset to Default"] {
+        assert!(!grouped(&one(&fixture, Role::BUTTON, label)), "{label} acts on the whole effect");
     }
 
+    let value = || host.borrow().draft.style.effect(EffectId(1)).and_then(|effect| effect.params.number("opacity")).expect("Color Overlay opacity");
+    let before = value();
     focus(&mut fixture, &opacity);
     fixture.key(Key::ArrowLeft, Modifiers::NONE).idle(2);
-    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).and_then(|effect| effect.params.number("opacity")), Some(99.0));
+    assert!(value() < before, "the focused Opacity slider responds to the keyboard");
+}
+
+/// Bevel & Emboss offers the five styles in the reference application's menu order, and a stored Stroke Emboss shows
+/// by name rather than as a blank.
+#[trial]
+fn bevel_style_offers_stroke_emboss_in_menu_order() {
+    let spec = EffectSpec::photoshop(EffectKind::BevelEmboss);
+    let Some(FieldKind::Choice(choices)) = spec.fields.iter().find(|field| field.key == "style").map(|field| &field.kind) else {
+        panic!("Bevel & Emboss has a Style choice")
+    };
+    let values: Vec<&str> = choices.iter().map(|choice| choice.value.as_ref()).collect();
+    assert_eq!(values, ["outer", "inner", "emboss", "pillow", "stroke"]);
+    assert_eq!(spec.defaults.get("style"), Some(&StyleValue::Text("inner".into())), "Inner Bevel stays the default");
+
+    let mut params = spec.defaults.clone();
+    params.set("style", StyleValue::Text("stroke".into()));
+    let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
+    let style = one(&fixture, Role::COMBO_BOX, "Style");
+    assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only

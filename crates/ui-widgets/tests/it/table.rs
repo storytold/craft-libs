@@ -14,6 +14,109 @@ use egui::{Key, Modifiers, Pos2, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+/// A text field in a table cell receives typing and reports its edit to the row's owner.
+#[trial]
+fn a_table_cell_text_field_reports_edits() {
+    use craft_behavior::{EditEvent, Selection};
+    use craft_ui::contract::{ReorderRule, SpaceAction};
+    use craft_ui::text::TextField;
+    let edited = Rc::new(RefCell::new(None::<String>));
+    let seen = edited.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Pages", ColumnWidth::fill(1.0))];
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .selection(Bind::given(Selection::single(0)))
+            .reorder(ReorderRule::new())
+            .deletable(true)
+            .space(SpaceAction::Preview)
+            .show_items(ui, &source, &mut |_, icx| {
+                let seen = seen.clone();
+                ListRow::new("File").cells(icx.cells()).cell_field(SIZE, TextField::new("Page range", Bind::given(String::new())), move |out| {
+                    for event in out.events {
+                        if let EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } = event
+                        {
+                            *seen.borrow_mut() = Some(value);
+                        }
+                    }
+                })
+            });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let field = fixture.by_label("Page range").expect("the cell field");
+    fixture.click(&field).type_text("1").settle();
+    assert_eq!(edited.borrow().as_deref(), Some("1"), "typing reports an edit before Enter");
+}
+
+#[trial]
+fn a_table_cell_can_show_a_field_followed_by_text() {
+    use craft_ui::contract::Bind;
+    use craft_ui::text::TextField;
+    for (direction, column) in [
+        (craft_i18n::Direction::Ltr, NAME),
+        (craft_i18n::Direction::Rtl, NAME),
+        (craft_i18n::Direction::Ltr, SIZE),
+        (craft_i18n::Direction::Rtl, SIZE),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Pages", ColumnWidth::Content)];
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            Table::new("Files", columns).show_items(ui, &source, &mut |_, icx| {
+                ListRow::new("File").cells(icx.cells()).cell_field_suffix(column.clone(), "2 of 3").cell_field(
+                    column.clone(),
+                    TextField::new("Page range", Bind::given(String::new())).placeholder("Choose pages 1–3"),
+                    |_| {},
+                )
+            });
+        });
+        fixture.in_room(Room::Dialog).direction(direction).settle();
+        let field = fixture.by_label("Page range").expect("the range field");
+        let count = fixture.texts().iter().find(|text| text.text == "2 of 3").expect("the count is painted").rect;
+        assert!(
+            if direction == craft_i18n::Direction::Ltr { field.rect.right() <= count.left() } else { count.right() <= field.rect.left() },
+            "field {:?} and count {count:?} follow reading order",
+            field.rect
+        );
+        assert!(field.rect.width() >= 80.0, "the field keeps room for a range: {:?}", field.rect);
+    }
+}
+
+#[trial]
+fn an_accessibility_focused_table_cell_field_reports_typing() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::text::TextField;
+    let edited = Rc::new(RefCell::new(None::<String>));
+    let seen = edited.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Pages", ColumnWidth::Content)];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns).show_items(ui, &source, &mut |_, icx| {
+            let seen = seen.clone();
+            ListRow::new("File").cells(icx.cells()).cell_field(
+                SIZE,
+                TextField::new("Page range", Bind::given(String::new())).placeholder("All pages"),
+                move |out| {
+                    for event in out.events {
+                        if let EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } = event
+                        {
+                            *seen.borrow_mut() = Some(value);
+                        }
+                    }
+                },
+            )
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let field = fixture.by_label("Page range").expect("the field");
+    fixture.access(AccessActionKind::Focus, &field).type_text("1").settle();
+    assert_eq!(edited.borrow().as_deref(), Some("1"), "typing after accessibility focus reports the edit");
+}
+
 const NAME: ColumnKey = ColumnKey::new("name");
 const SIZE: ColumnKey = ColumnKey::new("size");
 const DATE: ColumnKey = ColumnKey::new("date");
@@ -379,4 +482,146 @@ fn columns_wider_than_the_table_keep_their_least_width_scroll_sideways_with_the_
     let (moved_cell, moved_text) = (count.left() - header(&fixture, "Count").left(), before.left() - painted(&fixture, "7").left());
     assert!(moved_cell > 1.0, "the wheel scrolls the columns sideways: {moved_cell}");
     assert!((moved_cell - moved_text).abs() < 0.5, "the header scrolls with the rows: header {moved_cell}, row {moved_text}");
+}
+
+/// Production's header menu lists Reset Columns and no column commands: a table can ask for that menu.
+#[trial]
+fn a_plain_header_menu_lists_no_column_commands() {
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).movable(),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::Controls(4.0)).movable(),
+        ];
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .plain_header_menu(true)
+            .show_items(ui, &source, &mut |key, icx| ListRow::new(format!("File {key}")).cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let name = fixture.by_label("Name").expect("the header cell").center();
+    secondary_click(&mut fixture, name);
+    assert!(menu_row(&fixture, Role::MENU_ITEM, "Reset Columns").is_some(), "the menu opens with Reset Columns");
+    assert!(menu_row(&fixture, Role::MENU_ITEM, "Move Column Right").is_none(), "no column commands");
+    assert!(menu_row(&fixture, Role::MENU_ITEM, "Resize Column…").is_none(), "no Resize Column");
+}
+
+fn column_rect(fixture: &Fixture, label: &str) -> Rect {
+    fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .expect("the column header")
+        .rect
+}
+
+fn table_rect(fixture: &Fixture) -> Rect {
+    fixture.by_role(Role::TABLE).first().expect("the table").rect
+}
+
+fn scroll_columns(fixture: &mut Fixture, delta: f32) {
+    let at = table_rect(fixture).center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture
+        .frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::new(delta, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }])
+        .settle();
+}
+
+/// Content columns keep their measured widths while the fill column absorbs spare room and then reaches its least width.
+#[trial]
+fn a_fill_column_takes_the_spare_width_and_gives_it_up_first() {
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::Content),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::Content),
+        ];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "123456789 bytes").cell(DATE, "2026-10-01"));
+    });
+    let room = egui::Vec2::new(900.0, 240.0);
+    fixture.room(room).settle();
+    let (wide, size, date) = (column_rect(&fixture, "Name"), column_rect(&fixture, "Size"), column_rect(&fixture, "Date"));
+    let table = table_rect(&fixture);
+    assert!(wide.width() > painted(&fixture, "A").width(), "the fill column is wider than its content");
+    assert!((wide.left() - table.left()).abs() < 0.5 && (date.right() - table.right()).abs() < 0.5, "columns span the table");
+
+    let content = size.width() + date.width();
+    let outside = room.x - table.width();
+    fixture.room(egui::Vec2::new(outside + content + wide.width() / 2.0, room.y)).settle();
+    let narrower = column_rect(&fixture, "Name");
+    assert!(narrower.width() < wide.width(), "the fill column yields room first");
+    assert!((column_rect(&fixture, "Size").width() - size.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").width() - date.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").right() - table_rect(&fixture).right()).abs() < 0.5);
+
+    fixture.room(egui::Vec2::new(outside + content, room.y)).settle();
+    let least = column_rect(&fixture, "Name").width();
+    assert!(least < narrower.width(), "the fill column can shrink to its least width");
+    fixture.room(egui::Vec2::new(outside + content * 0.8, room.y)).settle();
+    assert!((column_rect(&fixture, "Name").width() - least).abs() < 0.5, "the fill column stops shrinking");
+    assert!((column_rect(&fixture, "Size").width() - size.width()).abs() < 0.5);
+    assert!((column_rect(&fixture, "Date").width() - date.width()).abs() < 0.5);
+    assert!(column_rect(&fixture, "Date").right() > table_rect(&fixture).right(), "the least widths overflow the room");
+    let start = column_rect(&fixture, "Name").left();
+    scroll_columns(&mut fixture, -least);
+    assert!(column_rect(&fixture, "Name").left() < start, "the remaining shortfall scrolls");
+}
+
+/// A resized width belongs to the column even when scrolling changes its position in the viewport.
+#[trial]
+fn a_dragged_column_width_stays_through_sideways_scrolling() {
+    let width = Rc::new(Cell::new(None::<f32>));
+    let held = width.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let name = held.get().map_or(ColumnWidth::Controls(6.0), ColumnWidth::Fixed);
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", name).resizable(),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::Controls(6.0)).resizable(),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::Controls(6.0)).resizable(),
+        ];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let out = Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "12").cell(DATE, "2026-10-01"));
+        // Each pass consumes only the column events it receives; the rerun has no resize to replay.
+        for event in out.events {
+            if let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event
+                && key == NAME
+            {
+                held.set(Some(width));
+            }
+        }
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns the pass");
+        }
+    });
+    fixture.room(egui::Vec2::new(800.0, 240.0)).settle();
+    let column = column_rect(&fixture, "Name").width();
+    fixture.room(egui::Vec2::new(column * 1.5, 240.0)).settle();
+    let before = column_rect(&fixture, "Name");
+    let edge = Pos2::new(before.right() - 1.0, before.center().y);
+    fixture.drag_at(edge, egui::Vec2::new(before.width() / 4.0, 0.0)).settle();
+    let dragged = column_rect(&fixture, "Name");
+    assert!(dragged.width() > before.width(), "the edge drag widens its column");
+    assert!(width.get().is_some(), "the real resize path reports the width to the owner");
+    let start = dragged.left();
+    for delta in [-dragged.width() / 4.0, -dragged.width() / 3.0, -dragged.width() / 5.0] {
+        let previous = column_rect(&fixture, "Name").left();
+        scroll_columns(&mut fixture, delta);
+        let scrolled = column_rect(&fixture, "Name");
+        assert!(scrolled.left() < previous, "each wheel input moves to another offset");
+        assert!((scrolled.width() - dragged.width()).abs() < 0.5, "scrolling preserves the dragged width");
+    }
+    let back = table_rect(&fixture).width() * 4.0;
+    scroll_columns(&mut fixture, back);
+    let returned = column_rect(&fixture, "Name");
+    assert!((returned.left() - start).abs() < 0.5, "scrolling back reaches the start");
+    assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
 }

@@ -21,7 +21,7 @@ icu_datetime = { version = "~2.3", default-features = false, features = ["serde"
 icu_time = { version = "~2.3", default-features = false }
 icu_provider = { version = "~2.3", default-features = false, features = ["sync"] }
 icu_provider_adapters = { version = "~2.3", default-features = false }
-icu_provider_blob = { version = "~2.3", default-features = false }
+icu_provider_blob = { version = "~2.3", default-features = false, features = ["alloc"] }
 writeable = "0.6"
 log = "0.4"
 sys-locale = "0.3"
@@ -34,9 +34,16 @@ icu_collator = { version = "~2.3.1", default-features = false, features = ["serd
 unicode-bidi = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 sys-locale = { version = "0.3", features = ["js"] }
 # The browser's `Date` supplies the local offset.
 chrono = { workspace = true, features = ["clock", "wasmbind"] }
+
+[build-dependencies]
+brotli = { version = "9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 
 # The regional format (Region::system); safe registry reads, MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
