@@ -7,7 +7,7 @@ use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasSpace, CanvasTool, Guide, GuideKey, HandTap, MiddleAutoscrollFeel, MiddleButton, Momentary, MomentaryCommands,
     MomentaryShift, MomentaryTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest,
-    WheelNavigation, WheelScheme, tool_pass,
+    WheelAction, WheelNavigation, WheelScheme, tool_pass,
 };
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -393,6 +393,30 @@ fn a_wheel_line_pans_the_canvas_photoshops_line_and_ctrl_alt_zooms_as_alt_does()
             wheel_line(&mut fixture, &view, 1.0, Modifiers { alt: true, mac_cmd: true, command: true, ..Modifiers::NONE });
             assert_eq!(view.get().zoom, at.zoom, "⌘ + ⌥ is no zoom");
         }
+    }
+}
+
+#[trial]
+fn a_pinch_on_the_pasteboard_keeps_the_pointer_still_with_zoom_at_pointer_off_document() {
+    let size = Size::new(400.0, 300.0);
+    let start = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)), Point::new(200.0, 150.0), 0.5);
+    let pointer = Pos2::new(1500.0, 850.0);
+    let under = start.to_doc(pointer);
+    assert!(under.x > size.width && under.y > size.height, "the pointer is on the pasteboard: {under:?}");
+    let scheme = ZoomScheme::PHOTOSHOP;
+    for (at_pointer, nearest_kept) in [(true, false), (false, true)] {
+        let mut options = NavigationOptions::default();
+        options.zoom_at_pointer_off_document = at_pointer;
+        let mut view = start;
+        let anchor = WheelNavigation::zoom_anchor(&view, WheelAction::Zoom(1.5), pointer, size, &options);
+        assert!(WheelNavigation::apply(&mut view, WheelAction::Zoom(1.5), pointer, size, 1.0, &scheme, &options), "{at_pointer}: it zooms");
+        let now = view.to_doc(pointer);
+        let still = (now.x - under.x).abs() < 1e-6 && (now.y - under.y).abs() < 1e-6;
+        assert_eq!(still, at_pointer, "{at_pointer}: the pasteboard point under the pointer stays: {under:?} -> {now:?}");
+        assert_eq!(anchor == Some(pointer), at_pointer, "{at_pointer}: the reported anchor is the pointer: {anchor:?}");
+        let corner = view.to_screen(Point::new(size.width, size.height));
+        let kept = (corner - start.to_screen(Point::new(size.width, size.height))).length() < 1e-3;
+        assert_eq!(kept, nearest_kept, "{at_pointer}: the document's nearest corner stays put");
     }
 }
 
