@@ -1,14 +1,20 @@
 //! The radial menu's geometry: slot angles, sectors, hits, keeping the ring and its caption on screen, and small
 //! sizes.
 
-use craft_ui::menu::{BUTTON, MAX_ITEMS, RADIUS, RadialRing, RingHit, caption_rect, fit_center, hit, nearest_enabled, slot_angle, slot_direction};
+use craft_ui::menu::{
+    BUTTON_IN_CONTROLS, MAX_ITEMS, RADIUS_IN_CONTROLS, RadialRing, RingHit, caption_rect, fit_center, hit, nearest_enabled, slot_angle,
+    slot_direction,
+};
 use craft_ui::testing::trial;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 const MIDDLE: Pos2 = pos2(400.0, 300.0);
+/// A standard control's height.
+const CONTROL: f32 = 24.0;
+const RADIUS: f32 = CONTROL * RADIUS_IN_CONTROLS;
 
 fn ring() -> RadialRing {
-    RadialRing::new(RADIUS, BUTTON)
+    RadialRing::new(CONTROL)
 }
 
 fn slot(index: usize, count: usize) -> Pos2 {
@@ -76,7 +82,7 @@ fn a_point_hits_the_item_in_its_direction() {
 
 #[trial]
 fn small_sizes_keep_items_apart_and_inside_their_sectors() {
-    for size in [RadialRing::new(0.0, 0.0), RadialRing::new(0.0, 60.0), RadialRing::new(30.0, 200.0)] {
+    for size in [ring().radius(0.0).button_size(0.0), ring().radius(0.0).button_size(60.0), ring().radius(30.0).button_size(200.0)] {
         let (inner, outer) = (size.inner_radius(), size.outer_radius());
         assert!(outer > inner, "{size:?}");
         // Each round button, sampled around its edge.
@@ -105,6 +111,28 @@ fn a_ring_too_large_for_the_window_shrinks_to_fit() {
     assert!(fitted.button() >= 16.0);
     let roomy = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
     assert_eq!(ring().fitted(roomy), ring(), "a ring with room keeps its size");
+}
+
+#[trial]
+fn the_ring_is_measured_in_control_heights() {
+    let standard = ring();
+    assert_eq!(standard.button(), CONTROL * BUTTON_IN_CONTROLS);
+    assert_eq!(standard.ring_radius(), RADIUS);
+    // Large text grows the control, and every size of the ring grows with it.
+    let large = RadialRing::new(2.0 * CONTROL);
+    assert_eq!(large.button(), 2.0 * standard.button());
+    assert_eq!(large.ring_radius(), 2.0 * standard.ring_radius());
+    assert_eq!(large.inner_radius(), 2.0 * standard.inner_radius());
+    assert_eq!(large.outer_radius(), 2.0 * standard.outer_radius());
+    assert_eq!(large.reach(), 2.0 * standard.reach());
+    assert_eq!(large.caption_height(), 2.0 * standard.caption_height());
+    assert_eq!(large.flick(), 2.0 * standard.flick());
+    assert!(standard.caption_height() >= CONTROL, "the caption's box is at least a control high");
+    // A size the app asks for in points is kept; one below two thirds of a control is raised to it.
+    assert_eq!(large.radius(150.0).ring_radius(), 150.0);
+    let raised = large.button_size(10.0).button();
+    assert!((raised - 32.0).abs() < 1e-3, "two thirds of a 48 point control: {raised}");
+    assert_eq!(RadialRing::new(f32::NAN), RadialRing::new(1.0), "a control height that is not finite is taken as 1");
 }
 
 #[trial]

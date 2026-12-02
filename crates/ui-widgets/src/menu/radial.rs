@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::commands::FireSource;
-use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use craft_behavior::{HitShape, IconId, Metrics, NavMove, PartKey, PartRef, PressPhase, Sense};
@@ -34,20 +34,25 @@ pub(crate) mod stories;
 
 /// Most items one ring shows. Items past this are not drawn.
 pub const MAX_ITEMS: usize = 8;
-/// Default distance from the ring's center to the center of each item.
-pub const RADIUS: f32 = 72.0;
-/// Default diameter of one item.
-pub const BUTTON: f32 = 40.0;
-/// Diameter of the close button in the middle.
-const CENTER: f32 = 28.0;
-/// Room past the ring's disc, below or above it, kept on screen for a one-line caption.
-const CAPTION: f32 = 24.0;
-/// Room past the outer edge of the items that still counts as the ring.
-const MARGIN: f32 = 8.0;
-/// Largest radius or item size the menu accepts; larger or non-finite values fall back.
+/// Default distance from the ring's center to the center of each item, in control heights (72 points at a 24 point
+/// control).
+pub const RADIUS_IN_CONTROLS: f32 = 3.0;
+/// Default diameter of one item, in control heights (40 points at a 24 point control).
+pub const BUTTON_IN_CONTROLS: f32 = 5.0 / 3.0;
+/// Diameter of the close button in the middle, in control heights.
+const CENTER_IN_CONTROLS: f32 = 7.0 / 6.0;
+/// Room past the ring's disc, below or above it, kept on screen for a one-line caption, in control heights. A control
+/// grows with the label text the caption is drawn in.
+const CAPTION_IN_CONTROLS: f32 = 1.0;
+/// Room past the outer edge of the items that still counts as the ring, in control heights.
+const MARGIN_IN_CONTROLS: f32 = 1.0 / 3.0;
+/// Smallest item size the menu accepts, in control heights.
+const MIN_BUTTON_IN_CONTROLS: f32 = 2.0 / 3.0;
+/// How far the pointer must move from the open point before a release of the opening key aims at an item, in control
+/// heights.
+const FLICK_IN_CONTROLS: f32 = 1.0 / 6.0;
+/// Largest radius, item size or control height the menu accepts; larger or non-finite values fall back.
 const MAX_SIZE: f32 = 1024.0;
-/// Smallest item size the menu accepts.
-const MIN_BUTTON: f32 = 16.0;
 
 /// One item of the ring.
 const ITEM: PartKey = PartKey::new("item");
@@ -142,6 +147,14 @@ fn angle_of(direction: Vec2) -> f32 {
     if angle < 0.0 { angle + TAU } else { angle }
 }
 
+/// The first grapheme of `label` in capitals, the letter an item without an icon shows: a letter with combining marks or
+/// an emoji sequence stays whole. A blank label gives an empty string.
+fn initial(label: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    label.trim_start().graphemes(true).next().map(str::to_uppercase).unwrap_or_default()
+}
+
 /// The item whose sector holds `direction`. Each of `count` items owns the `TAU / count` wide sector centered on its
 /// angle. `None` for no items or a zero or non-finite direction.
 pub fn sector(direction: Vec2, count: usize) -> Option<usize> {
@@ -220,39 +233,86 @@ pub fn caption_rect(anchor: Pos2, size: Vec2, screen: Rect) -> Rect {
 }
 
 /// The geometry of a ring: the radius asked for and the item diameter, as [`RadialMenu::radius`] and
-/// [`RadialMenu::button_size`] take them.
+/// [`RadialMenu::button_size`] take them, and the control height the other sizes are measured in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialRing {
     radius: f32,
     button: f32,
+    control: f32,
 }
 
 impl RadialRing {
-    /// A ring of `radius` from the center to each item's center and items `button` across. A radius that is not
-    /// finite gives [`RADIUS`] and is held to 0 to 1024; an item size that is not finite gives [`BUTTON`] and is held to
-    /// 16 to 1024.
-    pub fn new(radius: f32, button: f32) -> Self {
-        let radius = if radius.is_finite() { radius.clamp(0.0, MAX_SIZE) } else { RADIUS };
-        let button = if button.is_finite() { button.clamp(MIN_BUTTON, MAX_SIZE) } else { BUTTON };
-        RadialRing { radius, button }
+    /// A ring measured in `control`, the height of a control at the ambient size: [`RADIUS_IN_CONTROLS`] from the
+    /// center to each item's center, items [`BUTTON_IN_CONTROLS`] across, and the close button, the caption's room and
+    /// the margin past the items in control heights too. A control height that is not finite or below 1 is taken as 1,
+    /// and one above 1024 as 1024.
+    pub fn new(control: f32) -> Self {
+        let control = if control.is_finite() { control.clamp(1.0, MAX_SIZE) } else { 1.0 };
+        RadialRing { radius: control * RADIUS_IN_CONTROLS, button: control * BUTTON_IN_CONTROLS, control }
+    }
+
+    /// This ring with `radius` from the center to each item's center, held to 0 to 1024. A radius that is not finite
+    /// keeps the radius the ring had.
+    #[must_use]
+    pub fn radius(mut self, radius: f32) -> Self {
+        if radius.is_finite() {
+            self.radius = radius.clamp(0.0, MAX_SIZE);
+        }
+        self
+    }
+
+    /// This ring with items `button` across, held to 1024 and to at least two thirds of a control height. A size that
+    /// is not finite keeps the size the ring had.
+    #[must_use]
+    pub fn button_size(mut self, button: f32) -> Self {
+        if button.is_finite() {
+            self.button = button.clamp(self.min_button(), MAX_SIZE);
+        }
+        self
+    }
+
+    fn center(self) -> f32 {
+        self.control * CENTER_IN_CONTROLS
+    }
+
+    fn caption(self) -> f32 {
+        self.control * CAPTION_IN_CONTROLS
+    }
+
+    fn margin(self) -> f32 {
+        self.control * MARGIN_IN_CONTROLS
+    }
+
+    fn min_button(self) -> f32 {
+        self.control * MIN_BUTTON_IN_CONTROLS
+    }
+
+    /// How far the pointer must move from the open point before a release of the opening key aims at an item.
+    pub fn flick(self) -> f32 {
+        self.control * FLICK_IN_CONTROLS
+    }
+
+    /// The height of the caption's box below the disc.
+    pub fn caption_height(self) -> f32 {
+        self.caption()
     }
 
     /// The distance from the center to each item's center that the ring uses: the radius asked for, or the smallest at
     /// which eight items clear the close button and each other.
     pub fn ring_radius(self) -> f32 {
-        let clear_center = CENTER / 2.0 + self.button / 2.0 + MARGIN / 2.0;
+        let clear_center = self.center() / 2.0 + self.button / 2.0 + self.margin() / 2.0;
         let clear_neighbors = self.button / (2.0 * (PI / MAX_ITEMS as f32).sin());
         self.radius.max(clear_center).max(clear_neighbors)
     }
 
     /// The radius past which the pointer is outside the ring. The ring's disc is drawn to here.
     pub fn outer_radius(self) -> f32 {
-        self.ring_radius() + self.button / 2.0 + MARGIN
+        self.ring_radius() + self.button / 2.0 + self.margin()
     }
 
     /// The radius of the close button, inside which the pointer is over it.
     pub fn inner_radius(self) -> f32 {
-        CENTER / 2.0
+        self.center() / 2.0
     }
 
     /// The diameter of one item.
@@ -262,24 +322,25 @@ impl RadialRing {
 
     /// How far the ring and its caption reach from the center in every direction.
     pub fn reach(self) -> f32 {
-        self.outer_radius() + CAPTION
+        self.outer_radius() + self.caption()
     }
 
     /// This ring as an open ring draws it on `screen`: when its disc and its caption's room are wider or taller than the
     /// screen, the item size and the radius are scaled down together until they fit, but never below an item size of
-    /// 16 points.
+    /// two thirds of a control height.
     pub fn fitted(self, screen: Rect) -> Self {
         // The caption takes its room past the disc on every side the ring may be kept from.
-        let half = screen.width().min(screen.height()) / 2.0 - CAPTION;
+        let half = screen.width().min(screen.height()) / 2.0 - self.caption();
         if !half.is_finite() || self.outer_radius() <= half {
             return self;
         }
         let button = self.button;
-        let bounds = [(self.radius, 0.0), (button / 2.0, CENTER / 2.0 + MARGIN / 2.0), (button / (2.0 * (PI / MAX_ITEMS as f32).sin()), 0.0)];
-        let room = half - MARGIN;
+        let bounds =
+            [(self.radius, 0.0), (button / 2.0, self.center() / 2.0 + self.margin() / 2.0), (button / (2.0 * (PI / MAX_ITEMS as f32).sin()), 0.0)];
+        let room = half - self.margin();
         let scale = bounds.iter().map(|(a, c)| (room - c) / (a + button / 2.0)).fold(1.0_f32, f32::min).max(0.0);
-        let button = (button * scale).max(MIN_BUTTON).min(button);
-        RadialRing { radius: (self.radius * scale).min(room - button / 2.0).max(0.0), button }
+        let button = (button * scale).max(self.min_button()).min(button);
+        RadialRing { radius: (self.radius * scale).min(room - button / 2.0).max(0.0), button, control: self.control }
     }
 
     /// The center of item `index` of `count`'s round button, in a ring drawn at `center`, mirrored in a right-to-left
@@ -291,7 +352,7 @@ impl RadialRing {
     /// Where `pointer` lies relative to this ring of `count` items drawn at `center`, mirrored in a right-to-left
     /// layout.
     pub fn hit(self, center: Pos2, pointer: Pos2, count: usize, rtl: bool) -> RingHit {
-        hit(center, center + mirrored(pointer - center, rtl), count, CENTER / 2.0, self.outer_radius())
+        hit(center, center + mirrored(pointer - center, rtl), count, self.inner_radius(), self.outer_radius())
     }
 }
 
@@ -315,6 +376,8 @@ pub struct RadialMenuStyle {
     ink: Stateful<StyleColor>,
     /// The highlighted item's letter or icon, the text paired with the strong accent.
     highlight_ink: Stateful<StyleColor>,
+    /// The control height at the ambient size, the unit of the ring's sizes.
+    control: f32,
 }
 
 /// The ring's look from the theme tokens: a raised disc, sunken items, the accent for the highlight.
@@ -336,6 +399,7 @@ fn ring_style(cx: &StyleCx<'_>) -> RadialMenuStyle {
             Stateful::new(normal).off(States::new(normal, normal, normal, off))
         },
         highlight_ink: flat(colors.text.on_strong),
+        control: cx.control().height,
     }
 }
 
@@ -370,13 +434,14 @@ pub struct RadialMenu<'a> {
     common: Common,
     open: Bind<'a, Option<Pos2>>,
     items: &'a [RadialItem],
-    /// Distance from the center to each item's center. Default [`RADIUS`]. A radius too small for eight items to clear
-    /// the close button and each other is raised to the smallest that does.
+    /// Distance in points from the center to each item's center. Default [`RADIUS_IN_CONTROLS`] control heights. A
+    /// radius too small for eight items to clear the close button and each other is raised to the smallest that does.
     #[prop(quantity = "a distance in points from the ring's center to each item's center")]
-    radius: f32,
-    /// Diameter of one item, from 16 to 1024 points. Default [`BUTTON`].
+    radius: Option<f32>,
+    /// Diameter of one item, from two thirds of a control height to 1024 points. Default [`BUTTON_IN_CONTROLS`] control
+    /// heights.
     #[prop(quantity = "an item's diameter in points")]
-    button_size: f32,
+    button_size: Option<f32>,
     picked: Option<String>,
     closed: Option<CloseReason>,
     /// The point the ring is open around in this pass, from `update`.
@@ -397,8 +462,8 @@ impl<'a> RadialMenu<'a> {
             common: Common::new(),
             open,
             items,
-            radius: RADIUS,
-            button_size: BUTTON,
+            radius: None,
+            button_size: None,
             picked: None,
             closed: None,
             at: None,
@@ -492,7 +557,14 @@ impl Component for RadialMenu<'_> {
         let popup = cx.popup(RING);
         let Some(at) = self.at else { return };
         let room = layer_room(&cx.core.ctx);
-        let size = RadialRing::new(self.radius, self.button_size).fitted(room);
+        let mut size = RadialRing::new(cx.style.control);
+        if let Some(radius) = self.radius {
+            size = size.radius(radius);
+        }
+        if let Some(button) = self.button_size {
+            size = size.button_size(button);
+        }
+        let size = size.fitted(room);
         let center = fit_center(at, size.reach(), room);
         let side = 2.0 * size.reach();
         // The point and the room are on the screen; the layer is placed in the space of the layer the menu is shown in.
@@ -701,9 +773,6 @@ fn merge_tabs(steps: Vec<(Step, Option<usize>)>, tabs: Vec<(bool, Option<usize>)
     keyed.into_iter().map(|(_, step)| step).collect()
 }
 
-/// How far the pointer must move from the open point before a release of the opening key aims at an item.
-const FLICK: f32 = 4.0;
-
 /// What the ring reports to its menu.
 #[derive(Debug)]
 struct RingOutput {
@@ -865,7 +934,7 @@ impl Component for Ring<'_> {
                 .inactive(!item.enabled)
                 .pointer_only("the arrows and Tab move the highlight, and Enter or Space picks it");
         }
-        cx.part(CLOSE, HitShape::circle(center, CENTER / 2.0)).sense(Sense::CLICK).pointer_only("Escape closes the ring");
+        cx.part(CLOSE, HitShape::circle(center, self.size.inner_radius())).sense(Sense::CLICK).pointer_only("Escape closes the ring");
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -1006,7 +1075,7 @@ impl Component for Ring<'_> {
                     if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
                         continue;
                     }
-                    let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= FLICK);
+                    let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick());
                     if let Some(aim) = aim
                         && let Some(at) = nearest_enabled(mirrored(aim, rtl), &enabled)
                         && same(at)
@@ -1019,6 +1088,13 @@ impl Component for Ring<'_> {
             }
         }
         memory.ids = ids;
+        // The focus ring, when the keyboard has focus, goes round the highlight Enter picks, or round the disc.
+        let center = cx.rect.center();
+        let (around, radius) = match memory.highlight {
+            Some(at) => (self.size.item_center(center, at, self.items.len(), rtl), self.size.button / 2.0),
+            None => (center, self.size.outer_radius()),
+        };
+        cx.focus_shape(FocusShape::Polygon((0..32).map(|step| around + slot_direction(step, 32) * radius).collect()));
         if pick.is_some() || close.is_some() {
             memory = RingMemory::default();
         }
@@ -1090,19 +1166,20 @@ impl Component for Ring<'_> {
                 let side = (self.size.button / 2.0).max(1.0);
                 draw.icon(Rect::from_center_size(at, Vec2::splat(side)), &IconSpec::svg(icon).color(ink));
             } else {
-                let letter: String = item.label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                let letter = initial(&item.label);
                 draw.text(Rect::from_center_size(at, Vec2::splat(self.size.button)), &TextRun::new(letter).color(ink).align(HAlign::Center));
             }
         }
-        let arm = CENTER / 5.0;
+        let arm = self.size.inner_radius() * 2.0 / 5.0;
         let ink = cx.resolve(&style.ink);
         draw.stroke(&PaintShape::Path(vec![center - Vec2::splat(arm), center + Vec2::splat(arm)]), StrokeWidth::Thin, ink);
         draw.stroke(&PaintShape::Path(vec![center + vec2(arm, -arm), center + vec2(-arm, arm)]), StrokeWidth::Thin, ink);
         // After the arrows or Tab the caption names the highlight Enter picks, until the pointer moves.
         let captioned = if memory.keyed { highlight } else { hovered.or(highlight) };
         if let Some(item) = captioned.and_then(|at| self.items.get(at)) {
+            let caption = self.size.caption_height();
             let below =
-                Rect::from_center_size(center + vec2(0.0, self.size.outer_radius() + CAPTION / 2.0), vec2(self.size.outer_radius() * 2.0, CAPTION));
+                Rect::from_center_size(center + vec2(0.0, self.size.outer_radius() + caption / 2.0), vec2(self.size.outer_radius() * 2.0, caption));
             draw.text(below, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).elide());
         }
     }

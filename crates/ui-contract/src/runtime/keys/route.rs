@@ -1139,8 +1139,9 @@ fn route_access(
         return;
     }
     match request.kind() {
-        // A focusable part with no focus stop of its own (a pointer-only ring item) names its part: the component
-        // decides what focusing it means.
+        // In any component, a focusable sub-node with no focus stop of its own (a pointer-only part, such as a radial
+        // menu item) reaches its owner as `Intent::Access(Focus)` naming the part: the component decides what focusing
+        // it means. A sub-node with a stop, and the component's own node, take the focus above and send no intent.
         ActionKind::Focus if node.focusable && (node.part.is_none() || focus::stop_rec(ctx, (node.owner, node.part)).is_some()) => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {

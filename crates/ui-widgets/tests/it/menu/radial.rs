@@ -651,3 +651,110 @@ fn a_press_held_while_its_item_is_disabled_and_enabled_again_picks_nothing() {
     assert!(picked(&state).is_empty(), "a press on Copy while it was disabled picks nothing");
     assert!(is_open(&state));
 }
+
+#[trial]
+fn focus_returns_to_the_opener_after_the_ring_closes() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::contract::clicked;
+    use egui::Id;
+    use std::cell::Cell;
+
+    let open = Rc::new(Cell::new(None));
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let opener = Rc::new(Cell::new(Id::NULL));
+    let (shown, picked, seen) = (open.clone(), picks.clone(), opener.clone());
+    let list = items();
+    let mut fixture = Fixture::new(move |ui| {
+        let button = Button::new("Commands").show(ui);
+        seen.set(button.response.id);
+        let mut at = shown.get();
+        if clicked(&button) {
+            at = Some(MIDDLE);
+        }
+        let ring = RadialMenu::new(Bind::bound(&mut at), &list).label("Ring").show(ui);
+        picked.borrow_mut().extend(ring.picked);
+        shown.set(at);
+    });
+    fixture.settle();
+    for (close, what) in [(Key::Escape, "Escape"), (Key::Enter, "a pick")] {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(fixture.focused(), Some(opener.get()), "Tab focuses the opener");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.idle(4);
+        assert!(open.get().is_some(), "Enter on the opener opens the ring");
+        assert_ne!(fixture.focused(), Some(opener.get()), "the ring holds the focus while it is open");
+        fixture.key(close, Modifiers::NONE);
+        fixture.idle(4);
+        assert!(open.get().is_none(), "{what} closes the ring");
+        assert_eq!(fixture.focused(), Some(opener.get()), "after {what} the focus is back on the opener");
+        // Tab from the opener's start again in the next round.
+        fixture.key(Key::Tab, Modifiers::SHIFT);
+        fixture.idle(2);
+    }
+    assert_eq!(*picks.borrow(), vec!["copy".to_owned()], "Enter picked the highlight");
+}
+
+#[trial]
+fn an_item_without_an_icon_shows_the_first_grapheme_of_its_label() {
+    let (mut fixture, state) = opened();
+    state.borrow_mut().items[0] = RadialItem::new("accent", "e\u{301}clair");
+    state.borrow_mut().items[1] = RadialItem::new("wave", "\u{1F44B}\u{1F3FD} Wave");
+    fixture.settle();
+    let texts: Vec<String> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == "E\u{301}"), "the letter keeps its combining accent: {texts:?}");
+    assert!(texts.iter().any(|text| text == "\u{1F44B}\u{1F3FD}"), "the emoji keeps its skin tone: {texts:?}");
+}
+
+#[trial]
+fn the_ring_is_sized_by_the_control_height_and_fits_large_text() {
+    use craft_theme::{Size, TextSize};
+
+    let measure = |density: Size, text: TextSize| {
+        let (mut fixture, _) = opened();
+        fixture.density(density).text_size(text);
+        fixture.settle();
+        let ring = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
+        let item = fixture.by_label("Copy").expect("the first item").rect;
+        let caption = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Copy" => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("the caption names the highlighted item");
+        (ring, item, caption)
+    };
+    let (compact_ring, compact_item, _) = measure(Size::Compact, TextSize::Small);
+    let (ring, item, _) = measure(Size::Comfortable, TextSize::Small);
+    assert!(item.width() > compact_item.width(), "taller controls give larger items: {} <= {}", item.width(), compact_item.width());
+    assert!(ring.width() > compact_ring.width(), "taller controls give a larger ring");
+    let (ring, _, caption) = measure(Size::Compact, TextSize::Large);
+    assert!(caption.bottom() <= ring.bottom() + 0.5, "the large caption is not cut at the ring's edge: {caption:?} in {ring:?}");
+}
+
+#[trial]
+fn the_focus_ring_goes_round_the_highlight_after_the_keys() {
+    let (mut fixture, _) = opened();
+    key(&mut fixture, Key::Tab, Modifiers::NONE);
+    let paste = item_center(&fixture, "Paste");
+    let rings: Vec<Pos2> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if path.closed && path.points.len() == 32 => {
+                Some((path.points.iter().fold(Vec2::ZERO, |sum, at| sum + at.to_vec2()) / 32.0).to_pos2())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(rings.iter().any(|center| center.distance(paste) < 1.0), "a focus ring is drawn round Paste at {paste:?}: {rings:?}");
+}
