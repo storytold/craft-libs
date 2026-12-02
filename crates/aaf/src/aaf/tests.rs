@@ -385,7 +385,9 @@ fn is_picture(o: &Obj) -> bool {
 fn premiere_style_layers_and_nested_compositions_are_read() {
     let r = FrameRate::FPS_24;
     // "Outer": media on V1 and V3, the sequence "S" nested on V2 with its sound on A1
-    let inner = document();
+    let mut inner = document();
+    let nested_start = 37_000;
+    inner.compositions[0].start_tc = nested_start;
     let mut sources = inner.sources.clone();
     for kind in [CKind::Picture, CKind::Sound] {
         let mut nest = source("seq:2", "S", kind, r, 16, None);
@@ -411,7 +413,13 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
     for mob in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
         compositions += 1;
         mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL.to_vec()));
+        let nested = mob.string(pid::MOB_NAME).as_deref() == Some("S");
         let slots = objs_mut(mob, pid::SLOTS);
+        if nested {
+            // Put the auxiliary clock first so choosing by slot order would return its time.
+            let aux = auxiliary_clock(slots);
+            slots.insert(0, aux);
+        }
         let picture: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.strong(pid::SEGMENT).is_some_and(is_picture)).map(|(i, _)| i).collect();
         let layers: Vec<Obj> = picture.iter().map(|&i| slots[i].strong(pid::SEGMENT).unwrap().clone()).collect();
         let length = layers.iter().filter_map(|l| l.i64(pid::LENGTH)).max().unwrap_or(0);
@@ -429,6 +437,21 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
     assert_eq!(compositions, 2);
     let theirs = store::write(&root, craft_cfb::Version::V4).unwrap();
     assert_ne!(theirs, ours);
+
+    let preview = preview::Preview::open(std::io::Cursor::new(theirs.clone()), &Default::default(), &mut Report::default()).unwrap();
+    let doc = preview.document();
+    let sound = doc.compositions[0].tracks.iter().find(|t| t.kind == CKind::Sound).unwrap();
+    let nested = sound
+        .items
+        .iter()
+        .find_map(|item| match item {
+            CItem::Clip(c) => doc.sources[c.source].nested,
+            _ => None,
+        })
+        .unwrap();
+    let [addressed] = doc.nested[nested].tracks.as_slice() else { panic!("preview lost the addressed slot") };
+    assert_eq!(addressed.kind, CKind::Sound);
+    assert_eq!(doc.nested[nested].start_tc, nested_start);
 
     let want = read_clean(&ours);
     let got = read_clean(&theirs);
@@ -654,4 +677,104 @@ fn compatibility_options_keep_relative_paths_and_parent_rate() {
     assert!(back.sources.iter().any(|s| s.path.as_deref() == Some("Audio Files/100%20 #1.wav")));
     let clip = back.compositions[0].tracks[0].items.iter().find_map(|i| if let CItem::Clip(c) = i { Some(c) } else { None }).unwrap();
     assert_eq!(clip.start, FrameRate::FPS_25.tick_of(10));
+}
+
+/// The fixture is generated entirely in memory from the crate's own PCM ramp. Check
+/// both normal and mini streams, including an edit spanning a sector boundary.
+#[test]
+fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    struct Observed {
+        file: Cursor<Vec<u8>>,
+        reads: Arc<Mutex<Vec<Range<usize>>>>,
+    }
+    impl Read for Observed {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let start = self.file.position() as usize;
+            let size = self.file.read(buf)?;
+            self.reads.lock().unwrap().push(start..start + size);
+            Ok(size)
+        }
+    }
+    impl Seek for Observed {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    for (frames, start, count) in [(400, 9, 100), (4000, 1011, 2111)] {
+        let pcm = crate::testdoc::pcm_ramp(frames, 2, 17);
+        let bytes = written(&crate::testdoc::sound_only(Some(pcm.clone())), false);
+        // The fixture writer lays each stream out contiguously.
+        let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let mut expected = read_clean(&bytes);
+        let [source] = expected.sources.as_mut_slice() else { panic!("expected one source") };
+        assert_eq!(source.embedded.take().unwrap(), pcm);
+        let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
+        let preview = preview::Preview::open(input, &ReadOptions::default(), &mut Report::default()).unwrap();
+        assert_eq!(preview.document(), &expected);
+        assert!(reads.lock().unwrap().drain(..).all(|r| r.end <= at || r.start >= at + pcm.len()));
+        assert!(preview.is_embedded(0));
+        assert_eq!(preview.pcm(0).unwrap().frames, frames as u64);
+        let mut audio = Vec::new();
+        assert!(preview.copy_pcm(0, u64::MAX, 1, &mut audio).is_err());
+        assert!(preview.copy_pcm(0, frames as u64, 1, &mut audio).is_err());
+        preview.copy_pcm(0, frames as u64, 0, &mut audio).unwrap();
+        assert!(audio.is_empty() && reads.lock().unwrap().is_empty());
+        preview.copy_pcm(0, start, count, &mut audio).unwrap();
+        let first = start as usize * 4;
+        let end = first + count as usize * 4;
+        assert_eq!(audio, pcm[first..end]);
+        let mut next = at + first;
+        for range in reads.lock().unwrap().drain(..) {
+            assert_eq!(range.start, next);
+            assert!(range.len() <= 4096);
+            next = range.end;
+        }
+        assert_eq!(next, at + end);
+    }
+}
+
+fn auxiliary_clock(slots: &mut [Obj]) -> Obj {
+    let clock = slots.iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|g| g.class == cls::TIMECODE)).unwrap();
+    clock.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(1u32.to_le_bytes().to_vec()));
+    let mut aux = clock.clone();
+    aux.set(pid::SLOT_ID, Value::Data(99u32.to_le_bytes().to_vec()));
+    aux.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(2u32.to_le_bytes().to_vec()));
+    strong_mut(&mut aux, pid::SEGMENT).set(pid::TC_START, Value::Data(123i64.to_le_bytes().to_vec()));
+    aux
+}
+
+#[test]
+fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
+    let doc = document();
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let slots = objs_mut(mob, pid::SLOTS);
+    let aux = auxiliary_clock(slots);
+    slots.push(aux);
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let p = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(p.document().compositions[0].start_tc, doc.compositions[0].start_tc);
+}
+
+#[test]
+fn preview_retains_embedded_source_with_incomplete_descriptor() {
+    let pcm = crate::testdoc::pcm_ramp(400, 2, 17);
+    let mut root = store::read(&written(&crate::testdoc::sound_only(Some(pcm)), false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob =
+        objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some_and(|d| d.class == cls::PCM_DESCRIPTOR)).unwrap();
+    strong_mut(mob, pid::ESSENCE_DESCRIPTION).props.retain(|(p, _)| !matches!(*p, pid::SAMPLE_RATE | pid::LOCATOR));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let eager = read_clean(&bytes);
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, eager.compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_none());
 }
