@@ -122,6 +122,25 @@ pub enum ActiveLook {
     Bare,
 }
 
+/// How a toggle button that shows a text label shows that it is on, where an app's labelled toggles had another on
+/// look than its icon toggles (FilmCraft's labelled toggles are a solid accent tile, its icon toggles the pressed
+/// fill). An app sets it once at its root (`RootEnv::values`); unset, a labelled toggle takes the scope's
+/// [`ActiveLook`] as an icon toggle does. A toggle's own `active_look` and a [`SwitchMeaning`]'s tone win over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub struct TextToggleLook {
+    /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
+    pub look: Option<ActiveLook>,
+}
+
+impl TextToggleLook {
+    /// Labelled toggles that show on as `look`.
+    pub const fn new(look: ActiveLook) -> Self {
+        TextToggleLook { look: Some(look) }
+    }
+}
+
 /// What a toggle switches, where that has a colour of its own in some apps: a track's or a mixer strip's Mute and Solo,
 /// and Record (a strip's record arm, a transport's Record). The host says what the switch is
 /// (`ToggleButton::meaning`); whether it shows in a colour of its own is the app's choice ([`SwitchTones`]).

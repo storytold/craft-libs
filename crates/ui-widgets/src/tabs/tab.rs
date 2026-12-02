@@ -229,6 +229,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     panel_look: PanelTabLook,
+    /// The weight of the label while the tab is shown, in a strip of text tabs.
+    #[style_key]
+    #[prop]
+    shown_weight: super::ShownWeight,
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
@@ -275,6 +279,7 @@ impl<'a> Tab<'a> {
             text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
+            shown_weight: super::ShownWeight::Regular,
             detail: None,
             icon: None,
             modified: false,
@@ -438,7 +443,10 @@ impl Component for Tab<'_> {
         } else {
             TypeRole::Label
         };
-        let idle_role = if ribbon { TypeRole::Body } else { role };
+        // A strip whose shown tab is semibold measures every tab at that type, as a ribbon does.
+        let semibold_shown = text_only && role == TypeRole::Body && key.shown_weight == super::ShownWeight::Semibold;
+        let role = if semibold_shown { TypeRole::BodyStrong } else { role };
+        let idle_role = if ribbon || semibold_shown { TypeRole::Body } else { role };
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).

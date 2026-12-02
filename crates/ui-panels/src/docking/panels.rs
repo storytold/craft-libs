@@ -172,13 +172,31 @@ pub enum HeaderPlace {
     End {
         /// The most of the line the items take when the tabs need the room, between 0 and 1.
         share: f32,
+        /// When `share` holds the items.
+        when: HeaderShare,
     },
+}
+
+/// When an end-placed header's items are held to their share of the line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeaderShare {
+    /// Only where the tabs at their ideal widths need the room: else the items take the room the tabs leave.
+    #[default]
+    WhenNeeded,
+    /// Always: the items never take more than their share, so wide items overflow within it and the tabs keep the rest.
+    Always,
 }
 
 impl HeaderPlace {
     /// Places the host's items after the tabs, within `share` of a crowded header.
     pub const fn end(share: f32) -> Self {
-        Self::End { share }
+        Self::End { share, when: HeaderShare::WhenNeeded }
+    }
+
+    /// Places the host's items after the tabs, never in more than `share` of the header's line.
+    pub const fn end_capped(share: f32) -> Self {
+        Self::End { share, when: HeaderShare::Always }
     }
 }
 

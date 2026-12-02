@@ -185,7 +185,7 @@ fn a_group_with_an_end_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .extra(|ui, _| {
             Button::new("New Sequence").show(ui);
         })
-        .header_place(HeaderPlace::End { share: 0.4 })
+        .header_place(HeaderPlace::end(0.4))
         .show(ui, |_, _| ())
         .output
         .into()

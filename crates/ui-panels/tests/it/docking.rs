@@ -72,6 +72,57 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
     assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
 }
 
+/// `SplitterRest::Clear`: the splitter between two panes paints nothing at rest, so the gap's own fill shows, and its
+/// accent line under the pointer as every splitter does. The default `Line` paints its line at rest.
+#[trial]
+fn a_clear_splitter_paints_no_line_at_rest_and_its_line_under_the_pointer() {
+    use craft_ui::contract::{Bind, Role, ShowContainer as _, SizeLimits};
+    use craft_ui::docking::tree::FrameRules;
+    use craft_ui::docking::{SplitArea, SplitterRest};
+    use craft_ui::testing::Fixture;
+
+    // The visible lines painted along the handle: inside its rect, give or take a thick stroke's cap at each end.
+    fn lines_in(shapes: &[egui::Shape], handle: Rect) -> usize {
+        let seen = |color: egui::Color32| color.a() > 0;
+        shapes
+            .iter()
+            .filter(|shape| handle.expand(4.0).contains_rect(shape.visual_bounding_rect()))
+            .filter(|shape| match shape {
+                egui::Shape::Path(path) => match path.stroke.color {
+                    egui::epaint::ColorMode::Solid(color) => seen(color) && path.stroke.width > 0.0,
+                    _ => true,
+                },
+                egui::Shape::LineSegment { stroke, .. } => seen(stroke.color) && stroke.width > 0.0,
+                _ => false,
+            })
+            .count()
+    }
+    let shown = |rest: Option<SplitterRest>| {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+        let mut layout = Layout::new(Some(root), Vec::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let limits = |_: &usize| SizeLimits::default();
+            SplitArea::new("Panels", Bind::bound(&mut layout), FrameRules::new(&limits), 0).show(ui, |_, _| ());
+        });
+        if let Some(rest) = rest {
+            fixture.root_value(rest);
+        }
+        fixture.room(vec2(400.0, 300.0)).settle();
+        let handles = fixture.by_role(Role::SPLITTER);
+        let [handle] = handles.as_slice() else { panic!("one divider between the two panes: {}", handles.len()) };
+        let handle = handle.rect;
+        let rest = lines_in(&fixture.frame_shapes(), handle);
+        fixture.frame(vec![egui::Event::PointerMoved(handle.center())]).settle();
+        let hovered = lines_in(&fixture.frame_shapes(), handle);
+        (rest, hovered)
+    };
+    let (rest, _) = shown(None);
+    assert!(rest > 0, "the default splitter paints its line at rest");
+    let (rest, hovered) = shown(Some(SplitterRest::Clear));
+    assert_eq!(rest, 0, "a clear splitter paints no line at rest");
+    assert!(hovered > 0, "a clear splitter paints its line under the pointer");
+}
+
 #[trial]
 fn dock_panel_returns_a_floated_panel_to_its_own_split() {
     let mut workspace = workspace();

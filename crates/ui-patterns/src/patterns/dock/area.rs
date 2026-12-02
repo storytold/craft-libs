@@ -1315,6 +1315,20 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     }
     let mut rows = panels.panel_rows(panel);
     let hosted = !rows.is_empty();
+    if config.menu_order == crate::docking::DockMenuOrder::DockFirst {
+        // Closing first, then floating and moving, then the rest, as the order they were pushed in.
+        let rank = |row: &PanelRow| match row {
+            PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::ClosePanel) => 0,
+            PanelRow::Keyed(part, _) if &**part == dock_row_part(DockCommands::CloseOthers) => 1,
+            _ => 2,
+        };
+        group.sort_by_key(rank);
+        if hosted {
+            group.push(PanelRow::Separator);
+        }
+        group.extend(rows);
+        return (group, hosted);
+    }
     if hosted {
         rows.push(PanelRow::Separator);
     }
