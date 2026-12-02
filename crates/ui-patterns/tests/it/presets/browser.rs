@@ -2,7 +2,9 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
-use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListLook, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{
+    PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListLook, PresetRow, PresetSource, PresetState, PresetView,
+};
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};

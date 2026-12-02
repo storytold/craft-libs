@@ -3,7 +3,7 @@
 
 use craft_behavior::ColumnWidth;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{BodyCx, Gap,Show as _, ShowContainer as _};
+use craft_ui::contract::{BodyCx, Gap, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
