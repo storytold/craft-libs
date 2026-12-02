@@ -334,6 +334,14 @@ impl Row {
         }
     }
 
+    /// The line length `wrap` a wrapping row breaks at: [`WrapWidth::Room`] keeps a line of controls together up to the
+    /// room it is offered, where a row in a dialog otherwise breaks at the dialog's paragraph length.
+    #[must_use]
+    pub fn wrap_width(mut self, wrap: WrapWidth) -> Self {
+        self.props = self.props.wrap_width(wrap);
+        self
+    }
+
     /// Whether children continue on a new line.
     pub fn wrap(mut self, on: bool) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).wrap(on);
