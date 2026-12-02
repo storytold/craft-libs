@@ -176,7 +176,8 @@ fn jpeg_samples(data: &[u8], w: usize, h: usize, n: usize, ycc: bool) -> Option<
     if ycc && n == 3 && jpeg_header_info(data)?.1 {
         return None;
     }
-    let limits = craft_jpeg::Limits { max_pixels: MAX_PIXELS, ..Default::default() };
+    let mut limits = craft_jpeg::Limits::default();
+    limits.max_pixels = MAX_PIXELS;
     let dec = craft_jpeg::decode(data, &limits, if ycc { Some(1) } else { Some(0) }).ok()?;
     if (dec.width as usize, dec.height as usize) != (w, h) || usize::from(dec.components) != n {
         return None;
