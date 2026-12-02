@@ -597,11 +597,11 @@ impl CropGuide {
     pub const ALL: [CropGuide; 6] = [Self::Thirds, Self::Grid, Self::Diagonal, Self::Triangle, Self::GoldenRatio, Self::GoldenSpiral];
 
     /// How many distinct orientations `next_orientation` steps through: the Triangle's diagonal runs either way, the
-    /// Golden Spiral winds into any of the four corners; the others are symmetric.
+    /// Golden Spiral starts in any of the four corners and winds either way round; the others are symmetric.
     pub fn orientations(self) -> u8 {
         match self {
             Self::Triangle => 2,
-            Self::GoldenSpiral => 4,
+            Self::GoldenSpiral => 8,
             _ => 1,
         }
     }
@@ -663,10 +663,29 @@ impl CropGuide {
             Self::GoldenSpiral => vec![golden_spiral()],
         };
         let o = orientation % self.orientations().max(1);
-        let (fx, fy) = (o & 1 != 0, o & 2 != 0);
+        // (swap x and y, mirror x, mirror y), applied in that order. The spiral's order is the reference
+        // application's: its transposed forms, whose big arc spans the frame's height, come between the base and its
+        // mirror images.
+        let (swap, fx, fy) = match (self, o) {
+            (Self::GoldenSpiral, 1) => (true, true, false),
+            (Self::GoldenSpiral, 2) => (true, false, false),
+            (Self::GoldenSpiral, 3) => (true, false, true),
+            (Self::GoldenSpiral, 4) => (true, true, true),
+            (Self::GoldenSpiral, 5) => (false, false, true),
+            (Self::GoldenSpiral, 6) => (false, true, true),
+            (Self::GoldenSpiral, 7) => (false, true, false),
+            _ => (false, o & 1 != 0, o & 2 != 0),
+        };
         lines
             .into_iter()
-            .map(|l| l.into_iter().map(|[x, y]| Point::new(if fx { 1.0 - x } else { x }, if fy { 1.0 - y } else { y })).collect())
+            .map(|l| {
+                l.into_iter()
+                    .map(|[x, y]| {
+                        let (x, y) = if swap { (y, x) } else { (x, y) };
+                        Point::new(if fx { 1.0 - x } else { x }, if fy { 1.0 - y } else { y })
+                    })
+                    .collect()
+            })
             .collect()
     }
 }
