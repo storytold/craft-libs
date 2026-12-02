@@ -1,0 +1,55 @@
+name: Authenticated CUPS remote roll verification
+
+on:
+  push:
+    branches: [verify/print-cups-remote-rolls-4859]
+
+permissions:
+  contents: read
+
+jobs:
+  remote-rolls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        with:
+          packages: cups-client cups-ipp-utils openssl
+      - name: Build a catalog reader with the candidate crate
+        run: |
+          set -euo pipefail
+          probe="$RUNNER_TEMP/print-probe"
+          mkdir -p "$probe/src"
+          cat >"$probe/Cargo.toml" <<EOF
+          [package]
+          name = "print-probe"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          craft-print = { path = "$GITHUB_WORKSPACE/crates/print" }
+          EOF
+          cat >"$probe/src/main.rs" <<'RS'
+          fn main() {
+              let catalog = craft_print::cups::media_catalog("roll");
+              let keys: Vec<_> = catalog.sizes.iter().map(|size| size.key.as_str()).collect();
+              assert_eq!(keys, ["Letter", "iso_a4_210x297mm", "na_index-4x6_4x6in"]);
+              assert_eq!(catalog.default.as_deref(), Some("Letter"));
+              let [narrow, wide] = catalog.custom_ranges.as_slice() else {
+                  panic!("expected two distinct remote roll ranges, got {:?}", catalog.custom_ranges);
+              };
+              assert!(wide.min_width > narrow.min_width && wide.max_height > narrow.max_height);
+              let length = (wide.max_height + narrow.max_height) / 2.0;
+              assert!(catalog.custom_media(narrow.min_width, length).is_none());
+              assert!(catalog.custom_media(wide.min_width, length).is_some());
+              println!("Catalog preserved named media, user default and distinct roll pairs");
+          }
+          RS
+          cargo build --manifest-path "$probe/Cargo.toml"
+      - name: Query the private scheduler through the production media catalog
+        run: |
+          set -euo pipefail
+          printf '127.0.0.1 print-fixture.invalid\n' | sudo tee -a /etc/hosts >/dev/null
+          python3 .github/qa/print-4859-ipps-rolls.py "$RUNNER_TEMP/print-probe/target/debug/print-probe"
