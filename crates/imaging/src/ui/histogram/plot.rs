@@ -19,7 +19,6 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
-
 /// The plot of the whole histogram.
 pub(super) const PLOT: PartKey = PartKey::new("plot");
 /// The start edge of the selection.
@@ -30,7 +29,6 @@ const END: PartKey = PartKey::new("end");
 const STALE: PartKey = PartKey::new("stale");
 /// A marker's caption.
 const CAPTION: PartKey = PartKey::new("caption");
-
 
 /// The mark that says the data is older than the image: a warning icon at the top trailing corner, with its text as
 /// the tooltip and the accessible name.

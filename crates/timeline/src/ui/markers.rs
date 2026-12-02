@@ -49,7 +49,7 @@ pub enum MarkerNames {
 }
 
 /// Where a timeline's markers stand against its [`TimelineRuler`](super::TimelineRuler), app-wide. An app sets it once
-/// at its root (`RootEnv::values`); the ruler and [`show_ruler_with_markers`] read it from the env.
+/// at its root (`RootEnv::values`); the ruler and [`RulerWithMarkers`] read it from the env.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]

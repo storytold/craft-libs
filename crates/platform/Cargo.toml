@@ -87,7 +87,8 @@ xcap = { version = "=0.9.8", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Node", "Element", "MediaQueryList", "File", "Performance"], optional = true }
-rfd = { version = "0.17.2", default-features = false, optional = true }
+# `file-handle-inner`: a by-reference pick keeps the picked `web_sys::File` (`FileHandle::inner`).
+rfd = { version = "0.17.2", default-features = false, features = ["file-handle-inner"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]

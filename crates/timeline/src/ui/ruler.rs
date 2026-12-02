@@ -347,7 +347,7 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 /// - AccessKit: a slider named by the label, value the playhead's text, numeric value the playhead in seconds over
 ///   `0..=end`.
 /// - Under the app's [`MarkerPlacement::InRuler`] the timeline and monitor looks keep a marker row along the top, on the
-///   ruler's fill, which scrubs as the rest; [`show_ruler_with_markers`](super::show_ruler_with_markers) shows the
+///   ruler's fill, which scrubs as the rest; [`RulerWithMarkers`](super::RulerWithMarkers) shows the
 ///   strip over it.
 #[derive(Component, Props)]
 #[component(content_painter)]
