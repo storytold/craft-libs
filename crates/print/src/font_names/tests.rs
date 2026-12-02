@@ -2,9 +2,12 @@
 //! The PDF pages are generated here. The synthetic font fixture was made for
 //! `craft-fonts-build` in commit a414736c6.
 
-use super::*;
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use super::{distinct, distinct_within, renamed_sfnt, spool_copy};
 use crate::sheets;
-use craft_pdf::cos::{Algorithm, NewEncryption};
+use craft_pdf::cos::{Algorithm, DecodeBudget, Dict, Document, NewEncryption, ObjRef, Object, SaveOptions, Stream, write_full};
 use craft_ui::testing::trial;
 use skrifa::raw::TableProvider as _;
 use skrifa::string::StringId;
@@ -522,11 +525,11 @@ fn identity_records_are_respelled_per_platform_and_the_rest_are_kept() {
 fn damaged_programs_are_left_alone_and_never_panic() {
     let good = sfnt_with_name(0, &[(3, 1, 0x409, 1, &[0, b'A'])], &[]);
     assert!(renamed_sfnt(&good, "X").is_some());
-    // Every truncation, of the small font and of the start of a real one.
+    // Every truncation of the name-table test case and the synthetic TrueType font.
     for n in 0..good.len() {
         let _ = renamed_sfnt(&good[..n], "X");
     }
-    for n in (0..2048).chain([TINY_FONT.len() - 1]) {
+    for n in 0..TINY_FONT.len() {
         let _ = renamed_sfnt(&TINY_FONT[..n], "X");
     }
     // A collection, a CFF-in-name-only header, an absurd table count, a `name` entry past the
