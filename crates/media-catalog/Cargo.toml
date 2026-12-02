@@ -1,0 +1,24 @@
+[package]
+name = "craft-media-catalog"
+description = "Rebuildable folder catalog for identified Broadcast Wave and OP-Atom media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(any(unix, windows))'.dependencies]
+craft-audio = { workspace = true, features = ["decode-native"] }
+craft-media = { workspace = true, features = ["mxf"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+blake3 = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(any(unix, windows))'.dev-dependencies]
+craft-audio = { workspace = true, features = ["pcm-encode"] }
+tempfile = "3"

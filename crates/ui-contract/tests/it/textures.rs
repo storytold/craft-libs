@@ -3,13 +3,15 @@
 use craft_host::ManualJobs;
 use craft_host::queue::Cancel;
 use craft_ui::primitives::{
-    LoadFailure, LoadResult, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
+    LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
+    ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
 };
 use craft_ui::testing::{Frames, trial};
-use egui::Context;
+use egui::{Color32, ColorImage, Context};
+use std::any::Any;
 use std::cell::Cell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 /// The frames the failed revision is asked for after its failure is stored.
 const ASKED_AGAIN: usize = 4;
@@ -76,4 +78,258 @@ fn a_failed_thumbnail_is_asked_again_only_after_its_revision_changes() {
     });
     jobs.run_all();
     assert_eq!(runs.load(Ordering::Relaxed), 2, "a new revision is made once");
+}
+
+#[derive(Clone, Copy)]
+enum RenderMode {
+    Ready,
+    Later,
+    Blank,
+    Failure,
+}
+
+struct LeasedThumb {
+    revision: u64,
+    lease: Option<Arc<()>>,
+    mode: RenderMode,
+    runs: Arc<AtomicUsize>,
+}
+
+impl LeasedThumb {
+    fn new(revision: u64, mode: RenderMode) -> (Self, Weak<()>) {
+        let lease = Arc::new(());
+        let weak = Arc::downgrade(&lease);
+        (Self { revision, lease: Some(lease), mode, runs: Arc::new(AtomicUsize::new(0)) }, weak)
+    }
+
+    fn unleased(&self) -> Self {
+        Self { revision: self.revision, lease: None, mode: self.mode, runs: Arc::clone(&self.runs) }
+    }
+}
+
+impl ThumbSource<u32> for LeasedThumb {
+    fn revision_guard(&self, _key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.lease.as_ref().map(|lease| Arc::clone(lease) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(self.revision)
+    }
+
+    fn render(&self, _key: &u32, _request: &ThumbRequest) -> ThumbRender {
+        let runs = Arc::clone(&self.runs);
+        let mode = self.mode;
+        let image = || ColorImage::filled([4, 4], Color32::WHITE);
+        match mode {
+            RenderMode::Ready => {
+                runs.fetch_add(1, Ordering::Relaxed);
+                ThumbRender::Ready(image())
+            }
+            RenderMode::Blank => {
+                runs.fetch_add(1, Ordering::Relaxed);
+                ThumbRender::Blank
+            }
+            RenderMode::Later | RenderMode::Failure => ThumbRender::Later(Box::new(move |_| {
+                runs.fetch_add(1, Ordering::Relaxed);
+                match mode {
+                    RenderMode::Failure => Err(LoadFailure::Unreadable),
+                    _ => Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE))),
+                }
+            })),
+        }
+    }
+}
+
+fn leased_thumbnails(ctx: &Context, lanes: usize, uploads: usize, entries: usize) -> (Thumbnails<u32>, Arc<ManualJobs>) {
+    let jobs = Arc::new(ManualJobs::new());
+    let budget = TextureBudget::new(usize::MAX, entries).uploads(uploads, usize::MAX);
+    let options = ThumbnailOptions::new().store(TextureStoreOptions::thumbnails().budget(budget)).lanes(lanes).jobs(jobs.clone());
+    (Thumbnails::in_context(ctx, "leased-thumbnails", options), jobs)
+}
+
+fn thumb_frame(frames: &mut Frames, thumbnails: &Thumbnails<u32>, source: &LeasedThumb, key: u32) -> TextureState {
+    let mut state = TextureState::Missing;
+    frames.frame(Vec::new(), |ui| {
+        state = thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+    });
+    state
+}
+
+/// A lease follows the rendered revision, including cached empty and failed answers. A new pending revision
+/// must keep both its own identity and the old picture's identity until the replacement lands.
+#[trial]
+fn revision_leases_survive_pending_results_cache_and_stand_ins_until_replacement() {
+    for mode in [RenderMode::Ready, RenderMode::Later, RenderMode::Blank, RenderMode::Failure] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+        let (source, first_weak) = LeasedThumb::new(1, mode);
+        let unleased = source.unleased();
+        thumb_frame(&mut frames, &thumbnails, &source, 1);
+        drop(source);
+        assert!(first_weak.upgrade().is_some(), "a pending or cached revision owns its lease without its source");
+        jobs.run_all();
+        assert!(first_weak.upgrade().is_some(), "a completed job waiting in the queue still references its revision");
+        let settled = thumb_frame(&mut frames, &thumbnails, &unleased, 1);
+        assert!(!matches!(settled, TextureState::Missing | TextureState::Loading { .. }));
+        let runs = unleased.runs.load(Ordering::Relaxed);
+        thumb_frame(&mut frames, &thumbnails, &unleased, 1);
+        assert_eq!(unleased.runs.load(Ordering::Relaxed), runs, "a cached answer is not rendered again");
+        assert!(first_weak.upgrade().is_some(), "a cache hit with no new lease keeps the original lease");
+
+        let (replacement, replacement_weak) = LeasedThumb::new(2, RenderMode::Later);
+        let replacement_unleased = replacement.unleased();
+        let waiting = thumb_frame(&mut frames, &thumbnails, &replacement, 1);
+        if matches!(settled, TextureState::Ready(_)) {
+            assert_eq!(waiting.shown(), settled.shown(), "the pending revision displays the old picture");
+        }
+        drop(replacement);
+        assert!(first_weak.upgrade().is_some(), "the old revision stays reserved while serving as a stand-in");
+        assert!(replacement_weak.upgrade().is_some(), "the replacement job reserves its own revision");
+        jobs.run_all();
+        assert!(matches!(thumb_frame(&mut frames, &thumbnails, &replacement_unleased, 1), TextureState::Ready(_)));
+        assert!(first_weak.upgrade().is_none(), "replacement releases the old revision");
+        assert!(replacement_weak.upgrade().is_some(), "the installed revision keeps the job's lease");
+        thumbnails.cache().forget(&ctx, &1);
+        assert!(replacement_weak.upgrade().is_none(), "removal releases the installed revision");
+    }
+}
+
+/// Completing work between two passes must not drain the queue twice in a frame or upload the same revision
+/// again. Both worker and inline queues carry the lease from the pending pass to the cached picture.
+#[trial]
+fn a_rerun_pass_keeps_pending_revision_leases_without_repeating_queue_work() {
+    for lanes in [0, 1] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, lanes, 1, usize::MAX);
+        let (source, weak) = LeasedThumb::new(1, RenderMode::Later);
+        let unleased = source.unleased();
+        let rerun = Cell::new(true);
+        frames.frame(Vec::new(), |ui| {
+            let state = thumbnails.state(ui.ctx(), &source, &1, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            assert!(matches!(state, TextureState::Loading { .. }), "a frame's rerun cannot consume a newly finished result");
+            if rerun.replace(false) {
+                if lanes > 0 {
+                    jobs.run_all();
+                }
+                ui.ctx().request_discard("the thumbnail stays pending across a rerun");
+            }
+        });
+        drop(source);
+        assert!(weak.upgrade().is_some(), "the rerun keeps the queued or finished revision reserved");
+        assert!(matches!(thumb_frame(&mut frames, &thumbnails, &unleased, 1), TextureState::Ready(_)));
+        assert!(weak.upgrade().is_some(), "the installed revision keeps the lease");
+        thumbnails.cache().clear(&ctx);
+        assert!(weak.upgrade().is_none());
+    }
+}
+
+/// Cancellation must release jobs that have not run and results deferred by the upload budget. Evicting an
+/// unseen cached picture releases its identity too, while a visible picture remains protected.
+#[trial]
+fn cancelled_and_evicted_thumbnail_revisions_release_their_leases() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 1, 1);
+    let (queued, queued_weak) = LeasedThumb::new(1, RenderMode::Later);
+    thumb_frame(&mut frames, &thumbnails, &queued, 0);
+    drop(queued);
+    frames.idle(2, |_| {});
+    let (first, first_weak) = LeasedThumb::new(2, RenderMode::Later);
+    let (second, second_weak) = LeasedThumb::new(3, RenderMode::Later);
+    frames.frame(Vec::new(), |ui| {
+        for (key, source) in [(1, &first), (2, &second)] {
+            thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+        }
+    });
+    assert!(queued_weak.upgrade().is_none(), "a key unasked for in two frames loses its queued lease");
+    let sources = [first.unleased(), second.unleased()];
+    drop((first, second));
+    jobs.run_all();
+    assert!(first_weak.upgrade().is_some() && second_weak.upgrade().is_some(), "finished results hold both revisions");
+    let mut states = [TextureState::Missing, TextureState::Missing];
+    frames.frame(Vec::new(), |ui| {
+        for (index, source) in sources.iter().enumerate() {
+            states[index] = thumbnails.state(ui.ctx(), source, &(index as u32 + 1), &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+        }
+    });
+    let cached = states.iter().position(|state| matches!(state, TextureState::Ready(_))).expect("one result fits the upload allowance");
+    let deferred =
+        states.iter().position(|state| matches!(state, TextureState::Loading { .. })).expect("the other result waits for upload allowance");
+    let leases = [first_weak, second_weak];
+    assert!(leases[deferred].upgrade().is_some(), "a deferred result retains its revision");
+    frames.idle(2, |_| {});
+    // Holding prevents a new render while the loader discards the unasked-for deferred result.
+    thumbnails.hold(true);
+    let probe = LeasedThumb { revision: 4, lease: None, mode: RenderMode::Ready, runs: Arc::new(AtomicUsize::new(0)) };
+    thumb_frame(&mut frames, &thumbnails, &probe, 3);
+    assert!(leases[deferred].upgrade().is_none(), "an unasked-for deferred result is cancelled");
+    assert!(leases[cached].upgrade().is_some(), "cancelling another result keeps the cached picture's lease");
+    thumbnails.hold(false);
+    let (visible, visible_weak) = LeasedThumb::new(5, RenderMode::Ready);
+    thumb_frame(&mut frames, &thumbnails, &visible, 3);
+    drop(visible);
+    assert!(leases[cached].upgrade().is_none(), "the entry budget evicts the old unseen picture and its lease");
+    assert!(visible_weak.upgrade().is_some(), "the visible replacement stays protected");
+    thumbnails.cache().retain(&ctx, |_| false);
+    assert!(visible_weak.upgrade().is_none(), "retaining no entries releases the last lease");
+}
+
+/// A completed old job can still be in the queue when a new revision is requested in the same frame. Its lease
+/// must leave with the discarded result rather than being attached to the newer picture.
+#[trial]
+fn a_superseded_pending_result_releases_its_own_revision_lease() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+    let (old, old_weak) = LeasedThumb::new(1, RenderMode::Later);
+    let (new, new_weak) = LeasedThumb::new(2, RenderMode::Later);
+    frames.frame(Vec::new(), |ui| {
+        let request = ThumbRequest::for_cell(32.0, 1.0);
+        thumbnails.state(ui.ctx(), &old, &1, &request, Priority::VISIBLE);
+        jobs.run_all();
+        thumbnails.state(ui.ctx(), &new, &1, &request, Priority::VISIBLE);
+    });
+    let unleased = new.unleased();
+    drop((old, new));
+    jobs.run_all();
+    assert!(old_weak.upgrade().is_some(), "a result awaiting examination still references its revision");
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &unleased, 1), TextureState::Ready(_)));
+    assert!(old_weak.upgrade().is_none(), "discarding a superseded result releases its identity");
+    assert!(new_weak.upgrade().is_some(), "only the installed revision retains a lease");
+    thumbnails.cache().clear(&ctx);
+    assert!(new_weak.upgrade().is_none());
+}
+
+/// Stopping the queue releases both unpolled and upload-deferred results, but cached pictures keep their leases.
+#[trial]
+fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases() {
+    for poll in [false, true] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 1, usize::MAX);
+        let (first, first_weak) = LeasedThumb::new(1, RenderMode::Later);
+        let (second, second_weak) = LeasedThumb::new(2, RenderMode::Later);
+        let sources = [first.unleased(), second.unleased()];
+        frames.frame(Vec::new(), |ui| {
+            for (key, source) in [(1, &first), (2, &second)] {
+                thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            }
+        });
+        drop((first, second));
+        jobs.run_all();
+        let mut states = [TextureState::Missing, TextureState::Missing];
+        if poll {
+            frames.frame(Vec::new(), |ui| {
+                for (index, source) in sources.iter().enumerate() {
+                    states[index] = thumbnails.state(ui.ctx(), source, &(index as u32 + 1), &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+                }
+            });
+        }
+        thumbnails.shutdown(std::time::Duration::ZERO);
+        for (weak, state) in [first_weak, second_weak].iter().zip(states) {
+            assert_eq!(weak.upgrade().is_some(), matches!(state, TextureState::Ready(_)), "only installed pictures keep a lease after shutdown");
+        }
+    }
 }

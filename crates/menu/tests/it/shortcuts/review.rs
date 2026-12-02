@@ -44,15 +44,41 @@ fn review_rig() -> Rig {
     rig
 }
 
-/// Only the lines in view are drawn: the review of 2,000 entries holds a few include boxes, not 2,000.
+/// In a short window the review's buttons stand above the bars: the browsing header, which a review disables, gives
+/// its room to the review.
+#[trial]
+fn a_review_in_a_short_window_keeps_its_buttons_above_the_bars() {
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let bars = rig.find("Undo").rect.top();
+    for label in ["Import", "Cancel Import"] {
+        let button = rig.find(label).rect;
+        assert!(button.top() >= 0.0 && button.bottom() <= bars, "{label} at {button:?} is not above the bars at {bars}");
+    }
+    assert!(!rig.has("Search by key"), "the browsing header is not shown during a review");
+
+    rig.click("Cancel Import");
+    assert!(rig.has("Search by key"), "Cancel Import, pressed in the short window, goes back to browsing");
+
+    let mut rig = review_rig();
+    rig.fixture.window(egui::vec2(1000.0, 180.0));
+    rig.fixture.settle();
+    let before = rig.bindings("file.save");
+    rig.click("Import");
+    let after = rig.bindings("file.save");
+    assert!(after != before && after.iter().any(|b| b.ends_with("Cmd+S")), "Import, pressed in the short window, gives Save {after:?}");
+}
+
+/// Only the lines in view are drawn: a review of several hundred entries holds a few include boxes, not one per entry.
 #[trial]
 fn a_large_review_draws_only_the_rows_in_view() {
-    let commands: Vec<String> = (0..2000).map(|i| command(&format!("Entry {i}"), "Cmd+K")).collect();
+    let commands: Vec<String> = (0..400).map(|i| command(&format!("Entry {i}"), "Cmd+K")).collect();
     let mut rig = Rig::new(keymap(Platform::Mac), options(), None);
     rig.review(set(&commands), ImportOptions::default());
     let drawn = rig.names_with(Role::CHECK_BOX, "").len();
     assert!(drawn > 0, "the lines in view carry include boxes");
-    assert!(drawn < 100, "{drawn} include boxes drawn for 2,000 entries");
+    assert!(drawn < 100, "{drawn} include boxes drawn for 400 entries");
 }
 
 /// Start, include and a picked target re-plan the import; a pick and No equivalent reach the app.

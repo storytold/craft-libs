@@ -43,18 +43,27 @@ pub struct PageSpec<'a> {
     pub keywords: &'a str,
     /// The host draws the whole page ([`PreferencesModel::custom_page`]).
     pub custom: bool,
+    /// Whether the page offers Reset Section.
+    pub resettable: bool,
 }
 
 impl<'a> PageSpec<'a> {
+    /// Whether the page offers Reset Section (default true).
+    #[must_use]
+    pub fn resettable(mut self, resettable: bool) -> Self {
+        self.resettable = resettable;
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false }
+        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
@@ -126,6 +135,8 @@ pub struct RowSpec<'a> {
     /// default a drop-down, and on a card ([`PreferencesLayout::Cards`](super::PreferencesLayout::Cards)) a short
     /// choice of up to five options is segmented. Ignored by other kinds.
     pub pills: Option<bool>,
+    /// A [`RowKind::Text`] row: the translated text shown while the field is empty. Ignored by other kinds.
+    pub placeholder: Option<&'a str>,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
@@ -133,7 +144,7 @@ pub struct RowSpec<'a> {
 impl<'a> RowSpec<'a> {
     /// A visible, enabled row with no keywords or help.
     pub fn new(key: &'a str, label: &'a str, kind: RowKind<'a>) -> Self {
-        Self { key, label, keywords: "", help: None, visible: true, enabled: true, step: None, pills: None, kind }
+        Self { key, label, keywords: "", help: None, visible: true, enabled: true, step: None, pills: None, placeholder: None, kind }
     }
 
     /// Sets extra search text for the row.
@@ -168,6 +179,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn pills(mut self, pills: bool) -> Self {
         self.pills = Some(pills);
+        self
+    }
+
+    /// Sets the text a [`RowKind::Text`] row shows while empty.
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: &'a str) -> Self {
+        self.placeholder = Some(placeholder);
         self
     }
 

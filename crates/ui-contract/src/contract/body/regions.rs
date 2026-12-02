@@ -2,8 +2,9 @@
 
 use super::BodyHooks;
 use super::scroll::scroll_of;
+use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{Container, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -52,6 +53,7 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
         Pad::Tight => tokens.tokens().space.gap.tight,
         Pad::Control => pads.control,
         Pad::Regular => pads.regular,
+        Pad::Dialog => pads.dialog,
         Pad::Roomy => pads.roomy,
         Pad::Page => pads.roomy * 2.5,
         _ => 0.0,
@@ -100,7 +102,7 @@ impl RuleBands {
         let above = on(start != Some(true) && props.header.is_some_and(|header| header.rule_above));
         let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
         let gaps = &tokens.tokens().space.gap;
-        let stack_gap = env.stack_gap.filter(|(body, _)| env.flow_body == Some(*body)).map_or(0.0, |(_, gap)| gap);
+        let stack_gap = env.flow_gap().unwrap_or(0.0);
         RuleBands {
             lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
             above,
@@ -136,7 +138,7 @@ impl Gap {
 }
 
 pub(super) fn gap_of(tokens: &UiTokens, gap: Gap) -> f32 {
-    let gaps = &tokens.tokens().space.gap;
+    let (gaps, page) = (&tokens.tokens().space.gap, &tokens.tokens().size.page.gap);
     match gap {
         Gap::None => 0.0,
         Gap::Tight => gaps.tight,
@@ -146,6 +148,12 @@ pub(super) fn gap_of(tokens: &UiTokens, gap: Gap) -> f32 {
         Gap::CardColumn => gaps.card_column,
         Gap::CardRow => gaps.card_row,
         Gap::Inline => gaps.inline,
+        Gap::PageTitle => page.title,
+        Gap::PageLead => page.lead,
+        Gap::PageActions => page.actions,
+        Gap::PageSection => page.section,
+        Gap::PageHeading => page.heading,
+        Gap::PageLink => page.link,
         _ => gaps.row,
     }
 }
@@ -276,11 +284,12 @@ impl BodyHooks<'_> {
             regions.footer.max.y = bottom + self.measured_footer.y;
         }
         let mut footer_rect = regions.footer;
+        // The footer's start edge moves to the control column's, never past its own end edge.
         if props.label.is_some() {
             if rtl {
-                footer_rect.max.x = body_rect.max.x.clamp(footer_rect.min.x, footer_rect.max.x);
+                footer_rect.max.x = body_rect.max.x.min(footer_rect.max.x).max(footer_rect.min.x);
             } else {
-                footer_rect.min.x = body_rect.min.x.clamp(footer_rect.min.x, footer_rect.max.x);
+                footer_rect.min.x = body_rect.min.x.max(footer_rect.min.x).min(footer_rect.max.x);
             }
         }
         let offset = if rtl { regions.footer.max.x - footer_rect.max.x } else { footer_rect.min.x - regions.footer.min.x };
@@ -291,9 +300,9 @@ impl BodyHooks<'_> {
 impl<'b> BodyHooks<'b> {
     /// The header region (B1): the trailing controls take the end edge first (in call order, as a box at the edge)
     /// and the header fills what they leave. Records the header's size and returns the close it asked for.
-    pub(super) fn header_region<C: Container>(
+    pub(super) fn header_region(
         &mut self,
-        comp: &mut C,
+        comp: &mut dyn ContainerView,
         ui: &mut Ui,
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
@@ -318,7 +327,7 @@ impl<'b> BodyHooks<'b> {
             let builder = UiBuilder::new().max_rect(room).layout(layout).scope_id(sub(id, "controls"));
             let mut controls_ui = frame.open(ui, builder, Vec2::splat(gap_of(&frame.env.tokens, Gap::Item)));
             let installed = Env::install_for(&controls_ui, frame.env.clone());
-            comp.controls(&mut controls_ui, bcx);
+            comp.fill_controls(&mut controls_ui, bcx);
             Env::restore(&ctx, installed);
             controls = controls_ui.min_rect().size();
             self.controls_size = Some(controls);
@@ -333,7 +342,7 @@ impl<'b> BodyHooks<'b> {
         }
         let mut header_ui = frame.region(ui, "header", header_rect);
         let installed = Env::install_for(&header_ui, frame.env.clone());
-        comp.header(&mut header_ui, bcx);
+        comp.fill_header(&mut header_ui, bcx);
         Env::restore(&ctx, installed);
         let mut took = self.region_size(&header_ui);
         if controls.x > 0.0 {
@@ -346,16 +355,9 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
-    /// The room the container's own header parts take this pass (`Container::header_parts`). The faces it measures
-    /// are a question about the parts, not content of the body around: no transcript keeps or checks them.
-    pub(super) fn header_parts<C: Container>(comp: &C, ui: &Ui, env: &Env, cx: &crate::contract::Cx<'_, C>) -> HeaderParts {
-        let input = crate::contract::steps::MeasureIn { ui, env, proposal: craft_behavior::Proposal::Ideal, room: None };
-        let measure = crate::contract::steps::measure_cx::<C>(&input, cx.style, cx.core.resolved, cx.shown.as_deref());
-        crate::runtime::layout_memory::boundary(ui.ctx(), true, || comp.header_parts(&measure))
-    }
-
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
-    /// rect the header's children get, and the slots.
+    /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
+    /// room, down to its least, until the children keep their room.
     pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, HeaderSlots) {
         let mut flow = craft_behavior::Flow::new(header.shrink2(Vec2::new(inset, 0.0)), rtl);
         let mut slots = HeaderSlots::default();
@@ -364,8 +366,12 @@ impl<'b> BodyHooks<'b> {
             slots.start = Some(slot);
             flow = rest.take_start(self.region_gap).1;
         }
-        if parts.end > 0.0 {
-            let (slot, rest) = flow.take_end(parts.end);
+        let end = match parts.end_least {
+            Some(least) => parts.end.min((flow.rect().width() - self.region_gap - parts.keep).max(least)),
+            None => parts.end,
+        };
+        if end > 0.0 {
+            let (slot, rest) = flow.take_end(end);
             slots.end = Some(slot);
             flow = rest.take_end(self.region_gap).1;
         }
@@ -378,9 +384,9 @@ impl<'b> BodyHooks<'b> {
     /// without one it is centred, and a full-height region starts at its top. Records the region's size and returns
     /// the close it asked for.
     #[allow(clippy::too_many_arguments, reason = "the region's own rect and line beside what every region gets")]
-    pub(super) fn end_region<C: Container>(
+    pub(super) fn end_region(
         &mut self,
-        comp: &mut C,
+        comp: &mut dyn ContainerView,
         ui: &mut Ui,
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
@@ -397,7 +403,7 @@ impl<'b> BodyHooks<'b> {
             None => frame.env.clone(),
         };
         let installed = Env::install_for(&end_ui, env);
-        comp.end(&mut end_ui, bcx);
+        comp.fill_end(&mut end_ui, bcx);
         Env::restore(ui.ctx(), installed);
         self.end_size = Some(self.region_size(&end_ui));
         bcx.close_requested()
@@ -466,7 +472,9 @@ impl<'b> BodyHooks<'b> {
         } else if !self.given.0 {
             self.shared_width(room.x, props).max(inner.width())
         } else {
-            inner.width()
+            // A container given less width than its padding has an inverted inner rect: its regions take no width,
+            // at their start edge.
+            inner.width().max(0.0)
         };
         // A measure with no room limit along x offers an unbounded width. Left to right the body runs from its start
         // edge to +inf as egui allows; right to left its start edge is the right one, and an unbounded width would put
@@ -538,7 +546,7 @@ impl<'b> BodyHooks<'b> {
         } else {
             header
         };
-        let footer_rule = (self.rules.footer > 0.0).then(|| {
+        let footer_rule = (self.rules.footer > 0.0 && (sizes.footer.y > 0.0 || footer_in_body(props))).then(|| {
             // A footer across the container rules the whole width; one beside or in the end region rules its own.
             let x = if full { footer.x_range() } else { inner.x_range() };
             let w = self.rules.footer;

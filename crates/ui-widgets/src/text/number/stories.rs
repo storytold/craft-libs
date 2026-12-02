@@ -5,7 +5,7 @@ use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Va
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
-use crate::runtime::env::{Env, LengthUnits, Message, UnitKind, with_env};
+use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
@@ -73,6 +73,9 @@ fn number_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 .size(size)
                 .show(ui);
         });
+        row("Derived").show(ui, |ui, _| {
+            NumberField::new("Leading", data.bind("derived", Some(SIZE))).unit_kind(UnitKind::Points).derived(true).size(size).show(ui);
+        });
         row("Invalid").show(ui, |ui, _| {
             NumberField::new("Columns", data.bind("invalid", Some(7.0)).check(refuse_all)).range(COLUMNS).size(size).show(ui);
         });
@@ -110,6 +113,12 @@ fn number_field_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind_mixed("mixed", Mixed::<Option<f64>>::Mixed)).show(ui).edit.into()
 }
 
+/// A value that follows from other settings (an automatic leading) reads in parentheses, with its unit, until it is edited.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_derived(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Leading", data.bind("derived", Some(SIZE))).unit_kind(UnitKind::Points).derived(true).show(ui).edit.into()
+}
+
 #[story(NumberField<'static>, covers = [Invalid], drive = Drive::Never)]
 fn number_field_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("invalid", Some(7.0)).check(refuse_all)).range(COLUMNS).show(ui).edit.into()
@@ -133,6 +142,18 @@ fn number_field_presets(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("presets", Some(SIZE))).presets(&presets).show(ui).edit.into()
 }
 
+/// A font size box: a click on the number opens the presets list (`PresetClick::OpensList`).
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_presets_open_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let presets = [Entry::new(NumberPick::Number(8.0), "8"), Entry::new(NumberPick::Number(12.0), "12"), Entry::new(NumberPick::Number(18.0), "18")];
+    NumberField::new("Font size", data.bind("presets_click", Some(SIZE)))
+        .presets(&presets)
+        .preset_click(super::PresetClick::OpensList)
+        .show(ui)
+        .edit
+        .into()
+}
+
 #[story(NumberField<'static>, covers = [Open], drive = Drive::Custom(open_popup))]
 fn number_field_popup_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("slider", Some(SIZE))).range(RANGE).popup_slider(RANGE).show(ui).edit.into()
@@ -141,6 +162,19 @@ fn number_field_popup_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(NumberField<'static>, covers = [], drive = Drive::Never)]
 fn number_field_step_arrows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("arrows", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()
+}
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_step_arrows_trailing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberLook::Inline);
+        },
+        |ui| {
+            NumberField::new("Size", data.bind("trailing_arrows", Some(SIZE))).max_decimals(2).step_arrows(StepArrows::Trailing).show(ui).edit.into()
+        },
+    )
 }
 
 /// Presses the up arrow and keeps it down, short of the repeat delay: one step, then the held arrow. The repeat is
@@ -260,13 +294,25 @@ fn number_field_inline_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 /// of a point.
 #[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Measured precision")]
 fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    precision_fields(ui, data, NumberPrecision::Measured, "Measured precision")
+}
+
+/// Fields at the hundredths precision ([`NumberPrecision::Hundredths`]): a percentage reads whole, a length to a
+/// hundredth of a point.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Hundredths precision")]
+fn number_field_hundredths(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    precision_fields(ui, data, NumberPrecision::Hundredths, "Hundredths precision")
+}
+
+/// A percent and a length field at `precision`.
+fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecision, title: &'static str) -> StoryOutput {
     let out = with_env(
         ui,
         |overrides| {
-            overrides.values.set(NumberPrecision::Measured);
+            overrides.values.set(precision);
         },
         |ui| {
-            FieldGroup::new("Measured precision")
+            FieldGroup::new(title)
                 .show(ui, |ui, _| {
                     let first = row("Percent").show(ui, |ui, _| {
                         NumberField::new("Opacity", data.bind("opacity", Some(60.0))).range(RANGE).unit_kind(UnitKind::Percent).show(ui).edit
@@ -274,6 +320,32 @@ fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                     row("Length").show(ui, |ui, _| {
                         let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
                         NumberField::length("X", data.bind("x", Some(357.1138)), lengths).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// Lengths in inches under the inch mark ([`InchSpelling::Mark`]), in the inline look: a slide editor's size fields,
+/// "2.5″".
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Inch mark")]
+fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(InchSpelling::Mark).set(NumberLook::Inline);
+        },
+        |ui| {
+            FieldGroup::new("Inch mark")
+                .show(ui, |ui, _| {
+                    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+                    let first =
+                        row("Height").show(ui, |ui, _| NumberField::length("Height", data.bind("height", Some(180.0)), lengths).show(ui).edit);
+                    row("Width").show(ui, |ui, _| {
+                        NumberField::length("Width", data.bind("width", Some(300.0)), lengths).show(ui);
                     });
                     first.inner
                 })

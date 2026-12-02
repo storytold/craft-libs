@@ -5,9 +5,9 @@
 pub(crate) mod stories;
 
 use crate::canvas::{CanvasRulers, canvas_space};
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Role};
 use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, StrokeWidth, TextRun};
-use crate::runtime::env::Units;
+use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Rect as DocRect};
@@ -105,7 +105,9 @@ pub struct SmartGuidesStyle {
     ink_dark: StyleColor,
     ink_light: StyleColor,
     width: f32,
+    /// An extension's dashes and the gaps between them: the theme's dash pattern, as the guides draw.
     dash: f32,
+    gap: f32,
     /// The end caps of a distance.
     cap: f32,
     /// Around a distance's label.
@@ -137,6 +139,45 @@ pub struct SmartGuides<'a> {
 }
 
 impl<'a> SmartGuides<'a> {
+    /// Paints the complete control in the supplied canvas space and scoped component style.
+    pub(crate) fn paint_in(
+        &self,
+        painter: &crate::primitives::ContentPainterCx<'_>,
+        space: &crate::canvas::CanvasSpace,
+        style: &crate::style::StyleCx<'_>,
+        env: &Env,
+    ) {
+        let style = Self::style(style, self.style_key());
+        let view = &space.view;
+        let fill = self.color.map_or(style.smart.egui(), |color| color.0);
+        let ppp = painter.pixels_per_point();
+        let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
+        painter.with_draw(|draw| {
+            if let Some(bounds) = self.bounds {
+                draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
+            }
+            paint_lines(painter, view, self.lines, &style, self.color);
+            let ink = if contrast(fill, style.ink_dark) >= contrast(fill, style.ink_light) { style.ink_dark } else { style.ink_light };
+            let (rulers, numbers) = (space.rulers(), env.units());
+            for measure in self.measures {
+                let (a, b) = (view.to_screen(measure.a), view.to_screen(measure.b));
+                painter.painter.extend(Rule::shapes(&line, a, b, ppp));
+                let along = (b - a).normalized();
+                let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
+                for end in [a, b] {
+                    painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
+                }
+                let text = measure.text(&rulers, &numbers);
+                let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
+                let layout = draw.layout(&run, f32::INFINITY);
+                let pill = egui::Rect::from_center_size(a.lerp(b, 0.5), layout.size() + 2.0 * style.pad).round_to_pixels(ppp);
+                painter.painter.rect_filled(pill, style.radius, fill);
+                let at: Pos2 = pill.center() - layout.size() / 2.0;
+                draw.galley(at, &layout);
+            }
+        });
+    }
+
     /// Shows `lines` and `measures`; both are in document coordinates.
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
         SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None }
@@ -158,7 +199,7 @@ pub(crate) fn paint_lines(
     for smart in lines {
         let (a, b) = (view.to_screen(smart.a), view.to_screen(smart.b));
         if smart.extension {
-            painter.dashed(&[a, b], Dashes::even(style.dash), StrokeWidth::Thin, fill);
+            painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
         } else {
             painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         }
@@ -189,7 +230,8 @@ impl Component for SmartGuides<'_> {
             ink_dark: cx.color(tokens.color.text.on_strong),
             ink_light: cx.color(tokens.color.text.normal),
             width: tokens.stroke.thin,
-            dash: tokens.stroke.dash_gap,
+            dash: tokens.stroke.dash,
+            gap: tokens.stroke.dash_gap,
             cap: tokens.space.gap.tight,
             pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
             radius: UiTokens::corner(tokens.shape.radius.control),
@@ -206,36 +248,8 @@ impl Component for SmartGuides<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
-        let view = &space.view;
-        let style = &cx.style;
-        let fill = self.color.map_or(style.smart.egui(), |color| color.0);
         let painter = ui.content_painter(cx);
-        let ppp = painter.pixels_per_point();
-        let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
-        if let Some(bounds) = self.bounds {
-            let corners = view.quad(bounds).to_vec();
-            ui.draw().stroke(&PaintShape::Polygon(corners), StrokeWidth::Thin, style.bounds);
-        }
-        paint_lines(&painter, view, self.lines, style, self.color);
-        let ink = if contrast(fill, style.ink_dark) >= contrast(fill, style.ink_light) { style.ink_dark } else { style.ink_light };
-        let draw = ui.draw();
-        let (rulers, numbers) = (space.rulers(), cx.env.units());
-        for measure in self.measures {
-            let (a, b) = (view.to_screen(measure.a), view.to_screen(measure.b));
-            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
-            let along = (b - a).normalized();
-            let cap = Vec2::new(-along.y, along.x) * (style.cap / 2.0);
-            for end in [a, b] {
-                painter.painter.extend(Rule::shapes(&line, end - cap, end + cap, ppp));
-            }
-            let text = measure.text(&rulers, &numbers);
-            let run = TextRun::new(text.as_str()).role(TypeRole::Caption).color(ink);
-            let layout = draw.layout(&run, f32::INFINITY);
-            let pill = egui::Rect::from_center_size(a.lerp(b, 0.5), layout.size() + 2.0 * style.pad).round_to_pixels(ppp);
-            painter.painter.rect_filled(pill, style.radius, fill);
-            let at: Pos2 = pill.center() - layout.size() / 2.0;
-            draw.galley(at, &layout);
-        }
+        self.paint_in(&painter, &space, &painter.style_cx(), ui.env);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

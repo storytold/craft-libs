@@ -97,7 +97,7 @@ impl ListRow<'_> {
                 ToggleFace::Icons { on, off } => {
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
-                        ToggleState::Off if toggle.shows_off(cx.part(part).hovered) => Some(off),
+                        ToggleState::Off if toggle.shows_off(cx.part(part).hovered && !self.toggle_closed(toggle)) => Some(off),
                         ToggleState::Off => None,
                     };
                     if let Some(id) = shown {
@@ -116,7 +116,7 @@ impl ListRow<'_> {
 
     pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor) {
         let style = cx.style;
-        let frame = style.thumb_frame_width;
+        let frame = style.sizes.thumb_frame;
         let outset = style.sizes.tight;
         let arm = style.sizes.gap;
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();

@@ -2,8 +2,8 @@
 //! closing; OK answers with the dialog's own result type.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::Bind;
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog};
+use craft_ui::contract::{Bind, Role};
+use craft_ui::dialog::{Alert, DialogHost, DialogResult, HeldOk, HostedAlert, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     AboutInfo, AboutLink, CanvasSize, CanvasSizeValues, Credits, DialogFields, ExportOptions, ExportOptionsKind, FormatOptions, GuideLayoutDialog,
     GuideLayoutValues, GuideRect, GuideUnits, HostedAbout, HostedCanvasSize, HostedExportAs, HostedFormatOptions, HostedGuideLayoutDialog,
@@ -21,6 +21,48 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const PICTURE: PixelSize = PixelSize::new(1600, 900);
+
+/// Successful held acceptance withdraws the pending answer and leaves the form ready for another insertion.
+#[trial]
+fn an_accept_that_stays_open_keeps_its_values_and_takes_the_next_ok() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("held acceptance applies each pass's input once");
+        }
+    });
+    let id = host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "insert", DialogFields::new(), |fields| {
+            ParamDialog::new("insert", "Insert", vec![Param::new("wide", "Wide", ParamKind::bool(false))]).values(Bind::bound(fields))
+        })
+        .accept_stays_open(),
+    );
+    fixture.settle();
+    let wide = fixture.by_label("Wide").expect("the value row");
+    fixture.click(&wide).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let first = host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").take_ok().expect("first OK filed");
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_ok(Ok(()));
+    fixture.settle();
+    assert!(host.borrow().is_open::<HostedParamDialog>());
+    assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields(), &first.fields);
+    let ok = fixture.by_label("OK").expect("OK stays available");
+    assert!(!fixture.tree().is_disabled_key(ok.node));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let second = host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").take_ok().expect("second OK filed");
+    assert_eq!(second.fields, first.fields);
+    let reason = craft_ui::runtime::env::Label::from("Choose another symbol");
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_ok(Err(reason.clone()));
+    fixture.settle();
+    assert_eq!(host.borrow().held_state(id), Some(HeldOk::Refused(reason.clone())));
+    assert!(fixture.by_label(reason.as_str()).is_some(), "refusals still appear under the rows");
+    let cancel = fixture.by_label("Cancel").expect("Cancel");
+    fixture.click(&cancel).settle();
+    assert!(matches!(host.borrow_mut().take_by_id::<HostedParamDialog>(id), Some(DialogResult::Cancel)));
+    assert!(host.borrow().is_empty());
+}
 
 fn about() -> HostedAbout {
     let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0").links([AboutLink::new("Website", "https://example.org")]);
@@ -386,19 +428,19 @@ fn export_as_keeps_scale_all_within_its_limits_and_enter_in_a_field_only_commits
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host);
     host.borrow_mut().open(HostedExportAs::new("Poster", PICTURE, ExportOptions::default()));
-    fixture.idle(10);
+    fixture.settle();
     let options = |host: &Rc<RefCell<DialogHost>>| host.borrow().get::<HostedExportAs>().map(|dialog| dialog.options().clone()).expect("open");
 
     let scale = fixture.by_label("Scale").expect("the Scale field");
-    fixture.click(&scale).idle(2);
+    fixture.click(&scale).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("50");
-    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(host.borrow().is_open::<HostedExportAs>(), "Enter in the Scale field leaves the dialog open");
     assert_eq!(options(&host).output_size(PICTURE), PixelSize::new(800, 450), "Enter commits the field");
 
     for _ in 1..ScaleRow::MAX_ROWS {
         let add = fixture.by_label("Add a size").expect("the + button");
-        fixture.click(&add).idle(4);
+        fixture.click(&add).settle();
     }
     let rows = options(&host).scale_rows();
     assert_eq!(rows.len(), ScaleRow::MAX_ROWS, "+ adds rows up to the limit");
@@ -409,9 +451,9 @@ fn export_as_keeps_scale_all_within_its_limits_and_enter_in_a_field_only_commits
     assert!(fixture.tree().is_disabled_key(add.node), "+ is disabled at the limit");
 
     let suffix = fixture.by_label("Suffix 2").expect("the second row's suffix");
-    fixture.click(&suffix).idle(2);
+    fixture.click(&suffix).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text(&"s".repeat(ScaleRow::MAX_SUFFIX + 10));
-    fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(options(&host).scale_rows()[1].suffix.chars().count(), ScaleRow::MAX_SUFFIX, "a suffix is cut at its limit");
 }
 
@@ -641,4 +683,158 @@ fn canvas_size_draws_one_rule_under_its_title() {
     let across = |top: f32, bottom: f32| lines.iter().filter(|(y, from, to)| *y > top && *y < bottom && to - from > current.width()).count();
     assert_eq!(across(title.max.y, current.min.y), 1, "one rule between the title and Current Size: {lines:?}");
     assert_eq!(across(current.max.y, new.min.y), 1, "a rule between Current Size and New Size: {lines:?}");
+}
+
+/// A form titled `title` with one check box, holding its OK.
+fn held_form(ctx: &egui::Context, key: &'static str, title: &'static str) -> HostedParamDialog {
+    HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+        ParamDialog::new(key, title, vec![Param::new("wide", "Wide", ParamKind::bool(false))]).values(Bind::bound(fields))
+    })
+    .held_ok()
+}
+
+/// Opens the dialog titled Rectangle: an alert, or a second held form.
+fn open_rectangle(host: &Rc<RefCell<DialogHost>>, fixture: &Fixture, alert: bool) {
+    if alert {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Rectangle", "The size is out of range.")));
+    } else {
+        host.borrow_mut().open(held_form(fixture.ctx(), "rectangle", "Rectangle"));
+    }
+}
+
+/// Whether the Move form is open.
+fn move_open(host: &Rc<RefCell<DialogHost>>) -> bool {
+    host.borrow().open_dialogs().iter().any(|open| open.key.as_deref() == Some("move"))
+}
+
+/// Opens the held Move form on a settled host and has the app accept its OK, as a command that ran does: the form
+/// finishes in the next pass.
+fn accepted_move(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
+    let id = host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+    fixture.settle();
+    assert!(fixture.by_label("Move").is_some(), "the Move form shows");
+    let ctx = fixture.ctx().clone();
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id), "OK files the answer and the form stays");
+    let mut host = host.borrow_mut();
+    let form = host.get_mut_by_id::<HostedParamDialog>(id).expect("the form is open");
+    assert!(form.take_ok().is_some(), "OK filed an answer");
+    form.answer_ok(Ok(()));
+}
+
+/// A dialog opened after the dialog at its place on the stack finished shows in the next frame's one pass: it takes
+/// none of the finished dialog's ids, so nothing of that dialog's closing reaches it.
+#[trial]
+fn a_dialog_opened_where_a_finished_one_stood_shows_in_the_next_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog shows in the frame after its open (alert: {alert})");
+        assert_eq!(fixture.passes(), 1, "that frame ran one pass (alert: {alert})");
+    }
+}
+
+/// A dialog opened while the dialog under it waits to finish follows it: the frame the dialog under it finishes in shows
+/// one of the two, and the next frame shows the new dialog in one pass.
+#[trial]
+fn a_dialog_opened_as_the_one_under_it_finishes_follows_it_without_an_empty_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        assert!(fixture.by_label("Move").is_some() || fixture.by_label("Rectangle").is_some(), "a dialog shows (alert: {alert})");
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog shows in the next frame (alert: {alert})");
+        assert_eq!(fixture.passes(), 1, "that frame ran one pass (alert: {alert})");
+    }
+}
+
+/// A dialog keeps the ids of its components when a dialog under it closes: its fields stay the same nodes.
+#[trial]
+fn a_dialog_keeps_its_ids_when_the_one_under_it_closes() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    let under = host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+    fixture.settle();
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "rectangle", DialogFields::new(), |fields| {
+        let params = vec![Param::new("width", "Width", ParamKind::int(Some(1), None, 10)), Param::new("tall", "Tall", ParamKind::bool(false))];
+        ParamDialog::new("rectangle", "Rectangle", params).values(Bind::bound(fields))
+    }));
+    fixture.settle();
+    let before = rectangle_nodes(&fixture);
+    assert!(before.iter().any(|(_, _, name)| name.as_deref() == Some("Tall")), "the Rectangle form's nodes include its fields: {before:?}");
+    let ctx = fixture.ctx().clone();
+    assert!(host.borrow_mut().cancel_by_id(&ctx, under), "the Move form under it closes");
+    fixture.settle();
+    assert!(!move_open(&host), "the Move form closed");
+    assert_eq!(rectangle_nodes(&fixture), before, "each node of the Rectangle form keeps its own id");
+}
+
+/// The nodes of the dialog that holds the Width field, in tree order: each one's id, role and name.
+fn rectangle_nodes(fixture: &Fixture) -> Vec<(u64, Option<Role>, Option<String>)> {
+    let tree = fixture.tree();
+    let mut dialog = fixture.by_label("Width").expect("the Rectangle form shows").node;
+    while tree.role_of(dialog) != Some(Role::DIALOG) {
+        dialog = tree.parent_of_key(dialog).expect("the Width field is inside a dialog");
+    }
+    let mut nodes = Vec::new();
+    let mut pending = vec![dialog];
+    while let Some(key) = pending.pop() {
+        nodes.push((key.raw(), tree.role_of(key), tree.name_of(key).map(str::to_owned)));
+        pending.extend(tree.children_of(key).into_iter().rev());
+    }
+    nodes
+}
+
+/// Whether the latest frame painted the text `text`.
+fn painted(fixture: &Fixture, text: &str) -> bool {
+    fixture.texts().iter().any(|painted| painted.text == text)
+}
+
+/// A dialog opened while the held dialog under it waits to finish is in the access tree in the frame that dialog
+/// finishes in, as it is painted there, and the finished dialog under it is not.
+#[trial]
+fn a_dialog_opened_as_the_one_under_it_finishes_is_in_the_tree_in_that_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        accepted_move(&host, &mut fixture);
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(!move_open(&host), "the accepted Move form finished (alert: {alert})");
+        assert!(painted(&fixture, "Rectangle"), "the frame painted the new dialog (alert: {alert})");
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog is in that frame's tree (alert: {alert})");
+        assert!(fixture.by_label("Move").is_none(), "the finished form under it is hidden there (alert: {alert})");
+    }
+}
+
+/// A dialog opened over a modal dialog that stays open is in the access tree in its first frame, and the dialog under
+/// it is hidden there.
+#[trial]
+fn a_dialog_opened_over_an_open_dialog_is_in_the_tree_in_its_first_frame() {
+    for alert in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        host.borrow_mut().open(held_form(fixture.ctx(), "move", "Move"));
+        fixture.settle();
+        assert!(fixture.by_label("Move").is_some(), "the Move form shows");
+        open_rectangle(&host, &fixture, alert);
+        fixture.frame(Vec::new());
+        assert!(move_open(&host), "the Move form stays open (alert: {alert})");
+        assert!(painted(&fixture, "Rectangle"), "the frame painted the new dialog (alert: {alert})");
+        assert!(fixture.by_label("Rectangle").is_some(), "the new dialog is in its first frame's tree (alert: {alert})");
+        assert!(fixture.by_label("Move").is_none(), "the form under it is hidden there (alert: {alert})");
+    }
 }
