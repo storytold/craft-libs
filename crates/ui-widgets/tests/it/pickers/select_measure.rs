@@ -3,13 +3,15 @@
 //! own, so a face change that leaves the select's size alone asks for no discard pass, and one that changes it shows in
 //! its frame.
 
-use craft_behavior::Proposal;
+use craft_behavior::{ColumnWidth, Proposal};
+use craft_theme::ControlSize;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::form::Field;
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
-use craft_ui::testing::{Frames, kept_measurement_leaves, last_pass_text_layouts, trial};
+use craft_ui::testing::{Frames, kept_measurement_leaves, last_pass_measure_asks, last_pass_text_layouts, trial};
 use egui::Rect;
 
 /// The blend modes of a brush's Mode select.
@@ -145,6 +147,77 @@ fn a_label_change_that_widens_the_select_shows_in_its_frame() {
         assert!(fresh > before + SLACK, "the new label at {at} widens the select: {before} {fresh}");
         assert!((rect.width() - fresh).abs() <= SLACK, "the label change at {at} shows in its frame: {} {fresh}", rect.width());
     }
+}
+
+/// The face measure asks of the last pass.
+fn face_asks(frames: &Frames) -> u32 {
+    last_pass_measure_asks(&frames.ctx).iter().filter(|(ty, _)| ty.ends_with("::SelectFace<'_>")).map(|(_, count)| *count).sum()
+}
+
+/// A settled select measures none of its faces in a frame where its entries stay the same; a label change measures
+/// them again in its frame.
+#[trial]
+fn a_settled_select_measures_no_face_until_an_entry_changes() {
+    let mut labels = modes();
+    let mut frames = Frames::new();
+    frames.idle(30, |ui| {
+        scene(ui, &labels, true);
+    });
+    frames.frame(vec![], |ui| {
+        scene(ui, &labels, true);
+    });
+    assert_eq!(face_asks(&frames), 0, "an idle frame measures no face of a settled select");
+    labels[3] = "Clear, renamed";
+    frames.frame(vec![], |ui| {
+        scene(ui, &labels, true);
+    });
+    assert!(face_asks(&frames) as usize >= labels.len(), "a label change measures each face again: {}", face_asks(&frames));
+}
+
+/// A settled select that changes control size takes the width a fresh select of that size settles at.
+#[trial]
+fn a_settled_select_measures_again_at_a_new_control_size() {
+    let labels = modes();
+    let entries: Vec<Entry<u8>> = labels.iter().zip(0u8..).map(|(label, at)| Entry::new(at, *label)).collect();
+    let width = |frames: &mut Frames, size: ControlSize| {
+        let mut rect = Rect::NOTHING;
+        frames.frame(vec![], |ui| rect = Select::new("Mode", Bind::given(1u8), &entries).size(size).show(ui).response.rect);
+        rect.width()
+    };
+    let mut fresh = Frames::new();
+    fresh.idle(30, |ui| {
+        Select::new("Mode", Bind::given(1u8), &entries).size(ControlSize::Sm).show(ui);
+    });
+    let small = width(&mut fresh, ControlSize::Sm);
+    let mut frames = Frames::new();
+    frames.idle(30, |ui| {
+        Select::new("Mode", Bind::given(1u8), &entries).size(ControlSize::Md).show(ui);
+    });
+    let medium = width(&mut frames, ControlSize::Md);
+    assert!(small < medium - SLACK, "a small select is narrower than a medium one: {small} {medium}");
+    let resized = width(&mut frames, ControlSize::Sm);
+    assert!((resized - small).abs() <= SLACK, "the select that turned small takes a small select's width in its frame: {resized} {small}");
+}
+
+/// Two picture selects sharing a labelled grid row with a button measure none of their faces in an idle frame.
+#[trial]
+fn picture_selects_in_a_labelled_grid_measure_no_face_when_idle() {
+    static COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+    let entries: Vec<Entry<u8>> = MODES.iter().zip(0u8..).map(|(label, at)| Entry::new(at, *label)).collect();
+    let mut scene = |ui: &mut egui::Ui| {
+        Field::new("Heads").show(ui, |ui, _| {
+            Grid::new(&COLUMNS).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                for label in ["Start", "End"] {
+                    Select::new(label, Bind::given(1u8), &entries).picture(|_, _, _| {}).picture_only().show(ui);
+                }
+                Button::new("Swap").show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(30, &mut scene);
+    frames.frame(vec![], &mut scene);
+    assert_eq!(face_asks(&frames), 0, "an idle frame measures no face of the settled selects");
 }
 
 /// The layout memory keeps one entry for a select, as for a button in its place: its 29 faces keep none.
