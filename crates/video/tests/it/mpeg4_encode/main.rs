@@ -282,7 +282,13 @@ fn b_frame_gop_closes_before_the_next_keyframe() {
     cfg.keyint = 1;
     cfg.b_frames = 1;
     let mut enc = Encoder::new(cfg).expect("encoder");
-    assert!(frames.iter().flat_map(|f| enc.encode_packets(&f.frame()).expect("encode")).all(|p| p.keyframe));
+    for (pts, frame) in frames.iter().enumerate() {
+        let packets = enc.encode_packets(&frame.frame()).expect("encode");
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].keyframe);
+        assert_eq!(packets[0].pts, pts as i64);
+    }
+    assert!(enc.flush().is_empty());
 }
 
 #[test]
@@ -364,7 +370,7 @@ fn extreme_content_at_the_finest_quantiser() {
 #[test]
 fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
     let Some(ff) = ffmpeg() else { return };
-    let (w, h) = (16usize, 16usize);
+    let (w, h) = (16usize, 32usize);
     let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
     cfg.rate = RateControl::Quant(1);
     cfg.ac_prediction = true;
@@ -372,19 +378,17 @@ fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
     let mut intra_matrix = [255u8; 64];
     intra_matrix[0] = 8;
     intra_matrix[1] = 1;
-    intra_matrix[8] = 1;
     cfg.intra_matrix = Some(intra_matrix);
 
     let mut y = vec![128u8; w * h];
-    for by in 0..2 {
+    for by in 0..4 {
         for bx in 0..2 {
             let mean = match (bx, by) {
-                (0, 0) => 192i32,
-                (1, 0) => 64,
-                _ => 2,
+                (1, 1..=3) => 64i32,
+                _ => 192,
             };
-            let vertical = if (bx, by) == (1, 0) { -63.0 } else { 1.0 };
-            let horizontal = if (bx, by) == (1, 0) { 0.0 } else { 1.0 };
+            let vertical = 0.0;
+            let horizontal = if (bx, by) == (1, 2) { -3.0 } else { 63.0 };
             for yy in 0..8 {
                 for xx in 0..8 {
                     let wave_y = (((2 * yy + 1) as f64) * std::f64::consts::PI / 16.0).cos();
@@ -406,7 +410,10 @@ fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
     let (diag, decoded) = ffmpeg_decode(&ff, &path);
 
     assert!(diag.trim().is_empty(), "{diag}");
-    assert!(psnr(&want, &decoded) >= 45.0, "clipped AC prediction drifted from the reconstruction");
+    let consumer: Vec<_> = (24..32).flat_map(|y| (y * w + 8)..(y * w + 16)).collect();
+    let consumer_want: Vec<_> = consumer.iter().map(|&i| want[i]).collect();
+    let consumer_decoded: Vec<_> = consumer.iter().map(|&i| decoded[i]).collect();
+    assert!(psnr(&consumer_want, &consumer_decoded) >= 70.0, "clipped AC prediction drifted from the reconstruction");
 }
 
 /// The encoder's packets in an AVI (the track description through `VideoSpec::for_codec`) decode
@@ -486,6 +493,7 @@ fn ffmpeg_decodes_quarter_sample_and_video_packets() {
 
 #[test]
 fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
+    // In-tree ASP roundtrip coverage depends on the MPEG-4 decoder work tracked by #3192/#3188.
     let mut cfg = EncoderConfig::new(160, 112, 25, 1);
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 12;

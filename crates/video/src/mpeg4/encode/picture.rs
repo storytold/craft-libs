@@ -1024,8 +1024,9 @@ impl PictureCoder<'_> {
                 let dir_4mv = dir_f.iter().any(|&m| m != dir_f[0]) || dir_b.iter().any(|&m| m != dir_b[0]);
                 let mut dir_fp = MbPred::default();
                 let mut dir_bp = MbPred::default();
-                predict_mb(fwd, (mx, my), &dir_f, dir_4mv, self.quarter_sample, false, &mut dir_fp);
-                predict_mb(bwd, (mx, my), &dir_b, dir_4mv, self.quarter_sample, false, &mut dir_bp);
+                let direct_4mv = dir_4mv || self.quarter_sample;
+                predict_mb(fwd, (mx, my), &dir_f, direct_4mv, self.quarter_sample, false, &mut dir_fp);
+                predict_mb(bwd, (mx, my), &dir_b, direct_4mv, self.quarter_sample, false, &mut dir_bp);
                 let mut dir_p = MbPred::default();
                 average_pred(&dir_fp.y, &dir_bp.y, &mut dir_p.y);
                 average_pred(&dir_fp.c[0], &dir_bp.c[0], &mut dir_p.c[0]);
@@ -1484,6 +1485,59 @@ mod tests {
         // right column: above right is zero
         mbs[4].mvs = [(2, 2); 4];
         assert_eq!(mv_pred(&mbs, 3, 2, 1), (2, 0));
+    }
+
+    #[test]
+    fn quarter_sample_direct_prediction_uses_eight_by_eight_blocks() {
+        let mut fwd = Frame::new(2, 2);
+        let mut bwd = Frame::new(2, 2);
+        for plane in [&mut fwd.y, &mut bwd.y] {
+            for y in 0..plane.h {
+                for x in 0..plane.w {
+                    plane.data[y * plane.w + x] = ((x * 17 + y * 31 + x * y * 7) & 255) as u8;
+                }
+            }
+        }
+        bwd.mbs.fill(RefMb { not_coded: false, intra: false, mvs: [(2, 2); 4] });
+        let direct = [(1, 1); 4];
+        let mut fp = MbPred::default();
+        let mut bp = MbPred::default();
+        predict_mb(&fwd, (0, 0), &direct, true, true, false, &mut fp);
+        predict_mb(&bwd, (0, 0), &[(-1, -1); 4], true, true, false, &mut bp);
+        let mut src = Frame::new(2, 2);
+        let mut expected = [0; 256];
+        average_pred(&fp.y, &bp.y, &mut expected);
+        for row in 0..16 {
+            src.y.data[row * src.y.w..row * src.y.w + 16].copy_from_slice(&expected[row * 16..row * 16 + 16]);
+        }
+        let mut refresh = [0; 4];
+        let intra = tables::DEFAULT_INTRA_MATRIX;
+        let non_intra = tables::DEFAULT_NON_INTRA_MATRIX;
+        let coded = PictureCoder {
+            src: &src,
+            reference: Some(&fwd),
+            bwd_reference: Some((&bwd, 2, 4)),
+            width: 16,
+            height: 16,
+            mb_w: 1,
+            mb_h: 1,
+            qp: 1,
+            rounding: false,
+            ac_prediction: false,
+            four_mv: false,
+            mpeg_quant: false,
+            intra_matrix: &intra,
+            non_intra_matrix: &non_intra,
+            quarter_sample: true,
+            slice_mbs: None,
+            refresh: &mut refresh[..1],
+        }
+        .code();
+
+        assert_eq!(coded.mbs[0].b_mode, Some(BMode::Direct { dbmv: (0, 0) }));
+        for row in 0..16 {
+            assert_eq!(&coded.recon.y.data[row * coded.recon.y.w..row * coded.recon.y.w + 16], &expected[row * 16..row * 16 + 16]);
+        }
     }
 
     #[test]
