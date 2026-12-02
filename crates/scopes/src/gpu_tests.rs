@@ -143,12 +143,9 @@ fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
     let colors = [[0.17, 0.71, 0.24], [0.04, 0.12, 0.81], [1.08, 0.58, 0.02], [-0.07, 0.34, 0.64]];
     for shifted in [false, true] {
         let signal = Signal::from_fn(49, 17, |x, y| colors[((x / 6) + y / 5 + usize::from(shifted)) % 4]);
-        let view = if shifted {
-            upload.upload_rgb(&device, &queue, signal.w, signal.h, &signal.rgb)
-        } else {
-            upload.upload(&device, &queue, &signal)
-        }
-        .unwrap();
+        let view =
+            if shifted { upload.upload_rgb(&device, &queue, signal.w, signal.h, &signal.rgb) } else { upload.upload(&device, &queue, &signal) }
+                .unwrap();
         let params =
             Params { matrix: if shifted { Matrix::Bt601 } else { Matrix::Bt709 }, clamp: !shifted, rows: 96, vector_size: 129, ..Params::default() };
         let settings = ScopeSettings { kind: ScopeKind::Waveform, params, gain: if shifted { 0.55 } else { 1.0 }, sdr_to_pq: shifted };
