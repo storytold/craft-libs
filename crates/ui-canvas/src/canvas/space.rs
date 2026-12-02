@@ -44,6 +44,7 @@ pub struct CanvasSpace {
     picture: Option<PaintSlot>,
     wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    pinch_pan: Vec2,
 }
 
 impl CanvasSpace {
@@ -68,6 +69,7 @@ impl CanvasSpace {
             picture: None,
             wheel: None,
             zoom_anchor: None,
+            pinch_pan: Vec2::ZERO,
         }
     }
 
@@ -199,6 +201,16 @@ impl CanvasSpace {
         }
     }
 
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
     /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
     pub fn zoom_scheme(&self) -> ZoomScheme {
         self.zoom_scheme
@@ -278,6 +290,17 @@ impl CanvasSpace {
     #[must_use]
     pub fn with_zoom_anchor(mut self, anchor: Option<Pos2>) -> Self {
         self.zoom_anchor = anchor;
+        self
+    }
+
+    /// Pan in screen points that accompanied this pass's anchored pinch. A body that rebuilds its
+    /// own layout around the zoom anchor applies this translation afterward.
+    pub fn pinch_pan(&self) -> Vec2 {
+        self.pinch_pan
+    }
+
+    pub(super) fn with_pinch_pan(mut self, pan: Vec2) -> Self {
+        self.pinch_pan = pan;
         self
     }
 

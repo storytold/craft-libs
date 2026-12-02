@@ -9,6 +9,7 @@ pub(crate) mod memo_key;
 pub(crate) mod memo_row;
 pub(crate) mod pages;
 pub(crate) mod pointer;
+pub(crate) mod reset;
 pub(crate) mod style;
 pub(crate) mod tracked_bind;
 pub(crate) mod visited_type;

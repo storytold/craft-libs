@@ -639,12 +639,13 @@ impl VanishingPointWorkspace {
     /// Cancels the gesture the strip's tool holds with `reason`: the editor puts back what the press found (the
     /// Hand's and Zoom's drags go through the host).
     fn cancel_gesture(&mut self, ctx: &egui::Context, state: &VanishingView, reason: CancelReason, out: &mut Vec<VanishingPointEvent>) {
+        // The Hand and Zoom request no URLs, so the cancel response has nothing to open.
         match (self.strip, state.canvas) {
             (VanishingPointStripTool::Hand, Some(canvas)) => {
-                ToolHost::new().cancel(ctx, canvas, &mut self.hand, reason);
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.hand, reason);
             }
             (VanishingPointStripTool::Zoom, Some(canvas)) => {
-                ToolHost::new().cancel(ctx, canvas, &mut self.zoom, reason);
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.zoom, reason);
             }
             _ => self.editor.cancel(&mut self.session, reason),
         }
