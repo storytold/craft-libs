@@ -53,7 +53,7 @@ use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
 #[cfg(feature = "suite")]
-pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
+pub(crate) use viewport::{dialog_position, recreated_window_state, restored_size, tool_window_recreated, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
 const FLUSH_SECONDS: f64 = 1.0;
@@ -104,6 +104,8 @@ pub(crate) struct Shared {
     /// The windows [`show_viewport`] showed in this root frame: with the root's, the app's windows. [`follow_activity`]
     /// takes them at the end of the root pass, inside which every child window's pass ran.
     shown: Vec<ViewportId>,
+    /// The open tool windows and their owners, in mount order.
+    tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a palette window stood lowered under an app-modal layer in this frame.
     lowered: bool,
     /// Where the raise of the modal's window above the palettes it lowered stands.
@@ -132,6 +134,12 @@ pub(crate) struct Record {
     /// What the OS reserves at the window's edges, once measured.
     insets: Option<EdgeInsets>,
     kind: Option<WindowKind>,
+    /// The last builder's Windows tool-window flag.
+    tool_window: Option<bool>,
+    /// The viewport that opened this window.
+    owner: Option<ViewportId>,
+    /// The next focused pass announces the window's title.
+    announce_focus: bool,
     chrome: Option<WindowChrome>,
     /// The caption buttons the app draws in this window.
     captions: Option<Captions>,
@@ -459,6 +467,12 @@ pub(crate) fn begin(ctx: &Context) {
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
     let facts = viewports::current(ctx);
     refresh(ctx, viewport, facts);
+    let title = PerViewport::<Record>::with(ctx, viewport, |record| {
+        (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
+    });
+    if let Some(title) = title {
+        crate::runtime::access::announce(ctx, title, crate::runtime::access::Politeness::Polite);
+    }
     reshow_cursor(ctx, viewport);
     let gained_focus = facts.focused && had_focus_before == Some(false);
     if (overlay::take_dropped_press(ctx, viewport) || gained_focus)
@@ -512,6 +526,63 @@ fn opens_over(ctx: &Context, opener: ViewportId) -> bool {
         _ => false,
     };
     !covers
+}
+
+pub(crate) fn next_tool_window(owner: ViewportId, current: ViewportId, tools: &[ViewportId], forward: bool) -> Option<ViewportId> {
+    if tools.is_empty() {
+        return None;
+    }
+    let at = tools.iter().position(|tool| *tool == current);
+    match (at, forward) {
+        (None, true) => tools.first().copied(),
+        (None, false) => tools.last().copied(),
+        (Some(at), true) => Some(tools.get(at + 1).copied().unwrap_or(owner)),
+        (Some(0), false) => Some(owner),
+        (Some(at), false) => tools.get(at - 1).copied(),
+    }
+}
+
+pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: bool) {
+    if overlay::modal_viewport(ctx, current).is_some() {
+        return;
+    }
+    let windows = if crate::runtime::frame::in_pass(ctx) && pass::current_viewport(ctx) == ViewportId::ROOT {
+        tool_windows_in(ctx, &shared(ctx, |shared| shared.shown.clone()))
+    } else {
+        shared(ctx, |shared| shared.tool_windows.clone())
+    };
+    let owner = tool_window_owner(current, &windows);
+    let tools: Vec<_> = windows
+        .iter()
+        .filter(|(_, tool)| tool_window_owner(*tool, &windows) == owner && overlay::modal_viewport(ctx, *tool).is_none())
+        .map(|(_, tool)| *tool)
+        .collect();
+    if let Some(viewport) = next_tool_window(owner, current, &tools, forward) {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
+        act(ctx, viewport, WindowAction::Focus);
+    }
+}
+
+pub(crate) fn tool_window_owner(mut viewport: ViewportId, windows: &[(ViewportId, ViewportId)]) -> ViewportId {
+    for _ in windows {
+        let Some((owner, _)) = windows.iter().find(|(_, tool)| *tool == viewport) else { break };
+        viewport = *owner;
+    }
+    viewport
+}
+
+fn tool_windows_in(ctx: &Context, shown: &[ViewportId]) -> Vec<(ViewportId, ViewportId)> {
+    shown
+        .iter()
+        .filter_map(|viewport| {
+            PerViewport::<Record>::with(ctx, *viewport, |record| {
+                record
+                    .owner
+                    .filter(|_| record.kind == Some(WindowKind::Tool) && record.opener.is_none() && !record.hidden)
+                    .map(|owner| (owner, *viewport))
+            })
+        })
+        .collect()
 }
 
 /// Where the layers opened in a palette window show: in popup windows of their own, placed in desktop points.
@@ -715,6 +786,8 @@ fn flush_store(ctx: &Context) {
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
+    let tools = tool_windows_in(ctx, &shown);
+    shared(ctx, |shared| shared.tool_windows = tools);
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();

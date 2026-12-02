@@ -59,6 +59,7 @@ pub enum ViewportWindowKind {
 /// - **Kind.** By default the OS window is a tool or dialog window by its rank; [`kind`](ViewportWindow::kind)
 ///   `ViewportWindowKind::App` makes it an ordinary window of the app with the OS frame.
 /// - **Keys.** Escape asks to close an app-modal window, unless a popup in it is open; a tool window ignores it.
+///   Ctrl+F6 cycles focus through the owner's open tool windows and back to the owner. Ctrl+Shift+F6 reverses it.
 ///   [`takes_unfocused_keys`](ViewportWindow::takes_unfocused_keys) gives a layer window the keys pressed with
 ///   nothing focused.
 #[must_use = "show the window with `show`"]

@@ -73,6 +73,77 @@ fn tool_and_dialog_windows_carry_a_floating_x11_type() {
 
 #[cfg(feature = "suite")]
 #[crate::testing::trial]
+fn a_windows_tool_style_change_invalidates_the_native_window() {
+    use craft_host::target::Os;
+
+    let recreated = crate::runtime::windows::tool_window_recreated;
+    for os in [Os::Windows, Os::Mac, Os::Linux] {
+        assert!(!recreated(os, None, true));
+        assert!(!recreated(os, None, false));
+        for before in [false, true] {
+            assert!(!recreated(os, Some(before), before));
+            assert_eq!(recreated(os, Some(before), !before), os == Os::Windows);
+        }
+    }
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_recreated_window_keeps_its_maximized_and_fullscreen_state() {
+    use crate::runtime::egui::viewports::Facts;
+
+    let state = crate::runtime::windows::recreated_window_state;
+    for (maximized, fullscreen) in [(false, false), (true, false), (false, true), (true, true)] {
+        let facts = Facts { maximized, fullscreen, ..Facts::default() };
+        assert_eq!(state(true, Some(facts)), Some((maximized, fullscreen)));
+        assert_eq!(state(false, Some(facts)), None);
+    }
+    assert_eq!(state(true, None), None);
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn tool_window_focus_cycles_in_both_directions_and_returns_to_the_owner() {
+    use egui::ViewportId;
+
+    let owner = ViewportId::ROOT;
+    let first = ViewportId::from_hash_of("first tool");
+    let second = ViewportId::from_hash_of("second tool");
+    let next = crate::runtime::windows::next_tool_window;
+    let tools = [first, second];
+    assert_eq!(next(owner, owner, &tools, true), Some(first));
+    assert_eq!(next(owner, first, &tools, true), Some(second));
+    assert_eq!(next(owner, second, &tools, true), Some(owner));
+    assert_eq!(next(owner, owner, &tools, false), Some(second));
+    assert_eq!(next(owner, second, &tools, false), Some(first));
+    assert_eq!(next(owner, first, &tools, false), Some(owner));
+    for forward in [false, true] {
+        assert_eq!(next(owner, owner, &[], forward), None);
+        assert_eq!(next(owner, owner, &[first], forward), Some(first));
+        assert_eq!(next(owner, first, &[first], forward), Some(owner));
+    }
+    assert_eq!(next(owner, owner, &[second], true), Some(second));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn nested_tool_windows_cycle_with_their_owning_document() {
+    use egui::ViewportId;
+
+    let document = ViewportId::from_hash_of("document");
+    let first = ViewportId::from_hash_of("first tool");
+    let nested = ViewportId::from_hash_of("nested tool");
+    let other = ViewportId::from_hash_of("other tool");
+    let windows = [(document, first), (first, nested), (ViewportId::ROOT, other)];
+    let owner = crate::runtime::windows::tool_window_owner;
+    assert_eq!(owner(first, &windows), document);
+    assert_eq!(owner(nested, &windows), document);
+    assert_eq!(owner(other, &windows), ViewportId::ROOT);
+    assert_eq!(owner(document, &windows), document);
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn a_tool_window_saved_at_a_tiles_size_reopens_within_its_limits_and_owner() {
     use craft_host::target::WindowKind;
     use egui::vec2;
