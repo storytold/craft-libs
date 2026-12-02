@@ -1229,7 +1229,10 @@ fn a_sized_dialog_shown_after_the_apps_panels_keeps_its_side_buttons_in_a_column
     fixture.settle();
     let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
     let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
-    assert!(ok.max.y <= cancel.min.y && cancel.max.y <= prev.min.y && prev.max.y <= next.min.y, "OK, Cancel, Prev, Next top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}");
+    assert!(
+        ok.max.y <= cancel.min.y && cancel.max.y <= prev.min.y && prev.max.y <= next.min.y,
+        "OK, Cancel, Prev, Next top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}"
+    );
     for button in [cancel, prev, next] {
         assert!(same_column(ok, button), "one column, one width: {ok:?} {button:?}");
     }
