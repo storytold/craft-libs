@@ -8,7 +8,7 @@ if [[ $# != 2 || $(uname -s) != Linux || $EUID == 0 ]]; then
 fi
 
 export PATH="/usr/sbin:$PATH" LC_ALL=C
-for tool in cupsd lp lpadmin lpstat lpoptions pdftoppm python3 sudo timeout; do
+for tool in cupsd lp lpadmin lpstat pdftoppm python3 sudo timeout; do
     command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
 ppd=/usr/share/ppd/cupsfilters/Generic-PDF_Printer-PDF.ppd
@@ -135,8 +135,9 @@ if ! grep -Fxq -- "device for $queue: $capture" "$results/queue-device.log"; the
     echo "destination is not the expected test file, see $results/queue-device.log" >&2
     exit 1
 fi
-timeout 10s lpoptions -p "$queue" -l | tee "$results/queue-options.log"
-grep -Eq '^PageSize/[^:]+:.* \*A4( |$)' "$results/queue-options.log"
+# Check the installed PPD without asking libcups to fetch it by its advertised HTTP URI.
+sudo -n grep -E '^\*DefaultPageSize:' "$config_dir/ppd/$queue.ppd" | tee "$results/queue-options.log"
+grep -Fxq '*DefaultPageSize: A4' "$results/queue-options.log"
 timeout 20s "$harness" list | tee "$results/discovery.log"
 grep -Fxq "$queue" "$results/discovery.log"
 
