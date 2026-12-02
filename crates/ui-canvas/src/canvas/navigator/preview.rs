@@ -15,7 +15,7 @@ use crate::primitives::PaintShape;
 use crate::primitives::textures::CachedTexture;
 use crate::runtime::access::Numeric;
 use crate::runtime::commands;
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleCx, UiTokens};
 use craft_behavior::canvas::zoom;
@@ -384,7 +384,7 @@ impl Component for Navigator<'_> {
                 }
             }
         }
-        let scheme = Env::of_root(&cx.core.ctx).view().get::<ZoomScheme>();
+        let scheme = cx.env.get::<ZoomScheme>();
         // The view the zoom rectangle asks for at its release.
         let mut boxed = None;
         if held.active {
@@ -450,13 +450,13 @@ impl Component for Navigator<'_> {
         if let Some(wheel) = cx.take_wheel()
             && !running
         {
-            // The preview's plain wheel zooms under every scheme: the Document and Acrobat schemes zoom only with Ctrl or Cmd.
-            let options = NavigationOptions { wheel: WheelScheme::Zoom, ..self.navigation };
+            // The preview's plain and Cmd/Ctrl wheel zoom under every scheme, even with sideways scrolling on.
+            let options = NavigationOptions { wheel: WheelScheme::Zoom, ctrl_wheel_sideways: false, ..self.navigation };
             let (line, os) = (craft_behavior::WheelNotch::DEFAULT.points(0.0), cx.env.shell().os);
             let action = cx.memory::<WheelNavigation>().read(&wheel, line, os, &options);
             if let Some(action @ (WheelAction::Zoom(_) | WheelAction::SnapZoom(_))) = action {
                 let before = next;
-                WheelNavigation::apply(&mut next, action, before.rect.center(), document, ppp, &scheme);
+                WheelNavigation::apply(&mut next, action, before.rect.center(), document, ppp, &scheme, &options);
                 next.center = before.center;
                 zoomed |= next.zoom != before.zoom;
             }

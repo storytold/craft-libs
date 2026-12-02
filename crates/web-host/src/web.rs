@@ -14,7 +14,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
-use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, file_name, message_type};
+use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, cleaned_name, file_name, message_type};
 
 /// A file the host passes in, not yet copied into the app's memory: check its size first.
 pub enum FileData {
@@ -38,8 +38,9 @@ impl FileData {
 pub enum Message {
     /// What the host supports; `handoff`: it routes files the app hands off.
     Host { version: String, handoff: bool },
-    /// Open a document as File › Open would. `name` is already cleaned ([`crate::file_name`]).
-    Open { name: String, data: FileData },
+    /// Open a document as File › Open would. `name` is already cleaned ([`crate::cleaned_name`]); `None` when the page
+    /// sent no name or one that cleans to nothing.
+    Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
     /// Bytes stay a view until the app checks their length. Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
@@ -91,6 +92,10 @@ impl Host {
                     return None;
                 }
                 let origin = window.location().origin().ok()?;
+                // An opaque origin cannot be a postMessage target.
+                if origin == "null" {
+                    return None;
+                }
                 // Reading another origin's location throws, which is `None` too.
                 if parent.location().origin().ok()? != origin {
                     return None;
@@ -122,7 +127,7 @@ impl Host {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                    if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
+                    if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
@@ -217,6 +222,11 @@ impl Host {
     }
 }
 
+/// Whether `event` came from `source` at `origin`.
+pub(crate) fn same_source(event: &web_sys::MessageEvent, source: &web_sys::Window, origin: &str) -> bool {
+    event.origin() == origin && event.source().is_some_and(|sender| js_sys::Object::is(&sender, source))
+}
+
 /// The message a host's object describes, or `None` when a required field is missing.
 fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     Some(match kind {
@@ -225,7 +235,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
             handoff: get(data, "handoff").as_bool() == Some(true),
         },
         Incoming::Open => {
-            let name = file_name(string(data, "name").as_deref(), "document");
+            let name = cleaned_name(string(data, "name").as_deref());
             Message::Open { name, data: file_data(data)? }
         }
         Incoming::AttachPdf => {
@@ -276,7 +286,8 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     }
 }
 
-fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
+/// Builds one message object so both window transports use the same field encoding.
+pub(crate) fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
     let m = js_sys::Object::new();
     for (key, value) in head.iter().chain(fields) {
         js_sys::Reflect::set(&m, &JsValue::from_str(key), value).map_err(|_| "couldn't build the message".to_string())?;
@@ -288,7 +299,8 @@ fn get(data: &JsValue, key: &str) -> JsValue {
     js_sys::Reflect::get(data, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
 
-fn string(data: &JsValue, key: &str) -> Option<String> {
+/// Reads a string field without coercing malformed message data.
+pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 

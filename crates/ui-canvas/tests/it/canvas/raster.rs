@@ -3,19 +3,84 @@
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
-use craft_ui::canvas::{AppPaint, Canvas, Extent, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
+use craft_ui::canvas::{AppPaint, Canvas, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
 use craft_ui::contract::{Show as _, ShowContainer as _};
-use craft_ui::primitives::{Checker, Revision};
+use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureId, Vec2};
+use egui::{Color32, ColorImage, Mesh, PaintCallback, Pos2, Rect, Shape, TextureFilter, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// The canvas the display is shown in, in points.
 const CANVAS: Vec2 = Vec2::new(800.0, 600.0);
+
+#[trial]
+fn a_scoped_canvas_overlay_inherits_surface_ink_clipping_and_disabled_data() {
+    use craft_theme::Mode;
+    use craft_ui::canvas::{canvas_space, tool_pass};
+    use craft_ui::contract::Props as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::primitives::PaintShape;
+    use craft_ui::runtime::env::{Env, RootEnv};
+    use craft_ui::style::{SurfaceKind, ink_color};
+    use craft_ui::testing::Frames;
+    use egui::CornerRadius;
+
+    let data = Color32::from_rgb(20, 160, 210);
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fills = Vec::new();
+        for enabled in [true, false] {
+            let mut frames = Frames::new();
+            frames.root(RootEnv::default().mode(mode));
+            frames.record_paint();
+            let mut expected_ink = Color32::TRANSPARENT;
+            let mut canvas_clip = Rect::NOTHING;
+            let mut oversized = Rect::NOTHING;
+            let mut label = Rect::NOTHING;
+            frames.frame(Vec::new(), |ui| {
+                let room = ui.available_rect_before_wrap();
+                Canvas::new("Document").view(CanvasView::new(room, Point::new(320.0, 200.0), 1.0)).show(ui, |ui, body| {
+                    if tool_pass(&body.env).is_none() {
+                        return;
+                    }
+                    let Some(space) = canvas_space(&body.env) else { return };
+                    Stack::new().surface(SurfaceKind::Brand).enabled(enabled).show_at(ui, body.rect, |ui, _| {
+                        let env = Env::of(ui);
+                        expected_ink = ink_color(&env.tokens, env.ink);
+                        canvas_clip = ui.clip_rect().intersect(space.view.rect);
+                        oversized = canvas_clip.expand(40.0);
+                        label = Rect::from_center_size(canvas_clip.center(), Vec2::splat(10.0));
+                        space.paint_overlay(ui, |draw, style| {
+                            draw.data_fill(&PaintShape::Rect(oversized, CornerRadius::ZERO), DataColor::new(data));
+                            draw.fill(&PaintShape::Rect(label, CornerRadius::ZERO), style.ink(style.surface_ink));
+                        });
+                    });
+                });
+            });
+            let mut output = frames.take_paint().expect("the canvas overlay painted");
+            let (clip, fill) = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect) if rect.rect == oversized => Some((clipped.clip_rect, rect.fill)),
+                    _ => None,
+                })
+                .expect("the overlay data rectangle");
+            assert!(canvas_clip.contains_rect(clip) && clip.contains(canvas_clip.center()), "overlay clips to both canvas and body");
+            assert!(
+                output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(rect) if rect.rect == label && rect.fill == expected_ink)),
+                "the overlay style resolves the containing surface's ink"
+            );
+            fills.push(fill);
+            output.textures_delta.clear();
+        }
+        assert_eq!(fills[0], data);
+        assert!(fills[1].a() < fills[0].a(), "disabled overlay data dims without replacing its hue");
+    }
+}
 
 /// A document that records every read and every change: the revision it reached and the region that changed
 /// (`None` for a change it cannot place).
@@ -525,30 +590,44 @@ fn a_picture_in_the_canvas_slot_shows_its_own_colour_over_the_pasteboard() {
     let page = Rect64::new(0.0, 0.0, 400.0, 300.0);
     let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), page.center(), 1.0);
     let at = |x: f64, y: f64| view.to_screen(Point::new(x, y));
-    let plain = slot_canvas(view, vec![PageFrame::new(page).fill(DataColor::new(Color32::WHITE))], Vec::new());
+    let plain = slot_canvas(view, vec![PageFrame::new(page).fill(DataColor::new(Color32::WHITE))], Vec::new(), PageBorder::DropShadow);
     assert!(shows_picture(&plain, at(200.0, 150.0)), "the plain page's centre shows {:?}", colour_at(&plain, at(200.0, 150.0)));
     let boards = vec![
         PageFrame::new(Rect64::new(20.0, 20.0, 180.0, 280.0)).name("One").active(true),
         PageFrame::new(Rect64::new(220.0, 20.0, 380.0, 280.0)).name("Two").active(false),
     ];
     let loose = vec![Rect64::new(185.0, 20.0, 215.0, 60.0)];
-    let artboards = slot_canvas(view, boards, loose);
+    let artboards = slot_canvas(view, boards, loose, PageBorder::DropShadow);
     for (x, y, what) in [(100.0, 150.0, "the first board"), (300.0, 150.0, "the second board"), (200.0, 40.0, "the loose layer")] {
         assert!(shows_picture(&artboards, at(x, y)), "{what} shows {:?}", colour_at(&artboards, at(x, y)));
     }
     assert!(!shows_picture(&artboards, at(200.0, 150.0)), "the pasteboard covers the document between the boards");
 }
 
+/// A plain page's line edge lies under the picture, as its fill does: content that hangs off the page (a shape on a
+/// slide's pasteboard) covers the page's edge instead of being crossed by it.
+#[trial]
+fn a_picture_over_a_plain_pages_edge_covers_its_line() {
+    let page = Rect64::new(0.0, 0.0, 400.0, 300.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), page.center(), 1.0);
+    let shapes = slot_canvas(view, vec![PageFrame::new(page)], Vec::new(), PageBorder::Line);
+    let picture = shapes.iter().position(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == PICTURE));
+    let edges: Vec<usize> = shapes.iter().enumerate().filter(|(_, shape)| matches!(shape, Shape::LineSegment { .. })).map(|(at, _)| at).collect();
+    let picture = picture.expect("the picture paints");
+    assert!(!edges.is_empty(), "the page's edge paints");
+    assert!(edges.iter().all(|edge| *edge < picture), "the edge {edges:?} paints before the picture at {picture}");
+}
+
 /// The picture's own colour.
 const PICTURE: Color32 = Color32::from_rgb(204, 128, 77);
 
-/// The shapes of a frame of a canvas whose body shows a pasteboard with `pages` and `uncovered`, then a picture in
-/// the canvas's slot that fills the canvas with [`PICTURE`].
-fn slot_canvas(view: CanvasView, pages: Vec<PageFrame>, uncovered: Vec<Rect64>) -> Vec<Shape> {
+/// The shapes of a frame of a canvas whose body shows a pasteboard with `pages`, `uncovered` and `border`, then a
+/// picture in the canvas's slot that fills the canvas with [`PICTURE`].
+fn slot_canvas(view: CanvasView, pages: Vec<PageFrame>, uncovered: Vec<Rect64>, border: PageBorder) -> Vec<Shape> {
     let size = PixelSize::new(400, 300);
     let mut fixture = Fixture::new(move |ui| {
         Canvas::new("Document").view(view).show(ui, |ui, body| {
-            let _ = Pasteboard::new("Pasteboard", &pages).uncovered(&uncovered).show_at(ui, body.rect);
+            let _ = Pasteboard::new("Pasteboard", &pages).uncovered(&uncovered).border(border).show_at(ui, body.rect);
             let paint = AppPaint::new(|painter, view: CanvasView| {
                 painter.painter.add(Shape::rect_filled(view.rect, 0.0, PICTURE));
             });
@@ -593,4 +672,134 @@ fn colour_at(shapes: &[Shape], at: Pos2) -> [f32; 4] {
 fn encloses(points: &[Pos2], at: Pos2) -> bool {
     let edges = points.iter().zip(points.iter().cycle().skip(1));
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
+}
+
+/// A canvas at `pixels_per_point` showing a display of `document`, with no checkerboard, through whatever view `view`
+/// holds at each frame.
+fn sampling_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, pixels_per_point: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*document).show_at(ui, body.rect);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(CANVAS);
+    fixture.settle();
+    fixture
+}
+
+/// How each texture a frame of `fixture` draws is magnified, in paint order: the whole document, then the detail.
+fn magnification(fixture: &mut Fixture) -> Vec<TextureFilter> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    textured(&shapes).iter().map(|mesh| textures.meta(mesh.texture_id).expect("a drawn texture is allocated").options.magnification).collect()
+}
+
+/// A view of `document`'s centre at `device_zoom` device pixels per document pixel at `pixels_per_point`.
+fn view_at(document: &Document, device_zoom: f64, pixels_per_point: f32) -> CanvasView {
+    let center = Point::new(f64::from(document.size.width) / 2.0, f64::from(document.size.height) / 2.0);
+    let zoom = CanvasView::points_per_unit(device_zoom, pixels_per_point);
+    CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, zoom)
+}
+
+/// photocraft#13505: a mirrored view, which PhotoCraft draws here instead of on its GPU canvas, magnified the document
+/// nearest at 108.3 %, so one row and column in twelve showed twice and every diagonal edge went in steps, while the
+/// unmirrored view on the GPU canvas filtered it. Between 1× and 2× device pixels per document pixel, off a whole
+/// number, a full-resolution texture is now filtered, mirrored or not; at whole numbers and from 2× up it stays sharp.
+#[trial]
+fn a_full_resolution_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // (device zoom, pixels per point, aspect, how the texture is magnified)
+    let cases = [
+        (1.083, 1.0, 1.0, Linear),
+        (1.5, 1.0, 1.0, Linear),
+        (1.9, 1.0, 1.0, Linear),
+        (1.0, 1.0, 1.0, Nearest),
+        (1.0005, 1.0, 1.0, Nearest),
+        (2.0, 1.0, 1.0, Nearest),
+        (2.5, 1.0, 1.0, Nearest),
+        (3.0, 1.0, 1.0, Nearest),
+        // Shrunk, a texture is minified linearly in either store; it keeps the store it has at 100 %.
+        (0.5, 1.0, 1.0, Nearest),
+        // The zoom that counts is in device pixels: 150 % interface scale.
+        (1.5, 1.5, 1.0, Linear),
+        (1.0, 1.5, 1.0, Nearest),
+        (2.0, 1.5, 1.0, Nearest),
+        // Non-square pixels: the document's x axis is shown at 1.5× while its y axis is at 1×.
+        (1.0, 1.0, 1.5, Linear),
+        (2.0, 1.0, 1.5, Nearest),
+    ];
+    let document = Document::new(400, 300);
+    for (device_zoom, ppp, aspect, expected) in cases {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, ppp).flip_x(flip).aspect(aspect);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), ppp);
+            assert_eq!(magnification(&mut fixture), [expected], "{device_zoom}× at {ppp} pixels per point, aspect {aspect}, flipped {flip}");
+        }
+    }
+}
+
+/// A large document's detail texture, one texel per pixel, takes the same rule; the whole document, reduced, stays
+/// filtered at any zoom.
+#[trial]
+fn a_detail_texture_is_filtered_between_whole_zooms_below_2x() {
+    use TextureFilter::{Linear, Nearest};
+    // Past any device's texture side, so the whole document is reduced.
+    let document = Document::new(MAX_TEXTURE * 3, 300);
+    for (device_zoom, expected) in [(1.083, Linear), (1.0, Nearest), (2.0, Nearest)] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let mut fixture = sampling_canvas(Rc::clone(&document), Rc::new(Cell::new(view)), 1.0);
+            assert_eq!(magnification(&mut fixture), [Linear, expected], "{device_zoom}×, flipped {flip}");
+        }
+    }
+}
+
+/// A mapped display's frame scales the document before the view does, so the view's zoom does not say how a texel
+/// lands on screen: its full-resolution texture stays sharp, as before photocraft#13505. A frame that doubles the
+/// document at a 150 % view shows it at 300 %, where a filtered texture would blur it.
+#[trial]
+fn a_mapped_full_resolution_texture_stays_sharp_at_any_zoom() {
+    let document = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [1.083, 1.5, 1.0, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&document, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&document);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let magnified = magnification(&mut fixture);
+            assert!(!magnified.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(magnified.iter().all(|m| *m == TextureFilter::Nearest), "{device_zoom}×, flipped {flip}: sharp, not {magnified:?}");
+        }
+    }
+}
+
+/// The sampling follows the zoom: a texture is read again once when the zoom moves it into the other sampling, and
+/// not at all while the zoom stays in one.
+#[trial]
+fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    let whole = PixelRect::new(0, 0, 400, 300);
+    let view = Rc::new(Cell::new(view_at(&document, 1.0, 1.0)));
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::clone(&view), 1.0);
+    let mut frame = |device_zoom: f64| {
+        view.set(view_at(&document, device_zoom, 1.0).flip_x(true));
+        document.reads.borrow_mut().clear();
+        let magnified = magnification(&mut fixture);
+        (magnified, document.reads.borrow().clone())
+    };
+    assert_eq!(frame(1.0), (vec![Nearest], vec![]), "100 %: as shown");
+    assert_eq!(frame(1.083), (vec![Linear], vec![(whole, 1)]), "108.3 %: read again, filtered");
+    assert_eq!(frame(1.083), (vec![Linear], vec![]), "108.3 % again: kept");
+    assert_eq!(frame(1.5), (vec![Linear], vec![]), "150 %: the same sampling, kept");
+    assert_eq!(frame(2.0), (vec![Nearest], vec![(whole, 1)]), "200 %: read again, sharp");
+    assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
 }
