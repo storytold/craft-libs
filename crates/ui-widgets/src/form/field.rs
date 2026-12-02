@@ -10,7 +10,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Response, Ui, Vec2};
 
 /// The controls a field pins to its row's end (`Field::trailing`), or shows before its label (`Field::leading`).
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -35,7 +35,7 @@ impl Help {
     }
 }
 
-/// The style of a field: no look of its own; the label step and the help line carry it.
+/// The style of a field: no look of its own, the label step and the help line carry it; a readout's row is a control high.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldRowStyle {
@@ -59,10 +59,12 @@ pub struct Field<'a> {
     help: Option<Help>,
     /// The layout `Field::layout` set, which `Field::side` keeps.
     layout: Option<FieldLayout>,
-    /// The static text a readout field reports as its node's value, for a field whose body shows that text (a
-    /// `Text` in the body closure). The value is read by assistive technology and by tests; it is not editable.
-    #[prop(into)]
+    /// The static text a readout field reports as its node's value (`Field::value`).
     value: Option<String>,
+    /// The field is a readout (`Field::value`): its row is a control high, so readouts and editable fields in one
+    /// form keep one row pitch.
+    #[style_key]
+    readout: bool,
     /// The controls at the row's end edge (`Field::trailing`).
     trailing: Option<TrailingFn<'a>>,
     /// The control in the lead slot before the label (`Field::leading`).
@@ -78,7 +80,7 @@ impl<'a> Field<'a> {
             .content_in_bar()
             .footer(FooterRegion::new().gap(Gap::Tight).status())
             .label(SideLabel::new());
-        Field { common: Common::new(), props, help: None, layout: None, value: None, trailing: None, leading: None }.label(label)
+        Field { common: Common::new(), props, help: None, layout: None, value: None, readout: false, trailing: None, leading: None }.label(label)
     }
 
     /// Where the label sits relative to the control.
@@ -86,6 +88,16 @@ impl<'a> Field<'a> {
     pub fn layout(mut self, layout: FieldLayout) -> Self {
         self.layout = Some(layout);
         self.props.label = self.props.label.take().map(|side| side.layout(layout));
+        self
+    }
+
+    /// A readout field: its body shows the static `text` (a `Text` in the body closure), which the field reports as its
+    /// node's value, read by assistive technology and by tests; it is not editable. The row is a control high, as an
+    /// editable field's, so a form's readouts and fields keep one row pitch.
+    #[must_use]
+    pub fn value(mut self, text: impl Into<String>) -> Self {
+        self.value = Some(text.into());
+        self.readout = true;
         self
     }
 
@@ -141,8 +153,9 @@ impl Component for Field<'_> {
     type Style = FieldRowStyle;
     type Output = Response;
 
-    fn style(_: &StyleCx<'_>, _: FieldStyleKey) -> FieldRowStyle {
-        FieldRowStyle::default()
+    fn style(cx: &StyleCx<'_>, key: FieldStyleKey) -> FieldRowStyle {
+        let metrics = if key.readout { Metrics::new().min_size(Vec2::new(0.0, cx.control().height)) } else { Metrics::new() };
+        FieldRowStyle { metrics }
     }
 
     fn sense(&self) -> Sense {

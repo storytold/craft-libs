@@ -225,8 +225,27 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-pub(crate) fn scroll_bar_look(tokens: &UiTokens) -> ScrollBarLook {
-    scroll_bar_look_of(tokens, ScrollBarKind::Floating)
+/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
+    scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
+}
+
+/// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
+pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, ScrollBarKind::Floating);
+    match rest {
+        super::ScrollBarRest::Thin => look,
+        super::ScrollBarRest::Solid => {
+            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
+            let (tint, hover) = (style_color(tokens.color.state.hover), style_color(tokens.color.state.pressed));
+            ScrollBarLook {
+                track: Stateful::new(tint).off(craft_theme::States::new(tint, hover, hover, tint)),
+                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
+                thumb_width: Stateful::new(look.thickness),
+                ..look
+            }
+        }
+    }
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {

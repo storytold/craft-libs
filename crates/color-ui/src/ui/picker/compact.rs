@@ -63,7 +63,7 @@ impl<'a> Body<'a> {
         let words = Env::of(ui).words::<ColorPickerWords>();
         Row::new().show(ui, |ui, _| {
             let _ = Swatch::new(words.new_color.clone(), pass.shown.color).show(ui);
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label()).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             self.choose_button(ui, &words, got);
         });
     }
@@ -119,7 +119,7 @@ impl<'a> Body<'a> {
         }
         // The hex field at the row's start; the rest of the row puts the screen-pick button at its end.
         Row::new().fill_width().show(ui, |ui, _| {
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label()).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| self.sample_button(ui, &words, got));
         });
     }

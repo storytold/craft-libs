@@ -144,7 +144,9 @@ impl Overlay {
     /// keeps its cap.
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
-        if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() }
+        let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
+        overlay
     }
 
     /// The overlay as a layer contained in a region shows: its content may take the whole region.
@@ -259,6 +261,11 @@ fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
             egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), bounds.height() * share.y)
         }
         _ => bounds.size(),
+    };
+    // A layer that names its most width offers its body no more across, at least its least width.
+    let cap = match overlay.most_points {
+        Some(most) => egui::Vec2::new(cap.x.min(most.max(overlay.least_width(anchor.width()))), cap.y),
+        None => cap,
     };
     overlay.room_in(bounds, cap)
 }

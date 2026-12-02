@@ -369,6 +369,20 @@ pub enum ZoomEnds {
     Grips,
 }
 
+/// How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the
+/// pointer is away from it. An app sets it once at its root (`RootEnv::values`); the default is the thin line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarRest {
+    /// A thin dim thumb along the track's outer edge on a clear track; the bar takes its whole thickness under the
+    /// pointer.
+    #[default]
+    Thin,
+    /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
+    Solid,
+}
+
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
 /// range slider, a thumb row and a progress bar paint the same track.
 #[derive(Clone, Debug, PartialEq)]

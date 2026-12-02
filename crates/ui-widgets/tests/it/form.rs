@@ -1,13 +1,37 @@
-//! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row.
+//! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row. `Field`: a
+//! readout row keeps an editable row's pitch.
 
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
+use craft_ui::display::Text;
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use egui::{Key, Modifiers};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A readout field (`Field::value`, read-only text beside its label) is as tall as a field with an editable control,
+/// so a form that mixes them keeps one row pitch. Guards against readout rows at the text's own height, which packed
+/// an info panel's rows and an export page's Profile and Encoder rows tighter than their neighbours.
+#[trial]
+fn a_readout_field_is_as_tall_as_an_editable_one() {
+    let rows: Rc<RefCell<Vec<egui::Rect>>> = Rc::default();
+    let seen = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rows = seen.borrow_mut();
+        rows.clear();
+        let mut name = String::from("Main Edit");
+        rows.push(Field::new("Name").show(ui, |ui, _| TextField::new("Name", Bind::bound(&mut name)).show(ui)).output.rect);
+        rows.push(Field::new("Profile").value("Main").show(ui, |ui, _| Text::new("Main").show(ui)).output.rect);
+    });
+    fixture.settle();
+    let rows = rows.borrow();
+    let (editable, readout) = (rows[0], rows[1]);
+    assert!(readout.height() >= editable.height(), "the readout row is {} high, the editable row {}", readout.height(), editable.height());
+}
 
 /// A focused control: its role and its name.
 type Stop = (Option<Role>, Option<String>);

@@ -971,7 +971,7 @@ impl<'p> Pass<'p> {
             ParamKind::Channel { names, default } => self.channel(ui, line, names, *default),
             ParamKind::Text { default } => self.text(ui, line, default),
             ParamKind::OptionalNumber { min, max, initial, decimals, .. } => self.optional(ui, line, *min..=*max, *initial, *decimals),
-            ParamKind::ReadOnlyText { text } => read_only_text(ui, line, text),
+            ParamKind::ReadOnlyText { text } => self.read_only_text(ui, line, text),
             ParamKind::Custom(_) => self.custom(ui, line),
             ParamKind::Blend { modes, .. } => self.blend(ui, line, modes),
             ParamKind::Pattern { .. } => self.pattern(ui, line),
@@ -1299,6 +1299,10 @@ impl<'p> Pass<'p> {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries);
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
+            }
+            // A compact row (in a pair or a shared line) takes the room its value needs, so the line stays one line.
+            if line.compact {
+                select = select.sizing(Sizing::Content);
             }
             if searchable {
                 select = select.searchable();
@@ -1853,27 +1857,49 @@ impl<'p> Pass<'p> {
         self.sampling |= context.is_sampling();
         self.actions.extend(context.take_actions());
     }
-}
 
-/// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text.
-fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
-    let env = Env::of(ui);
-    let shown = env.view().resolve(text);
-    // A note is a read-only text no caption names: muted, from the row's start across the form.
-    let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
-    let body = |ui: &mut Ui| {
-        let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
-        let text = if note { text.shade(Shade::Muted) } else { text.field_inset() };
-        match &line.automation_key {
-            Some(key) => text.automation_key(key.clone()),
-            None => text,
+    /// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text, with
+    /// the row's action button after it ([`Param::action`]).
+    fn read_only_text(&mut self, ui: &mut Ui, line: &Line<'_>, text: &Label) {
+        let env = Env::of(ui);
+        let shown = env.view().resolve(text);
+        // A note is a read-only text no caption names: muted, from the row's start across the form.
+        let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
+        let action = line.param.row_action();
+        // The button is keyed as the dialog's own action buttons are: the action id under the rows' prefix.
+        let action_key = action.and_then(|(id, _)| self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, id)));
+        let mut pressed = false;
+        let text = || {
+            let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
+            let text = if note { text.shade(Shade::Muted) } else { text.field_inset() };
+            match &line.automation_key {
+                Some(key) => text.automation_key(key.clone()),
+                None => text,
+            }
+        };
+        let body = |ui: &mut Ui| match action {
+            Some((id, label)) => beside(ui, |ui| {
+                text().show(ui);
+                let button = Button::new(label.clone()).id_salt(id.as_str());
+                let button = match &action_key {
+                    Some(key) => button.automation_key(key.clone()),
+                    None => button,
+                };
+                pressed |= clicked(&button.show(ui));
+            }),
+            None => {
+                text().show(ui);
+            }
+        };
+        if note {
+            line.show_across(ui, body);
+        } else {
+            line.show_body(ui, body);
         }
-        .show(ui);
-    };
-    if note {
-        line.show_across(ui, body);
-    } else {
-        line.show_body(ui, body);
+        if let Some((id, _)) = action.filter(|_| pressed) {
+            self.actions.push(id.clone());
+            self.action = Some(id.clone());
+        }
     }
 }
 
