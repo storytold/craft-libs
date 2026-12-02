@@ -87,6 +87,8 @@ pub struct FlyoutOutput<T> {
     pub dropped: Option<ToolDropped>,
     /// The pointer where the flyout was torn off by its tear-off bar; `None` when it was not.
     pub torn_off: Option<Pos2>,
+    /// The flyout's lead row ([`FlyoutButton::lead_row`]) ran this pass.
+    pub lead_ran: bool,
 }
 
 impl<T: Value> Outcome for FlyoutOutput<T> {
@@ -122,6 +124,10 @@ struct Laid {
 /// reports the pointer in `torn_off`, once per press. The bar is the pointer's: the rows are the keyboard's way to the
 /// tools. With `tips` a row whose tool has a tip shows it, and the button leaves its command tooltip to the host, which
 /// shows the shown tool's tip with `Show::show_with_tip`.
+///
+/// With a `lead_row` the flyout starts with a row of the host's above the tools, which reports `lead_ran`, and the
+/// button has a flyout from one tool on. With an `idle_icon` the button shows that icon while it is not selected, named
+/// and tipped by its own label. With `context_selects` a right click also selects the shown tool.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(FlyoutButton<'static, u8>))]
 pub struct FlyoutButton<'a, T: Value + 'static> {
@@ -150,6 +156,17 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// its command tooltip to the tip the host shows the button with.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
+    /// A row above the tools in the flyout, named by the label and showing the idle icon (an ellipsis unless set):
+    /// running it reports `lead_ran` and closes the flyout.
+    #[prop(into)]
+    lead_row: Option<Label>,
+    /// The icon the button shows while it is not selected, in place of the shown tool's; the button is then named and
+    /// tipped by its own label.
+    #[prop(into)]
+    idle_icon: Option<IconId>,
+    /// A right click selects the shown tool as well as opening the flyout.
+    #[prop(flag)]
+    context_selects: bool,
     /// A request of the pass, the index of a tool among `tools`: the button comes into view in its scroll owner and,
     /// when the tool is not the shown one, opens its flyout.
     #[prop(vis = "pub(crate)")]
@@ -169,6 +186,7 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     held: bool,
     dropped: Option<ToolDropped>,
     torn_off: Option<Pos2>,
+    lead_ran: bool,
 }
 
 impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
@@ -184,6 +202,9 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             click: None,
             tear_off: false,
             tips: None,
+            lead_row: None,
+            idle_icon: None,
+            context_selects: false,
             reveal_row: None,
             marked_row: None,
             resolved: None,
@@ -194,12 +215,23 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             held: false,
             dropped: None,
             torn_off: None,
+            lead_ran: false,
         }
     }
 
-    /// Whether the button has a flyout.
+    /// Whether the button has a flyout: two rows or more, the lead row counted.
     fn has_flyout(&self) -> bool {
-        self.edit.is_none() && self.tools.len() > 1
+        self.edit.is_none() && self.tools.len() + usize::from(self.lead_row.is_some()) > 1
+    }
+
+    /// The icon of the lead row and of the idle face.
+    fn idle_glyph(&self) -> IconId {
+        self.idle_icon.clone().unwrap_or_else(|| IconId::new("more"))
+    }
+
+    /// Whether the button shows its idle face: it has an idle icon and is not selected.
+    fn idle(&self, selected: bool) -> bool {
+        self.idle_icon.is_some() && !selected
     }
 
     fn shown_at(&self) -> usize {
@@ -210,6 +242,10 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     /// enabled state, marked dot).
     /// The button itself runs the command, so the face only wears it, and the button's selected state with it.
     fn face(&self, laid: &Laid, selected: bool, glyphs: GlyphRole) -> IconButton<'static> {
+        if self.idle(selected) {
+            let face = IconButton::new(IconSpec::svg(self.idle_glyph())).glyphs(glyphs);
+            return if self.has_flyout() { face.popup(PopupKind::Menu).popup_mark(PopupMark::ToolGroup) } else { face };
+        }
         // The shown tool's own icon, when it has one and the face stands for it, else its command's.
         let own = if self.click.is_none() { self.tools.get(laid.shown).and_then(|tool| tool.icon.clone()) } else { None };
         let icon = own.unwrap_or_else(|| {
@@ -276,9 +312,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let laid = self.resolve(cx);
+        let (idle, own) = (self.idle(cx.resolved.selected == Some(true)), cx.resolved.label.to_owned());
         let face = cx.part(FACE, rect).priority(HitPriority::new(HitLevel::Body, 0));
         let tipped = self.tips.is_some_and(|tips| tips.has(self.shown));
-        if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
+        if idle {
+            if !own.is_empty() {
+                face.tooltip(Label::from(own));
+            }
+        } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
             face.tooltip(match &resolved.chord_text {
                 Some(chord) => Label::from(format!("{} ({chord})", resolved.label)),
                 None => Label::Shared(resolved.label.clone()),
@@ -385,8 +426,22 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         if !self.has_flyout() {
             return;
         }
+        // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
+        if self.context_selects && self.picked.is_none() && cx.context_requested() {
+            // The shown tool's own command is what runs, not the button's click command.
+            let enabled =
+                self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref).is_some_and(|resolved| resolved.enabled);
+            let tool = self.laid.as_ref().and_then(|laid| self.tools.get(laid.shown)).filter(|_| enabled).cloned();
+            if let Some(tool) = tool {
+                cx.fire(tool.command, FireSource::Pointer);
+                self.picked = Some(tool.id);
+            }
+        }
+        // An idle button stands for none of its tools, so no row is checked.
+        let idle = self.idle(cx.resolved.selected == Some(true));
         let popup = cx.popup("menu");
         let (tools, shown, tips, marked, tear_off) = (self.tools, self.shown, self.tips, self.marked_row, self.tear_off);
+        let lead = self.lead_row.clone().map(|label| (label, self.idle_glyph()));
         let name = self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_ref).map(|resolved| resolved.label.clone());
         let name = name.map_or(Label::Empty, Label::Shared);
         let bar_name = cx.words::<RailWords>().tear_off.clone();
@@ -399,10 +454,15 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 .show(ui, |ui, _| {
                     let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
                         let mut ran = None;
+                        if let Some((label, icon)) = &lead
+                            && MenuItem::new(label.clone()).icon(IconSpec::svg(icon.clone())).show(ui).ran
+                        {
+                            ran = Some(FlyoutRow::Lead);
+                        }
                         for (at, tool) in tools.iter().enumerate() {
                             // A check before the shown tool and nothing before the others, as the reference application's
                             // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
-                            let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown);
+                            let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown && !idle);
                             if let Some(icon) = &tool.icon {
                                 item = item.icon(icon.clone());
                             }
@@ -414,7 +474,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                                 TargetMark::new(row.response.rect).id_salt("marked_row").show_mark(ui);
                             }
                             if row.ran {
-                                ran = Some(at);
+                                ran = Some(FlyoutRow::Tool(at));
                             }
                         }
                         ran
@@ -431,8 +491,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             _ => None,
         };
         let torn = bar.and_then(|bar| bar.torn.or(released.filter(|pos| bar.response.rect.contains(*pos))));
-        if let Some(at) = ran {
-            self.picked = Some(tools[at].id.clone());
+        if let Some(row) = ran {
+            match row {
+                FlyoutRow::Lead => self.lead_ran = true,
+                FlyoutRow::Tool(at) => self.picked = Some(tools[at].id.clone()),
+            }
             popup.close(cx);
         } else if let Some(pointer) = torn {
             self.torn_off = Some(pointer);
@@ -441,7 +504,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let resolved = self.laid.as_ref().and_then(|laid| self.lead(laid));
+        let idle = self.idle(cx.resolved.selected == Some(true));
+        let resolved = self.laid.as_ref().and_then(|laid| self.lead(laid)).filter(|_| !idle);
         // A command that does not resolve leaves the button's own label as its name.
         let own = (!cx.resolved.label.is_empty()).then(|| cx.resolved.label.to_owned());
         let name = resolved.map(|resolved| resolved.label.as_ref().to_owned()).or(own);
@@ -473,8 +537,18 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             opened: self.open,
             dropped: self.dropped,
             torn_off: self.torn_off,
+            lead_ran: self.lead_ran,
         }
     }
+}
+
+/// A row of the flyout that ran.
+#[derive(Clone, Copy)]
+enum FlyoutRow {
+    /// The lead row.
+    Lead,
+    /// The tool at this index.
+    Tool(usize),
 }
 
 /// The style of a tear-off bar: a large handle's width, its grip in the faint ink.

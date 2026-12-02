@@ -53,7 +53,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries keep squared distances in double
   precision, skip triangles with no area, and find nothing for a negative distance.
-- **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays.
+- **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays. `frame` fits a square
+  viewport and returns nothing: whenever framing fails, it leaves the camera unchanged without
+  reporting it. `frame_with_aspect` fits a width-to-height aspect greater than 0.0001 and returns
+  an error when the aspect or framed view is invalid; call it with aspect `1.0` to detect the
+  failures that `frame` ignores.
 
 `GeomError::Invalid` is the one error type. `rayon` parallelizes the UV G-buffer, and `serde`
 serializes `OrbitCamera`; both are always on.
