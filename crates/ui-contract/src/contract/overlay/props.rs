@@ -226,6 +226,11 @@ pub struct Overlay {
     /// Whether an anchored layer stays `space.pad.regular` inside the room it is kept in, except where its anchor
     /// reaches nearer the edge: a dropdown list hung from a control near the window's edge.
     pub off_edge: bool,
+    /// The most width of a content-sized layer, from a size role: its body is offered no more room across, so its
+    /// content elides or wraps to it. `None` leaves the width to the content and the fit's cap.
+    pub most_width: Option<crate::contract::LeastWidth>,
+    /// `most_width` in points, as the theme the layer opens in names it (`opened_in`).
+    pub(crate) most_points: Option<f32>,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -271,6 +276,8 @@ impl Overlay {
             passive_input: false,
             among_windows: false,
             off_edge: false,
+            most_width: None,
+            most_points: None,
             full_window: false,
         }
     }
@@ -548,6 +555,12 @@ impl Overlay {
 
     /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
     /// a layer that is not anchored).
+    /// Sets the most width of a content-sized layer, from a size role: its content elides or wraps to it.
+    pub fn most_width(mut self, role: crate::contract::LeastWidth) -> Overlay {
+        self.most_width = Some(role);
+        self
+    }
+
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {
         let side = match &self.place {
             Place::Anchored { side, .. } => *side,

@@ -324,8 +324,11 @@ impl Component for AngleCells<'_> {
                 draw.stroke(&PaintShape::Rect(r.shrink(cx.style.inset), CornerRadius::ZERO), StrokeWidth::Hairline, cx.style.hover);
             }
             if self.active == Some(i) {
+                // The whole stroke stands inside the inset edge, as production's inside stroke: centred on the edge it
+                // straddled the pixels and read thinner than its width.
+                let inside = cx.style.inset + draw.width(StrokeWidth::Heavy) / 2.0;
                 draw.stroke(
-                    &PaintShape::Rect(r.shrink(cx.style.inset), CornerRadius::ZERO),
+                    &PaintShape::Rect(r.shrink(inside), CornerRadius::ZERO),
                     // The live angle must read at a glance over any picture.
                     StrokeWidth::Heavy,
                     if self.recording { cx.style.bad } else { cx.style.warn },
