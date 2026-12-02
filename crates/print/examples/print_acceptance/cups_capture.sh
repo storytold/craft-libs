@@ -146,8 +146,10 @@ check_output() {
     local case=$1 job_id completed elapsed
     shift
     sudo -n test ! -e "$capture"
+    # Current CUPS file devices open an existing destination without creating it.
+    sudo -n install -m 0600 /dev/null "$capture"
     timeout 60s "$harness" submit "$case" "$queue" --media Letter 2>&1 | tee "$results/$case.log"
-    job_id=$(sed -nE 's/^spooler="request id is (craft-print-capture-[0-9]+) .*$/\1/p' "$results/$case.log")
+    job_id=$(sed -nE 's/^spooler="request id is (craft-print-capture-[0-9]+)( [^"]*)?".*$/\1/p' "$results/$case.log")
     [[ -n $job_id ]]
     for elapsed in {1..90}; do
         completed=$(timeout 10s lpstat -W completed -o "$queue")
