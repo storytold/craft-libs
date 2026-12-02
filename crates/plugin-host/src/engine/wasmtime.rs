@@ -158,11 +158,16 @@ struct MemLimiter {
 
 impl ResourceLimiter for MemLimiter {
     fn memory_growing(&mut self, _current: usize, desired: usize, maximum: Option<usize>) -> ::wasmtime::Result<bool> {
+        // The module's own maximum comes first: a grow past it returns -1 and the guest decides.
+        // The wasmi engine checks it first too, so a grow past both limits means the same on both.
+        if maximum.is_some_and(|m| desired > m) {
+            return Ok(false);
+        }
         if desired > self.cap {
             self.oom = true;
             return Err(::wasmtime::Error::msg("memory budget exceeded"));
         }
-        Ok(maximum.is_none_or(|m| desired <= m))
+        Ok(true)
     }
 
     fn table_growing(&mut self, _current: usize, desired: usize, maximum: Option<usize>) -> ::wasmtime::Result<bool> {

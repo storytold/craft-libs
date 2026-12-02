@@ -423,7 +423,7 @@ fn a_newer_manifest_with_an_unknown_kind_loads_partly_supported() {
     assert!(stored[0].bytes.windows(8).any(|w| w == b"teleport"));
 }
 
-/// Without feature `legacy-v1` the shims are not built, so a v1 package is refused with a clear error.
+/// Legacy is opt-in on the host policy. The default policy refuses a v1 package with a clear error.
 #[cfg(not(feature = "legacy-v1"))]
 #[test]
 fn a_v1_package_is_refused_when_the_shims_are_not_built() {
@@ -431,7 +431,10 @@ fn a_v1_package_is_refused_when_the_shims_are_not_built() {
     let h = Harness::new();
     let bytes = wat::parse_str(common::gain::gain_module("org.test.gain", "")).unwrap();
     let err = h.manager.install(&bytes, Source::File).unwrap_err();
-    assert!(matches!(err, LifecycleError::Rejected(LoadError::LegacyNeedsShim(LegacyAbi::Effectcraft))), "{err:?}");
-    assert!(err.to_string().contains("shim"), "{err}");
+    assert!(
+        matches!(&err, LifecycleError::Rejected(LoadError::Gate(v)) if v == &[craft_plugin_abi::Violation::LegacyNotAllowed(LegacyAbi::Effectcraft)]),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("legacy"), "{err}");
     assert!(h.manager.info("org.test.gain").is_none(), "a refused package leaves no entry");
 }
