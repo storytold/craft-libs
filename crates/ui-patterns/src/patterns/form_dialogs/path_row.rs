@@ -75,9 +75,8 @@ pub struct PathRow<'a> {
     /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
     #[prop(into)]
     browse_key: Option<Arc<str>>,
-    /// How the row takes its width: across the room it is given (`Sizing::FillWidth`, the default), or the field length
-    /// (`size.length.field`) with Browse after it (`Sizing::Content`), for a row that shares its line with controls
-    /// beside it.
+    /// How the row takes its width: across the room it is given (`Sizing::FillWidth`, the default), or the field's own
+    /// length with Browse after it (`Sizing::Content`), for a row that shares its line with controls beside it.
     #[prop]
     sizing: Sizing,
 }
@@ -119,11 +118,7 @@ impl<'a> PathRow<'a> {
                 cx.memory::<Ticket>().0 = None;
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
-            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).id_salt("path");
-            // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
-            if sizing != Sizing::Content {
-                field = field.sizing(sizing);
-            }
+            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(sizing).id_salt("path");
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());
             }
