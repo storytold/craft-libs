@@ -175,6 +175,19 @@ fn a_key_keeps_its_id_after_passes_without_it() {
     assert!(both.contains(&other[0]), "key 2 keeps its id: {other:?} then {both:?}");
 }
 
+/// The collection forgets a first key after 60 passes that build other keys without it, so a list that stays shown
+/// while its keys change holds only the recent ones: a colliding key asked for after that takes the forgotten key's id.
+#[trial]
+fn a_first_key_is_forgotten_after_sixty_passes_without_it() {
+    let mut frames = Frames::new();
+    let alone = frame(&mut frames, &[1]);
+    for _ in 0..61 {
+        frame(&mut frames, &[OWN_HASH]);
+    }
+    let other = frame(&mut frames, &[2]);
+    assert_eq!(other[0].1, alone[0].1, "key 1 was forgotten, so key 2 takes the first id: {alone:?} then {other:?}");
+}
+
 /// A key shown alone keeps its id when a key that hashes the same comes before it in the next pass.
 #[trial]
 fn a_shown_key_keeps_its_id_when_a_colliding_key_comes_before_it() {
