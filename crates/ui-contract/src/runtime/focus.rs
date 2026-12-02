@@ -367,6 +367,8 @@ pub fn fill_slot<R>(ctx: &Context, id: Id, run: impl FnOnce() -> R) -> R {
 
 impl State {
     /// Moves the stops registered since `from.0` and the scopes since `from.1` into the slot `id`, and takes the slot.
+    /// Every other slot past the place moves along, and so does one reserved later at the same place: two slots
+    /// reserved one after the other with nothing between them are filled in the order they were reserved.
     fn fill_slot(&mut self, id: Id, from: (usize, usize)) {
         let Some(found) = self.slots.iter().position(|slot| slot.id == id) else { return };
         let slot = self.slots.remove(found);
@@ -374,11 +376,21 @@ impl State {
         let under = |scope: Option<Id>| if scope == outer { slot.scope } else { scope };
         let (from_stops, from_scopes) = (from.0.min(self.stops.len()), from.1.min(self.scope_order.len()));
         let (at, at_scopes) = (slot.at.min(from_stops), slot.scopes.min(from_scopes));
+        let (count, scope_count) = (self.stops.len() - from_stops, self.scope_order.len() - from_scopes);
+        // The other slots behind the filled one move along: those past its place, and those reserved after it at its
+        // place (`found` is the filled slot's index in reservation order), which come after it in Tab and F6 order.
+        for (index, other) in self.slots.iter_mut().enumerate() {
+            let later = index >= found;
+            if other.at > at || (later && other.at == at) {
+                other.at += count;
+            }
+            if other.scopes > at_scopes || (later && other.scopes == at_scopes) {
+                other.scopes += scope_count;
+            }
+        }
         if at < from_stops {
             let moved: Vec<StopRec> = self.stops.drain(from_stops..).map(|rec| StopRec { scope: under(rec.scope), ..rec }).collect();
-            let count = moved.len();
-            // Every index into the stops past the slot moves with them: the start of an open scope and its body marks,
-            // and the other slots.
+            // Every index into the stops past the slot moves with them: the start of an open scope and its body marks.
             for (_, first) in &mut self.open {
                 if *first > at {
                     *first += count;
@@ -394,28 +406,19 @@ impl State {
                     *end += count;
                 }
             }
-            for other in &mut self.slots {
-                if other.at > at {
-                    other.at += count;
-                }
-            }
             self.stops.splice(at..at, moved);
-        }
-        if at_scopes < from_scopes {
-            let moved: Vec<Id> = self.scope_order.drain(from_scopes..).collect();
-            for id in &moved {
-                if let Some(scope) = self.scopes.get_mut(id) {
-                    scope.parent = under(scope.parent);
-                }
+        } else {
+            for rec in &mut self.stops[from_stops..] {
+                rec.scope = under(rec.scope);
             }
-            let count = moved.len();
-            for other in &mut self.slots {
-                if other.scopes > at_scopes {
-                    other.scopes += count;
-                }
-            }
-            self.scope_order.splice(at_scopes..at_scopes, moved);
         }
+        let moved: Vec<Id> = self.scope_order.drain(from_scopes..).collect();
+        for id in &moved {
+            if let Some(scope) = self.scopes.get_mut(id) {
+                scope.parent = under(scope.parent);
+            }
+        }
+        self.scope_order.splice(at_scopes..at_scopes, moved);
     }
 }
 

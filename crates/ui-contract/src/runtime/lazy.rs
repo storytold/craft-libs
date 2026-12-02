@@ -719,7 +719,7 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
     let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = rect.intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
-    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.translate(shift.offset)).collect();
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
     if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays, &holes)
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
@@ -881,7 +881,8 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     let pointer = crate::runtime::pointer::hover_point(ctx);
     let mut settled =
         Settled { record, frame: 0, place, rect, engaged: engaged_now, sensed, pointer, key, pass: 0, edits, output, lives, seen, view };
-    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays, &settled.record.facts.holes);
+    let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
+    settled.engaged |= pressed(ctx, place.layer, rect.intersect(place.clip), &settled.record.facts.overlays, &holes);
     with(ctx, |store, pass_nr, frame| {
         settled.frame = frame;
         settled.pass = pass_nr;

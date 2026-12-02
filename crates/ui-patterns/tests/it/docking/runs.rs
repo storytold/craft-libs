@@ -725,13 +725,20 @@ const CANVAS: usize = 0;
 /// apart from the docked tree ([`DockPanels::group_view_apart`]).
 struct Canvased {
     apart: bool,
+    /// [`CANVAS`] has no version ([`DockPanels::content`] is `None`), as a host view the tree shows nothing of may.
+    unversioned_canvas: bool,
 }
 
-#[derive(MemoProps)]
-struct CanvasProps;
+/// A second panel whose group is a host view in [`Canvased`], showing "Second document".
+const SECOND_CANVAS: usize = 3;
 
-fn canvas_view(_: &mut CanvasProps, ui: &mut Ui) {
-    Button::new("Document").show(ui);
+#[derive(MemoProps)]
+struct CanvasProps {
+    label: &'static str,
+}
+
+fn canvas_view(props: &mut CanvasProps, ui: &mut Ui) {
+    Button::new(props.label).show(ui);
     craft_ui::runtime::pointer::follows_pointer(ui.ctx(), ui.max_rect());
     let _ = craft_ui::runtime::pointer::frame(ui.ctx());
 }
@@ -741,25 +748,29 @@ impl DockPanels<usize> for Canvased {
         let _ = MemoView::new(("body", *panel), BodyProps { panel: *panel }, panel_body).show(ui);
     }
 
-    fn content(&self, _: &usize) -> Option<u64> {
-        Some(0)
+    fn content(&self, panel: &usize) -> Option<u64> {
+        (!(self.unversioned_canvas && *panel == CANVAS)).then_some(0)
     }
 
     fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
-        if !panels.contains(&CANVAS) {
+        let label = if panels.contains(&CANVAS) {
+            "Document"
+        } else if panels.contains(&SECOND_CANVAS) {
+            "Second document"
+        } else {
             return None;
-        }
+        };
         Some(match at {
             GroupAt::Measure(_) => 100.0,
             GroupAt::Show(rect) => {
-                let _ = MemoView::new("canvas", CanvasProps, canvas_view).show(ui);
+                let _ = MemoView::new(("canvas", label), CanvasProps { label }, canvas_view).show(ui);
                 rect.height()
             }
         })
     }
 
-    fn group_view_apart(&self, panels: &[usize]) -> bool {
-        self.apart && panels.contains(&CANVAS)
+    fn group_view_apart(&self, panels: &[usize], _active: usize) -> bool {
+        self.apart && (panels.contains(&CANVAS) || panels.contains(&SECOND_CANVAS))
     }
 }
 
@@ -774,7 +785,7 @@ fn a_host_view_that_follows_the_pointer_runs_apart_from_the_tree() {
             Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![1, 2], 0))), Vec::new());
         let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
         let mut workspace = Arc::new(Workspace::new(layout));
-        let mut panels = Canvased { apart };
+        let mut panels = Canvased { apart, unversioned_canvas: false };
         let mut fixture = Fixture::new(move |ui| {
             DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
         });
@@ -813,7 +824,7 @@ fn a_press_held_in_a_host_view_shown_apart_replays_the_tree() {
     let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![1, 2], 0))), Vec::new());
     let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
     let mut workspace = Arc::new(Workspace::new(layout));
-    let mut panels = Canvased { apart: true };
+    let mut panels = Canvased { apart: true, unversioned_canvas: false };
     let mut fixture = Fixture::new(move |ui| {
         DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
     });
@@ -859,7 +870,7 @@ fn a_host_view_shown_apart_keeps_its_place_in_tab_order() {
         let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![1], 0), groups)), Vec::new());
         let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
         let mut workspace = Arc::new(Workspace::new(layout));
-        let mut panels = Canvased { apart };
+        let mut panels = Canvased { apart, unversioned_canvas: false };
         let mut fixture = Fixture::new(move |ui| {
             DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
         });
@@ -873,6 +884,55 @@ fn a_host_view_shown_apart_keeps_its_place_in_tab_order() {
     let order: Vec<usize> = LABELS.iter().map(|label| visited.iter().position(|seen| seen == label).expect("Tab reaches every control")).collect();
     assert!(order[0] < order[1] && order[1] < order[2], "in the tree, Tab visits the groups in their order: {in_tree:?}");
     assert_eq!(sequence(true), in_tree, "shown apart, the view keeps its place in Tab order");
+}
+
+/// A host view shown apart from a column of a dock: the tree and the column's view leave the view's version out of
+/// their keys, so they replay at rest though the view has none; and a press held in the view replays both, the column's
+/// record (where the hole is noted) and the tree's around it, which also closes before the view runs.
+#[trial]
+fn a_host_view_shown_apart_in_a_dock_column_replays_the_column_and_the_tree() {
+    let columns = vec![Column::new(vec![Group::new(vec![CANVAS], 0)]).with_width(400.0), Column::new(vec![Group::new(vec![2], 0)]).with_width(250.0)];
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+    let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let mut panels = Canvased { apart: true, unversioned_canvas: true };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(SETTLE);
+    let over = fixture.by_label("Document").expect("the host view's button").center();
+    fixture.frame(vec![moved(over)]).idle(SETTLE);
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "at rest the tree replays, its view's missing version aside: {:?}", memo_runs(&fixture));
+    fixture.drag_hold_at(over, Vec2::new(12.0, 6.0));
+    assert!(memo_of(&fixture, "CanvasProps").0 >= 1, "the view under the held press runs: {:?}", memo_runs(&fixture));
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "the tree replays while a press is held in the column's view: {:?}", memo_runs(&fixture));
+    fixture.release_at(over + Vec2::new(12.0, 6.0));
+}
+
+/// Two host views shown apart side by side, with no stop of the tree between them, reserve their places at the same
+/// point of the Tab order: filled one after the other, they keep the order they were reserved in, the order they show
+/// in the tree.
+#[trial]
+fn two_host_views_shown_apart_side_by_side_keep_their_tab_order() {
+    const LABELS: [&str; 4] = ["Body 1", "Document", "Second document", "Body 2"];
+    let sequence = |apart: bool| {
+        let views = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![SECOND_CANVAS], 0));
+        let groups = Node::split(Axis::X, SplitSize::Ratio(0.7), views, Node::tabs(vec![2], 0));
+        let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.2), Node::tabs(vec![1], 0), groups)), Vec::new());
+        let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
+        let mut workspace = Arc::new(Workspace::new(layout));
+        let mut panels = Canvased { apart, unversioned_canvas: false };
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 600.0)).settle().idle(SETTLE);
+        tab_sequence(&mut fixture, &LABELS, 20)
+    };
+    let in_tree = sequence(false);
+    let visited: Vec<&str> = in_tree.iter().flatten().map(String::as_str).collect();
+    let order: Vec<usize> = LABELS.iter().map(|label| visited.iter().position(|seen| seen == label).expect("Tab reaches every control")).collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the tree, Tab visits the groups in their order: {in_tree:?}");
+    assert_eq!(sequence(true), in_tree, "shown apart side by side, the views keep their order in Tab order");
 }
 
 /// A pass that runs the docked tree without changing it builds no derived value (the docks' geometry and the tree's

@@ -202,9 +202,9 @@ pub(crate) struct Facts {
     pub(crate) follows: Vec<Rect>,
     /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
     /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
-    /// that lies in one is not the run's (`lazy::settled`). Not merged into the records open around the run: those are
-    /// open around the later run too, so the content is theirs.
-    pub(crate) holes: Vec<Rect>,
+    /// that lies in one is not the run's (`lazy::settled`). Each goes on to as many records open around the run as also
+    /// close before the later run ([`Hole::outward`]); the records open around the later run hold its content.
+    pub(crate) holes: Vec<Hole>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
 }
@@ -341,7 +341,8 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
-            // `holes` stay with this record: the content shown in them runs inside the outer records (`hole`).
+            // A hole is the outer record's too while that record also closes before the content shown in it runs.
+            outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
         } else {
             recorder.journal.clear();
@@ -508,6 +509,8 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
         facts.wake = min_wake(facts.wake, record.facts.wake);
+        // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
+        facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
 }
 
@@ -648,13 +651,42 @@ pub(crate) fn note_follows(ctx: &Context, rect: Rect) {
     with_open(ctx, |facts| facts.follows.push(rect));
 }
 
-/// Notes that the running code leaves `rect` (its layer's space) to a run after its record closes, which shows content
-/// there in the same pass (a dock's host view shown apart from the docked tree, `DockPanels::group_view_apart`): the
-/// innermost open record paints and places nothing there, so a press held or a tap in `rect` runs the later content,
-/// not this record's view (`Facts::holes`). The records open around this one are open around the later run too, so
-/// the rect is no hole of theirs: it is noted in the innermost record only, and not journaled.
-pub fn hole(ctx: &Context, rect: Rect) {
-    with_open(ctx, |facts| facts.holes.push(rect));
+/// A rect a record left to content a later run of the pass shows there (`Facts::holes`), and how many of the records
+/// open around the record also close before that run: the hole is theirs too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Hole {
+    pub(crate) rect: Rect,
+    pub(crate) outward: usize,
+}
+
+impl Hole {
+    /// The hole as the next record out holds it, if that record also closes before the content runs.
+    fn outward_one(&self) -> Option<Hole> {
+        self.outward.checked_sub(1).map(|outward| Hole { rect: self.rect, outward })
+    }
+}
+
+/// How many records are open around the running code: the depth a later [`hole`] counts from.
+pub fn open_depth(ctx: &Context) -> usize {
+    if any_open() && frame::running(ctx).is_some() { pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.len()) } else { 0 }
+}
+
+/// Notes that the running code leaves `rect` (its layer's space) to a later run of the pass that shows content there
+/// with `outer` records open around it ([`open_depth`] where that run happens: a dock's host view shown apart from the
+/// docked tree, `DockPanels::group_view_apart`). The records open now beyond those `outer` close before the content
+/// runs and paint and place nothing in `rect`, so a press held or a tap in `rect` runs the later content, not their
+/// views (`Facts::holes`): the innermost notes the hole, and each passes it outward on close, or on a replay, as far
+/// as those records reach. Not journaled.
+pub fn hole(ctx: &Context, rect: Rect, outer: usize) {
+    if !any_open() || frame::running(ctx).is_none() {
+        return;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| {
+        let open = recorder.open.len();
+        if let Some(innermost) = recorder.open.last_mut().filter(|_| open > outer) {
+            innermost.facts.holes.push(Hole { rect, outward: open - 1 - outer });
+        }
+    });
 }
 
 /// Notes that the running code registered the wheel taker `owner`, by a run or a replay.
