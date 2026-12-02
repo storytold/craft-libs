@@ -420,6 +420,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// An Enter that applies the value, and Escape, end the edit and give up the focus: a readout the user types one
+    /// value into and goes back to what they were doing (a mixer strip's pan), as a timecode field does. A typed text
+    /// that is no value keeps the draft and the focus.
+    #[must_use]
+    pub fn enter_leaves(mut self) -> Self {
+        self.options.enter_leaves = true;
+        self
+    }
+
     /// The whole value is selected when the field takes focus, so typing replaces it, as a value field in a photo
     /// editor's sliders behaves. Focus by key or request selects it at once; a pointer press keeps the caret or range
     /// it makes, and a plain click selects the whole value once it is released, as an address bar does.

@@ -4,7 +4,7 @@ use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
-use super::{ListRow, ProgressLayout};
+use super::{LeadAlign, ListRow, ProgressLayout};
 use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
@@ -361,8 +361,9 @@ impl ListRow<'_> {
     }
 
     /// The label band above the progress line, and the top of the label, detail and wrapped lines centred in it
-    /// together, for wrapped lines `lines` high with the gap above them. On a card the progress line is in the block,
-    /// between the label and the detail.
+    /// together, for wrapped lines `lines` high with the gap above them; under `LeadAlign::Top` the block starts as
+    /// far below the band's top as the lead lines do. On a card the progress line is in the block, between the label
+    /// and the detail.
     pub(super) fn text_block(&self, label: Rect, sizes: &Sizes, lines: f32) -> (Rect, f32) {
         let (under, between) = match self.progress_layout {
             ProgressLayout::Line => (self.progress_line(sizes), 0.0),
@@ -371,7 +372,9 @@ impl ListRow<'_> {
         let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - under);
         let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
         let block = self.label_height(sizes) + between + detail + lines;
-        (band, band.top() + ((band.height() - block) / 2.0).max(0.0))
+        let centred = ((band.height() - block) / 2.0).max(0.0);
+        let top = if self.lead.as_ref().is_some_and(|column| column.align == LeadAlign::Top) { centred.min(sizes.gap / 2.0) } else { centred };
+        (band, band.top() + top)
     }
 
     /// The levels of indent: a leaf inside a group indents one more level, past its parent's disclosure column.

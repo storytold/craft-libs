@@ -251,6 +251,20 @@ type LeadPaintFn<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 pub struct LeadColumn<'a> {
     widest: Label,
     lines: Vec<LeadLine<'a>>,
+    align: LeadAlign,
+}
+
+/// Where a row with a lead column places its lead lines and its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LeadAlign {
+    /// The lead lines centred on the row as a block, a text line at the slot's end as a column of numbers, and the
+    /// label centred.
+    #[default]
+    Center,
+    /// The lead lines from the row's top, a text line at the slot's start, and the label at the top beside the first
+    /// line: an item whose number heads a stack of fields (FilmCraft's caption rows).
+    Top,
 }
 
 enum LeadLine<'a> {
@@ -259,6 +273,14 @@ enum LeadLine<'a> {
 }
 
 impl LeadColumn<'_> {
+    /// The top of the column's lines in `row`: centred as a block `height` high, or `pad` below its top.
+    fn top(&self, row: Rect, height: f32, pad: f32) -> f32 {
+        match self.align {
+            LeadAlign::Center => row.center().y - height / 2.0,
+            LeadAlign::Top => row.top() + pad,
+        }
+    }
+
     fn line_heights(&self, text_height: f32) -> impl Iterator<Item = f32> + '_ {
         self.lines.iter().map(move |line| match line {
             LeadLine::Text(_) => text_height,
@@ -270,7 +292,14 @@ impl LeadColumn<'_> {
 impl<'a> LeadColumn<'a> {
     /// A column whose slot is as wide as `widest` measures.
     pub fn new(widest: impl Into<Label>) -> Self {
-        Self { widest: widest.into(), lines: Vec::new() }
+        Self { widest: widest.into(), lines: Vec::new(), align: LeadAlign::Center }
+    }
+
+    /// Where the row places its lead lines and its label ([`LeadAlign`]).
+    #[must_use]
+    pub fn align(mut self, align: LeadAlign) -> Self {
+        self.align = align;
+        self
     }
 
     /// A line of text in the lead role.

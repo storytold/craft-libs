@@ -404,6 +404,34 @@ fn context_menu_shortcuts_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     )
 }
 
+/// The menu of an app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's): rows that name an icon start their
+/// labels at the menu's edge like the rest, and the check and swatch marks stay.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu without icons")]
+fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::MenuIcons::Hidden);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("File").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("File").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("New").icon(IconId::new("image")).shortcut("Ctrl+N").show(ui).ran;
+                    ran |= MenuItem::new("Open").icon(IconId::new("settings")).shortcut("Ctrl+O").show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    ran |= MenuItem::new("Show Rulers").check(true).show(ui).ran;
+                    ran |= MenuItem::new("Red").swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
 /// An open context menu with a row of alignment icons between two rows, its middle icon disabled.
 #[story(MenuIconRow<'static>, covers = [Default], drive = Drive::Never)]
 fn menu_icon_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
