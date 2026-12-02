@@ -404,7 +404,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     row_menu: PresetRowMenu,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
-    /// still keep their old names. The host remains responsible for identity uniqueness.
+    /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
+    /// accessible name on rows whose visible label is empty.
     #[prop]
     allow_empty_inline_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
