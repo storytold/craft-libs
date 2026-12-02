@@ -99,6 +99,16 @@ fn per_vertex(len: usize, n: usize) -> bool {
     n > 0 && len == n
 }
 
+/// The arrays [`Mesh::append`] fills in for one side: computed normals and tangents, the zero
+/// UVs the tangents were computed from, or zero UVs to fill in place.
+#[derive(Default)]
+struct Staged {
+    normals: Option<Vec<Vec3>>,
+    tangents: Option<Vec<Vec4>>,
+    uvs: Option<Vec<Vec2>>,
+    zero_uvs: bool,
+}
+
 /// `len` copies of `value` in a reserved array, or an error naming `what`.
 fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(len, what)?;
@@ -802,29 +812,40 @@ impl Mesh {
         let ((sn, su, st), (on, ou, ot)) = (complete(self), complete(other));
         let need_tangents = st || ot;
         let (need_normals, need_uvs) = (sn || on || need_tangents, su || ou || need_tangents);
-        // A side that lacks an attribute the result needs is filled in on a copy of its vertex
-        // arrays, so an error leaves both meshes unchanged.
-        let filled = |m: &Mesh, (has_normals, has_uvs, has_tangents): (bool, bool, bool)| -> Result<Option<Mesh>> {
-            if (has_normals || !need_normals) && (has_uvs || !need_uvs) && (has_tangents || !need_tangents) {
-                return Ok(None);
+        // A side that lacks normals or tangents the result needs gets them computed on a copy of
+        // its vertex arrays, so an error leaves both meshes unchanged; only the computed arrays
+        // are kept. Missing UVs are zero and need no copy.
+        let staged = |m: &Mesh, (has_normals, has_uvs, has_tangents): (bool, bool, bool)| -> Result<Staged> {
+            let fill_normals = need_normals && !has_normals;
+            // Tangents kept beside newly computed normals could be parallel to them.
+            let fill_tangents = need_tangents && (!has_tangents || !has_normals);
+            let fill_uvs = need_uvs && !has_uvs;
+            if !fill_normals && !fill_tangents {
+                return Ok(Staged { zero_uvs: fill_uvs, ..Staged::default() });
             }
             let mut w = m.vertex_copy()?;
-            if need_normals && !has_normals {
+            if fill_normals {
                 w.compute_normals();
             }
-            if need_uvs && !has_uvs {
+            // Tangents are computed from UVs, so missing ones are reserved here, not by
+            // `compute_tangents`.
+            if fill_uvs && fill_tangents {
                 w.uvs = try_filled(w.positions.len(), Vec2::ZERO, "UVs")?;
             }
-            // Tangents kept beside newly computed normals could be parallel to them.
-            if need_tangents && (!has_tangents || !has_normals) {
+            if fill_tangents {
                 w.compute_tangents();
             }
-            Ok(Some(w))
+            Ok(Staged {
+                normals: fill_normals.then_some(w.normals),
+                tangents: fill_tangents.then_some(w.tangents),
+                uvs: (fill_uvs && fill_tangents).then_some(w.uvs),
+                zero_uvs: fill_uvs && !fill_tangents,
+            })
         };
-        let other_filled = filled(other, (on, ou, ot))?;
-        let mut self_filled = filled(self, (sn, su, st))?;
-        let o = other_filled.as_ref().unwrap_or(other);
-        let base = self_filled.as_ref().map_or(self.positions.len(), |w| w.positions.len());
+        let o = other;
+        let mut os = staged(other, (on, ou, ot))?;
+        let mut ss = staged(self, (sn, su, st))?;
+        let base = self.positions.len();
         let has_colors = !(self.colors.is_empty() && other.colors.is_empty());
         // Diagonal entries of a side without triangles describe no edge.
         let has_diagonals = (self.triangle_count() > 0 && !self.diagonals.is_empty()) || (other.triangle_count() > 0 && !other.diagonals.is_empty());
@@ -837,39 +858,53 @@ impl Mesh {
         let materials = other.materials.len() + usize::from(self_unnamed) + usize::from(other_unnamed);
         self.materials.try_reserve(materials).map_err(|_| oom("materials"))?;
         self.submeshes.try_reserve(submeshes.len()).map_err(|_| oom("submeshes"))?;
-        let target: &mut Mesh = match self_filled.as_mut() {
-            Some(w) => w,
-            None => self,
-        };
-        target.positions.try_reserve(o.positions.len()).map_err(|_| oom("positions"))?;
-        target.normals.try_reserve(wanted(need_normals, o.normals.len())).map_err(|_| oom("normals"))?;
-        target.tangents.try_reserve(wanted(need_tangents, o.tangents.len())).map_err(|_| oom("tangents"))?;
-        target.uvs.try_reserve(wanted(need_uvs, o.uvs.len())).map_err(|_| oom("UVs"))?;
-        let colors = wanted(has_colors, (base + o.positions.len()).saturating_sub(target.colors.len()));
-        target.colors.try_reserve(colors).map_err(|_| oom("colors"))?;
-        target.indices.try_reserve(o.indices.len()).map_err(|_| oom("indices"))?;
+        // Use exact growth when the receiver has staged attribute arrays or needs zero UVs;
+        // otherwise use amortized growth.
+        let exact = ss.normals.is_some() || ss.tangents.is_some() || ss.uvs.is_some() || ss.zero_uvs;
+        fn grow<T>(v: &mut Vec<T>, additional: usize, exact: bool, what: &'static str) -> Result<()> {
+            if exact { v.try_reserve_exact(additional) } else { v.try_reserve(additional) }.map_err(|_| oom(what))
+        }
+        let total = base + o.positions.len();
+        grow(&mut self.positions, o.positions.len(), exact, "positions")?;
+        let normals = ss.normals.as_mut().unwrap_or(&mut self.normals);
+        grow(normals, wanted(need_normals, total.saturating_sub(normals.len())), exact, "normals")?;
+        let tangents = ss.tangents.as_mut().unwrap_or(&mut self.tangents);
+        grow(tangents, wanted(need_tangents, total.saturating_sub(tangents.len())), exact, "tangents")?;
+        let uvs = ss.uvs.as_mut().unwrap_or(&mut self.uvs);
+        grow(uvs, wanted(need_uvs, total.saturating_sub(uvs.len())), exact, "UVs")?;
+        let colors = wanted(has_colors, total.saturating_sub(self.colors.len()));
+        grow(&mut self.colors, colors, exact, "colors")?;
+        grow(&mut self.indices, o.indices.len(), exact, "indices")?;
 
-        if let Some(w) = self_filled {
-            self.positions = w.positions;
-            self.normals = w.normals;
-            self.tangents = w.tangents;
-            self.uvs = w.uvs;
-            self.colors = w.colors;
-            self.indices = w.indices;
+        if let Some(n) = ss.normals.take() {
+            self.normals = n;
+        }
+        if let Some(u) = ss.uvs.take() {
+            self.uvs = u;
+        }
+        if let Some(t) = ss.tangents.take() {
+            self.tangents = t;
+        }
+        if ss.zero_uvs {
+            self.uvs.resize(base, Vec2::ZERO);
         }
         self.positions.extend_from_slice(&o.positions);
         if need_normals {
-            self.normals.extend_from_slice(&o.normals);
+            self.normals.extend_from_slice(os.normals.as_deref().unwrap_or(&o.normals));
         } else {
             self.normals.clear();
         }
         if need_tangents {
-            self.tangents.extend_from_slice(&o.tangents);
+            self.tangents.extend_from_slice(os.tangents.as_deref().unwrap_or(&o.tangents));
         } else {
             self.tangents.clear();
         }
         if need_uvs {
-            self.uvs.extend_from_slice(&o.uvs);
+            if os.zero_uvs {
+                self.uvs.resize(total, Vec2::ZERO);
+            } else {
+                self.uvs.extend_from_slice(os.uvs.take().as_deref().unwrap_or(&o.uvs));
+            }
         } else {
             self.uvs.clear();
         }
@@ -3396,6 +3431,21 @@ mod tests {
         for t in &m.tangents[4..] {
             assert!(t.truncate().dot(m.normals[4]).abs() < 1e-5, "tangent {t}");
         }
+    }
+
+    #[test]
+    fn append_fills_missing_uvs_without_copying_the_receiver() {
+        let mut m = quad();
+        m.uvs.clear();
+        m.tangents.clear();
+        m.positions.reserve(16);
+        m.indices.reserve(16);
+        let (positions, indices) = (m.positions.as_ptr(), m.indices.as_ptr());
+        let mut other = quad();
+        other.tangents.clear();
+        m.append(&other).unwrap();
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len()), (8, 8, 8));
+        assert_eq!((m.positions.as_ptr(), m.indices.as_ptr()), (positions, indices));
     }
 
     #[test]
