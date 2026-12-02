@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, ValueMark};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, ValueMark, menu_rows};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -30,6 +30,36 @@ fn other_runs(fixture: &Fixture, row: Rect, label: &str) -> Vec<(String, Rect)> 
 /// The painted run `text`.
 fn run(fixture: &Fixture, text: &str) -> Option<Rect> {
     fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect)
+}
+
+#[trial]
+fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open layer menu").show(ui);
+        Menu::new("Layer").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let rows = [MenuRow::Shortcut(Entry::new(7, "Merge Down"), "F5".into()), MenuRow::from(Entry::new(8, "Layer Options"))];
+            if let Some(value) = menu_rows(ui, &rows) {
+                seen.set(Some(value));
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open layer menu").expect("the opener is shown");
+    fixture.click(&opener).settle();
+    let merge = fixture.by_label("Merge Down").expect("the entry is shown");
+    let plain = fixture.by_label("Layer Options").expect("the plain entry is shown");
+    let shortcut = run(&fixture, "F5").expect("the displayed shortcut is painted");
+    assert!(run(&fixture, "Merge Down").expect("the label is painted").right() < shortcut.left());
+    assert_eq!(fixture.tree().shortcut_of(merge.node).map(str::to_owned).as_deref(), Some("F5"));
+    assert_eq!(fixture.tree().shortcut_of(plain.node), None);
+
+    fixture.key(egui::Key::F5, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), None, "the hint does not register a shortcut");
+    let merge = fixture.by_label("Merge Down").expect("the menu stays open");
+    fixture.click(&merge).settle();
+    assert_eq!(picked.get(), Some(7));
 }
 
 /// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
@@ -601,6 +631,24 @@ fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_
     assert!(context.is_empty(), "hidden, a context menu row shows no shortcut: {context:?}");
     assert!(submenu.is_empty(), "nor does its submenu's: {submenu:?}");
     assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
+}
+
+/// A menu row's shortcut reads at its label's size, as a native menu's does (q802), not in the smaller caption a `Kbd`
+/// takes elsewhere.
+#[trial]
+fn a_menu_rows_shortcut_and_label_share_one_text_size() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Edit").show(ui);
+        Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Edit").expect("the opener");
+    fixture.click(&opener).settle();
+    let label = run(&fixture, "Copy").expect("the label");
+    let shortcut = run(&fixture, "Ctrl+C").expect("the shortcut");
+    assert!((label.height() - shortcut.height()).abs() < 0.5, "one text size: label {label:?}, shortcut {shortcut:?}");
 }
 
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the

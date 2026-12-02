@@ -260,8 +260,11 @@ impl Header {
 
     /// The width of each column, in display order, in a row `room` wide: a `Content` column its widest cell (capped by
     /// its `max_share` of `room`), and the `Fill` columns share what is left, none narrower than the least column
-    /// width: a fill column whose share would be less takes the least and the others share the rest. Columns wider
-    /// together than `room` run past it, and the collection scrolls sideways.
+    /// width: a fill column whose share would be less takes the least and the others share the rest. A `Fill` column
+    /// whose widest cell the items' measure recorded (its table takes its width from its rows, `natural_width`) is
+    /// floored at that cell instead while `room` holds every column at its content's width, so the room the rows asked
+    /// for reaches the column that asked for it. Columns wider together than `room` run past it, and the collection
+    /// scrolls sideways.
     fn widths(&self, room: f32) -> Vec<f32> {
         let content: Vec<f32> = self.content.iter().map(|wide| wide.max(self.min)).collect();
         let mut kinds: Vec<ColumnWidth> = self
@@ -273,12 +276,14 @@ impl Header {
                 (kind, _) => kind,
             })
             .collect();
+        let natural = room >= self.natural_width();
         loop {
             let widths = resolve_columns(&kinds, &content, room, 0.0);
             let mut floored = false;
-            for (kind, width) in kinds.iter_mut().zip(&widths) {
-                if matches!(kind, ColumnWidth::Fill { .. }) && *width < self.min {
-                    *kind = ColumnWidth::Fixed(self.min);
+            for ((kind, width), wide) in kinds.iter_mut().zip(&widths).zip(&content) {
+                let floor = if natural { *wide } else { self.min };
+                if matches!(kind, ColumnWidth::Fill { .. }) && *width < floor {
+                    *kind = ColumnWidth::Fixed(floor);
                     floored = true;
                 }
             }
@@ -345,29 +350,16 @@ impl Header {
     }
 
     /// The width the columns take side by side at their content's width, for a container that sizes to its content: a
-    /// fixed column its width, a `Content` or `Fill` column its widest cell, every other column its least width. A
-    /// `Fill` column still fills when the container then gives it more.
+    /// fixed column its width, an uncapped `Content` column or a `Fill` column its widest cell, every other column its
+    /// least width. A `Fill` column still fills when the container then gives it more.
     pub(super) fn natural_width(&self) -> f32 {
         self.specs
             .iter()
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
-                ColumnWidth::Content | ColumnWidth::Fill { .. } => wide.max(self.min),
-                _ => self.min,
-            })
-            .sum()
-    }
-
-    /// The least width the columns take together: a fixed column its width, an uncapped `Content` column its widest
-    /// cell, every other column its least width.
-    pub(super) fn least_width(&self) -> f32 {
-        self.specs
-            .iter()
-            .zip(&self.content)
-            .map(|(spec, wide)| match self.width_of(spec) {
-                ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
+                ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
             .sum()
@@ -451,7 +443,7 @@ impl Header {
             let x = rect.min.x.clamp(view.min.x, view.max.x);
             Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
         };
-        let help = pcx.words::<HeaderWords>().tip.clone();
+        let words = pcx.words::<HeaderWords>();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
             flow = rest;
@@ -465,7 +457,11 @@ impl Header {
             }
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
             let part = if hosted { part } else { part.focusable() };
-            part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
+            let part = part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer();
+            // The default tooltip names only what this cell does: a hosted cell neither sorts nor moves.
+            if let Some(tip) = spec.tip.clone().or_else(|| words.tip(spec.sortable && !hosted, spec.movable && !hosted, spec.resizable)) {
+                part.tooltip(tip);
+            }
             let mut grip_rect = None;
             if spec.resizable {
                 let edge = if rtl {

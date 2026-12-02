@@ -220,6 +220,55 @@ fn escape_keeps_the_typing_in_a_keeping_field() {
     assert!(dialog.by_label("Name").is_none(), "Escape closed the dialog and left the field");
 }
 
+/// A field reused for a second object with the same text drops the first object's unfinished draft when its edit
+/// target changes, so leaving the field commits nothing; without an edit target the draft stays and commits there.
+#[trial]
+fn changing_a_multiline_edit_target_retires_its_draft_without_moving_focus() {
+    for configured in [true, false] {
+        let active = Rc::new(Cell::new(0usize));
+        let values = Rc::new(RefCell::new(["starting note".to_owned(), "starting note".to_owned()]));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (shown_target, shown_values, shown_id) = (active.clone(), values.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let target = shown_target.get();
+            let mut values = shown_values.borrow_mut();
+            let field = TextField::new("Note", Bind::given(values[target].clone())).lines(3);
+            let field = if configured { field.edit_target(target) } else { field };
+            let out = field.show(ui);
+            shown_id.set(out.response.id);
+            if let Some(value) = out.events.committed() {
+                values[target] = value.clone();
+            }
+            TextField::new("Other", Bind::given(String::new())).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("unfinished note").settle();
+        let focus = fixture.focused_stop().expect("the note has focus");
+        assert!(fixture.texts().iter().any(|text| text.text == "unfinished note"));
+        assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+
+        active.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some(focus), "switching edit targets keeps keyboard focus");
+        let retained = fixture.texts().iter().any(|text| text.text == "unfinished note");
+        assert_eq!(retained, !configured, "the previous TextField target's draft still shows");
+        if configured {
+            assert_eq!(fixture.tree().value(id.get()), Some("starting note"), "the field's node reads the new target's text");
+        }
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&other).settle();
+        if configured {
+            assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("new note").settle();
+            fixture.click(&other).settle();
+            assert_eq!(&*values.borrow(), &["starting note", "new note"]);
+        } else {
+            assert_eq!(&*values.borrow(), &["starting note", "unfinished note"]);
+        }
+    }
+}
+
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's
 /// edges when it is taller.
 fn run_with(fixture: &Fixture, piece: &str) -> Rect {
@@ -889,4 +938,35 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
+}
+
+/// Selected text in a field lies on the theme's selected-text fill, the one the editor, notes and tables read, and the
+/// field's soft accent stays out of it.
+#[trial]
+fn a_fields_selection_paints_the_selected_text_fill() {
+    let fills = Rc::new(Cell::new((craft_theme::Rgba::TRANSPARENT, craft_theme::Rgba::TRANSPARENT)));
+    let seen = fills.clone();
+    let text = Rc::new(RefCell::new(String::from("Selected words")));
+    let mut fixture = Fixture::new(move |ui| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let color = &env.tokens.tokens().color;
+        seen.set((color.state.text_selection, color.accent.soft));
+        TextField::new("Text", Bind::bound(&mut *text.borrow_mut())).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND);
+    let (selection, soft) = fills.get();
+    assert_ne!(selection, soft, "the theme tells the two fills apart");
+    let galleys: Vec<_> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley),
+            _ => None,
+        })
+        .collect();
+    let colors: Vec<egui::Color32> =
+        galleys.iter().flat_map(|galley| galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter().map(|v| v.color))).collect();
+    let (selection, soft) = (craft_ui::style::rgba_color(selection), craft_ui::style::rgba_color(soft));
+    assert!(colors.contains(&selection), "the selection lies on state.text_selection {selection:?}");
+    assert!(!colors.contains(&soft), "and not on accent.soft {soft:?}");
 }

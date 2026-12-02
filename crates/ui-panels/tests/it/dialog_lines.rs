@@ -145,3 +145,32 @@ fn radio_options_in_a_dialog_wrap_at_the_line_length() {
     assert!(last.top() >= first.bottom(), "the options break onto a further line: {dump}");
     assert!(dialog.width() < line * 1.5, "the options do not widen the dialog past the line length: {dump}");
 }
+
+/// A sentence longer than the paragraph line and shorter than the message line.
+const SENTENCE: &str = "FilmCraft quit unexpectedly while the wedding cut had unsaved changes.";
+
+/// Trial E: a message prompt (`PromptLook::Message`) breaks its sentences at the message line (`size.dialog.message`),
+/// not at the form dialogs' paragraph line: in an app whose paragraphs wrap short (FilmCraft's 300), a sentence shorter
+/// than the message line stays on one line, as production's recovery prompt keeps it. It used to break at the
+/// paragraph line.
+#[trial]
+fn a_message_prompt_keeps_a_sentence_shorter_than_the_message_line_on_one_line() {
+    use craft_ui::dialog::{Prompt, PromptLook};
+    let (paragraph, message) = (300.0, 520.0);
+    let mut sizes = craft_theme::AppSizes::default();
+    for (path, value) in [("size.dialog.wrap", paragraph), ("size.dialog.message", message)] {
+        sizes.all.insert(path.to_owned(), craft_theme::SizeValue::Number(value));
+    }
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(sizes);
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Prompt::new("Recover", SENTENCE).show(ui);
+    });
+    fixture.root(root).root_value(PromptLook::Message).room(Vec2::new(1600.0, 900.0)).settle();
+    let sentence = fixture.texts().iter().find(|run| run.text == SENTENCE).expect("the sentence is painted").rect;
+    let title = fixture.texts().iter().find(|run| run.text == "Recover").expect("the title is painted").rect;
+    let dump = format!("sentence {sentence:?}, title {title:?}, paragraph line {paragraph}, message line {message}");
+    assert!(sentence.width() > paragraph + 0.5, "the sentence runs past the paragraph line: {dump}");
+    assert!(sentence.width() <= message + 0.5, "the sentence keeps within the message line: {dump}");
+    assert!(sentence.height() < title.height() * 1.5, "the sentence stays on one line: {dump}");
+}

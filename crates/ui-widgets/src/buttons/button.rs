@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -213,6 +213,16 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// How strongly the label reads while the button is enabled: `Muted` for an item that stays on and usable but
+    /// is set aside (a bypassed effect's slot). Disabled still reads as disabled; `Normal` keeps the variant's ink.
+    #[style_key]
+    #[prop]
+    ink: TextInk,
+    /// The frame the button draws: the variant's face, or the closed box of a dropdown for a slot that opens the menu
+    /// that changes what it holds.
+    #[style_key]
+    #[prop]
+    frame: super::ButtonFrame,
 }
 
 impl<'a> Button<'a> {
@@ -235,6 +245,8 @@ impl<'a> Button<'a> {
             popup: None,
             expanded: None,
             arrangement: Arrangement::default(),
+            ink: TextInk::Normal,
+            frame: super::ButtonFrame::Face,
         }
         .label(label)
     }
@@ -368,6 +380,51 @@ impl Component for Button<'_> {
             style.face.gap = style.face.gap.max(cx.tokens.space.gap.section);
             style.metrics.gap = style.face.gap;
             style.surface.fill = fill;
+        }
+        // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
+        // panel ink, the disabled ink off. A button that asks for another variant keeps it, as under `PushButtonLook`.
+        // A button carries no value, so the field's invalid and recording edges do not apply.
+        let neutral = match cx.env::<super::PushButtonLook>() {
+            super::PushButtonLook::Filled => super::FILLED,
+            _ => Variant::SECONDARY,
+        };
+        let dropdown = key.frame == super::ButtonFrame::Dropdown && cx.variant == neutral;
+        if dropdown {
+            let mut surface = cx.dropdown();
+            if let Some(edge) = &mut surface.border {
+                edge.when.clear();
+            }
+            surface.inner = None;
+            style.surface = surface;
+            let (ink, off) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.disabled));
+            let look = Stateful::new(ink).off(craft_theme::States::new(ink, ink, ink, off));
+            style.text.color = look.clone();
+            style.icon.color = look;
+        }
+        // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
+        // disabled keeps the variant's disabled ink.
+        // The muted ink is the variant's own (`VariantLook::muted`): muted on a neutral face without fill, the label's
+        // colour where muted ink would not read (a solid fill), so a set-aside label always reads; in a dropdown's box
+        // it is the field's `text.muted`. Dimmed is the faint text where the muted ink reads.
+        if key.ink != TextInk::Normal {
+            let muted = if dropdown {
+                let muted = cx.color(cx.tokens.color.text.muted);
+                craft_theme::States::new(muted, muted, muted, muted)
+            } else {
+                cx.variant_look().muted.off
+            };
+            let label = style.text.color.off.rest;
+            let reads = muted.rest != label;
+            let faint = cx.color(cx.tokens.color.text.faint);
+            let ink = |muted: StyleColor| if key.ink == TextInk::Dimmed && reads { faint } else { muted };
+            let set_aside = |look: &Stateful<StyleColor>| {
+                let mut look = look.clone();
+                (look.off.rest, look.off.hover, look.off.pressed) = (ink(muted.rest), ink(muted.hover), ink(muted.pressed));
+                look.when.clear();
+                look
+            };
+            style.text.color = set_aside(&style.text.color);
+            style.icon.color = set_aside(&style.icon.color);
         }
         style
     }

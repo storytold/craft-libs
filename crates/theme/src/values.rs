@@ -339,6 +339,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateSelectedHover => StateVariant { base: T::StateSelected, step: pick(7, 6) },
         T::StateDisabledFill => Same(T::SurfacePanel),
         T::StateTextSelection => Faded(T::AccentSolid, 0x46),
+        T::StateTextSelectionInk => Same(T::TextNormal),
         T::StateMatch => Faded(T::DataYellow, 0x5a),
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
@@ -378,6 +379,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // A muted lavender under light caption text, the same in every theme and mode: a clip body is data, not chrome.
         T::DataClipCaption => Fixed(Rgba::rgb(0x6b, 0x4f, 0x8f)),
         T::DataClipCaptionSelected => Fixed(Rgba::rgb(0x8c, 0x6c, 0xb4)),
+        T::DataClipNeutral => Same(T::SurfaceRaised),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionClosePressed => Faded(T::CaptionCloseHover, CAPTION_CLOSE_PRESSED_ALPHA),
         T::CaptionCloseText => Fixed(Rgba::WHITE),

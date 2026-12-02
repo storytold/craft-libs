@@ -58,6 +58,33 @@ fn a_click_on_the_menu_mark_opens_the_popover() {
     assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch shows");
 }
 
+/// Three swatch chips a tight gap apart fit across a one-column tool rail's cell, `size.rail.button` less a tight gap.
+#[trial]
+fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
+    use craft_ui::contract::{Gap, ShowContainer as _};
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::env::Env;
+    let cell = Rc::new(Cell::new(0.0_f32));
+    let seen = Rc::clone(&cell);
+    let mut fixture = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        seen.set(tokens.size.rail.button - tokens.space.gap.tight);
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            for label in ["Color", "Gradient", "None"] {
+                let mut paint = Paint::None;
+                let _ = PaintChip::new(label, Bind::bound(&mut paint), Srgba::BLACK).chip_size(PaintChipSize::Swatch).show(ui);
+            }
+        });
+    });
+    fixture.settle();
+    let chips: Vec<Rect> = fixture.by_role(Role::COLOR_WELL).iter().map(|n| n.rect).collect();
+    assert_eq!(chips.len(), 3, "three chips: {chips:?}");
+    let span = chips[2].right() - chips[0].left();
+    assert!(span <= cell.get() + 0.01, "the row {span} fits the cell {}: {chips:?}", cell.get());
+    assert!(chips.windows(2).all(|w| w[0].right() <= w[1].left()), "apart: {chips:?}");
+}
+
 /// A swatch chip opens no popover: a click reports its modifiers for the host's command.
 #[trial]
 fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {

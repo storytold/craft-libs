@@ -1599,6 +1599,37 @@ fn a_line_of_rows_beside_each_other_keeps_one_line_in_a_dialog_with_room() {
     );
 }
 
+/// FilmCraft's Project Settings scratch disks (dg-B4): a folder field with its Browse part and a button beside it share
+/// one line, as production's, though a full-width path note under them is what widens the dialog.
+#[trial]
+fn a_browse_field_and_the_button_beside_it_keep_one_line_over_a_wide_note() {
+    use craft_ui::patterns::form_dialogs::ParamTab;
+    use craft_ui::runtime::requests::PathKind;
+    let mut rows = Vec::new();
+    for disk in ["captured", "previews"] {
+        rows.push(Param::new(disk, "Captured and Generated", ParamKind::text("")).browse(PathKind::Folder));
+        rows.push(Param::custom(format!("{disk}.same"), "", |ui, _, _| ui.button("Same as Project")).beside_previous());
+        rows.push(
+            Param::read_only_text(format!("{disk}.path"), "", "Path: /srv/media/Videos/Wedding Edit/Previews/Long Folder Name For The Path Row")
+                .full_width(),
+        );
+    }
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = DialogFields::new();
+        ParamDialog::new("settings", "Project Settings", vec![Param::read_only_text("project", "Project", "saved")])
+            .tabs(vec![ParamTab::new("Scratch Disks", rows.clone()), ParamTab::new("General", vec![Param::new("g", "G", ParamKind::bool(false))])])
+            .values(Bind::bound(&mut fields))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+    let field = fixture.by_label("Captured and Generated").expect("the folder field").rect;
+    let button = fixture.texts().iter().find(|text| text.text == "Same as Project").map(|text| text.rect).expect("the button");
+    assert!(
+        button.center().y > field.top() && button.center().y < field.bottom(),
+        "the button stands on the field's line: {field:?} beside {button:?}"
+    );
+}
+
 /// The texts of a document form (`LabelScheme::Inline`) over `params`, with their rects.
 fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1813,4 +1844,108 @@ fn a_browse_turned_off_is_disabled_and_its_field_still_edits() {
     assert!(fixture.tree().is_disabled_key(buttons[1]), "the turned-off Browse is disabled");
     let target = fixture.by_label("Target").expect("the turned-off row's field");
     assert!(!fixture.tree().is_disabled_key(target.node), "its field still edits");
+}
+
+/// The Contents rows of a dialog whose choice has a colour option, as a fill dialog's "Color…".
+fn filling_params() -> Vec<Param> {
+    let options = vec![("plain".to_owned(), Label::from("Plain")), ("color".to_owned(), Label::from("Color…"))];
+    vec![Param::new("contents", "Contents", ParamKind::choice(options, Some("plain".into()))).option_picks_color("color", "color", "Fill Color")]
+}
+
+fn filling(fields: &mut DialogFields) -> ParamDialog<'_> {
+    ParamDialog::new("fill", "Fill", filling_params()).values(Bind::bound(fields))
+}
+
+/// Opens the Contents list and picks `option` in it.
+fn pick_contents(fixture: &mut Fixture, option: &str) {
+    let contents = fixture.by_label("Contents").expect("the Contents select");
+    fixture.click(&contents).idle(4);
+    let row = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node) == Some(option))
+        .expect("the option in the open list");
+    fixture.click(&row).idle(4);
+}
+
+// A colour option asks for the picker on every pick, also while it is the chosen one, and the answer lands under its
+// key with no row of its own; picking another option asks nothing.
+#[trial]
+fn a_choice_rows_colour_option_asks_for_the_picker_on_every_pick() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, filling));
+    fixture.idle(6);
+    assert!(fixture.by_label("Fill Color").is_none(), "the colour has no row of its own");
+
+    pick_contents(&mut fixture, "Color…");
+    let (named, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!((named, request.key.as_str()), (id, "color"), "the request names the dialog and the option's key");
+    assert_eq!(request.title.map(|title| title.as_str().to_owned()).as_deref(), Some("Fill Color"));
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.2, 0.8, 0.4]), "the picker opens at the held colour");
+    assert_eq!(on_fields(&host, |fields| fields.text("contents").map(str::to_owned)).as_deref(), Some("color"), "the pick chooses the option");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([1.0, 0.0, 0.0]), "the answer is written under the option's key");
+
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("picking the chosen colour option asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "it opens at the answered colour");
+
+    pick_contents(&mut fixture, "Plain");
+    assert!(host.borrow_mut().take_color_request().is_none(), "another option asks for no picker");
+}
+
+// Automation chooses the colour option without a picker and sets its colour as `[r, g, b]`, and a remembering dialog
+// keeps the colour with the choice.
+#[trial]
+fn automation_sets_a_colour_options_colour_and_the_dialog_remembers_it() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", DialogFields::new(), filling));
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "contents", json!("color")).expect("automation chooses the option");
+    fixture.idle(4);
+    assert!(host.borrow_mut().take_color_request().is_none(), "choosing it through automation asks for no picker");
+    host.borrow_mut().set_json_field(&ctx, id, "color", json!([0.0, 0.0, 1.0])).expect("automation sets the colour");
+    assert!(host.borrow_mut().set_json_field(&ctx, id, "color", json!("blue")).is_err(), "a value that is no colour is refused");
+    assert_eq!(on_fields(&host, |fields| fields.color("color")), Some([0.0, 0.0, 1.0]));
+
+    let mut fields = DialogFields::new();
+    fields.set("contents", "color");
+    fields.set("color", FieldValue::Color([0.0, 0.0, 1.0]));
+    assert_eq!(ParamDialog::remembered(&filling_params(), &fields).color("color"), Some([0.0, 0.0, 1.0]), "the colour is kept with the choice");
+}
+
+// The picker opens at the colour the row's reset rules leave: a choice that resets the colour key asks at black once it
+// moves onto the colour option, and a repeat pick (no change, no reset) asks at the colour held.
+#[trial]
+fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1200.0, 900.0));
+    let mut opening = DialogFields::new();
+    opening.set("color", FieldValue::Color([0.2, 0.8, 0.4]));
+    let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "fill", opening, |fields| {
+        let params = filling_params().into_iter().map(|param| param.resets(["color"])).collect::<Vec<_>>();
+        ParamDialog::new("fill", "Fill", params).values(Bind::bound(fields))
+    }));
+    fixture.idle(6);
+    pick_contents(&mut fixture, "Color…");
+    let (_, request) = host.borrow_mut().take_color_request().expect("picking the colour option asks for the picker");
+    assert_eq!(request.color.map(|color| color.to_rgb_array()), Some([0.0, 0.0, 0.0]), "the reset colour is gone, so the picker opens at black");
+
+    host.borrow_mut().answer_color(id, "color", craft_theme::Srgba::new(1.0, 0.0, 0.0, 1.0));
+    fixture.idle(4);
+    pick_contents(&mut fixture, "Color…");
+    let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
+    assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }

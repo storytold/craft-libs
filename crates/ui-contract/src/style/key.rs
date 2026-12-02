@@ -23,6 +23,31 @@ pub enum Ink {
     Accent,
 }
 
+/// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a
+/// button's (a bypassed effect slot that stays on and enabled reads muted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`: a secondary item that is still on.
+    Muted,
+    /// `text.faint`: a hidden item.
+    Dimmed,
+}
+
+impl TextInk {
+    /// The colour of this ink among the theme's `text` colours.
+    pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
+        match self {
+            TextInk::Normal => text.normal,
+            TextInk::Muted => text.muted,
+            TextInk::Dimmed => text.faint,
+        }
+    }
+}
+
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
 /// active state, the style-affecting app values and the language of the built-in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

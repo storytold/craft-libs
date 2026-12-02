@@ -48,6 +48,7 @@ pub struct Common {
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
 /// A field-like control's frame draws `Recording` as the failure-colour edge, and its node says so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Live {
     /// Nothing writes the value as it plays.
     #[default]

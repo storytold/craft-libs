@@ -90,11 +90,7 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
-        let base = match key.ink {
-            RowInk::Normal => text.normal,
-            RowInk::Muted => text.muted,
-            RowInk::Dimmed => text.faint,
-        };
+        let base = key.ink.color(text);
         // A side menu's row names its place in the large body role, as the menu's buttons do.
         let role = key.role.unwrap_or(match () {
             _ if key.strong => TypeRole::BodyStrong,

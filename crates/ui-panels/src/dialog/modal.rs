@@ -309,6 +309,16 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// A message prompt's width: at least a paragraph's line wide (`size.dialog.wrap`), its sentences breaking at
+    /// the message line (`size.dialog.message`), so a short message keeps a narrow prompt and a longer sentence stays
+    /// on one line up to the message line. `Prompt` takes it under `PromptLook::Message`; a prompt of its own build
+    /// (`Dialog::prompt`) takes it there too.
+    #[must_use]
+    pub fn message_line(mut self) -> Self {
+        self.props = self.props.least_width(crate::contract::LeastWidth::Line).wrap_width(crate::contract::WrapWidth::Message);
+        self
+    }
+
     /// The dialog reports the alert-dialog role instead of the dialog role.
     #[must_use]
     pub(super) fn alert(mut self) -> Self {

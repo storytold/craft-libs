@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState, PreferencesWindow,
-    PreferencesWords, RowKind, RowSpec,
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState,
+    PreferencesWindow, PreferencesWords, RowKind, RowSpec,
 };
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::words::CommonWords;
@@ -506,4 +506,63 @@ fn a_text_rows_placeholder_shows_while_empty() {
     };
     assert!(shown(true), "the placeholder is painted");
     assert!(!shown(false), "no placeholder, none painted");
+}
+
+/// A page of a tall group and two short ones, its groups in two columns.
+struct Columned;
+
+impl PreferencesModel for Columned {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let check = |key, label| RowSpec::new(key, label, RowKind::Bool(true));
+        let tall = ["One", "Two", "Three", "Four", "Five", "Six"].iter().map(|label| check(*label, *label)).collect();
+        let mut page = PageSpec::new("general", "General", Vec::new()).arrangement(PageArrangement::Two);
+        page.groups = vec![
+            GroupSpec::new(Some("Tall group"), tall),
+            GroupSpec::new(Some("Short group"), vec![check("short.row", "Seven")]),
+            GroupSpec::new(Some("Last group"), vec![check("last.row", "Eight")]),
+        ];
+        vec![page]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// The top-left corners of the three group titles of [`Columned`] in a room `width` wide.
+fn columned_titles(width: f32) -> [egui::Pos2; 3] {
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).show(ui, &mut Columned);
+    });
+    fixture.room(Vec2::new(width, 900.0)).settle();
+    let at = |title: &str| fixture.texts().iter().find(|run| run.text == title).unwrap_or_else(|| panic!("no title {title}")).rect.min;
+    [at("Tall group"), at("Short group"), at("Last group")]
+}
+
+/// Guards `PageArrangement::Two`: each group in order goes to the column shorter so far, so the tall first group
+/// stands alone in the first column and both short groups stack in the second, the columns' tops level.
+#[trial]
+fn a_two_column_page_puts_each_group_in_the_shorter_column() {
+    let [tall, short, last] = columned_titles(1400.0);
+    assert!(short.x > tall.x, "the second group starts the second column: {tall:?} {short:?}");
+    assert!((short.y - tall.y).abs() < 1.0, "the columns' tops are level: {tall:?} {short:?}");
+    assert!((last.x - short.x).abs() < 1.0 && last.y > short.y, "the third group goes under the second, in the shorter column: {short:?} {last:?}");
+}
+
+/// Guards the fallback of `PageArrangement::Two`: a room narrower than `size.dialog.columns` stacks the groups in their
+/// order, in one column.
+#[trial]
+fn a_two_column_page_stacks_its_groups_in_order_in_a_narrow_room() {
+    let [tall, short, last] = columned_titles(420.0);
+    assert!((short.x - tall.x).abs() < 1.0 && (last.x - tall.x).abs() < 1.0, "one column: {tall:?} {short:?} {last:?}");
+    assert!(tall.y < short.y && short.y < last.y, "the groups keep their order: {tall:?} {short:?} {last:?}");
 }
