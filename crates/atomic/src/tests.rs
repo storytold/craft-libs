@@ -638,6 +638,27 @@ fn a_replaced_files_zone_identifier_is_kept() {
     assert_no_temp(&d.0);
 }
 
+/// A one-letter file name with a stream name after it would read as a path on that drive
+/// (`c:Zone.Identifier`), so a bare name's stream is named through the current folder (`.\c`).
+/// Qualified paths keep their form. Changing the current folder is not safe while tests run in
+/// parallel, so the path is checked rather than a file in the current folder.
+#[cfg(windows)]
+#[test]
+fn a_bare_names_stream_is_not_read_as_a_drive() {
+    use std::path::{Component, Prefix};
+    let stream = data_stream(Path::new("c"), "Zone.Identifier");
+    assert!(
+        !stream.components().any(|c| matches!(c, Component::Prefix(p) if matches!(p.kind(), Prefix::Disk(_)))),
+        "{} names a drive",
+        stream.display()
+    );
+    assert_eq!(stream.components().next(), Some(Component::CurDir), "{} is in the current folder", stream.display());
+    for qualified in [r"docs\c", r"C:\docs\c", r".\c"] {
+        let stream = data_stream(Path::new(qualified), "Zone.Identifier");
+        assert!(stream.as_os_str().to_string_lossy().starts_with(&format!("{qualified}:")), "{} keeps its form", stream.display());
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[test]
 fn wasm_atomic_write_returns_unsupported() {
