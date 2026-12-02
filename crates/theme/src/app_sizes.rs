@@ -35,15 +35,16 @@ pub struct AppSizes {
 
 /// Base values that follow another's override when an app sets none of their own: a push button stands a control high
 /// in an app that changes the control's height alone, a menu row and a list's row too, a dialog's footer button a push button high, a
-/// list dialog as wide as the app's other dialogs, a
+/// list dialog and a table dialog as wide as the app's other dialogs, a
 /// dialog is padded as a panel is, and a page keeps the rhythm of the gaps its own stand in for. Each size set gives
 /// the follower the value it follows.
-pub(crate) const FOLLOWS: [(&str, &str); 14] = [
+pub(crate) const FOLLOWS: [(&str, &str); 15] = [
     ("size.button", "size.control.md"),
     ("size.row.menu", "size.control.md"),
     ("size.row.item", "size.control.md"),
     ("size.dialog.button_height", "size.button"),
     ("size.dialog.list", "size.dialog.least"),
+    ("size.dialog.table", "size.dialog.least"),
     ("space.pad.dialog", "space.pad.regular"),
     ("size.page.button", "size.button"),
     ("size.page.gap.title", "space.gap.tight"),

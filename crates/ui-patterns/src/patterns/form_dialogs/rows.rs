@@ -27,7 +27,7 @@ use crate::pickers::{Select, UnitSelect};
 use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
-use crate::style::SurfaceKind;
+use crate::style::{SurfaceKind, TypeRole};
 use crate::text::{NumberField, NumberPrecision, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
@@ -1895,7 +1895,8 @@ impl<'p> Pass<'p> {
     fn read_only_text(&mut self, ui: &mut Ui, line: &Line<'_>, text: &Label) {
         let env = Env::of(ui);
         let shown = env.view().resolve(text);
-        // A note is a read-only text no caption names: muted, from the row's start across the form.
+        // A note is a read-only text no caption names: muted and in the caption role, from the row's start across the
+        // form.
         let note = env.get::<FormLook>() == FormLook::Plain && line.name.as_str().is_empty();
         let action = line.param.row_action();
         // The button is keyed as the dialog's own action buttons are: the action id under the rows' prefix.
@@ -1903,7 +1904,7 @@ impl<'p> Pass<'p> {
         let mut pressed = false;
         let text = || {
             let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
-            let text = if note { text.shade(Shade::Muted) } else { text.field_inset() };
+            let text = if note { text.shade(Shade::Muted).role(TypeRole::Caption) } else { text.field_inset() };
             match &line.automation_key {
                 Some(key) => text.automation_key(key.clone()),
                 None => text,

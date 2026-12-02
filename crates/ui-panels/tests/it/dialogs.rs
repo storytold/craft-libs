@@ -1474,6 +1474,40 @@ fn a_list_dialog_opens_at_the_apps_list_width_over_a_narrow_body() {
     assert!((unset - shown(None, None)).abs() < 0.5, "with no list width set, a list dialog is as wide as any other: {unset}");
 }
 
+/// A content-sized dialog whose body is a table (`LeastWidth::TableDialog`) opens at least `size.dialog.table` wide over
+/// a narrower body, where a dialog without the role follows its content; an app that sets no table width keeps its
+/// table dialogs as wide as its others (the token follows `size.dialog.least`).
+#[trial]
+fn a_table_dialog_opens_at_the_apps_table_width_and_follows_the_least_width_unset() {
+    let shown = |table: Option<f32>, role: Option<craft_ui::contract::LeastWidth>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(table) = table {
+            sizes.all.insert("size.dialog.table".to_owned(), craft_theme::SizeValue::Number(table));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let mut dialog = Dialog::new("Relink").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]);
+            if let Some(role) = role {
+                dialog = dialog.least_width(role);
+            }
+            dialog.show(ui, |ui, _| {
+                Text::new("Short").show(ui);
+            });
+        });
+        fixture.root(root).room(vec2(1400.0, 900.0)).settle();
+        dialog_rect(&fixture).expect("the dialog shows").width()
+    };
+    let table = Some(craft_ui::contract::LeastWidth::TableDialog);
+    let plain = shown(Some(700.0), None);
+    let wide = shown(Some(700.0), table);
+    assert!(wide >= 700.0, "the table dialog opens at least the app's table width: {wide}");
+    assert!(wide > plain + 100.0, "a dialog without the role keeps to its content: {plain} against {wide}");
+    let unset = shown(None, table);
+    assert!((unset - shown(None, None)).abs() < 0.5, "with no table width set, a table dialog is as wide as any other: {unset}");
+}
+
 /// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of
 /// the window the user had to see could not be moved aside.
 #[trial]
