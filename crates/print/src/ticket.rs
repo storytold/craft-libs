@@ -3,13 +3,11 @@
 //! `windows.rs`.
 
 use crate::Error;
+use crate::windows_paper::PAPER_TOLERANCE;
 use crate::{Duplex, Job};
 
 pub(crate) const NS_PSF: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 pub(crate) const NS_PSK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
-
-/// Paper sizes, in micrometres, this close are the same paper (a quarter of a millimetre).
-pub(crate) const PAPER_TOLERANCE: u32 = 250;
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -875,11 +873,14 @@ fn value_start(xml: &str, attribute: std::ops::Range<usize>) -> Option<usize> {
     let quote = text.get(equals..)?.find(['"', '\''])?;
     Some(attribute.start + equals + quote + 1)
 }
-/// The widest unprintable margin of the paper, in micrometres, from PrintCapabilities computed
-/// for the job's ticket (`PageImageableSize`). The largest of the four, so content centred inside
-/// it is clear of every edge whichever way the driver measures. `None` when the driver doesn't say.
-#[cfg(windows)]
-pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+/// The driver-reported printable rectangle and sheet dimensions, in micrometres.
+pub(crate) struct ImageableMetrics {
+    pub(crate) size: (u32, u32),
+    pub(crate) origin: (u32, u32),
+    pub(crate) extent: (u32, u32),
+}
+
+pub(crate) fn imageable_metrics(capabilities_xml: &str) -> Option<ImageableMetrics> {
     let document = crate::xml::parse(capabilities_xml).ok()?;
     let imageable = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "PageImageableSize"))?;
     let width = integer(&document, imageable, "Property", "ImageableSizeWidth")?;
@@ -887,6 +888,13 @@ pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
     let area = imageable.children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "ImageableArea"))?;
     let (x, y) = (integer(&document, area, "Property", "OriginWidth")?, integer(&document, area, "Property", "OriginHeight")?);
     let (w, h) = (integer(&document, area, "Property", "ExtentWidth")?, integer(&document, area, "Property", "ExtentHeight")?);
+    Some(ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) })
+}
+
+/// Largest unprintable edge of the job's paper, so centred content clears all four.
+#[cfg(windows)]
+pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+    let ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) } = imageable_metrics(capabilities_xml)?;
     let right = width.checked_sub(x)?.checked_sub(w)?;
     let bottom = height.checked_sub(y)?.checked_sub(h)?;
     Some(x.max(y).max(right).max(bottom))

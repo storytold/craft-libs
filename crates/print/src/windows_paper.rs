@@ -1,0 +1,112 @@
+//! Paper geometry from the Windows PrintTicket provider, with the size-matching policy the
+//! exact-size Windows spooler uses. Adapted from storytold/cadcraft#2171.
+
+/// Paper sizes this close in micrometres denote the same physical sheet.
+pub(crate) const PAPER_TOLERANCE: u32 = 250;
+
+/// The paper options for one Windows printer, in driver order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowsPaperCatalog {
+    /// The option key of the queue's default paper, if the driver returned one.
+    pub default_key: Option<String>,
+    /// Finite sheets reported by the driver.
+    pub papers: Vec<WindowsPaper>,
+}
+
+/// A finite paper size offered by a Windows driver.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowsPaper {
+    /// The local part of the Print Schema option name (for example `ISOA4`).
+    pub key: String,
+    /// The driver's display name, or the option key if the display name is absent.
+    pub name: String,
+    /// Sheet width in micrometres, in the driver's orientation.
+    pub width: u32,
+    /// Sheet height in micrometres, in the driver's orientation.
+    pub height: u32,
+    /// Unprintable margins in millimetres, ordered left, bottom, right, top.
+    /// `None` if the printable area could not be read for this paper.
+    pub margins: Option<[f64; 4]>,
+}
+
+impl WindowsPaper {
+    /// Whether the Windows spooler's size tolerance admits both papers for the same sheet.
+    pub fn same_size(&self, other: &Self) -> bool {
+        let sides = |p: &Self| (p.width.min(p.height), p.width.max(p.height));
+        sizes_match(sides(self), sides(other))
+    }
+
+    /// Unprintable margins in millimetres (left, bottom, right, top), allowing for every
+    /// option of this size the Windows spooler might select. An unknown option uses at least
+    /// 6.35 mm and at least the widest known margin for each edge across the catalog.
+    pub fn conservative_margins(&self, papers: &[Self]) -> [f64; 4] {
+        let measured = |paper: &Self| -> Option<[f64; 4]> {
+            let margins = paper.margins?;
+            if (self.width > self.height) == (paper.width > paper.height) { Some(margins) } else { Some(quarter_turn_margins(margins)) }
+        };
+        let unknown = papers.iter().filter_map(measured).fold([6.35; 4], max_edges);
+        papers
+            .iter()
+            .filter(|paper| self.same_size(paper))
+            .map(|paper| measured(paper).unwrap_or(unknown))
+            .fold(self.margins.unwrap_or(unknown), max_edges)
+    }
+}
+
+fn max_edges(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn quarter_turn_margins([left, bottom, right, top]: [f64; 4]) -> [f64; 4] {
+    // A media option can be installed in either turned orientation. Use the larger margin
+    // from each pair of edges when the driver's orientation differs.
+    let sideways = bottom.max(top);
+    let upright = left.max(right);
+    [sideways, upright, sideways, upright]
+}
+
+fn sizes_match(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0.abs_diff(b.0) <= PAPER_TOLERANCE && a.1.abs_diff(b.1) <= PAPER_TOLERANCE
+}
+
+/// Unprintable margins from a driver's paper size and printable rectangle, given in
+/// micrometres with origin at the top left. The result is millimetres (left, bottom,
+/// right, top). An empty rectangle or one outside the sheet has no usable margins.
+pub fn margins_from_imageable_mm(size: (u32, u32), origin: (u32, u32), extent: (u32, u32)) -> Option<[f64; 4]> {
+    if extent.0 == 0 || extent.1 == 0 {
+        return None;
+    }
+    let right = size.0.checked_sub(origin.0)?.checked_sub(extent.0)?;
+    let bottom = size.1.checked_sub(origin.1)?.checked_sub(extent.1)?;
+    Some([origin.0, bottom, right, origin.1].map(|um| f64::from(um) / 1000.0))
+}
+
+#[cfg(any(test, windows))]
+pub(crate) fn reported_margins(requested: (u32, u32), reported: (u32, u32), origin: (u32, u32), extent: (u32, u32)) -> Option<[f64; 4]> {
+    if sizes_match(requested, reported) {
+        return margins_from_imageable_mm(requested, origin, extent);
+    }
+    if sizes_match(requested, (reported.1, reported.0)) {
+        return margins_from_imageable_mm((requested.1, requested.0), origin, extent).map(quarter_turn_margins);
+    }
+    None
+}
+
+/// Read the default key, sheets and available printable margins for one Windows queue.
+/// The driver is asked about at most 256 sheets, and about the margins of the first 64.
+/// This is synchronous. Call it off the UI thread, since a driver can hold the query.
+/// Returns `None` on other platforms or when the queue or its capabilities are unavailable.
+pub fn windows_paper_catalog(printer: &str) -> Option<WindowsPaperCatalog> {
+    #[cfg(windows)]
+    {
+        crate::windows::paper_catalog(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
