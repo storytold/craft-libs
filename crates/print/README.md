@@ -21,12 +21,13 @@ captured output.
   sheets use `fit-to-page=false`; shrink-to-fit uses IPP `print-scaling=auto-fit`.
 - **CUPS media:** `cups::media_catalog` looks up the selected queue on a worker. It uses
   dimensions and labels from a local PPD, media choices from `lpoptions`, and IPP
-  `media-supported` for local queues without a PPD. `cups::media_catalog_at` queries an
+  media attributes for local queues without a PPD. `cups::media_catalog_at` queries an
   explicitly selected IPP endpoint. Both return fixed choices in points and custom dimensions
-  when the queue advertises bounds. A fixed choice's key or `CustomMediaRange::lp_media`
-  can be sent as `Job::options`'s `media` value through `lp` or the direct IPP transport.
-  Direct IPP sends named choices as `media` and explicit sizes as `media-col`. It requests
-  attribute fidelity when media is selected so a queue refuses unsupported job settings.
+  when the queue advertises bounds. Driverless rolls retain each width's allowed length range.
+  A fixed choice's key or `MediaCatalog::custom_media` can be sent as `Job::options`'s
+  `media` value through `lp` or the direct IPP transport. Direct IPP sends named choices
+  as `media` and explicit sizes as `media-col`. It requests attribute fidelity when media
+  is selected so a queue refuses unsupported job settings.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed

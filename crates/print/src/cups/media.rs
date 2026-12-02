@@ -38,7 +38,10 @@ impl CustomMediaRange {
     /// The value for CUPS `lp -o media=…`, if the queue accepts both of these dimensions.
     /// Width and height are in points and follow the queue's media axes.
     pub fn lp_media(self, width: f64, height: f64) -> Option<String> {
-        (valid_size(width, height) && (self.min_width..=self.max_width).contains(&width) && (self.min_height..=self.max_height).contains(&height))
+        // A fixed-width roll can arrive in hundredths of a millimetre while the UI converts from mm.
+        // Allow the rounding difference between those two conversions at an inclusive boundary.
+        let fits = |value, min: f64, max: f64| value >= min * (1.0 - 4.0 * f64::EPSILON) && value <= max * (1.0 + 4.0 * f64::EPSILON);
+        (valid_size(width, height) && fits(width, self.min_width, self.max_width) && fits(height, self.min_height, self.max_height))
             .then(|| format!("Custom.{width}x{height}"))
             .filter(|value| is_ppd_keyword(value))
     }
@@ -56,11 +59,16 @@ pub struct MediaCatalog {
     pub sizes: Vec<MediaSize>,
     /// A reported default, when it identifies a choice in `sizes`.
     pub default: Option<String>,
-    /// Variable-size bounds, when the queue reports an unambiguous width and height range.
-    pub custom: Option<CustomMediaRange>,
+    /// Each supported variable-size combination, including rolls with a fixed width.
+    pub custom_ranges: Vec<CustomMediaRange>,
 }
 
 impl MediaCatalog {
+    /// Format a custom CUPS media choice only if both dimensions fit the same advertised range.
+    pub fn custom_media(&self, width: f64, height: f64) -> Option<String> {
+        self.custom_ranges.iter().find_map(|range| range.lp_media(width, height))
+    }
+
     fn add(&mut self, key: &str, label: &str, (width, height): (f64, f64)) {
         if self.sizes.len() < MAX_MEDIA
             && media_keyword(key)
@@ -84,7 +92,9 @@ impl MediaCatalog {
         if self.default.is_none() {
             self.set_default(ipp.default.as_deref());
         }
-        self.custom = self.custom.or(ipp.custom);
+        if self.custom_ranges.is_empty() {
+            self.custom_ranges = ipp.custom_ranges;
+        }
     }
 }
 
@@ -113,7 +123,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
         .and_then(|_| crate::local_ppd(printer))
         .map(|ppd| ppd_media(&ppd))
         .unwrap_or_default();
-    let needs_ipp = catalog.sizes.is_empty() && catalog.custom.is_none();
+    let needs_ipp = catalog.sizes.is_empty() && catalog.custom_ranges.is_empty();
     let mut command = Command::new("lpoptions");
     command.args(["-p", printer, "-l"]);
     let options = crate::output_within(&mut command, crate::QUEUES_LIMIT, &crate::Clock::REAL).unwrap_or_default();
@@ -210,7 +220,7 @@ fn ppd_media(ppd: &str) -> MediaCatalog {
     }
     catalog.set_default(default);
     if variable_size {
-        catalog.custom = width.zip(height).and_then(|(w, h)| CustomMediaRange::new(w, h));
+        catalog.custom_ranges.extend(width.zip(height).and_then(|(w, h)| CustomMediaRange::new(w, h)));
     }
     catalog
 }
@@ -349,6 +359,7 @@ pub fn media_catalog_at(endpoints: &[Server], destination: &Destination) -> Resu
         request.attribute(TAG_URI, "printer-uri", format!("ipp://{}{path}", endpoint.authority()).as_bytes());
         request.attribute(TAG_KEYWORD, "requested-attributes", b"media-supported");
         request.additional(TAG_KEYWORD, "media-default");
+        request.additional(TAG_KEYWORD, "media-size-supported");
         request.end();
         match post(std::slice::from_ref(endpoint), &path, &request.bytes, DISCOVERY_TIMEOUT, false) {
             Ok(reply) => return parse_media_reply(&reply),
@@ -371,6 +382,7 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
     let (mut group, mut attribute, mut default) = (0, "", None);
     let (mut minimum, mut maximum) = (None, None);
     let mut redundant_bounds = false;
+    let mut has_size_collections = false;
     loop {
         let [tag] = reader.array().ok_or_else(malformed)?;
         match tag {
@@ -379,7 +391,26 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
                 group = tag;
                 attribute = "";
             }
-            0x10..=0x33 | 0x35..=0x4A => {
+            0x34 => {
+                let (name, value) = reader.attribute().ok_or_else(malformed)?;
+                if !value.is_empty() {
+                    return Err(malformed());
+                }
+                if !name.is_empty() {
+                    attribute = name;
+                }
+                let bounds = size_collection(&mut reader).ok_or_else(malformed)?;
+                if group == GROUP_PRINTER && attribute == "media-size-supported" {
+                    has_size_collections = true;
+                    if let Some(bounds) = bounds
+                        && catalog.custom_ranges.len() < MAX_MEDIA
+                        && !catalog.custom_ranges.contains(&bounds)
+                    {
+                        catalog.custom_ranges.push(bounds);
+                    }
+                }
+            }
+            0x10..=0x33 | 0x35..=0x36 | 0x38..=0x49 => {
                 let (name, value) = reader.attribute().ok_or_else(malformed)?;
                 if !name.is_empty() {
                     attribute = name;
@@ -407,10 +438,67 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
         }
     }
     catalog.set_default(default);
-    if !redundant_bounds && let (Some((min_width, min_height)), Some((max_width, max_height))) = (minimum, maximum) {
-        catalog.custom = CustomMediaRange::new((min_width, max_width), (min_height, max_height));
+    if !has_size_collections
+        && !redundant_bounds
+        && let (Some((min_width, min_height)), Some((max_width, max_height))) = (minimum, maximum)
+    {
+        catalog.custom_ranges.extend(CustomMediaRange::new((min_width, max_width), (min_height, max_height)));
     }
     Ok(catalog)
+}
+
+/// Read one IPP collection (RFC 8010 §3.1.6). Only direct x/y members describe this size.
+/// A fixed size or an incomplete description contributes no custom range.
+fn size_collection(reader: &mut Reader<'_>) -> Option<Option<CustomMediaRange>> {
+    let mut depth = 1usize;
+    let mut member = "";
+    let (mut width, mut height) = (None, None);
+    let mut ambiguous = false;
+    loop {
+        let [tag] = reader.array()?;
+        let (name, value) = reader.attribute()?;
+        if !name.is_empty() {
+            return None;
+        }
+        match tag {
+            0x37 if value.is_empty() => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            0x34 if value.is_empty() => depth += 1,
+            0x4a => {
+                if depth == 1 {
+                    member = std::str::from_utf8(value).ok()?;
+                }
+            }
+            0x10..=0x33 | 0x35..=0x36 | 0x38..=0x49 if depth == 1 && matches!(member, "x-dimension" | "y-dimension") => {
+                let axis = if member == "x-dimension" { &mut width } else { &mut height };
+                let range = match (tag, value) {
+                    (0x21, integer) if integer.len() == 4 => {
+                        let n = i32::from_be_bytes(integer.try_into().ok()?);
+                        Some((n, n))
+                    }
+                    (0x33, range) if range.len() == 8 => {
+                        let (lo, hi) = range.split_at(4);
+                        Some((i32::from_be_bytes(lo.try_into().ok()?), i32::from_be_bytes(hi.try_into().ok()?)))
+                    }
+                    _ => None,
+                };
+                ambiguous |= axis.is_some() || range.is_none();
+                *axis = range;
+            }
+            0x10..=0x33 | 0x35..=0x36 | 0x38..=0x49 => {}
+            _ => return None,
+        }
+    }
+    let points = |(min, max)| (f64::from(min) * POINTS_PER_MM / 100.0, f64::from(max) * POINTS_PER_MM / 100.0);
+    Some(width.zip(height).and_then(
+        |(x, y)| {
+            if ambiguous || (x.0 == x.1 && y.0 == y.1) { None } else { CustomMediaRange::new(points(x), points(y)) }
+        },
+    ))
 }
 
 #[cfg(test)]

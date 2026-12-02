@@ -22,7 +22,7 @@ fn ppd_media_preserves_the_driver_keys_dimensions_and_labels() {
     assert_eq!(alternate.label, "Other tray");
     assert_eq!((card.width, card.height), (alternate.width, alternate.height));
     assert!(card.width < 144.0, "the first dimension offered for one keyword wins");
-    let custom = catalog.custom.unwrap();
+    let [custom] = catalog.custom_ranges.as_slice() else { panic!("expected one custom range") };
     let media = custom.lp_media(card.width, card.height).unwrap();
     let args = crate::lp_args(&crate::Job { options: vec![("media".into(), media)], ..Default::default() });
     assert!(args.windows(2).any(|pair| pair == ["-o", "media=Custom.140.5x216"]));
@@ -43,7 +43,7 @@ fn lpoptions_only_keeps_page_choices_with_reliable_sizes() {
     let [letter, jis, iso, a4, custom] = catalog.sizes.as_slice() else { panic!("expected the choices whose size is known") };
     assert!(jis.width > iso.width, "JIS and ISO B5 have different dimensions");
     assert!(custom.width < a4.width && a4.width < letter.width);
-    assert!(catalog.custom.is_none(), "a placeholder does not advertise any bounds");
+    assert!(catalog.custom_ranges.is_empty(), "a placeholder does not advertise any bounds");
 }
 
 #[trial]
