@@ -32,6 +32,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::alerts::SheetKey;
 use crate::{Answer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
 use craft_host::{AlertAnswer, AlertRole, NativeAlert};
 
@@ -50,7 +51,7 @@ pub(crate) fn raise(panel: &Panel) {
 }
 
 /// The parent a sheet can be shown on, or why there is none.
-pub(crate) fn sheet_parent<W: HasWindowHandle>(parent: Option<&W>) -> Result<&W, String> {
+pub(crate) fn sheet_parent<W: HasWindowHandle + ?Sized>(parent: Option<&W>) -> Result<&W, String> {
     let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
     let app = NSApplication::sharedApplication(mtm);
     if !app.isRunning() {
@@ -75,7 +76,7 @@ fn contains(root: &NSView, view: *const c_void) -> bool {
 }
 
 /// The app's window that `parent`'s view is in.
-fn window_of<W: HasWindowHandle>(mtm: MainThreadMarker, parent: &W) -> Option<Retained<NSWindow>> {
+fn window_of<W: HasWindowHandle + ?Sized>(mtm: MainThreadMarker, parent: &W) -> Option<Retained<NSWindow>> {
     let view = match parent.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr().cast_const(),
         _ => return None,
@@ -100,36 +101,56 @@ impl OpenAlert {
 /// place in `alert.buttons`, to `done`. The buttons go in the order macOS lays an alert out ([`crate::alerts::sheet_order`]):
 /// the default first, which takes Return; a Cancel button takes Escape whatever its label's language (`NSAlert` gives
 /// Escape only to a button titled "Cancel"); a destructive one is marked (`hasDestructiveAction`); a command key is
-/// Command with its letter (Cmd+D for Don't Save, as the platform's own save alerts take it).
-pub(crate) fn show_alert<W: HasWindowHandle>(alert: &NativeAlert, parent: &W, done: Box<dyn FnOnce(AlertAnswer)>) -> Result<OpenAlert, String> {
+/// Command with its letter (Cmd+D for Don't Save, as the platform's own save alerts take it), on a button whose role
+/// takes no key ([`crate::alerts::sheet_key`]). A sheet ended without a button answers `Unavailable`
+/// ([`crate::alerts::sheet_answer`]).
+pub(crate) fn show_alert<W: HasWindowHandle + ?Sized>(
+    alert: &NativeAlert,
+    parent: &W,
+    done: Box<dyn FnOnce(AlertAnswer)>,
+) -> Result<OpenAlert, String> {
     let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
     let window = window_of(mtm, parent).ok_or("the window to show the alert on isn't on screen")?;
     let shown = NSAlert::new(mtm);
     shown.setMessageText(&NSString::from_str(&alert.message));
     shown.setInformativeText(&NSString::from_str(&alert.informative));
     let order = crate::alerts::sheet_order(alert);
-    for &at in &order {
+    for (place, &at) in order.iter().enumerate() {
         let button = &alert.buttons[at];
         let added = shown.addButtonWithTitle(&NSString::from_str(&button.label));
-        match button.role {
-            AlertRole::Cancel => added.setKeyEquivalent(&NSString::from_str("\u{1b}")),
-            AlertRole::Destructive => added.setHasDestructiveAction(true),
-            _ => {}
+        if button.role == AlertRole::Destructive {
+            added.setHasDestructiveAction(true);
         }
-        if let Some(key) = button.command_key {
-            added.setKeyEquivalent(&NSString::from_str(&key.to_lowercase().to_string()));
-            added.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        match crate::alerts::sheet_key(button, place == 0) {
+            SheetKey::Return => added.setKeyEquivalent(&NSString::from_str("\r")),
+            SheetKey::Escape => added.setKeyEquivalent(&NSString::from_str("\u{1b}")),
+            SheetKey::Command(letter) => {
+                added.setKeyEquivalent(&NSString::from_str(&letter.to_lowercase().to_string()));
+                added.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+            }
+            SheetKey::Own => {}
         }
     }
     let done = Cell::new(Some(done));
     let handler = RcBlock::new(move |response: NSModalResponse| {
-        let Some(done) = done.take() else { return };
-        // A sheet ended from outside answers no button.
-        let Some(&at) = usize::try_from(response - NSAlertFirstButtonReturn).ok().and_then(|shown_at| order.get(shown_at)) else { return };
-        done(AlertAnswer::Button(at));
+        // AppKit ends a sheet once; `done` answers once whatever it hears.
+        if let Some(done) = done.take() {
+            done(crate::alerts::sheet_answer(&order, response, NSAlertFirstButtonReturn));
+        }
     });
     shown.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
     Ok(OpenAlert { alert: shown, window })
+}
+
+/// The service's sheets on macOS ([`crate::service`]): [`show_alert`] on `parent`'s window, ended by the closure it gives
+/// back.
+pub(crate) fn show_alert_sheet(
+    alert: &NativeAlert,
+    parent: Option<&dyn HasWindowHandle>,
+    done: Box<dyn FnOnce(AlertAnswer)>,
+) -> Result<Box<dyn Fn()>, String> {
+    let open = sheet_parent(parent).and_then(|parent| show_alert(alert, parent, done))?;
+    Ok(Box::new(move || open.close()))
 }
 
 /// The Format menu's height and the room around and between its label and menu, in points.

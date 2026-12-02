@@ -182,6 +182,46 @@ pub(crate) fn sheet_order(alert: &NativeAlert) -> Vec<usize> {
     order
 }
 
+/// The key a sheet's button takes ([`sheet_key`]).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SheetKey {
+    /// Return, the default's.
+    Return,
+    /// Escape, Cancel's, whatever its label's language.
+    Escape,
+    /// Command with the letter.
+    Command(char),
+    /// AppKit's own, from the label.
+    Own,
+}
+
+/// The key `button` takes on a sheet where it is the first button (`first`, the default's place): Escape for Cancel,
+/// Return for the first, else Command with its command letter, if any. A button takes one key, and a role's key wins:
+/// Return and Escape answer every alert, a letter only its own button.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sheet_key(button: &craft_host::AlertButton, first: bool) -> SheetKey {
+    match (button.role, button.command_key) {
+        (AlertRole::Cancel, _) => SheetKey::Escape,
+        _ if first => SheetKey::Return,
+        (_, Some(letter)) => SheetKey::Command(letter),
+        (_, None) => SheetKey::Own,
+    }
+}
+
+/// The answer a sheet gives for the `response` its completion handler hears, with `order` the sheet's buttons
+/// ([`sheet_order`]) and `first` the first button's response (AppKit's `NSAlertFirstButtonReturn`): the button's place in
+/// the alert, or `Unavailable` for a sheet ended without a button (by the app, or by AppKit), so that a prompt still
+/// waiting draws itself.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sheet_answer(order: &[usize], response: isize, first: isize) -> AlertAnswer {
+    response
+        .checked_sub(first)
+        .and_then(|shown_at| usize::try_from(shown_at).ok())
+        .and_then(|shown_at| order.get(shown_at))
+        .map_or(AlertAnswer::Unavailable, |&at| AlertAnswer::Button(at))
+}
+
 /// The alert's answer for its message box's `answer`: the button with the label the box answered, the Cancel button
 /// for Cancel, the one button of a notice however it closed, and `Unavailable` when no box could show.
 pub(crate) fn answer_for(alert: &NativeAlert, answer: &Answer) -> AlertAnswer {
@@ -273,6 +313,45 @@ pub(crate) mod tests {
         let mut back = order.clone();
         back.sort_unstable();
         assert_eq!(back, [0, 1, 2], "every button is on the sheet once");
+    }
+
+    /// A sheet answers the button pressed, by its place in the alert, and `Unavailable` for a sheet ended without one (by
+    /// the app, or by AppKit), so a prompt still waiting draws itself instead of waiting for ever.
+    #[trial]
+    fn a_sheet_answers_its_buttons_and_nothing_else() {
+        // AppKit's response for the first button (`NSAlertFirstButtonReturn`), and for a sheet ended otherwise
+        // (`NSModalResponseStop`, `NSModalResponseAbort`).
+        const FIRST: isize = 1000;
+        let question = NativeAlert::new("Save the changes?", "", save_buttons());
+        let order = sheet_order(&question);
+        for (response, &at) in (FIRST..).zip(&order) {
+            assert_eq!(sheet_answer(&order, response, FIRST), AlertAnswer::Button(at), "the button at {response}");
+        }
+        let past = (FIRST..).nth(order.len()).expect("a response past the buttons");
+        for response in [-1000, -1001, FIRST - 1, past, isize::MIN, isize::MAX] {
+            assert_eq!(sheet_answer(&order, response, FIRST), AlertAnswer::Unavailable, "a sheet ended with {response}");
+        }
+    }
+
+    /// A button takes one key: Return for the sheet's default and Escape for Cancel win over a command letter, which
+    /// only another button takes (Cmd+D for Don't Save).
+    #[trial]
+    fn a_role_key_wins_over_a_command_letter() {
+        let lettered = |label: &str, role: AlertRole, letter: char| AlertButton::new(label, role).command_key(letter);
+        assert_eq!(sheet_key(&lettered("Save", AlertRole::Default, 's'), true), SheetKey::Return);
+        assert_eq!(sheet_key(&lettered("Cancel", AlertRole::Cancel, 'c'), false), SheetKey::Escape);
+        assert_eq!(sheet_key(&lettered("Don't Save", AlertRole::Other, 'd'), false), SheetKey::Command('d'));
+        assert_eq!(sheet_key(&AlertButton::new("Save", AlertRole::Default), true), SheetKey::Return);
+        assert_eq!(sheet_key(&AlertButton::new("Cancel", AlertRole::Cancel), false), SheetKey::Escape);
+        assert_eq!(sheet_key(&AlertButton::new("Later", AlertRole::Other), false), SheetKey::Own);
+    }
+
+    fn save_buttons() -> Vec<AlertButton> {
+        vec![
+            AlertButton::new("Don't Save", AlertRole::Other),
+            AlertButton::new("Cancel", AlertRole::Cancel),
+            AlertButton::new("Save", AlertRole::Default),
+        ]
     }
 
     /// The save question goes to a box with Save on the default button, Don't Save as the extra one and Cancel on

@@ -125,7 +125,8 @@ The framework's prompts (`Files::alert`) are `NSAlert` sheets the crate makes it
 objc2-app-kit's safe bindings: the default button first (Return), Cancel on Escape in any interface
 language (`NSAlert` gives Escape only to a button titled "Cancel"), a destructive answer marked, and
 Don't Save on Command-D. A prompt the sheet can't carry (a list, details, the app's own content such
-as Apply to All) draws itself, and so does one without a window to put the sheet on.
+as Apply to All) draws itself, and so does one without a window to put the sheet on, or whose sheet
+ends without a button.
 
 Save and message boxes are sheets through rfd's async dialogs. rfd falls back to the blocking
 `runModal` when the app isn't running or has no window (`modal_future.rs:79-118`), so on macOS

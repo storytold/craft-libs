@@ -268,7 +268,7 @@ pub struct FileService {
 }
 
 /// What a dialog in the panels' queue answers: a pick (its panel, or its replace question), or a native alert (off
-/// macOS: there an alert is a sheet of its own, `FilePanels::pump_alerts`).
+/// where the platform has sheets: there an alert is a sheet of the app window, `FilePanels::pump_sheets`).
 enum Ticket {
     Pick(PickId),
     Alert(AlertId, NativeAlert),
@@ -298,15 +298,15 @@ pub struct FilePanels {
     /// Repaint request for the fallback chooser's folder jobs.
     #[cfg(feature = "ui")]
     wake: Wake,
-    /// The native alert on screen, a sheet.
-    #[cfg(target_os = "macos")]
-    open_alert: Option<(AlertId, crate::macos::OpenAlert)>,
-    /// Asks for a pass once an alert is answered.
-    #[cfg(target_os = "macos")]
-    alert_wake: Wake,
-    /// The answers the open alert's completion handler gave, for the next pump.
-    #[cfg(target_os = "macos")]
-    alert_done: std::rc::Rc<std::cell::RefCell<VecDeque<(AlertId, AlertAnswer)>>>,
+    /// Shows a native alert as a sheet of the app window where the platform has sheets ([`native_sheets`]: macOS);
+    /// `None` elsewhere, where an alert is a message box in the queue.
+    sheets: Option<ShowSheet>,
+    /// The alert on screen as a sheet, and what ends it.
+    open_sheet: Option<(AlertId, Box<dyn Fn()>)>,
+    /// Asks for a pass once a sheet is answered.
+    sheet_wake: Wake,
+    /// The answers the sheets gave, for the next pump.
+    sheet_answers: std::rc::Rc<std::cell::RefCell<VecDeque<(AlertId, AlertAnswer)>>>,
 }
 
 struct Inner {
@@ -334,6 +334,23 @@ fn native_alerts() -> bool {
     cfg!(target_os = "macos")
         || (cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
             && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path)))
+}
+
+/// Shows `alert` as a sheet of `parent` and gives its answer to `done`, once; answers what ends the sheet, or why it
+/// couldn't show.
+type ShowSheet = Box<dyn FnMut(&NativeAlert, Option<&dyn HasWindowHandle>, Box<dyn FnOnce(AlertAnswer)>) -> Result<Box<dyn Fn()>, String>>;
+
+/// The platform's sheets for native alerts: on macOS an `NSAlert` sheet ([`crate::macos::show_alert_sheet`]); none
+/// elsewhere.
+fn native_sheets() -> Option<ShowSheet> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Box::new(crate::macos::show_alert_sheet))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 impl Inner {
@@ -373,12 +390,10 @@ impl FileService {
             choosers: Vec::new(),
             #[cfg(feature = "ui")]
             wake: wake.clone(),
-            #[cfg(target_os = "macos")]
-            open_alert: None,
-            #[cfg(target_os = "macos")]
-            alert_wake: wake.clone(),
-            #[cfg(target_os = "macos")]
-            alert_done: std::rc::Rc::default(),
+            sheets: native_sheets(),
+            open_sheet: None,
+            sheet_wake: wake.clone(),
+            sheet_answers: std::rc::Rc::default(),
         };
         (Self { inner, wake, to_panels }, panels)
     }
@@ -468,13 +483,13 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        // macOS shows an alert as a sheet of the crate's own, which keeps the window to itself: no panel shows while one
-        // is open. Elsewhere an alert is a message box in the panels' queue.
-        #[cfg(target_os = "macos")]
-        if self.pump_alerts(parent) {
-            return;
-        }
-        if !cfg!(target_os = "macos") {
+        // Where the platform has sheets (macOS), an alert is a sheet of the app window, which keeps the window to itself:
+        // no panel shows while one is open. Elsewhere an alert is a message box in the panels' queue.
+        if self.sheets.is_some() {
+            if self.pump_sheets(parent) {
+                return;
+            }
+        } else {
             self.queue_alert(on_wayland(parent));
         }
         // A replace question queued by `finish` shows in the same pass, so the loop runs until no
@@ -500,47 +515,51 @@ impl FilePanels {
         }
     }
 
-    /// macOS: shows the native alerts asked for as sheets, one at a time and never over an open file dialog, collects
-    /// their answers, and ends an open one whose asker stopped asking. Returns whether one is on screen.
-    #[cfg(target_os = "macos")]
-    fn pump_alerts<W: HasWindowHandle>(&mut self, parent: Option<&W>) -> bool {
-        let done: Vec<_> = self.alert_done.borrow_mut().drain(..).collect();
+    /// Shows the native alerts asked for as sheets ([`FilePanels::sheets`]): one at a time, behind the file dialogs asked
+    /// before them and never over one. Collects their answers, asking for another pass when one came in, and ends an open
+    /// sheet whose asker stopped asking. Returns whether a sheet is on screen.
+    fn pump_sheets<W: HasWindowHandle>(&mut self, parent: Option<&W>) -> bool {
+        let answers: Vec<_> = self.sheet_answers.borrow_mut().drain(..).collect();
+        let answered = !answers.is_empty();
         let mut inner = lock(&self.inner);
         inner.alerts.pump();
-        for (id, answer) in done {
+        for (id, answer) in answers {
             inner.alerts.answered(id, answer);
-            if self.open_alert.as_ref().is_some_and(|(open, _)| *open == id) {
-                self.open_alert = None;
+            if self.open_sheet.as_ref().is_some_and(|(open, _)| *open == id) {
+                self.open_sheet = None;
             }
         }
-        if let Some((id, open)) = &self.open_alert
+        if let Some((id, close)) = &self.open_sheet
             && inner.alerts.abandoned(*id)
         {
-            open.close();
-            self.open_alert = None;
+            inner.alerts.closing(*id);
+            close();
+            self.open_sheet = None;
         }
-        if self.open_alert.is_some() {
-            return true;
-        }
-        if self.dialogs.is_open() {
-            return false;
-        }
-        let Some((id, alert)) = inner.alerts.next_to_show() else { return false };
+        let shown = self.open_sheet.is_some();
+        let free = !shown && self.sheets.is_some() && !self.dialogs.is_open() && self.dialogs.queued() == 0;
+        let next = if free { inner.alerts.next_to_show() } else { None };
         drop(inner);
-        let answers = std::rc::Rc::clone(&self.alert_done);
-        let wake = self.alert_wake.clone();
+        // A prompt drawn before this pump sees its answer on the next pass.
+        if answered {
+            self.dialogs.wake();
+        }
+        let (Some((id, alert)), Some(show)) = (next, self.sheets.as_mut()) else { return shown };
+        let answers = std::rc::Rc::clone(&self.sheet_answers);
+        let wake = self.sheet_wake.clone();
         let done = Box::new(move |answer| {
             answers.borrow_mut().push_back((id, answer));
             wake.wake();
         });
-        match crate::macos::sheet_parent(parent).and_then(|parent| crate::macos::show_alert(&alert, parent, done)) {
-            Ok(open) => {
-                self.open_alert = Some((id, open));
+        match show(&alert, parent.map(|parent| parent as &dyn HasWindowHandle), done) {
+            Ok(close) => {
+                self.open_sheet = Some((id, close));
                 true
             }
-            // The prompt draws itself instead.
+            // The prompt draws itself instead, on the next pass.
             Err(_) => {
                 lock(&self.inner).alerts.answered(id, AlertAnswer::Unavailable);
+                self.dialogs.wake();
                 false
             }
         }
@@ -624,13 +643,13 @@ impl FilePanels {
             }
         }
         self.cancel_forgotten();
-        // macOS shows an alert as a sheet of the crate's own, which keeps the window to itself: no panel shows while one
-        // is open. Elsewhere an alert is a message box in the panels' queue.
-        #[cfg(target_os = "macos")]
-        if self.pump_alerts(parent) {
-            return;
-        }
-        if !cfg!(target_os = "macos") {
+        // Where the platform has sheets (macOS), an alert is a sheet of the app window, which keeps the window to itself:
+        // no panel shows while one is open. Elsewhere an alert is a message box in the panels' queue.
+        if self.sheets.is_some() {
+            if self.pump_sheets(parent) {
+                return;
+            }
+        } else {
             self.queue_alert(on_wayland(parent));
         }
         loop {
@@ -1134,6 +1153,8 @@ pub(crate) mod service_tests {
     fn service_with(answers: Vec<Answer>) -> (FileService, FilePanels, Log) {
         let (service, mut panels) = FileService::new(Wake::none());
         panels.backend_problem = || None;
+        // The queue's route, alerts as message boxes, on every platform (macOS starts its panels with sheets).
+        panels.sheets = None;
         let log: Log = Rc::default();
         let seen = log.clone();
         let mut answers = answers.into_iter();
@@ -1201,6 +1222,8 @@ pub(crate) mod service_tests {
             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }));
         panels.backend_problem = || None;
+        // The queue's route, alerts as message boxes, on every platform (macOS starts its panels with sheets).
+        panels.sheets = None;
         lock(&panels.inner).alerts.native = true;
         lock(&panels.inner).alerts.x11_session = true;
         let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
@@ -1287,6 +1310,63 @@ pub(crate) mod service_tests {
         panels.queue_alert(true);
         assert!(service.alert(save()).is_none(), "later alerts are refused");
         assert!(log.borrow().is_empty(), "no box was asked of the queue: {:?}", log.borrow().len());
+    }
+
+    /// The `done` of each sheet shown, for a trial to answer.
+    type Shown = Rc<RefCell<Vec<Box<dyn FnOnce(AlertAnswer)>>>>;
+
+    /// Gives `panels` sheets that show every alert, keeping its `done` for the trial.
+    fn fake_sheets(panels: &mut FilePanels) -> Shown {
+        let shown = Shown::default();
+        let kept = shown.clone();
+        panels.sheets = Some(Box::new(move |_, _, done| {
+            kept.borrow_mut().push(done);
+            Ok(Box::new(|| {}))
+        }));
+        shown
+    }
+
+    /// A sheet waits its turn behind a file dialog asked before it, as a box does, and the pass that collects the
+    /// dialog's answer asks for the next one, which shows the sheet.
+    #[trial]
+    fn a_sheet_waits_behind_a_pick_asked_before_it() {
+        use std::sync::atomic::Ordering;
+        let (service, mut panels, replies, wakes) = held_service();
+        let shown = fake_sheets(&mut panels);
+        let _pick = service.pick(PickRequest::open("a"));
+        let _alert = service.alert(save_dont_save_cancel()).expect("a native alert");
+        panels.pump(NONE);
+        assert!(shown.borrow().is_empty(), "no sheet before the pick asked first");
+        replies.borrow_mut().pop().expect("the pick's panel is up").send(Answer::Cancelled);
+        let before = wakes.load(Ordering::Relaxed);
+        panels.pump(NONE);
+        assert!(wakes.load(Ordering::Relaxed) > before, "the freed slot asks for the pass that shows the sheet");
+        panels.pump(NONE);
+        assert_eq!(shown.borrow().len(), 1, "the sheet shows once the pick answered");
+    }
+
+    /// A sheet's answer asks for another frame once the pump has it, as the queue's answers do, and so does a sheet that
+    /// couldn't show: the prompt drawn before the pump sees its answer on the next pass.
+    #[trial]
+    fn a_sheets_answer_asks_for_another_frame() {
+        use std::sync::atomic::Ordering;
+        let (service, mut panels, _, wakes) = held_service();
+        let shown = fake_sheets(&mut panels);
+        let alert = service.alert(save_dont_save_cancel()).expect("a native alert");
+        panels.pump(NONE);
+        let done = shown.borrow_mut().pop().expect("the sheet is up");
+        done(AlertAnswer::Button(0));
+        assert_eq!(service.take_alert(alert), None, "the prompt polled before the pump");
+        let before = wakes.load(Ordering::Relaxed);
+        panels.pump(NONE);
+        assert!(wakes.load(Ordering::Relaxed) > before, "the sheet's answer asks for the pass that shows it");
+        assert_eq!(service.take_alert(alert), Some(AlertAnswer::Button(0)));
+        panels.sheets = Some(Box::new(|_, _, _| Err("no window to show the alert on".into())));
+        let unshown = service.alert(save_dont_save_cancel()).expect("a native alert");
+        let before = wakes.load(Ordering::Relaxed);
+        panels.pump(NONE);
+        assert!(wakes.load(Ordering::Relaxed) > before, "a sheet that couldn't show asks for the pass that draws the prompt");
+        assert_eq!(service.take_alert(unshown), Some(AlertAnswer::Unavailable));
     }
 
     /// Picks `answer` as a Save suggesting `png`, pumps, and returns the settled answer.
