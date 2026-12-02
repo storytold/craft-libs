@@ -97,6 +97,18 @@ fn bar_steps_keep_a_values_digits_past_twelve_places() {
     assert!((back - 1.4e-12).abs() < 1e-24, "and Down goes back to the start: {back:e}");
 }
 
+/// A step much smaller than its value moves it the right way: rounding the sum must not undo it (1.0000000000000002
+/// up by 2e-16 would round to 1, a step down).
+#[trial]
+fn bar_steps_never_reverse_a_step_much_smaller_than_the_value() {
+    let start = 1.0 + f64::EPSILON;
+    let small = Setup { step: 2e-16, range: (0.0, 2.0), ..OPACITY };
+    let up = after_key(small, start, Key::ArrowUp, Modifiers::NONE).unwrap_or_default();
+    assert!(up > start, "{start:e}, Up: {up:e}");
+    let down = after_key(small, start, Key::ArrowDown, Modifiers::NONE).unwrap_or_default();
+    assert!(down < start, "{start:e}, Down: {down:e}");
+}
+
 /// Ctrl+Up, Ctrl+Down, Page Up and Page Down leave a bar's field as it is.
 #[trial]
 fn bar_steps_take_no_ctrl_or_page_key_steps() {
