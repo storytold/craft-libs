@@ -1,5 +1,5 @@
-//! Stories of `AboutDialog`: the About tab (centred and listed), the Contributors tab with a PR-only contributor, the
-//! Licenses tab, and an app tab.
+//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only
+//! contributor, the Licenses tab, and an app tab.
 
 use super::{
     AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
@@ -63,6 +63,18 @@ fn about_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn about_dialog_listed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let community = *data.value("community_link", true);
     hosted(ui, data, community, || HostedAbout::new(info(community, false), CREDITS.clone()).layout(AboutLayout::Listed))
+}
+
+/// The About tab in the column layout: the mark, name and version, the blurb's lines, the links one to a line and the
+/// built-with line, all centred, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_link", true);
+    hosted(ui, data, community, || {
+        let mut column = info(community, false).mark(AboutImage::svg("PhotoCraft", MARK));
+        column.blurb = "An open-source, native image editor.\nWritten in Rust.".into();
+        HostedAbout::new(column, CREDITS.clone()).layout(AboutLayout::Column)
+    })
 }
 
 /// The dialog with one app tab after Models, open on it.

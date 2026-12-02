@@ -27,6 +27,8 @@ pub use board::focus_within;
 pub use board::keymap;
 #[doc(hidden)]
 pub use board::note_page_root;
+#[doc(hidden)]
+pub use board::note_unfocused_keys_layer;
 #[cfg(feature = "testing")]
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;

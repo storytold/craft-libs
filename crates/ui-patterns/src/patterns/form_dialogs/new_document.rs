@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, NoValue, Outcome, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
@@ -25,6 +25,7 @@ use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, Prese
 
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::overlay::CloseReason;
+use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
 
 use craft_theme::Srgba;
@@ -144,6 +145,7 @@ craft_ui::words! {
 /// What the columns read besides the session: the setup, the categories, the remembered lists, the words and the units.
 struct Read<'a, S: DocumentSettings> {
     setup: &'a S::Setup,
+    saved_after_recent: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
     library: &'a PresetLibrary<S>,
@@ -173,6 +175,8 @@ struct Bound<'a, S: DocumentSettings> {
 struct Shared<'a, S: DocumentSettings> {
     bound: Bound<'a, S>,
     setup: &'a S::Setup,
+    saved_after_recent: bool,
+    grey_create_on_empty_saved: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
     recent_items: bool,
@@ -336,8 +340,17 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
     }
 }
 
-/// Leave most of the dialog to the presets and keep the details column at a consistent share of the width.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
+/// The presets take the width the details column leaves; the details keep their width as the dialog resizes.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
+
+/// The width of the details column, in points.
+const DETAILS_WIDTH: f32 = 310.0;
+
+/// The size the dialog opens at until the user resizes it, in points: 3:2.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+
+/// The least size the user can resize the dialog to, in points.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -368,6 +381,7 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
 
     let read = Read {
         setup,
+        saved_after_recent: shared.saved_after_recent,
         categories: shared.categories,
         recents: &recents,
         library: &library,
@@ -388,11 +402,12 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     let mut right = Right::default();
     cards::tabs(ui, &session, &read, &mut left);
     Divider::horizontal().show(ui);
-    Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
-        Stack::new().fill().show(ui, |ui, _| {
+    Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+        // The cards scroll in a sunken pane, so the part that scrolls reads apart from the details beside it.
+        Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
             cards::show(ui, &session, values, &read, &mut left);
         });
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             details::show(ui, &mut session, values, &read, &mut answers, &mut right);
         });
     });
@@ -440,6 +455,8 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
             session.name_tried = true;
         }
     }
+    // Check the same usable presets the Saved tab displays, after applying saves and deletes.
+    let empty_saved = shared.grey_create_on_empty_saved && session.tab == TabId::Saved && !library.items().iter().any(|item| item.value.fits());
     if changed {
         match bound.saved {
             Some(cell) => *cell.borrow_mut() = library,
@@ -456,16 +473,18 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         cell.borrow_mut().clone_from(&session.memory);
     }
     *form.memory::<Session<S>>() = session;
-    true
+    !empty_saved
 }
 
 /// File > New: category tabs over a grid of preset cards, a details column and Create and Close.
 ///
-/// - Tabs: Recent, the categories and Saved. Recent lists the clipboard's image size first when the app gives one,
-///   then the recent documents kept under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet among them
-///   ([`recent_items`](NewDocumentDialog::recent_items): only while there are no recent documents, under "Your Recent
-///   Items (n)", four cards to a row). Saved lists the user's presets in a list
-///   whose Delete key removes the picked ones, with "No saved presets yet." when there are none.
+/// - Tabs: Recent, the categories and Saved. [`saved_after_recent`](NewDocumentDialog::saved_after_recent) lists Saved
+///   second. Recent lists the clipboard's image size first when the app gives one, then the recent documents kept
+///   under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet
+///   among them. With [`recent_items`](NewDocumentDialog::recent_items), defaults only appear when there are no
+///   recent documents, and "Your Recent Items (n)" shows four cards to a row. Delete removes the picked saved presets.
+///   When none are shown, Saved says "No saved presets yet." and
+///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create.
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
@@ -524,6 +543,12 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// a host that sets the settings from outside the dialog (`DocumentSettings::note_set`) keeps it with them.
     #[prop]
     memory: Option<&'a mut S::Memory>,
+    /// Lists Saved second, right after Recent, instead of after the categories.
+    #[prop]
+    saved_after_recent: bool,
+    /// Disables Create, including its Enter shortcut, when the Saved tab shows no presets.
+    #[prop]
+    grey_create_on_empty_saved: bool,
     /// Keeps the dialog's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -559,6 +584,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             tab: None,
             recent_items: false,
             memory: None,
+            saved_after_recent: false,
+            grey_create_on_empty_saved: false,
             remember: None,
             answers: Vec::new(),
             opening: None,
@@ -637,6 +664,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut tab,
             recent_items,
             memory,
+            saved_after_recent,
+            grey_create_on_empty_saved,
             remember,
             answers,
             opening,
@@ -664,6 +693,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         let shared = Shared {
             bound: Bound { saved: saved_cell.as_ref(), tab: tab_cell.as_ref(), memory: memory_cell.as_ref(), events: &events, actions: &actions },
             setup: &setup,
+            saved_after_recent,
+            grey_create_on_empty_saved,
             categories: &categories,
             recents: &recent,
             recent_items,
@@ -693,9 +724,13 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         if let Some(opening) = opening {
             dialog = dialog.opening(opening);
         }
-        if let Some(key) = remember {
-            dialog = dialog.shaped(move |dialog| dialog.remember(key));
-        }
+        dialog = dialog.shaped(move |dialog| {
+            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            match remember {
+                Some(key) => dialog.remember(key),
+                None => dialog,
+            }
+        });
         let shown = dialog.show(ui, |ui, form, values| body(ui, form, values, &shared));
         let events = events.into_inner();
         if !events.is_empty()

@@ -427,6 +427,7 @@ impl PartialEq for CustomRow {
 }
 
 /// What a [`Param::custom`] row can ask of the host besides editing the values.
+/// Unparsed text holds OK and Enter until the row can accept it.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct CustomContext {
@@ -442,6 +443,7 @@ pub struct CustomContext {
     /// The ids of the actions the row asked the host to run ([`CustomContext::request_action`]).
     actions: Vec<String>,
     action: Option<String>,
+    unparsed: bool,
 }
 
 /// One edit event of a custom row's control with its value erased.
@@ -468,7 +470,18 @@ impl CustomContext {
             gestures: Vec::new(),
             actions: Vec::new(),
             action: None,
+            unparsed: false,
         }
+    }
+
+    /// Makes OK and Enter wait while a custom row holds text that does not parse.
+    pub fn unparsed(&mut self, unparsed: bool) {
+        self.unparsed |= unparsed;
+    }
+
+    /// Whether a custom row holds text that does not parse.
+    pub(crate) fn is_unparsed(&self) -> bool {
+        self.unparsed
     }
 
     /// The gesture steps the row reported, once.
@@ -572,6 +585,15 @@ impl NumberUnit {
     }
 }
 
+/// The option of a choice row that picks a colour, the key the colour is kept under and the picker's title
+/// ([`Param::option_picks_color`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PicksColor {
+    pub(crate) option: String,
+    pub(crate) key: String,
+    pub(crate) title: Label,
+}
+
 /// Options a row may carry beyond its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowOptions {
@@ -594,7 +616,7 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
-    /// The option of the radio row before this one that the row stands under ([`Param::under_option`]).
+    /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
     /// The lines a multi-line text row shows.
@@ -618,12 +640,15 @@ pub(crate) struct RowOptions {
     searchable: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
     separated_at: Vec<usize>,
+    /// The option of a choice row that picks a colour ([`Param::option_picks_color`]).
+    picks_color: Option<PicksColor>,
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
+    on_change: Option<ChangeHook>,
+    /// All text controls in a hosted row share its draft owner, including custom controls.
+    draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
     enabled_above: Option<(String, f64)>,
-    /// Additional field conditions that must all hold ([`Param::and_enabled_when_in`]).
-    enabled_when_also: Vec<(String, Vec<FieldValue>)>,
     /// The row takes input only while the values under the two keys differ ([`Param::enabled_when_differs`]).
     enabled_when_differs: Option<(String, String)>,
     /// The value the row shows while it is disabled ([`Param::disabled_value`]).
@@ -756,8 +781,6 @@ pub enum Enable {
     /// Always.
     #[default]
     Always,
-    /// While `fields[key]` equals one of the values.
-    When(String, Vec<FieldValue>),
     /// Never.
     Off,
 }
@@ -774,11 +797,13 @@ pub struct Param {
     pub kind: ParamKind,
     /// Shown after the number (`px`, `%`, `°`); formats through the locale.
     pub unit: Option<UnitKind>,
-    /// When the row takes input: always, while `fields[key]` equals one of the values, or never.
+    /// Whether the row may take input, subject to its conditions.
     pub enable: Enable,
     /// The row is shown only while every condition holds: `fields[key]` equals the value, or one of the values
     /// ([`Param::visible_when`]). A hidden row takes no space; its value stays in the fields and in the result.
     pub visible_when: Vec<(String, Vec<FieldValue>)>,
+    /// The row takes input only while every condition holds.
+    pub enabled_when: Vec<(String, Vec<FieldValue>)>,
     /// Whether the row is shown at all, whatever the values ([`Param::shown`]): what decides it lies outside the
     /// values, such as what a host's job found. A hidden row takes no space; its value stays in the fields and in the
     /// result.
@@ -791,7 +816,53 @@ pub struct Param {
     options: Option<Box<RowOptions>>,
 }
 
+/// A rule run after a changed value drops its dependent keys.
+pub(crate) type ChangeRule = fn(&mut DialogFields);
+
+#[derive(Clone, Copy, Debug)]
+struct ChangeHook(ChangeRule);
+
+impl PartialEq for ChangeHook {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
 impl Param {
+    /// The stable draft owner of a hosted parameter row.
+    pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
+        dialog.with(("param", key))
+    }
+
+    /// Attributes every text control drawn by this row to its hosted identity.
+    pub(crate) fn own_drafts(&mut self, dialog: egui::Id) {
+        self.options.get_or_insert_default().draft_owner = Some(Self::draft_owner(dialog, &self.key));
+    }
+
+    /// The draft owner attributed to this row's text controls, when hosted.
+    pub(crate) fn owned_drafts(&self) -> Option<egui::Id> {
+        self.options.as_deref().and_then(|options| options.draft_owner)
+    }
+
+    /// Runs a row under its draft owner without changing the component ids of its controls.
+    pub(crate) fn with_draft_owner<R>(&self, ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        match self.owned_drafts() {
+            Some(owner) => {
+                let ctx = ui.ctx().clone();
+                crate::contract::with_draft_owner(&ctx, owner, || draw(ui))
+            }
+            None => draw(ui),
+        }
+    }
+
+    /// Whether an external field names this row or one of its editable companions.
+    pub(crate) fn owns_field(&self, key: &str) -> bool {
+        self.key == key
+            || self.unit_key() == Some(key)
+            || self.picked_color_key() == Some(key)
+            || matches!(&self.kind, ParamKind::Custom(row) if row.has_companion(key))
+    }
+
     /// A row with the field `key`, the `label` and the control `kind`.
     pub fn new(key: impl Into<String>, label: impl Into<Label>, kind: ParamKind) -> Self {
         Self {
@@ -801,11 +872,40 @@ impl Param {
             unit: None,
             enable: Enable::Always,
             visible_when: Vec::new(),
+            enabled_when: Vec::new(),
             shown: true,
             browse: None,
             texts: None,
             options: None,
         }
+    }
+
+    /// Runs the rule after a changed value drops its reset keys for user, automation and host edits.
+    #[must_use]
+    pub fn on_change(mut self, rule: fn(&mut DialogFields)) -> Self {
+        self.options.get_or_insert_default().on_change = Some(ChangeHook(rule));
+        self
+    }
+
+    /// Drops reset keys and runs the rule when the row's value changed.
+    pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
+        if fields.get(&self.key) == before {
+            return;
+        }
+        if let Some(options) = self.options.as_deref() {
+            for key in &options.resets {
+                fields.remove(key);
+            }
+            if let Some(ChangeHook(rule)) = options.on_change {
+                rule(fields);
+            }
+        }
+    }
+
+    /// Indents the row under the preceding Bool row `key`, keeping its own enable conditions.
+    #[must_use]
+    pub fn under_row(self, key: impl Into<String>) -> Self {
+        self.under_option(key)
     }
 
     /// A row of files or one folder: a [`ParamKind::Files`] list the user fills with Browse.
@@ -865,6 +965,28 @@ impl Param {
         self
     }
 
+    /// Makes the option `id` of a choice row pick a colour, as a "Color…" entry does: every committed pick of it, also
+    /// while it is the chosen option, chooses it and asks the host for its colour picker titled `title`, open at the
+    /// colour held under `key` (black while none is). The host answers by writing the picked colour under `key`, which
+    /// needs no row of its own: the dialog shows no swatch for it, automation sets it as `[r, g, b]` while this row
+    /// takes input, and a remembering dialog keeps it with the choice. Choosing the option through automation asks for
+    /// no picker. A row has one such option; a second call replaces the first.
+    #[must_use]
+    pub fn option_picks_color(mut self, id: impl Into<String>, key: impl Into<String>, title: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().picks_color = Some(PicksColor { option: id.into(), key: key.into(), title: title.into() });
+        self
+    }
+
+    /// The colour option of a choice row, while it has one ([`option_picks_color`](Param::option_picks_color)).
+    pub(crate) fn picks_color(&self) -> Option<&PicksColor> {
+        self.options.as_deref()?.picks_color.as_ref()
+    }
+
+    /// The key the row's colour option keeps its colour under, while it has one.
+    pub(crate) fn picked_color_key(&self) -> Option<&str> {
+        self.picks_color().map(|picks| picks.key.as_str())
+    }
+
     /// The description of the option `id` of a choice or radio row ([`option_description`](Param::option_description)).
     pub(crate) fn option_description_text(&self, id: &str) -> Option<&Label> {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
@@ -913,30 +1035,19 @@ impl Param {
         self
     }
 
-    /// Removes the keys the row [`resets`](Param::resets) when its value in `fields` differs from `before`, the value
-    /// it held before the write.
-    pub(crate) fn drop_dependents(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
-        let Some(options) = self.options.as_deref().filter(|options| !options.resets.is_empty()) else { return };
-        if fields.get(&self.key) != before {
-            for key in &options.resets {
-                fields.remove(key);
-            }
-        }
-    }
-
-    /// The row takes input only while `fields[key]` equals one of `values`; otherwise it is shown disabled.
+    /// Adds a condition: the row takes input only while `fields[key]` equals one of `values` and every other enable
+    /// condition holds; otherwise it is shown disabled.
     #[must_use]
     pub fn enabled_when_in(mut self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
-        self.enable = Enable::When(key.into(), values.into_iter().map(Into::into).collect());
+        self.enabled_when.push((key.into(), values.into_iter().map(Into::into).collect()));
         self
     }
 
-    /// Adds a condition: the row takes input only while `fields[key]` equals one of `values` and every other
-    /// enable condition holds. A missing field does not satisfy it.
+    /// [`enabled_when_in`](Param::enabled_when_in), named for a condition added to others. A missing field does not
+    /// satisfy it.
     #[must_use]
-    pub fn and_enabled_when_in(mut self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
-        self.options.get_or_insert_default().enabled_when_also.push((key.into(), values.into_iter().map(Into::into).collect()));
-        self
+    pub fn and_enabled_when_in(self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
+        self.enabled_when_in(key, values)
     }
 
     /// The row takes input only while the number `fields[key]` is above `bound` (an int reads as a number); otherwise
@@ -994,6 +1105,7 @@ impl Param {
     /// it opens with no value unless [`opens_with`](Param::opens_with) gives one. `draw` reads and writes the
     /// [`DialogFields`] under its key and the keys [`companions`](Param::companions) declares; automation
     /// (`set_json_field`) sets any of those keys to a JSON value, kept as [`FieldValue::Json`] (`null` removes it).
+    /// A row with text that does not parse calls [`CustomContext::unparsed`] to hold OK and Enter.
     pub fn custom(
         key: impl Into<String>,
         label: impl Into<Label>,
@@ -1216,9 +1328,8 @@ impl Param {
     /// The row takes input only while `fields[key]` equals `value`; otherwise it is shown disabled. The one-value case
     /// of [`enabled_when_in`](Param::enabled_when_in).
     #[must_use]
-    pub fn enabled_when(mut self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
-        self.enable = Enable::When(key.into(), vec![value.into()]);
-        self
+    pub fn enabled_when(self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
+        self.enabled_when_in(key, [value])
     }
 
     /// A Browse button after the field of a [`ParamKind::Text`] row. The press comes back as
@@ -1360,7 +1471,8 @@ impl Param {
     }
 
     /// For a [`ParamKind::Radio`] row: the options stand side by side in one row, with no caption over them; the label
-    /// still names the group for assistive technology. Other kinds are unchanged.
+    /// still names the group for assistive technology, and stands beside the options where the form's captions share a
+    /// column (`ParamDialog::caption_column`). Other kinds are unchanged.
     #[must_use]
     pub fn options_in_row(mut self) -> Self {
         self.options.get_or_insert_default().options_in_row = true;
@@ -1502,6 +1614,9 @@ impl Param {
         if self.key == key {
             return self.kind.fits(value) && self.option_allowed(value);
         }
+        if self.picked_color_key() == Some(key) {
+            return matches!(value, FieldValue::Color(_));
+        }
         if let ParamKind::Custom(row) = &self.kind {
             return row.has_companion(key);
         }
@@ -1565,12 +1680,10 @@ impl Param {
         let options = self.options.as_deref();
         let enabled = match &self.enable {
             Enable::Always => true,
-            Enable::When(key, values) => fields.get(key).is_some_and(|held| values.contains(held)),
             Enable::Off => false,
         };
         enabled
-            && options
-                .is_none_or(|options| options.enabled_when_also.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held))))
+            && self.enabled_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held)))
             && options.and_then(|options| options.enabled_above.as_ref()).is_none_or(|(key, bound)| fields.number(key).is_some_and(|n| n > *bound))
             && options.and_then(|options| options.enabled_when_differs.as_ref()).is_none_or(|(a, b)| fields.get(a) != fields.get(b))
     }
@@ -1704,7 +1817,8 @@ pub fn encode(component: f32) -> u8 {
 }
 
 /// Writes `color` into the colour parameter `key` of `params`, or into a key no parameter has when a
-/// [`Param::custom`] row can have asked for it; other keys are ignored. A row with opacity takes the color's RGB and
+/// [`Param::custom`] row or a choice row's colour option ([`Param::option_picks_color`]) can have asked for it; other
+/// keys are ignored. A row with opacity takes the color's RGB and
 /// keeps its opacity, or takes the row's starting opacity when it had no color; `color`'s alpha is not read.
 pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, color: Srgba) {
     let row = params.iter().find(|param| param.key == key);
@@ -1716,7 +1830,8 @@ pub fn set_color_field(params: &[Param], fields: &mut DialogFields, key: &str, c
     }
     let colour_row = row.is_some_and(|param| matches!(param.kind, ParamKind::Color { .. }));
     let custom_request = params.iter().any(|param| matches!(param.kind, ParamKind::Custom(_))) && row.is_none();
-    if colour_row || custom_request {
+    let option_request = params.iter().any(|param| param.picked_color_key() == Some(key));
+    if colour_row || custom_request || option_request {
         fields.set(key, FieldValue::Color(color.to_rgb_array()));
     }
 }
