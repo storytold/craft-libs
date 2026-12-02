@@ -9,7 +9,7 @@
 //! §4) are applied, and so are an MP3's encoder delay and padding from its LAME tag, so a file
 //! decodes to exactly its presentation length.
 
-use super::aiff::{self, AiffParse};
+use super::aiff;
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
@@ -575,8 +575,8 @@ fn open_wav<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
 
 fn open_aiff<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
     match aiff::parse(src) {
-        Ok(AiffParse::Native(l)) => pcm_track(src, Container::Aiff, l.info, l.kind, l.data_start, l.data_len),
-        Ok(AiffParse::Foreign) => None,
+        Ok(Some(l)) => pcm_track(src, Container::Aiff, l.info, l.kind, l.data_start, l.data_len),
+        Ok(None) => None,
         Err(e) => Some(Err(e)),
     }
 }
