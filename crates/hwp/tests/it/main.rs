@@ -133,6 +133,11 @@ fn the_sweep_seed_reads_whole() {
         let objects: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect();
         assert!(objects.iter().any(|o| matches!(o, craft_wordmodel::InlineObject::Group { .. })), "no group");
         assert!(doc.passthrough.contains_key(craft_hwp::FILE_KEY), "the file is kept");
+        // written as a new file, it reads back with its text and table
+        let again = craft_hwp::read(&craft_hwp::write(&doc).unwrap()).unwrap();
+        let back: Vec<&str> = again.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.as_str()).collect();
+        assert!(back.contains(&"한글 문서"), "{back:?}");
+        assert!(again.body.iter().any(|b| b.as_table().is_some()), "the table written");
     }
 }
 
@@ -153,6 +158,26 @@ fn damaged_files_never_panic() {
     hammer(&HammerConfig::new("hwp docinfo records", 200), &info, move |b| {
         let _ = craft_hwp::read(&hwp(b, &s, false));
     });
+}
+
+/// What a damaged file reads as is written as a new file without a panic or a hang. Each case
+/// has longer than a read: a table declaring rows it doesn't hold is read as up to the reader's
+/// budget of made cells (200,000, from a few hundred bytes), and writing that many cells is
+/// bounded but takes seconds in a debug build.
+#[test]
+fn damaged_files_write_without_panicking() {
+    fn read_and_write(b: &[u8]) {
+        if let Ok(doc) = craft_hwp::read(b) {
+            let _ = craft_hwp::write(&doc);
+        }
+    }
+    let config = |label, rounds| HammerConfig::new(label, rounds).with_timeout(std::time::Duration::from_secs(120));
+    let (info, sec) = (doc_info(), section());
+    hammer(&config("hwp file, written", 300), &hwp(&info, &sec, true), read_and_write);
+    let i = info.clone();
+    hammer(&config("hwp section records, written", 400), &sec, move |b| read_and_write(&hwp(&i, b, false)));
+    let s = sec.clone();
+    hammer(&config("hwp docinfo records, written", 200), &info, move |b| read_and_write(&hwp(b, &s, false)));
 }
 
 /// Every `.hwp` in `CRAFT_HWP_SAMPLES` reads, and its body has content. Without the variable the
@@ -182,6 +207,11 @@ fn local_samples_read() {
         assert!(craft_hwp::sniff(&bytes), "sample #{} is not recognised", k + 1);
         let doc = craft_hwp::read(&bytes).unwrap_or_else(|e| panic!("sample #{} did not read: {e}", k + 1));
         assert!(!doc.body.is_empty(), "sample #{} has an empty body", k + 1);
+        // written as a new file, it reads back with as much text
+        let written = craft_hwp::write(&doc).unwrap_or_else(|e| panic!("sample #{} did not write: {e}", k + 1));
+        let again = craft_hwp::read(&written).unwrap_or_else(|e| panic!("sample #{} written did not read: {e}", k + 1));
+        let chars = |d: &craft_wordmodel::Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.chars().count()).sum::<usize>();
+        assert_eq!(chars(&again), chars(&doc), "sample #{}: the body's text, written and read again", k + 1);
     }
-    println!("{} samples read", files.len());
+    println!("{} samples read and written", files.len());
 }

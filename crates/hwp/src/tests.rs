@@ -352,3 +352,44 @@ fn object_placement_follows_hancoms_files() {
     let got: Vec<String> = (0..4).map(wrap).collect();
     assert_eq!(got, ["SQUARE", "TOP_AND_BOTTOM", "BEHIND_TEXT", "IN_FRONT_OF_TEXT"]);
 }
+
+/// A document that never was an HWP becomes an HWP 5.0 file this crate reads back: text, a
+/// numbered paragraph and a table with its text.
+#[test]
+fn new_hwp_holds_the_document() {
+    use craft_wordmodel::props::NumRef;
+    let mut doc = craft_wordmodel::Document::from_text("새 HWP 문서\n목록 항목");
+    let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    if let Some(craft_wordmodel::Block::Para(p)) = doc.body.get_mut(1).map(std::sync::Arc::make_mut) {
+        p.props.numbering = Some(NumRef { num, level: 0 });
+    }
+    let mut t = craft_wordmodel::Table::new(2, 2, 200.0);
+    if let Some(c) = t.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        c.blocks = craft_wordmodel::Document::from_text("칸").body;
+    }
+    doc.body.push(std::sync::Arc::new(craft_wordmodel::Block::Table(t)));
+    doc.body.push(std::sync::Arc::new(craft_wordmodel::Block::Para(craft_wordmodel::Paragraph::default())));
+    let (bytes, report) = crate::write_reported(&doc, &crate::WriteOptions::default()).unwrap();
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(crate::sniff(&bytes) && bytes.starts_with(OLE_SIG));
+    let back = crate::read(&bytes).unwrap();
+    let texts: Vec<String> = back.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("새 HWP 문서")) && texts.iter().any(|t| t.contains("목록 항목")), "{texts:?}");
+    let table = back.body.iter().find_map(|b| b.as_table()).expect("the table");
+    assert!(table.rows.iter().flat_map(|r| &r.cells).any(|c| c.blocks.iter().filter_map(|b| b.as_para()).any(|p| p.text == "칸")));
+    assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text.contains("목록 항목") && p.props.numbering.is_some()), "numbered");
+}
+
+/// A document read from an HWPX, saved as HWP, is written as a new HWP (not into the HWPX it
+/// came from), and reads back with its text.
+#[test]
+fn a_document_from_an_hwpx_is_written_as_a_new_hwp() {
+    let mut doc = craft_wordmodel::Document::from_text("가나다");
+    let hwpx = craft_hwpx::write(&doc).unwrap();
+    doc = craft_hwpx::read(&hwpx).unwrap();
+    assert!(doc.passthrough.contains_key(craft_hwpx::PACKAGE_KEY));
+    let bytes = crate::write(&doc).unwrap();
+    assert!(crate::sniff(&bytes));
+    let back = crate::read(&bytes).unwrap();
+    assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text.contains("가나다")));
+}

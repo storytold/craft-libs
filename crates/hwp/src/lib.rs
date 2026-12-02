@@ -1,5 +1,5 @@
 //! HWP 5.0, the binary format of Hancom Hangul documents: a compound file of record streams,
-//! read into the `craft-wordmodel` document model.
+//! read into the `craft-wordmodel` document model, and written from it.
 //!
 //! The records are rebuilt as the elements an HWPX holds and read by `craft-hwpx`
 //! ([`craft_hwpx::owpml`]), so both formats read the same way. Written from Hancom's public format
@@ -12,11 +12,15 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
+mod docinfo;
+mod enc;
 mod error;
+mod new;
 mod read;
 #[cfg(test)]
 mod tests;
 
+pub use craft_hwpx::{SaveReport, WriteOptions};
 pub use error::HwpError;
 
 /// Where [`read`] keeps the file it read in `Document::passthrough`.
@@ -36,4 +40,23 @@ pub fn read(bytes: &[u8]) -> Result<craft_wordmodel::Document, HwpError> {
     let mut doc = craft_hwpx::owpml::read(rebuilt.header, rebuilt.sections, rebuilt.binaries)?;
     doc.passthrough.insert(FILE_KEY.into(), std::sync::Arc::new(bytes.to_vec()));
     Ok(doc)
+}
+
+/// Write `doc` as a new HWP 5.0 file. It is first written as a new HWPX (`craft_hwpx`) and
+/// that package becomes records, so both formats write the same way. A document read from an HWP
+/// is written anew too: edits aren't yet written into a copy of the file read. What the format or
+/// this writer can't hold is left out and logged (`log::warn!`).
+pub fn write(doc: &craft_wordmodel::Document) -> Result<Vec<u8>, HwpError> {
+    write_with(doc, &WriteOptions::default())
+}
+
+/// [`write`](fn@write) with options (the same as `craft_hwpx`'s).
+pub fn write_with(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Result<Vec<u8>, HwpError> {
+    write_reported(doc, opts).map(|(bytes, _)| bytes)
+}
+
+/// [`write_with`], also returning what the save wrote and what it left out, for an app to show
+/// (what is left out is logged as well).
+pub fn write_reported(doc: &craft_wordmodel::Document, opts: &WriteOptions) -> Result<(Vec<u8>, SaveReport), HwpError> {
+    new::write(doc, opts)
 }

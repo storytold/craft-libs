@@ -16,7 +16,7 @@ use craft_hwpx::owpml::{Binary, Element};
 use crate::error::{HwpError as Error, Result};
 
 /// The character shape languages, as hh:charPr's children name them.
-const LANGS: [&str; 7] = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"];
+pub(crate) const LANGS: [&str; 7] = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"];
 /// The same languages as hh:fontface writes them.
 const FONT_LANGS: [&str; 7] = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"];
 
