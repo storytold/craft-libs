@@ -19,7 +19,7 @@ pub use bar::{MenuBar, MenuBarOutput, MenuBarStyle, MenuHelp, MenuTitle, MenuTit
 pub(crate) use edit::text_menu;
 pub use edit::{EditMenu, EditMenuOutput};
 pub use icon_row::{MenuIcon, MenuIconRow, MenuIconRowOutput};
-pub use item::{ContextMenuShortcuts, MenuItem, MenuItemOutput, MenuItemStyle, MenuShortcut};
+pub use item::{ContextMenuShortcuts, MenuIcons, MenuItem, MenuItemOutput, MenuItemStyle, MenuShortcut};
 pub use level::ValueMark;
 pub use panel::{GroupItem, PanelMenu, PanelMenuOutput, PanelRow};
 #[doc(hidden)]

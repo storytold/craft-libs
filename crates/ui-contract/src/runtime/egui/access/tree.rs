@@ -175,6 +175,11 @@ impl AccessTree {
         self.node(id)?.description()
     }
 
+    /// The state a node reports in words (AccessKit's state description), by key.
+    pub fn state_description_of(&self, key: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(key.0))?.state_description()
+    }
+
     /// The description of a node by key.
     pub fn description_of(&self, key: NodeKey) -> Option<&str> {
         self.lookup(NodeId(key.0))?.description()

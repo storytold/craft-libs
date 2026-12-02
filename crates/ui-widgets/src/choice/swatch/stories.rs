@@ -34,6 +34,19 @@ fn swatch(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::new("Fill", BLUE).show(ui).into()
 }
 
+/// The swatch of an app that sets `SwatchWidth::Wide` at its root: a well wider than it is high, as a desktop colour
+/// button.
+#[story(Swatch<u8>, covers = [], title = "Wide swatch")]
+fn swatch_wide(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwatchWidth::Wide);
+        },
+        |ui| Swatch::new("Fill", BLUE).show(ui).into(),
+    )
+}
+
 /// Opaque, translucent, clear, mixed, selected and disabled, each named by its label.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_states(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

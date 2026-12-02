@@ -1299,6 +1299,22 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog that opens on a single-line field whose text is longer than the field shows the text's start, as a field
+/// nobody has touched does, while the whole text stays selected so typing replaces it.
+#[trial]
+fn a_dialog_that_opens_on_a_long_name_shows_its_start() {
+    let long = "A very long source clip name from the camera card 0001 final take of the second act, scene 14".to_owned();
+    let name = Rc::new(RefCell::new(long.clone()));
+    let mut fixture = first_field_dialog(name.clone(), Rc::new(Cell::new(Some(1.0))), false);
+    fixture.settle();
+    let run = fixture.texts().iter().find(|text| text.text == long).cloned().expect("the name is painted");
+    assert!(run.rect.width() > run.clip.width(), "the name is longer than its field: {run:?}");
+    assert!(run.rect.left() >= run.clip.left() - 0.5, "the name's start shows, not its end: {run:?}");
+    fixture.type_text("7");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "7", "the whole name was selected");
+}
+
 /// A prompt's readers give the title, message, paragraphs and buttons it shows under the same host, without a `Ui`.
 #[trial]
 fn a_prompts_readers_give_what_it_shows() {

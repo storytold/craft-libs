@@ -20,7 +20,7 @@ use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
 use craft_ui::primitives::{IconSpec, Mirror, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::env::{Env, Label, with_env};
-use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::keyframes::{KeyGroup, KeyframeId, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeWords};
@@ -230,8 +230,9 @@ pub enum Cell {
 }
 
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`]: the `LIST`
-/// column resizable and frozen, the `LANE` column filling on the rows' surface, with no zoom bar (the host fits the
-/// view); every property row's lane joins one [`KeyGroup`] and the marquee is resolved after the rows.
+/// column resizable and frozen, the `LANE` column filling on the lane surface ([`TimelineView::lanes`]), with no zoom
+/// bar (the host fits the view); every property row's lane joins one [`KeyGroup`] and the marquee is resolved after the
+/// rows.
 #[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
@@ -339,10 +340,10 @@ impl<'a> PropertyRows<'a> {
         let group = group.shown(dragged);
 
         let overlay = Overlay::keyed(None);
-        // The lanes stand on the rows' surface and show the host's view of the clip: no sunken area and no zoom bar.
-        // The playhead's line runs down the lanes; the host's view stays where it is.
+        // The lanes stand on the view's lane surface down to the foot and show the host's view of the clip: no zoom
+        // bar. The playhead's line runs down the lanes; the host's view stays where it is.
         let area = TimelineView::new(label.clone(), view, format, end)
-            .plain()
+            .lanes()
             .follow(crate::clock::FollowMode::None, false, playhead)
             .header_extent(list_width)
             .overlay(&overlay);
@@ -935,12 +936,11 @@ impl Collection for RowsCollection {
     }
 }
 
-/// The style of a property row: the fills and inks its painting uses.
+/// The style of a property row: the fills and inks its painting uses. A row has no surface of its own: its list cell
+/// stands on the surface under the rows and its lane on the view's lane surface.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RowItemStyle {
-    #[style(surface)]
-    surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
     /// The row's name.
@@ -1007,7 +1007,6 @@ impl Component for RowItem<'_> {
     fn style(cx: &StyleCx<'_>, _: RowItemStyleKey) -> RowItemStyle {
         let color = &cx.tokens.color;
         RowItemStyle {
-            surface: SurfaceLook::new(Stateful::new(cx.color(color.surface.panel))),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             icon: cx.color(color.accent.solid),

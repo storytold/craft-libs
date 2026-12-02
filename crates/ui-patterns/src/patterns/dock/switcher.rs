@@ -154,11 +154,11 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
         // Both kinds show the one select over the same entries and header rows; `Caps` only changes the closed face: the
         // entry's closed label is its upper-cased name, while the list, type-ahead and the accessible value keep the name.
         let (entries, look): (Vec<Entry<String>>, SelectLook) = match kind {
-            SwitcherKind::Select => (named.map(|w| Entry::new(w.id.clone(), w.name.clone())).collect(), look),
+            SwitcherKind::Select => (named.map(|w| Entry::new(w.id.clone(), w.title().to_owned())).collect(), look),
             SwitcherKind::Caps | SwitcherKind::CapsMark => {
                 let folder = env.folder();
                 let look = if kind == SwitcherKind::Caps { SelectLook::Caption } else { SelectLook::Mark };
-                (named.map(|w| Entry::new(w.id.clone(), w.name.clone()).closed_label(folder.to_upper(&w.name))).collect(), look)
+                (named.map(|w| Entry::new(w.id.clone(), w.title().to_owned()).closed_label(folder.to_upper(w.title()))).collect(), look)
             }
         };
         let mut select = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
