@@ -122,10 +122,10 @@ impl<'a> Field<'a> {
     }
 
     /// Shows `lead`, one icon-only control (an inspector's keyframe toggle), in a slot before a beside label, outside
-    /// the label's scope: the label names the field's control, not the lead. The slot hangs in the room before the
-    /// field's start edge, which the caller leaves (an indent), so the labels of a group keep one column whether or
-    /// not each field has a lead, and the leads stand in one column before them. The lead gets the field's body
-    /// context.
+    /// the label's scope: the label names the field's control, not the lead. The slot is a glyph wide, inside the
+    /// field's start edge, and its control shows at its glyph's size (`GlyphRole::Lead`). Every field of a label group
+    /// in which one field has a lead reserves the slot, so the group's labels keep one column and its leads stand in
+    /// one column before them; a group with no lead is unchanged. The lead gets the field's body context.
     #[must_use]
     pub fn leading(mut self, lead: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.leading = Some(Box::new(lead));
@@ -143,11 +143,6 @@ impl Component for Field<'_> {
 
     fn style(_: &StyleCx<'_>, _: FieldStyleKey) -> FieldRowStyle {
         FieldRowStyle::default()
-    }
-
-    /// The lead (`Field::leading`) hangs a control's square and the inline gap past the start edge.
-    fn paint_outset(tokens: &crate::style::UiTokens) -> f32 {
-        tokens.size.control.md + tokens.space.gap.inline
     }
 
     fn sense(&self) -> Sense {

@@ -41,6 +41,9 @@ pub enum GlyphRole {
     /// A stack of small arrow buttons (a gallery's scroll arrows): `size.icon.glyph_sm` whatever the control size, and
     /// a ribbon's small icon side does not widen it.
     Compact,
+    /// The control in a field's lead slot before its label (`ContainerProps::lead`, an inspector's keyframe toggle):
+    /// `size.icon.glyph_sm`, and the button is that glyph's square, so the slot stays a glyph wide.
+    Lead,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.

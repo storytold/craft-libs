@@ -450,10 +450,13 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         GlyphRole::Tool => (icon.md, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
-        GlyphRole::Compact => (icon.glyph_sm, None),
+        GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
     };
-    let side = if cx.glyph_role() == GlyphRole::Compact { side } else { super::small_icon(cx, side) };
+    let fixed = matches!(cx.glyph_role(), GlyphRole::Compact | GlyphRole::Lead);
+    let side = if fixed { side } else { super::small_icon(cx, side) };
+    // A lead slot's button is its glyph's square: the slot before a field's label is a glyph wide.
+    let square = if cx.glyph_role() == GlyphRole::Lead { side } else { super::row_height(cx, cx.control().height) };
     let mut ink = off.text.clone();
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);
@@ -461,7 +464,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let radius = tile_corners(cx, &off);
     IconFace {
         surface: on_surface(cx, &off, on).radius(radius),
-        metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
+        metrics: Metrics::new().min_size(Vec2::splat(square)),
         glyph: IconLook::new(side, ink.on(on.text.off)),
     }
 }

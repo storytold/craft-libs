@@ -1229,6 +1229,9 @@ struct BodyPlan<'p> {
     /// Where the body runs; a measuring run may move it once the control reported its minimum width.
     ran_top: f32,
     label_extra: Vec2,
+    /// The lead slot's reach before a beside label (`lead_step`): the slot and its gap, when the label group around
+    /// the container holds a lead; zero otherwise.
+    lead_reach: f32,
     /// The room a scrolling body's bars take under or beside its content this run: no part of the line.
     bars_inset: Vec2,
 }
@@ -1447,6 +1450,7 @@ impl BodyHooks<'_> {
             caption: 0.0,
             ran_top: 0.0,
             label_extra: Vec2::ZERO,
+            lead_reach: 0.0,
             bars_inset: Vec2::ZERO,
             ctx,
         })
@@ -1568,20 +1572,32 @@ impl BodyHooks<'_> {
         (plan.regions.body, plan.regions.beside) = (placed.body, placed.beside);
     }
 
-    /// The lead slot of a beside label (`ContainerProps::lead`): an icon-only control's square that hangs in the room
-    /// before the row's start edge, a gap away from it, so the label keeps its column and the leads of a group's
-    /// fields stand in one column before their labels, whichever fields have one. It runs before the label step,
-    /// outside the label's scope, so the label names the body's control.
+    /// The lead slot of a beside label (`ContainerProps::lead`): a glyph-wide slot at the row's start edge, inside the
+    /// container's rect, with the inline gap before the label. Every beside-labelled row of a label group reads the
+    /// group's lead column, so when one row has a lead every row's label starts past the slot and the group's labels
+    /// keep one column; a group with no lead reserves nothing. The lead's control shows at its glyph's size
+    /// (`GlyphRole::Lead`). It runs before the label step, outside the label's scope, so the label names the body's
+    /// control.
     fn lead_step<C: Container>(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
-        if !props.lead || !props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
+        plan.lead_reach = 0.0;
+        if !props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
             return;
         }
-        let square = env.control(plan.resolved.size).height;
-        let reach = square + env.tokens.space.gap.inline;
+        let side = env.tokens.size.icon.glyph_sm;
+        let own = if props.lead { side + env.tokens.space.gap.inline } else { 0.0 };
+        let reach = layout::ambient_width(&plan.ctx, &layout::LEAD, own).unwrap_or(own);
+        if reach <= 0.0 {
+            return;
+        }
+        plan.lead_reach = reach;
+        if !props.lead {
+            return;
+        }
         let body = plan.regions.body;
-        let start = if plan.rtl { body.max.x + reach - square } else { body.min.x - reach };
-        let slot = Rect::from_min_size(Pos2::new(start, body.min.y), Vec2::new(square, square));
+        let height = env.control(plan.resolved.size).height;
+        let start = if plan.rtl { body.max.x - side } else { body.min.x };
+        let slot = Rect::from_min_size(Pos2::new(start, body.min.y), Vec2::new(side, height));
         let share = plan.share(false);
         let mut lead_cx = BodyCx::new(
             plan.body_id,
@@ -1594,11 +1610,12 @@ impl BodyHooks<'_> {
             Some(share),
         )
         .with_exiting(self.exiting);
-        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &plan.line_env, gap: plan.gap };
-        let layout = if plan.rtl { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+        let lead_env = plan.line_env.derive_local(|scoped| scoped.glyphs = crate::style::GlyphRole::Lead);
+        let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &lead_env, gap: plan.gap };
+        let layout = egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center).with_main_justify(true);
         let builder = egui::UiBuilder::new().max_rect(slot).layout(layout).scope_id(sub(plan.id, "lead"));
         let mut lead_ui = frame.open(ui, builder, frame.gap);
-        let installed = Env::install_for(&lead_ui, plan.line_env.clone());
+        let installed = Env::install_for(&lead_ui, lead_env.clone());
         comp.lead(&mut lead_ui, &mut lead_cx);
         Env::restore(ui.ctx(), installed);
     }
@@ -1617,7 +1634,9 @@ impl BodyHooks<'_> {
         plan.body_rect = plan.regions.body;
         if let Some(side) = props.label.as_ref() {
             let resolved = plan.resolved;
-            let row = plan.regions.body;
+            // A row of a group with a lead leaves the lead slot before its label.
+            let (body, reach) = (plan.regions.body, plan.lead_reach.min(plan.regions.body.width().max(0.0)));
+            let row = if plan.rtl { body.with_max_x(body.max.x - reach) } else { body.with_min_x(body.min.x + reach) };
             let input = LabelIn {
                 scope: id,
                 owner: id,
@@ -1970,7 +1989,9 @@ impl BodyHooks<'_> {
             let beside = |side: &&label::SideLabel| side.layout != label::FieldLayout::After && label_extra.x > 0.0 && label_extra.y <= 0.0;
             if let (false, true, Some(side)) = (real, env.content.0, props.label.as_ref().filter(beside)) {
                 let column = if matches!(side.kind, label::LabelKind::Glyph(_)) { layout::GLYPHS } else { layout::LABELS };
-                layout::report_beyond(ctx, std::slice::from_ref(&column), label::label_gap(env) + size.x);
+                // A row that leaves the lead slot sits after the lead column too.
+                let columns = if plan.lead_reach > 0.0 { vec![layout::LEAD, column] } else { vec![column] };
+                layout::report_beyond(ctx, &columns, label::label_gap(env) + size.x);
             }
             *size += label_extra;
             // A beside label can wrap below its control. Its full height is part of the row's measured extent.
