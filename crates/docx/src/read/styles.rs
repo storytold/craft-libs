@@ -448,10 +448,13 @@ impl Reader<'_> {
         if let Some(ppr) = l.child("w:pPr") {
             // The left and first-line indents and the number's tab are read above.
             let (para, _) = self.pc.ppr(ppr);
+            let tabs = ppr
+                .child("w:tabs")
+                .map(|t| t.children("w:tab").filter(|t| t.attr("w:val") != Some("num")).take(64).filter_map(props::tab_stop).collect::<Vec<_>>());
             lv.para = craft_wordmodel::ParaProps {
                 style: None,
                 numbering: None,
-                tabs: None,
+                tabs: tabs.filter(|t| !t.is_empty()),
                 indent_left: None,
                 indent_first: None,
                 indent_left_chars: None,
