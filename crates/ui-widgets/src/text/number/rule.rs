@@ -76,6 +76,28 @@ impl Rule {
     }
 }
 
+/// Round to a finite stored f32, choosing the adjacent representable value inward at a range edge.
+/// A range narrower than the gap between f32 values may have no representable value.
+pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let (a, b) = range.map_or((f64::from(f32::MIN), f64::from(f32::MAX)), |r| (*r.start(), *r.end()));
+    let (low, high) = (a.min(b).max(f64::from(f32::MIN)), a.max(b).min(f64::from(f32::MAX)));
+    if low > high {
+        return None;
+    }
+    let mut rounded = value.clamp(low, high) as f32;
+    if f64::from(rounded) < low {
+        rounded = rounded.next_up();
+    }
+    if f64::from(rounded) > high {
+        rounded = rounded.next_down();
+    }
+    let rounded = f64::from(rounded);
+    (rounded.is_finite() && (low..=high).contains(&rounded)).then_some(rounded)
+}
+
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
@@ -118,6 +140,9 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) round_trip_f32: bool,
+    /// The original stored-unit range, before the display rule limits its samples to finite f32.
+    pub(super) stored_range: Option<RangeInclusive<f64>>,
     /// A typed number is cut toward zero to `decimals` instead of rounded.
     pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
@@ -140,6 +165,8 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            round_trip_f32: self.round_trip_f32,
+            stored_range: self.stored_range.clone(),
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
@@ -238,6 +265,18 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
+        // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
+        // spelling is not an edit; range and positive-only checks still apply to the original stored value.
+        if self.round_trip_f32
+            && !self.mixed
+            && !text.trim().is_empty()
+            && text == self.format(start)
+            && let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
         let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         match read {
             Some(number) => {
@@ -246,7 +285,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
-                Ok((V::of_number(self.held(number) / self.scale), note))
+                let stored = self.held(number) / self.scale;
+                let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
+                Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
         }

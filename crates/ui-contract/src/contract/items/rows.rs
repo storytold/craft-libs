@@ -133,7 +133,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if self.source.has_children(at) && !self.source.open(at) {
             return false;
         }
-        let item = sub(cx.core.id, ("key", key_hash(&self.source.key(at))));
+        let item = super::members::item_id(&cx.core.ctx, cx.core.id, &self.source.key(at));
         let group = row_group(item);
         focus::row_has_stops(&cx.core.ctx, group) && focus::enter_row(&cx.core.ctx, group)
     }

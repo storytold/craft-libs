@@ -506,7 +506,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     continue;
                 }
                 let key = self.source.key(at);
-                let item_id = sub(id, ("key", key_hash(&key)));
+                let item_id = super::members::item_id(&ctx, id, &key);
                 let row_group = rows::row_group(item_id);
                 row_groups.push(row_group);
                 let mut row = self.screen(&layout, rect, at, offset, rtl);
@@ -765,7 +765,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 if C::MEMBERS {
                     access::set_focus(&ctx, super::members::item_node(id, &key));
                 } else {
-                    let item_id = sub(id, ("key", key_hash(&key)));
+                    let item_id = super::members::item_id(&ctx, id, &key);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
                     access::set_focus(&ctx, crate::runtime::access::items::focus_node(item_id, lead_child, cell));
                 }
@@ -954,13 +954,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let zoom_at = comp.zoom_anchor(wheel);
         for at in self.visible.clone().filter(|&at| scrolling(at)) {
             let row = layout.rect(at, offset);
-            let item = sub(id, ("key", key_hash(&self.source.key(at))));
+            let item = super::members::item_id(ctx, id, &self.source.key(at));
             placed.note(item, Vec2::new(0.0, row.min.y), row.size());
         }
         // A zoom reflows the rows, so the anchor's row may lie outside the rows this pass built: the layout still
         // knows where it is.
         if let (Some(child), None) = (named, placed.anchor) {
-            let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| sub(id, ("key", key_hash(&source.key(at)))) == child);
+            let away = (0..source.len()).filter(|&at| scrolling(at)).find(|&at| super::members::item_id(ctx, id, &source.key(at)) == child);
             if let Some(at) = away {
                 let row = layout.rect(at, offset);
                 placed.note(child, Vec2::new(0.0, row.min.y), row.size());
@@ -982,7 +982,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let point = self.xf.map_or(point, |map| map.to_layer(point));
             let under = self.visible.clone().filter(|&at| scrolling(at)).find(|&at| self.screen(layout, rect, at, offset, rtl).contains(point));
             if let Some(at) = under {
-                let child = sub(id, ("key", key_hash(&source.key(at))));
+                let child = super::members::item_id(ctx, id, &source.key(at));
                 self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, layout.rect(at, offset).min.y) });
             }
         }
