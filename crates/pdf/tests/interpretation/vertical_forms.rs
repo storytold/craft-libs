@@ -49,7 +49,7 @@ fn vertical_bracket() -> u16 {
     face.glyph_index_by_name("uni300C.vert").expect("the fixture has a vertical 「").0
 }
 
-fn u16s(values: &[u16]) -> Vec<u8> {
+pub(super) fn u16s(values: &[u16]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
@@ -124,7 +124,7 @@ fn cmap(character: char, glyph: u16) -> Vec<u8> {
 }
 
 /// The font file `font` with its table `tag` replaced by `table` (or added, or, for `None`, removed).
-fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
     let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
     let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
         .map(|i| {

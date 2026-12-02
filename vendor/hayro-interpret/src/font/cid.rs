@@ -20,6 +20,7 @@ use skrifa::raw::collections::int_set::Domain;
 use skrifa::raw::tables::gsub::{ExtensionSubtable, Gsub, SingleSubst, SubstitutionLookup};
 use skrifa::raw::tables::post::DEFAULT_GLYPH_NAMES;
 use skrifa::raw::types::Tag;
+use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -66,6 +67,9 @@ pub(crate) struct Type0Font {
     /// gives glyph indexes in the author's font, which numbers its first 258 glyphs in the
     /// standard Macintosh order of the TrueType `post` table (#5889, #6449).
     mac_glyph_order: bool,
+    /// Craft patch (named CID face): the resolver gave the font the descendant names, so a CID
+    /// is that font's glyph index; see [`named_true_type`].
+    named_face: bool,
 }
 
 impl Type0Font {
@@ -95,8 +99,22 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
-        let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
-            Some(ft) => (ft, false, false),
+        let embedded = FontType::new(&font_descriptor);
+        let named = embedded
+            .is_none()
+            .then(|| {
+                named_true_type(
+                    dict,
+                    &descendant_font,
+                    &font_descriptor,
+                    character_collection.as_ref(),
+                    font_resolver,
+                )
+            })
+            .flatten();
+        let named_face = named.is_some();
+        let (font_type, fallback, _is_standard_fallback) = match embedded.or(named) {
+            Some(ft) => (ft, named_face, false),
             None => {
                 let (query, is_standard) =
                     if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
@@ -217,6 +235,7 @@ impl Type0Font {
             vertical_forms,
             identity_to_unicode,
             mac_glyph_order,
+            named_face,
         })
     }
 
@@ -232,6 +251,12 @@ impl Type0Font {
         } else {
             code
         };
+
+        // Craft patch (named CID face): the named font's own glyph, which the text may not tell
+        // (a ligature, an alternate, a letter the `ToUnicode` map decomposes).
+        if self.named_face {
+            return self.cid_to_gid_map.map(cid as u16);
+        }
 
         if self.fallback
             && let Some(glyph) = self.map_via_unicode(to_unicode_key, cid)
@@ -1040,6 +1065,65 @@ fn without_mt(name: &str) -> &str {
         .and_then(|stem| Some((name.get(..stem)?, name.get(stem..)?)))
         .filter(|(_, suffix)| suffix.eq_ignore_ascii_case("MT"))
         .map_or(name, |(stem, _)| stem)
+}
+
+/// Craft patch (named CID face): the font itself, for a TrueType CIDFont (`CIDFontType2`) the PDF
+/// doesn't embed whose CIDs aren't of an Adobe character collection: `Identity`, or a producer's
+/// own. Such CIDs are glyph indexes in the author's font (ISO 32000-1 §9.7.4.2 leaves glyph
+/// selection for a non-embedded TrueType CIDFont to the reader), so only that font draws them
+/// all. Only fonts a standard font would stand in for are asked about (other names already reach
+/// the resolver). The resolver is asked for it by the descendant's name, and its answer is kept
+/// only when one of the face's names is that name; otherwise, as before, a standard font stands
+/// in.
+fn named_true_type(
+    dict: &Dict<'_>,
+    descendant: &Dict<'_>,
+    descriptor: &Dict<'_>,
+    collection: Option<&CharacterCollection>,
+    font_resolver: &FontResolverFn,
+) -> Option<FontType> {
+    let true_type = descendant
+        .get::<Name<'_>>(SUBTYPE)
+        .is_some_and(|s| s.deref() == CID_FONT_TYPE2);
+    if !true_type
+        || collection.is_some_and(|cc| cc.family.ucs2_cmap().is_some())
+        || select_standard_font(dict, descriptor).is_none()
+    {
+        return None;
+    }
+    let mut query = FallbackFontQuery::with_descriptor(descendant, Some(descriptor.clone()));
+    query.character_collection = collection.cloned();
+    let wanted = face_key(query.post_script_name.as_deref()?);
+    if wanted.is_empty() {
+        return None;
+    }
+    let (data, index) = font_resolver(&FontQuery::Fallback(query))?;
+    let blob = OpenTypeFontBlob::new(data, index)?;
+    names_face(blob.font_ref(), &wanted).then_some(FontType::OpenType(blob))
+}
+
+/// Whether the face's PostScript, full, family or typographic family name is `wanted`, a
+/// [`face_key`].
+fn names_face(font: &FontRef<'_>, wanted: &str) -> bool {
+    [
+        StringId::POSTSCRIPT_NAME,
+        StringId::FULL_NAME,
+        StringId::FAMILY_NAME,
+        StringId::TYPOGRAPHIC_FAMILY_NAME,
+    ]
+    .into_iter()
+    .flat_map(|id| font.localized_strings(id))
+    .any(|name| face_key(&name.to_string()) == wanted)
+}
+
+/// A font name to compare: no `,Style` suffix, ASCII letters and digits only, lowercase
+/// (`Arial,Bold` and `arial` are the same face name; `ArialMT` and `Arial MT` too).
+fn face_key(name: &str) -> String {
+    let name = name.split_once(',').map_or(name, |(face, _)| face);
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// PdfCraft patch: the largest CID (ISO 32000-2 §9.7.2; CIDs are at most two bytes).

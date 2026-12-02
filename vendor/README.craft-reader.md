@@ -85,6 +85,16 @@ fixture `Tiny-glyf.ttf` as the substitute instead of PdfCraft's bundled Inter. T
 are not in #7665: the UCS-2 CMaps alone decide when a resolver lacks the UTF-16 ones, and a script
 that lists no vertical feature leaves the lookups to `DFLT`, then to every script of the face.
 
+A craft-libs patch, labeled `Craft patch (named CID face)` in code comments, draws a TrueType
+CIDFont (`CIDFontType2`) that the PDF doesn't embed, whose name a standard font stands in for
+(Arial, Times New Roman) and whose CIDs aren't of an Adobe character collection, with the font
+it names when the font resolver has it. Such CIDs are glyph indexes in the author's font, so the
+CID is that font's glyph index, ahead of the `ToUnicode` route. The resolver gets a
+`FontQuery::Fallback` named by the descendant's `/BaseFont`, and its answer is kept only when one
+of the face's PostScript, full, family or typographic family names is that name, so a resolver
+that answers every query keeps the standard stand-in. Tests: `crates/pdf/tests/interpretation/named_cid_face.rs`,
+with the fonts-build fixture `Tiny-glyf.ttf` renamed in memory.
+
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
 takes a luminosity soft mask whose group is DeviceCMYK from the group's inks: ISO 32000-2
 §11.6.5.2 and §10.4.2.2 give `1 - min(1, 0.3c + 0.59m + 0.11y + k)`, where the colors as
