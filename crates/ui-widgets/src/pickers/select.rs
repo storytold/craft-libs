@@ -20,7 +20,7 @@ use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
 use crate::list::{List, ListRow, ThumbAspect};
 use crate::menu::Menu;
-use crate::primitives::ContentPainterCx;
+use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusMove;
 use crate::runtime::overlay::CloseReason;
@@ -81,6 +81,10 @@ pub enum SelectLook {
     /// a row's values that takes no more room than its value (an effect property's blend mode). It changes width with
     /// the pick.
     Fitted,
+    /// A label: the face's text in the caption type role with the select's [`mark`](Select::mark) after it in place
+    /// of the chevron, on no box, as wide as the entry it shows. No edge shows while it is open or focused; keyboard
+    /// focus shows the one focus ring. An app header's workspace switcher that reads as the workspace's name.
+    Mark,
 }
 
 impl SelectLook {
@@ -88,7 +92,7 @@ impl SelectLook {
     fn fits_pick(self) -> bool {
         match self {
             SelectLook::Field | SelectLook::Filled => false,
-            SelectLook::Quiet | SelectLook::Caption | SelectLook::Fitted => true,
+            SelectLook::Quiet | SelectLook::Caption | SelectLook::Fitted | SelectLook::Mark => true,
         }
     }
 
@@ -96,7 +100,7 @@ impl SelectLook {
     fn role(self) -> TypeRole {
         match self {
             SelectLook::Field | SelectLook::Quiet | SelectLook::Filled | SelectLook::Fitted => TypeRole::Body,
-            SelectLook::Caption => TypeRole::Caption,
+            SelectLook::Caption | SelectLook::Mark => TypeRole::Caption,
         }
     }
 }
@@ -209,6 +213,9 @@ pub struct Select<'a, T: Value + 'static> {
     #[style_key]
     #[prop]
     look: SelectLook,
+    /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
+    #[prop]
+    mark: Option<IconSpec<'static>>,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -233,6 +240,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             header_menu: None,
             list_actions: None,
             look: SelectLook::Field,
+            mark: None,
         }
         .label(label)
     }
@@ -264,8 +272,16 @@ impl<'a, T: Value + 'static> Select<'a, T> {
 
     /// The face of `text`, with the picture's room before it, or the picture alone, when the select has a picture.
     fn sized_face(&self, text: Label, picture: bool, fit: bool) -> SelectFace<'static> {
-        let face = SelectFace::new(text).fit(fit).role(self.look.role());
+        let face = self.marked(SelectFace::new(text).fit(fit).role(self.look.role()));
         if self.picture.is_some() && picture { face.thumb(self.picture_aspect, |_, _| {}).name(!self.picture_only) } else { face }
+    }
+
+    /// `face` with the glyph in place of its chevron: the mark of a [`SelectLook::Mark`] select.
+    fn marked<'f>(&self, face: SelectFace<'f>) -> SelectFace<'f> {
+        match self.mark.clone().filter(|_| self.look == SelectLook::Mark) {
+            Some(mark) => face.mark(mark),
+            None => face,
+        }
     }
 
     /// Sets the value to the entry at `at` unless it is the value already.
@@ -332,6 +348,13 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
+/// The closed box of a [`SelectLook::Mark`] select: no fill at rest, the hover fill under the pointer, and no edge, so
+/// the framework's focus ring marks keyboard focus.
+fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
+    let (rest, hover) = (cx.color(craft_theme::Rgba::TRANSPARENT), cx.color(cx.tokens.color.state.hover));
+    SurfaceLook::new(Stateful::new(rest).off(States::new(rest, hover, hover, rest))).radius(cx.surface(SurfaceKind::Well).radius)
+}
+
 /// The stop a move over the closed field reaches: `stops` are the positions of the stepped entries and `from` the
 /// position of the current value.
 fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
@@ -357,6 +380,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             SelectLook::Field | SelectLook::Fitted => (cx.dropdown(), 0.0),
             SelectLook::Quiet | SelectLook::Caption => (borderless(cx, cx.tokens.color.surface.panel), cx.tokens.size.length.short),
             SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
+            SelectLook::Mark => (label_box(cx), 0.0),
         };
         let role = key.look.role();
         SelectStyle {
@@ -584,7 +608,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
-        let mut face = SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role());
+        let mut face = self.marked(SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role()));
         if let Some(icon) = held.and_then(|at| self.entries[at].icon_spec()) {
             face = face.leading(icon.clone());
         }

@@ -1452,10 +1452,7 @@ fn a_labelled_pane_lines_up_only_its_own_switches() {
         .find(|rect| rect.width() < v1.width() && v1.contains(rect.center()) && rect.left() > panel.in_row("Toggle track targeting", v1).rect.right())
         .expect("V1's name column has its node");
     assert!(name.left() <= mute.rect.left() + 0.5, "V1's name column begins where A1's Mute does: {name:?} against {:?}", mute.rect);
-    assert!(
-        (panel.shown_row(V1).lane_left - panel.shown_row(A1).lane_left).abs() < 0.01,
-        "both panes' lanes begin at one x"
-    );
+    assert!((panel.shown_row(V1).lane_left - panel.shown_row(A1).lane_left).abs() < 0.01, "both panes' lanes begin at one x");
 }
 
 /// The labelled headers fit their widest name with its digits as the widest digit: renumbering a track leaves the lanes

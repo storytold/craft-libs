@@ -208,7 +208,8 @@ impl Component for ToggleButton<'_> {
         } else {
             icon.color = icon.color.on(on.text.off);
             // A labelled switch that is a solid tile while on is a tile at rest too: as tight as one, its label centred.
-            let metrics = if key.active_look == Some(super::ActiveLook::Solid) { face::tile_metrics(cx) } else { face::metrics_of(cx, &off, key.arrangement) };
+            let metrics =
+                if key.active_look == Some(super::ActiveLook::Solid) { face::tile_metrics(cx) } else { face::metrics_of(cx, &off, key.arrangement) };
             (face::on_surface(cx, &off, &on), metrics)
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
