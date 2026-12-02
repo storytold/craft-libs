@@ -25,6 +25,7 @@ struct Take {
     first: usize,
     last: usize,
     marks: Vec<ScriptMarkInfo>,
+    timing: bool,
 }
 
 struct Setup {
@@ -66,7 +67,7 @@ impl Doc {
 }
 
 fn take(id: u64, first: usize, last: usize, marks: &[(u64, usize)]) -> Take {
-    Take { id, first, last, marks: marks.iter().map(|(mark, row)| ScriptMarkInfo::new(*mark, *row)).collect() }
+    Take { id, first, last, marks: marks.iter().map(|(mark, row)| ScriptMarkInfo::new(*mark, *row)).collect(), timing: false }
 }
 
 /// The caller's id of row `at`, which the row keys carry.
@@ -126,8 +127,10 @@ fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
             .setups
             .iter()
             .map(|setup| {
-                let takes =
-                    setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
+                let takes = setup
+                    .takes
+                    .iter()
+                    .map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks).timing(take.timing));
                 ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
             })
             .collect();
@@ -477,6 +480,57 @@ fn an_access_click_on_the_open_editor_stays_in_its_field() {
     fixture.type_text(" More").settle();
     let text = doc.borrow().edit.as_ref().map(|edit| edit.text.clone()).unwrap_or_default();
     assert!(text.contains("More"), "the field kept the focus and the typing: {text:?}");
+}
+
+/// A take whose rows are being timed makes each candle row one button that times its row: a click on the row, on its
+/// mark too, and an AccessKit click report `TimeRow`, never a pick, a cue or an open; the take has no ends or marks to
+/// press, a Cmd drag down its candle moves nothing, and each row is named for the mark it records. Another take keeps
+/// its parts.
+#[trial]
+fn a_take_being_timed_times_the_clicked_row_and_offers_nothing_else() {
+    let mut timed = take(1, 1, 3, &[(70, 2)]);
+    timed.timing = true;
+    let doc = Doc::of(&["One.", "Two.", "Three.", "Four.", "Five."]).setup(1, 0, vec![timed, take(2, 1, 3, &[(80, 2)])]);
+    let (mut fixture, _, events) = script(doc, vec2(700.0, 500.0));
+    assert!(!has(&fixture, "script.take.1.topHandle") && !has(&fixture, "script.take.1.bottomHandle"), "the timed take has no ends");
+    assert!(!has(&fixture, "script.mark.70"), "nor a mark to press");
+    assert!(has(&fixture, "script.take.2.topHandle") && has(&fixture, "script.mark.80"), "the other take keeps its parts");
+
+    let key = format!("script.take.1.line.{}", row_id(2));
+    let node = *fixture.tree().find_key(&key).first().unwrap_or_else(|| panic!("{key} has a node"));
+    let name = fixture.tree().name_of(node).unwrap_or_default().to_owned();
+    assert!(name.starts_with("Record script mark on row 3"), "the row is named for the mark it records: {name:?}");
+
+    let row = must(&fixture, &key);
+    events.borrow_mut().clear();
+    // Two clicks in a row: the second is a double click on a take that is not being timed.
+    fixture.click_at(row.center()).click_at(row.center()).settle();
+    {
+        let events = events.borrow();
+        assert!(events.iter().any(|event| matches!(event, ScriptEvent::TimeRow { take: 1, row: 2 })), "the click timed the row: {events:?}");
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                ScriptEvent::ClickTake { .. } | ScriptEvent::ClickMark { .. } | ScriptEvent::OpenTake { .. } | ScriptEvent::OpenMark { .. }
+            )),
+            "and picked, cued or opened nothing: {events:?}"
+        );
+    }
+
+    events.borrow_mut().clear();
+    let first = must(&fixture, &format!("script.take.1.line.{}", row_id(1)));
+    fixture.hold(Modifiers::COMMAND).drag_at(first.center(), vec2(0.0, row.center().y - first.center().y));
+    fixture.hold(Modifiers::NONE).settle();
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, ScriptEvent::Edge { .. } | ScriptEvent::Mark { .. } | ScriptEvent::Lasso { .. })),
+        "a drag down the timed candle moved nothing: {:?}",
+        events.borrow()
+    );
+
+    events.borrow_mut().clear();
+    let target = target_at(&fixture, &key, row.center());
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &target).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, ScriptEvent::TimeRow { take: 1, row: 2 })), "an AccessKit click timed it too");
 }
 
 /// A take's end lies over a thumbnail that covers it: a Cmd drag from where the two overlap moves the end, not the
