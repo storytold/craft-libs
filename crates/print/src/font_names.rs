@@ -392,4 +392,4 @@ fn spelling(platform: u16, encoding: u16) -> Option<Text> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

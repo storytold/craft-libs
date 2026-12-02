@@ -18,7 +18,7 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
-mod media;
+pub(crate) mod media;
 #[cfg(unix)]
 pub use media::media_catalog;
 pub use media::{CustomMediaRange, MediaCatalog, MediaSize, media_catalog_at};

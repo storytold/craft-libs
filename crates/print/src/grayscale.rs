@@ -299,4 +299,4 @@ fn grey_image(stream: &Stream, budget: &mut DecodeBudget) -> Option<Option<Strea
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -369,4 +369,4 @@ fn parse_media_reply(reply: &[u8]) -> Result<MediaCatalog, Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
