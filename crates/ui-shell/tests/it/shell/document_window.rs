@@ -360,3 +360,98 @@ fn a_window_raised_after_a_carried_raise_comes_in_front_of_it() {
     assert_eq!(tops.get().0, layer("Second.psd"), "the window raised last stays in front once its raise ends");
     assert_eq!(tops.get().1, layer("First.psd"), "the window raised first is in front of the one that showed as it was raised");
 }
+
+/// A native window's outer position and content size are the placement its caller can feed back to first_placed.
+/// System borders must not become extra content size after each move or resize (vectorcraft#10505).
+#[trial]
+fn a_native_document_window_round_trips_placement_without_growing_its_content() {
+    for scale in [1.0, 1.25, 2.0] {
+        let windows = Windows::new();
+        let initial = Rect::from_min_size(pos2(100.0, 70.0), vec2(600.0, 400.0));
+        let mut place = initial;
+        let facts = |place: Rect| ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(place.min + vec2(8.0, 30.0), place.size())),
+            outer_rect: Some(Rect::from_min_size(place.min, place.size() + vec2(16.0, 38.0))),
+            native_pixels_per_point: Some(scale),
+            ..ViewportInfo::default()
+        };
+        let first = placed_frame(&windows, facts(initial), &mut place).0;
+        let opening = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Placed document"));
+        assert!(
+            opening.and_then(|(_, builder)| builder.inner_size).is_some_and(|size| near(size, initial.size())),
+            "first_placed opens with the caller's content size, before any native placement report"
+        );
+        for _ in 0..3 {
+            placed_frame(&windows, facts(initial), &mut place);
+        }
+        for target in [initial.translate(vec2(45.0, 25.0)), Rect::from_min_size(pos2(145.0, 95.0), vec2(730.0, 470.0))] {
+            let mut reported = false;
+            for _ in 0..4 {
+                let (_, changed) = placed_frame(&windows, facts(target), &mut place);
+                reported |= changed.is_some();
+            }
+            assert!(reported, "the native move or resize reaches the caller at scale {scale}");
+            assert!(near(place.min.to_vec2(), target.min.to_vec2()), "the native outer position is preserved: {place:?} vs {target:?}");
+            assert!(near(place.size(), target.size()), "borders do not enter the caller's content size: {place:?} vs {target:?}");
+            for _ in 0..4 {
+                let (out, _) = placed_frame(&windows, facts(target), &mut place);
+                assert!(
+                    !out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && matches!(command, ViewportCommand::InnerSize(_))),
+                    "feeding the reported placement back must not repeatedly enlarge the window: {:?}",
+                    out.commands
+                );
+            }
+        }
+    }
+}
+
+/// Maximizing, minimizing or entering full screen does not replace the normal placement an app keeps for restore.
+#[trial]
+fn a_native_document_window_keeps_its_normal_placement_until_restored() {
+    let windows = Windows::new();
+    let normal_place = Rect::from_min_size(pos2(100.0, 70.0), vec2(600.0, 400.0));
+    let normal_info = ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(pos2(108.0, 100.0), normal_place.size())),
+        outer_rect: Some(Rect::from_min_size(normal_place.min, normal_place.size() + vec2(16.0, 38.0))),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    let mut place = normal_place;
+    for _ in 0..4 {
+        placed_frame(&windows, normal_info.clone(), &mut place);
+    }
+    for state in ["maximized", "minimized", "fullscreen"] {
+        let mut info = ViewportInfo {
+            inner_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+            outer_rect: Some(Rect::from_min_size(pos2(-8.0, -30.0), vec2(1616.0, 938.0))),
+            ..normal_info.clone()
+        };
+        match state {
+            "maximized" => info.maximized = Some(true),
+            "minimized" => info.minimized = Some(true),
+            _ => info.fullscreen = Some(true),
+        }
+        for _ in 0..3 {
+            let (_, reported) = placed_frame(&windows, info.clone(), &mut place);
+            assert_eq!(reported, None, "a {state} window does not replace the caller's normal placement");
+        }
+        assert_eq!(place, normal_place);
+        for _ in 0..4 {
+            placed_frame(&windows, normal_info.clone(), &mut place);
+        }
+        assert_eq!(place, normal_place, "restoring keeps the normal content size and outer position");
+    }
+}
+
+fn placed_frame(windows: &Windows, info: ViewportInfo, place: &mut Rect) -> (craft_ui_test_kit::windows::Out, Option<Rect>) {
+    windows.child_info(info);
+    let mut reported = None;
+    let out = windows.frame(vec![], vec![], |ui| {
+        let shown = DocumentWindow::new("Placed document").id_salt("placed-document").first_placed(*place).show(ui, |_, _| {});
+        if let Some(rect) = shown.output.placed {
+            *place = rect;
+            reported = Some(rect);
+        }
+    });
+    (out, reported)
+}
