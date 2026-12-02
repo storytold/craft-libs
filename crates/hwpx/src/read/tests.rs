@@ -271,6 +271,91 @@ fn a_picture_mirrored_by_its_matrix_reads_mirrored() {
     assert_eq!(read("1"), Some(false), "hp:flip alone");
 }
 
+/// Picture sizes of a BMP with the old 12-byte core header are its 16-bit fields. Before, the
+/// width took both and the height the planes and bit depth.
+#[test]
+fn a_core_header_bmp_has_its_size() {
+    let mut bmp = b"BM".to_vec();
+    bmp.extend([0u8; 12]);
+    bmp.extend(12u32.to_le_bytes());
+    bmp.extend(40u16.to_le_bytes());
+    bmp.extend(30u16.to_le_bytes());
+    bmp.extend(1u16.to_le_bytes());
+    bmp.extend(24u16.to_le_bytes());
+    assert_eq!(super::media::pixel_size(&bmp), Some((40, 30)));
+}
+
+/// A colour is six or eight hex digits, all of them; `#ZZ112233` isn't one. Before, only the last
+/// six were looked at.
+#[test]
+fn colours_are_checked_whole() {
+    assert_eq!(crate::header::color(Some("#ZZ112233")), None);
+    assert_eq!(crate::header::color(Some("#FF112233")).as_deref(), Some("112233"));
+    assert_eq!(crate::header::color(Some("#112233")).as_deref(), Some("112233"));
+}
+
+/// Paragraph shapes read whole: a zero first-line indent, a cleared style tab stop, Latin words
+/// allowed to break, and the Hangul wrap, each set on the paragraph so its style's doesn't show
+/// through. Before, a zero indent and a missing tab stop let the style's show, and the Latin
+/// setting wasn't read.
+#[test]
+fn paragraph_shapes_read_whole() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hh:refList><hh:tabProperties itemCnt="3"><hh:tabPr id="0"/><hh:tabPr id="1"><hh:tabItem pos="7200" type="LEFT" leader="NONE"/></hh:tabPr><hh:tabPr id="2"><hh:tabItem pos="14400" type="LEFT" leader="NONE"/></hh:tabPr><hh:tabPr id="2" autoTabRight="0"><hh:tabItem pos="14400" type="LEFT" leader="NONE"/></hh:tabPr></hh:tabProperties><hh:paraProperties itemCnt="2"><hh:paraPr id="0" tabPrIDRef="1"><hh:margin><hc:intent value="-2000" unit="HWPUNIT"/></hh:margin></hh:paraPr><hh:paraPr id="1" tabPrIDRef="2"><hh:breakSetting breakLatinWord="BREAK_WORD" breakNonLatinWord="KEEP_WORD"/><hh:margin><hc:intent value="0" unit="HWPUNIT"/></hh:margin></hh:paraPr></hh:paraProperties><hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0"/></hh:styles></hh:refList></hh:head>"#;
+    let sec = format!(r#"<hs:sec {NS}><hp:p paraPrIDRef="1" styleIDRef="0"><hp:run><hp:t>글</hp:t></hp:run></hp:p></hs:sec>"#);
+    let doc = read_bytes(&hwpx_with(head, &sec)).unwrap();
+    let p = doc.body.iter().find_map(|b| b.as_para()).expect("the paragraph");
+    assert_eq!(p.props.indent_first, Some(0.0), "no first-line indent, not the style's hanging one");
+    let tabs = p.props.tabs.clone().unwrap_or_default();
+    assert!(tabs.iter().any(|t| t.pos == 144.0 && t.align == craft_wordmodel::props::TabAlign::Left), "its own stop: {tabs:?}");
+    assert!(tabs.iter().any(|t| t.pos == 72.0 && t.align == craft_wordmodel::props::TabAlign::Clear), "the style's cleared: {tabs:?}");
+    assert_eq!(p.props.word_wrap, Some(false), "Latin words may break");
+    assert_eq!(p.props.keep_hangul_words, Some(true), "Hangul words wrap whole");
+}
+
+/// A field's guide text counts its length in UTF-16 units, as written: a character past the BMP
+/// is two. Before, it counted characters and took the delimiter after it.
+#[test]
+fn a_guide_text_length_counts_utf16_units() {
+    let el = crate::xml::parse(
+        "<hp:fieldBegin xmlns:hp=\"http://www.hancom.co.kr/hwpml/2011/paragraph\"><hp:parameters><hp:stringParam name=\"Command\">Clickhere:set:20:Direction:wstring:3:A\u{1F600};HelpState:wstring:0:</hp:stringParam></hp:parameters></hp:fieldBegin>".as_bytes(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(super::text::click_here_guide(&el), "A\u{1F600}");
+}
+
+/// A namespace declared after the 256th attribute of an element still binds its prefix. Before,
+/// attributes were cut to 256 before the declarations were looked for.
+#[test]
+fn late_namespace_declarations_count() {
+    let attrs: String = (0..300).map(|k| format!(" a{k}=\"{k}\"")).collect();
+    let xml = format!(
+        r#"<x:sec{attrs} xmlns:x="http://www.hancom.co.kr/hwpml/2011/section" xmlns:q="http://www.hancom.co.kr/hwpml/2011/paragraph"><q:p/></x:sec>"#
+    );
+    let root = crate::xml::parse(xml.as_bytes(), false).unwrap();
+    assert_eq!(root.tag, "hs:sec");
+    assert!(root.find("hp:p").is_some(), "{:?}", root.children.iter().map(|c| &c.tag).collect::<Vec<_>>());
+}
+
+/// The last paragraph of a cell holding a line break isn't laid out as one line, even when its
+/// text is narrow and there's no layout cache. Before, the break wasn't seen and the paragraph
+/// took the one-line spacing.
+#[test]
+fn a_line_break_is_two_lines_in_a_cell() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:lineSpacing type="PERCENT" value="200" unit="HWPUNIT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+    let cell = |t: &str| {
+        format!(
+            r#"<hp:tbl rowCnt="1" colCnt="1"><hp:sz width="40000" height="2000"/><hp:pos treatAsChar="1"/><hp:tr><hp:tc><hp:subList><hp:p paraPrIDRef="0"><hp:run><hp:t>{t}</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="40000" height="2000"/></hp:tc></hp:tr></hp:tbl>"#
+        )
+    };
+    let spacing = |t: &str| {
+        let doc = read_bytes(&hwpx_with(head, &format!(r#"<hs:sec {NS}><hp:p><hp:run>{}</hp:run></hp:p></hs:sec>"#, cell(t)))).unwrap();
+        let t = doc.body.iter().find_map(|b| b.as_table()).expect("the table");
+        t.rows[0].cells[0].blocks.iter().find_map(|b| b.as_para()).and_then(|p| p.props.line_spacing)
+    };
+    assert_ne!(spacing("가<hp:lineBreak/>나"), spacing("가나"), "two lines keep their spacing");
+}
+
 #[test]
 fn package_finds_sections() {
     let bytes = hwpx(&format!(r#"<hs:sec {NS}><hp:p/></hs:sec>"#));

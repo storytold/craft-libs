@@ -26,14 +26,8 @@ pub fn trunc(x: f64) -> i64 {
 }
 
 fn clamp_i64(x: f64) -> i64 {
-    // i64 bounds as f64 are inexact at the top; saturate instead of overflowing.
-    if x >= 9.2e18 {
-        i64::MAX
-    } else if x <= -9.2e18 {
-        i64::MIN
-    } else {
-        x as i64
-    }
+    // a float-to-int cast saturates at i64's bounds
+    x as i64
 }
 
 /// HWPUNIT -> twips.

@@ -499,17 +499,15 @@ impl Converter<'_> {
                 _ => 0,
             };
         }
-        // Korean words wrap as the paragraph shape says, on each paragraph made of it; each
-        // piece notes where it came from
+        // each piece notes where it came from
         if let Some(ord) = p.get(ORDINAL) {
             let mut piece = 0;
             for b in blocks.iter_mut() {
-                if let Blk::P(bp) = b {
-                    bp.props.keep_hangul_words = Some(ctx.pp.keep_words);
-                    if bp.origin.is_none() {
-                        bp.origin = Some(Arc::from(format!("{}:{ord}:{piece}", self.sec_index)));
-                        piece += 1;
-                    }
+                if let Blk::P(bp) = b
+                    && bp.origin.is_none()
+                {
+                    bp.origin = Some(Arc::from(format!("{}:{ord}:{piece}", self.sec_index)));
+                    piece += 1;
                 }
             }
         }
@@ -534,6 +532,28 @@ impl Converter<'_> {
             && style.is_some()
         {
             props.style = Some(props::style_id(num(Some(sid))));
+        }
+        // The shape's tab stops are all of them: a stop of its style's that it doesn't have is
+        // cleared (the model adds a paragraph's stops to its style's).
+        if let Some(st) = style {
+            let own: Vec<i64> = self.h.tab_prs.get(&ctx.pp.tab_pr).map(|t| t.iter().map(|t| tw(t.pos)).collect()).unwrap_or_default();
+            let inherited = self.h.para_pr(Some(&st.para_pr.to_string())).tab_pr;
+            let cleared: Vec<craft_wordmodel::props::TabStop> = self
+                .h
+                .tab_prs
+                .get(&inherited)
+                .into_iter()
+                .flatten()
+                .filter(|t| t.pos > 0 && !own.contains(&tw(t.pos)))
+                .map(|t| craft_wordmodel::props::TabStop {
+                    pos: props::pt(tw(t.pos)),
+                    align: craft_wordmodel::props::TabAlign::Clear,
+                    leader: Default::default(),
+                })
+                .collect();
+            if !cleared.is_empty() {
+                props.tabs.get_or_insert_with(Vec::new).extend(cleared);
+            }
         }
         P { props, mark: ctx.mark.clone(), items, spacing: Some(spacing), ..P::default() }
     }
@@ -604,7 +624,9 @@ impl Converter<'_> {
                 .collect();
             let em = font_h as f64 / 5.0;
             let width: f64 = text.chars().map(|ch| if ch as u32 >= 0x1100 { em } else { em * 0.6 }).sum();
-            one_line = !text.contains('\n') && width <= text_width as f64 * 0.9;
+            // (a line break in the text is two lines however narrow)
+            let breaks = runs_el.iter().flat_map(|r| r.findall("hp:t")).any(|t| t.children.iter().any(|c| c.tag == "hp:lineBreak"));
+            one_line = !breaks && !text.contains('\n') && width <= text_width as f64 * 0.9;
         }
         let trim = (cell_last || page_last) && text_only && one_line;
         ParaCtx { pp, style_id, font_h, page_break: truthy(p.get("pageBreak")), mark, trim, text_only, inline_tables }

@@ -139,7 +139,16 @@ pub(crate) fn click_here_guide(el: &Element) -> String {
             if n > 0 && rest.as_bytes().get(n) == Some(&b':') {
                 let count: usize = rest.get(..n).and_then(|d| d.parse().ok()).unwrap_or(0);
                 let text = rest.get(n + 1..).unwrap_or("");
-                return text.chars().take(count).collect::<String>().trim().to_string();
+                // the count is of UTF-16 units (a character past the BMP is two)
+                let mut units = 0;
+                let guide: String = text
+                    .chars()
+                    .take_while(|c| {
+                        units += c.len_utf16();
+                        units <= count
+                    })
+                    .collect();
+                return guide.trim().to_string();
             }
         }
     }

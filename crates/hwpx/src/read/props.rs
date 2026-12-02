@@ -273,6 +273,12 @@ impl Converter<'_> {
             p.page_break_before = Some(true);
         }
         p.widow_control = Some(pp.widow);
+        // Hangul words wrap as the shape says (on every paragraph of it, a master page's too);
+        // Latin words break inside only where it says so
+        p.keep_hangul_words = Some(pp.keep_words);
+        if pp.break_latin {
+            p.word_wrap = Some(false);
+        }
         if numbering {
             p.numbering = self.num_ref(pp);
         }
@@ -332,9 +338,8 @@ impl Converter<'_> {
         }
         p.indent_left = Some(pt(left));
         p.indent_right = Some(pt(right));
-        if ind != 0 {
-            p.indent_first = Some(pt(first));
-        }
+        // (zero too: the shape is whole, and its style's first-line indent mustn't show through)
+        p.indent_first = Some(pt(first));
         p.align = Some(align(&pp.align));
         if p.align == Some(Align::Justify) {
             p.kashida = Some(craft_wordmodel::props::Kashida::None);

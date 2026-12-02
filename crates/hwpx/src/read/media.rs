@@ -43,6 +43,10 @@ pub(crate) fn pixel_size(data: &[u8]) -> Option<(u32, u32)> {
         return Some((le16(6)?, le16(8)?));
     }
     if data.starts_with(b"BM") {
+        // a 12-byte BITMAPCOREHEADER has 16-bit sizes; the later headers 32-bit ones
+        if data.get(14..18).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) == Some(12) {
+            return Some((le16(18)?, le16(20)?));
+        }
         let w = data.get(18..22).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
         let h = data.get(22..26).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
         return Some((w.unsigned_abs(), h.unsigned_abs()));

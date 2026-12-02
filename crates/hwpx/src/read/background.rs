@@ -19,7 +19,7 @@ use super::props::rgb;
 use super::section::{Hf, Section};
 use super::{Blk, Converter, Item, P};
 use crate::header::Border;
-use crate::units::{emu, round_even};
+use crate::units::{emu, emu_signed, round_even};
 use crate::xml::Element;
 
 /// The most page background tiles laid one by one; more are drawn as one picture.
@@ -63,11 +63,15 @@ fn set_paper_positions(el: &mut Element, depth: usize) {
     }
 }
 
+/// Whether a border fill paints the page: a picture, a gradient, or a colour other than white.
+fn filled(bf: &crate::header::BorderFill) -> bool {
+    bf.image.is_some() || bf.gradient.is_some() || bf.fill.as_deref().is_some_and(|f| !matches!(f, "FFFFFF" | "none"))
+}
+
 impl Converter<'_> {
     pub(crate) fn has_background(&self) -> bool {
         let Some(pb) = &self.sec.page_border else { return false };
-        let filled = pb.bf.image.is_some() || pb.bf.fill.as_deref().is_some_and(|f| !matches!(f, "FFFFFF" | "none"));
-        filled || frame_border(&self.sec).is_some()
+        filled(&pb.bf) || frame_border(&self.sec).is_some()
     }
 
     /// A section with a master page or background needs headers of its own to carry it: a
@@ -157,7 +161,7 @@ impl Converter<'_> {
         }
         let Some(bf) = self.sec.page_border.as_ref().map(|pb| pb.bf.clone()) else { return vec![] };
         let frame = self.page_frame();
-        if bf.image.is_none() && !bf.fill.as_deref().is_some_and(|f| !matches!(f, "FFFFFF" | "none")) {
+        if !filled(&bf) {
             return frame.into_iter().collect();
         }
         let mut out = self.page_fill();
@@ -224,6 +228,9 @@ impl Converter<'_> {
         // Tiles at 96 dpi (Hancom's size for a picture without resolution), laid one by one;
         // tiles at the far edges are cropped to the area.
         let (tw, th) = (i64::from(pw) * 75, i64::from(ph) * 75);
+        if w <= 0 || h <= 0 {
+            return vec![]; // no area to lay tiles in
+        }
         let tiles = |len: i64, tile: i64| if tile > 0 { (len.max(0) + tile - 1) / tile } else { 0 };
         let count = tiles(w, tw).saturating_mul(tiles(h, th));
         if count > MAX_BACKGROUND_TILES || count > self.tiles_left {
@@ -261,8 +268,9 @@ impl Converter<'_> {
             z: FileOrders::default().model_order(Some(0)),
             h_rel: rel,
             v_rel: rel,
-            x: emu_pt(emu(x)),
-            y: emu_pt(emu(y)),
+            // a frame drawn around the body can start left of or above the margin's edge
+            x: emu_pt(emu_signed(x as f64)),
+            y: emu_pt(emu_signed(y as f64)),
             ..Float::default()
         };
         let (w, h) = (emu_pt(emu(w)).clamp(0.0, 14_400.0), emu_pt(emu(h)).clamp(0.0, 14_400.0));

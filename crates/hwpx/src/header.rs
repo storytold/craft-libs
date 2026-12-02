@@ -39,13 +39,11 @@ pub fn num(v: Option<&str>) -> i64 {
 pub fn color(v: Option<&str>) -> Option<String> {
     let v = v?.trim();
     let hex = v.strip_prefix('#')?;
-    if hex.len() < 6 || !hex.is_ascii() {
+    // six or eight hex digits, all of them (`#ZZ112233` is no colour)
+    if !matches!(hex.len(), 6 | 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let last6 = hex.get(hex.len() - 6..)?;
-    if !last6.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
     Some(last6.to_ascii_uppercase())
 }
 
@@ -132,6 +130,8 @@ pub struct ParaPr {
     /// Korean words wrap whole (`breakNonLatinWord="KEEP_WORD"`) rather than between any two
     /// syllables (`BREAK_WORD`).
     pub keep_words: bool,
+    /// Latin words may break inside to fit a line (`breakLatinWord="BREAK_WORD"`).
+    pub break_latin: bool,
 }
 
 impl ParaPr {
@@ -186,6 +186,7 @@ impl Default for ParaPr {
             char_units: 0,
             condense: 0,
             keep_words: true,
+            break_latin: false,
         }
     }
 }
@@ -320,8 +321,11 @@ impl Header {
                 })
                 .collect();
             h.tab_prs.insert(id, tabs);
+            // a later definition of the same id replaces the flag too
             if truthy(el.get("autoTabRight")) {
                 h.auto_tab_right.insert(id);
+            } else {
+                h.auto_tab_right.remove(&id);
             }
         }
         for el in r.iter("hh:numbering") {
@@ -502,6 +506,7 @@ fn para_pr(el: &Element) -> ParaPr {
         pp.keep_next = truthy(bs.get("keepWithNext"));
         pp.keep_lines = truthy(bs.get("keepLines"));
         pp.keep_words = bs.get("breakNonLatinWord") != Some("BREAK_WORD");
+        pp.break_latin = bs.get("breakLatinWord") == Some("BREAK_WORD");
         pp.page_break_before = truthy(bs.get("pageBreakBefore"));
         pp.widow = truthy(bs.get("widowOrphan"));
     }

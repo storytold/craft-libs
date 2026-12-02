@@ -136,12 +136,14 @@ impl Scopes {
 fn open(name: &str, attrs: Vec<(String, String)>, scopes: &mut Scopes, ordinal: &mut usize, number: bool) -> Element {
     let mut decls = Vec::new();
     let mut raw_attrs = Vec::new();
-    for (k, v) in attrs.into_iter().take(MAX_ATTRS) {
+    // every namespace declaration counts, however many attributes come before it; the
+    // others are kept up to the limit
+    for (k, v) in attrs {
         if k == "xmlns" {
             decls.push((String::new(), v));
         } else if let Some(p) = k.strip_prefix("xmlns:") {
             decls.push((p.to_string(), v));
-        } else {
+        } else if raw_attrs.len() < MAX_ATTRS {
             raw_attrs.push((k, v));
         }
     }
