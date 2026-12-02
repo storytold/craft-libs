@@ -52,7 +52,7 @@ fn describe(info: &wgpu::AdapterInfo) -> String {
 
 /// In the test-start child (`args` without the program name begin with [`CHILD_ARG`]): run the
 /// test with the wgpu setup `setup` makes for the mode, and return the exit code. `None` in any
-/// other launch.
+/// other launch. The arguments after the mode (the `child_args` given to [`choose`]) are the app's.
 pub fn child_main(args: &[OsString], setup: impl Fn(Mode) -> WgpuSetup) -> Option<i32> {
     let mut args = args.iter();
     if args.next()?.to_str()? != CHILD_ARG {
@@ -392,9 +392,11 @@ pub(super) fn close_record(dir: &Path, mode: Mode) {
 
 /// Before this process loads a graphics driver (Windows), test `start`'s mode in a child process
 /// when [`need`] says so, and move `start` to the first mode that passes. `forced`
-/// (`--graphics`) tests only that mode; `WGPU_BACKEND` skips the test. The error contains
-/// the failed modes and their diagnostics.
-pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>) -> Result<(), Vec<(Mode, String)>> {
+/// (`--graphics`) tests only that mode; `WGPU_BACKEND` skips the test. `child_args` follow the
+/// mode on the child's command line ([`child_command`]): what the app hands its child, such as
+/// the launch profile it runs under; most apps pass none. The error contains the failed modes and
+/// their diagnostics.
+pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>, child_args: &[OsString]) -> Result<(), Vec<(Mode, String)>> {
     let explicit_backend = wgpu::Backends::from_env().is_some();
     if !cfg!(windows) || explicit_backend {
         return Ok(());
@@ -406,11 +408,15 @@ pub fn choose(start: &mut Start, forced: bool, _log: Option<&Path>) -> Result<()
             return Ok(());
         }
     };
-    choose_with(start, forced, &exe, &display_drivers(), |exe, mode| {
-        let mut cmd = Command::new(exe);
-        cmd.arg(CHILD_ARG).arg(mode.name());
-        run_test(cmd, TIMEOUT)
-    })
+    choose_with(start, forced, &exe, &display_drivers(), |exe, mode| run_test(child_command(exe, mode, child_args), TIMEOUT))
+}
+
+/// The test-start child's command: `exe` [`CHILD_ARG`] `mode`, then `child_args`, which
+/// [`child_main`] leaves to the app.
+pub(super) fn child_command(exe: &Path, mode: Mode, child_args: &[OsString]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.arg(CHILD_ARG).arg(mode.name()).args(child_args);
+    cmd
 }
 
 /// [`choose`] for the program `exe` with the display drivers `drivers`, testing a mode with

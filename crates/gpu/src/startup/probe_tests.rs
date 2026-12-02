@@ -198,6 +198,20 @@ fn the_test_start_reports_a_missing_backend_as_an_error() {
     assert_eq!(child_main(&args, |_| setup_for(Mode::Dx12)), Some(1));
 }
 
+/// The arguments an app hands its child follow the mode, so the child still reads its mode and the app gets them
+/// (a Nightly's launch profile).
+#[test]
+fn the_childs_command_carries_the_apps_arguments_after_its_mode() {
+    let extra = [std::ffi::OsString::from("--launch-profile"), std::ffi::OsString::from("nightly-v1")];
+    let cmd = child_command(Path::new("app"), Mode::Software, &extra);
+    let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+    assert_eq!(args.first().copied(), Some(std::ffi::OsStr::new(CHILD_ARG)));
+    assert_eq!(args.get(1).copied(), Some(std::ffi::OsStr::new(Mode::Software.name())));
+    assert_eq!(&args[2..], [extra[0].as_os_str(), extra[1].as_os_str()]);
+    let plain = child_command(Path::new("app"), Mode::Software, &[]);
+    assert_eq!(plain.get_args().count(), 2, "an app that hands nothing gets the bare re-entry line");
+}
+
 /// A counter of the modes a fake test start was asked to test.
 fn counting(outcome: impl Fn(Mode) -> Outcome) -> (std::rc::Rc<std::cell::RefCell<Vec<Mode>>>, impl Fn(&Path, Mode) -> Outcome) {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
