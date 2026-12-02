@@ -220,7 +220,7 @@ pub struct TimelineViewStyle {
     snap_end: f32,
     /// Between a placeholder's ghost box and its label.
     tag_pad: f32,
-    /// The time area's fill: the sunken surface, square and with no edge, as the headers beside it sit on the panel.
+    /// The time area's fill: the lane surface, square and with no edge, as the headers beside it sit on the panel.
     well: StyleColor,
     /// A hovering drop's bands and labels.
     drop_fill: StyleColor,
@@ -405,12 +405,14 @@ pub enum WheelScroll {
 /// How much chrome a view draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Chrome {
-    /// The sunken time area and the bar.
+    /// The time area and the bar.
     Full,
     /// Neither.
     Strip,
-    /// No sunken time area, with the bar.
+    /// No time area, with the bar.
     StripWithBar,
+    /// The time area filling its room, with no bar.
+    Lanes,
 }
 
 impl<'a> TimelineView<'a> {
@@ -470,12 +472,20 @@ impl<'a> TimelineView<'a> {
         self
     }
 
-    /// A view that fills its room with no sunken time area and no bar, for lanes that stand on the surface of the rows
-    /// beside them and show a view their host fits (an inspector's keyframe lanes over one clip), or one lane as tall as
-    /// the area it is given (a monitor's waveform over its picture area).
+    /// A view that fills its room with no time area and no bar, for one lane as tall as the area it is given, on the
+    /// surface it stands on (a monitor's waveform over its picture area).
     #[must_use]
     pub fn plain(mut self) -> Self {
         self.chrome = Chrome::Strip;
+        self
+    }
+
+    /// A view that fills its room with its time area and no bar, for lanes beside rows of names and values that show a
+    /// view their host fits (an inspector's keyframe lanes over one clip): the lane surface runs from the end of the
+    /// headers to the end edge and to the foot, under the rows and below the last one.
+    #[must_use]
+    pub fn lanes(mut self) -> Self {
+        self.chrome = Chrome::Lanes;
         self
     }
 
@@ -718,7 +728,7 @@ impl Component for TimelineView<'_> {
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
-            well: cx.color(cx.tokens.color.surface.sunken),
+            well: cx.color(cx.tokens.color.surface.lane),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
         }
@@ -841,10 +851,9 @@ impl Component for TimelineView<'_> {
         values.set(InTimeline(Some(TimeAxis { view: self.shown(cx), format: self.format, end: self.end })));
     }
 
-    /// The sunken time area under the panes, from the end of the headers to the end edge, and the bar in its row
-    /// under them.
+    /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        if self.chrome() == Chrome::Full {
+        if matches!(self.chrome(), Chrome::Full | Chrome::Lanes) {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);

@@ -62,6 +62,9 @@ pub struct SurfaceColors {
     /// Window chrome: title bars, toolbars, option bars, rulers and scrollbar tracks; follows
     /// `panel` unless pinned.
     pub chrome: Rgba,
+    /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
+    /// lanes beside property rows. Follows `panel` unless pinned.
+    pub lane: Rgba,
     /// Popups, menus and dialogs.
     pub raised: Rgba,
     /// Fields and wells.
@@ -336,6 +339,7 @@ impl ColorTokens {
                 page: c,
                 panel: c,
                 chrome: c,
+                lane: c,
                 raised: c,
                 sunken: c,
                 control: c,
@@ -457,6 +461,8 @@ color_tokens! {
     SurfacePanel = "surface.panel" => surface.panel;
     /// `surface.chrome`
     SurfaceChrome = "surface.chrome" => surface.chrome;
+    /// `surface.lane`
+    SurfaceLane = "surface.lane" => surface.lane;
     /// `surface.raised`
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`
@@ -688,8 +694,8 @@ impl ColorToken {
     /// (`surface.*` except `scrim` and `shadow`); those must be opaque.
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
-            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfacePage, SurfacePanel,
-            SurfaceRaised, SurfaceSunken,
+            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
+            SurfacePanel, SurfaceRaised, SurfaceSunken,
         };
         matches!(
             self,
@@ -698,6 +704,7 @@ impl ColorToken {
                 | SurfaceCanvasPattern
                 | SurfacePage
                 | SurfaceChrome
+                | SurfaceLane
                 | SurfacePanel
                 | SurfaceRaised
                 | SurfaceSunken
