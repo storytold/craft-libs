@@ -1731,10 +1731,12 @@ fn a_palette_hides_while_the_root_shows_a_modal_or_popup_and_returns_when_it_clo
 #[trial]
 fn a_palette_stays_while_the_root_shows_a_floating_pane() {
     let windows = Windows::new();
-    let frame = |second: bool| {
+    let frame = |pane: bool, second: bool| {
         windows.frame(vec![], vec![], |ui| {
-            let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
-            Modal { common: Common::new(), props }.id_salt("pane").show(ui, |_, _| {});
+            if pane {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+                Modal { common: Common::new(), props }.id_salt("pane").show(ui, |_, _| {});
+            }
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
             if second {
                 Palette::new("second", Some(WindowSpec::tool())).show(ui, |_, _| {});
@@ -1743,12 +1745,16 @@ fn a_palette_stays_while_the_root_shows_a_floating_pane() {
     };
     let hidden = |out: &Out| out.commands.iter().any(|(id, command)| *id != ViewportId::ROOT && *command == ViewportCommand::Visible(false));
     for _ in 0..4 {
-        assert!(!hidden(&frame(false)), "the palette does not hide under the pane");
+        assert!(!hidden(&frame(false, false)), "the palette shows before the pane opens");
     }
-    let out = frame(true);
+    for _ in 0..4 {
+        assert!(!hidden(&frame(true, false)), "the palette does not hide when the pane opens beside it");
+    }
+    let out = frame(true, true);
+    assert!(!hidden(&out), "neither palette hides in the frame that opens the second");
     assert_ne!(builder_titled(&out, "second").1.visible, Some(false), "a palette opened beside the pane opens visible");
     for _ in 0..3 {
-        assert!(!hidden(&frame(true)), "neither palette hides under the pane");
+        assert!(!hidden(&frame(true, true)), "neither palette hides under the pane");
     }
 }
 
