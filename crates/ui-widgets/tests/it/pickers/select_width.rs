@@ -1,10 +1,59 @@
-//! A select's width: the field width by default, its widest entry when it is sized to its content.
+//! A select's width: the field width by default, its widest entry when it is sized to its content, a number cell when
+//! it asks for one.
 
+use craft_theme::ControlSize;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// The widths of a number field and of number-cell selects over `entries` at control size `size`: a plain one, one
+/// sized to its content and a quiet one, and the default select's width.
+fn cell_widths(entries: [&'static str; 2], size: ControlSize) -> (f32, [f32; 3], f32) {
+    let widths = Rc::new(Cell::new((0.0, [0.0; 3], 0.0)));
+    let seen = widths.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, entries[0]), Entry::new(1u8, entries[1])];
+        let number = NumberField::new("Radius", Bind::given(Some(12.0f64))).size(size).show(ui).response.rect.width();
+        let plain = Select::new("Plain", Bind::given(1u8), &entries).number_cell().size(size).show(ui).response.rect.width();
+        let content = Select::new("Content", Bind::given(1u8), &entries).number_cell().sizing(Sizing::Content).size(size).show(ui).response.rect;
+        let quiet = Select::new("Quiet", Bind::given(1u8), &entries).number_cell().look(SelectLook::Quiet).size(size).show(ui).response.rect;
+        let field = Select::new("Field", Bind::given(1u8), &entries).size(size).show(ui).response.rect.width();
+        seen.set((number, [plain, content.width(), quiet.width()], field));
+    });
+    fixture.settle();
+    widths.get()
+}
+
+/// A number-cell select is as wide as a number field at its control size, narrower than the default select, with a
+/// long entry, with a short one, sized to its content and quiet; a long entry elides inside it.
+#[trial]
+fn a_number_cell_select_is_as_wide_as_a_number_field() {
+    for size in [ControlSize::Sm, ControlSize::Md] {
+        for entries in [["Round", "Inverted Round"], ["A", "B"]] {
+            let (number, selects, field) = cell_widths(entries, size);
+            for (name, width) in ["plain", "content-sized", "quiet"].iter().zip(selects) {
+                assert!(
+                    (width - number).abs() < 0.5,
+                    "{size:?} {entries:?}: the {name} number-cell select is {width} wide, the number field {number}"
+                );
+            }
+            assert!(number < field, "{size:?}: a number cell {number} is narrower than the default select {field}");
+        }
+    }
+    let shown = Rc::new(Cell::new(None));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Round"), Entry::new(1u8, "Inverted Round with a long name")];
+        seen.set(Some(Select::new("Corner", Bind::given(1u8), &entries).number_cell().show(ui).response.rect));
+    });
+    fixture.settle();
+    let rect = shown.get().unwrap_or(egui::Rect::NOTHING);
+    let elided = fixture.texts().iter().find(|run| run.text.starts_with("Inverted") && rect.contains_rect(run.rect)).map(|run| run.elided);
+    assert_eq!(elided, Some(true), "the long entry elides inside the number cell {rect:?}");
+}
 
 /// A select sized to its content is narrower than the field width a select takes by default, and still shows its
 /// widest entry whole.
@@ -23,6 +72,27 @@ fn a_content_sized_select_fits_its_widest_entry() {
     assert!(fitted.width() < plain.width(), "the content-sized select is narrower than the default one: {fitted:?} {plain:?}");
     let shown = fixture.texts().iter().find(|run| run.text == "Twelve" && fitted.contains_rect(run.rect)).map(|run| run.elided);
     assert_eq!(shown, Some(false), "the content-sized select shows its widest entry whole inside its box");
+}
+
+#[trial]
+fn a_content_sized_select_ignores_a_placeholder_replaced_by_an_unlisted_label() {
+    let widths = Rc::new(Cell::new([0.0; 2]));
+    let seen = widths.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "Uniform")];
+        let a = Select::new("First", Bind::given(2u8), &entries).unlisted_label("Custom").sizing(Sizing::Content).show(ui).response.rect;
+        let b = Select::new("Second", Bind::given(2u8), &entries)
+            .unlisted_label("Custom")
+            .placeholder("An unusually long placeholder which no current state can display")
+            .sizing(Sizing::Content)
+            .show(ui)
+            .response
+            .rect;
+        seen.set([a.width(), b.width()]);
+    });
+    fixture.settle();
+    let [without, with] = widths.get();
+    assert!((without - with).abs() < 0.5, "the unseen placeholder does not change the field width: {without} vs {with}");
 }
 
 /// The width of a quiet select showing entry `held` of a short and a long entry.

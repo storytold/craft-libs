@@ -6,11 +6,13 @@ use craft_ui::buttons::IconButton;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::sections::{DropAction, FooterAction, FooterBar, ReorderableSections, SectionKey, SectionLayout, SectionSpec};
+use craft_ui::sections::{
+    DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
+};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::tile_grid::{ThumbnailSlider, TileZoom};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The view modes' rect, the slider's rect and the rects of the footer bar's actions, in a footer row `width` wide.
@@ -50,11 +52,16 @@ fn a_footer_row_narrows_its_slider_to_leave_the_footer_bar_its_actions() {
 
 /// The rects of a footer bar's four actions whose first two sit at the start edge, in a bar `WIDE` points wide.
 fn split(direction: craft_ui::runtime::env::Direction) -> Vec<Rect> {
+    split_at(direction, 2)
+}
+
+/// The rects of a wide four-action bar's actions in the given order, the first `start` of them at the start edge.
+fn split_at(direction: craft_ui::runtime::env::Direction, start: usize) -> Vec<Rect> {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let actions = ["ban", "check", "copy", "trash"].map(|icon| FooterAction::new(IconId::new(icon), icon));
-        let bar = FooterBar::actions(actions).at_start(2).show_footer(ui);
+        let bar = FooterBar::actions(actions).at_start(start).show_footer(ui);
         *out.borrow_mut() = bar.responses.iter().map(|response| response.rect).collect();
     });
     fixture.direction(direction).room(Vec2::new(WIDE, 60.0)).settle();
@@ -62,6 +69,29 @@ fn split(direction: craft_ui::runtime::env::Direction) -> Vec<Rect> {
 }
 
 const WIDE: f32 = 400.0;
+
+/// A bar whose start group leaves an end group with an action that takes drops measures that group on one line and
+/// shows it inside the bar.
+#[trial]
+fn a_footer_bar_shows_a_drop_action_in_its_end_group() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let actions = [
+            FooterAction::new(IconId::new("more"), "More"),
+            FooterAction::new(IconId::new("trash"), "Delete").accepts_drops(|_: &ListDrag<SectionKey>| true),
+            FooterAction::new(IconId::new("plus"), "New"),
+        ];
+        let bar = FooterBar::actions(actions).at_start(1).show_footer(ui);
+        *out.borrow_mut() = bar.responses.iter().map(|response| response.rect).collect::<Vec<Rect>>();
+    });
+    fixture.room(Vec2::new(WIDE, 60.0)).settle();
+    let rects = seen.borrow().clone();
+    assert_eq!(rects.len(), 3, "the bar shows its three actions: {rects:?}");
+    for rect in &rects {
+        assert!(rect.is_finite() && rect.min.x >= -0.5 && rect.max.x <= WIDE + 0.5, "an action {rect:?} sits outside the bar: {rects:?}");
+    }
+}
 
 /// The start group sits at the start edge in the given order and the rest from the end edge, the first of them at the
 /// edge, the room left between them; right to left the groups trade sides.
@@ -143,10 +173,69 @@ fn a_drop_on_an_action_reports_the_modifiers_held_at_the_release() {
 }
 
 #[trial]
+fn one_footer_action_takes_two_payload_types() {
+    use craft_ui::contract::{SelectMode, ShowCollection as _};
+    use craft_ui::list::{List, ListRow};
+    use craft_ui::runtime::drag;
+
+    fn source<P: Clone + Send + Sync + 'static>(ui: &mut Ui, label: &'static str, payload: P) {
+        let keys = [0_u8];
+        List::<u8>::new(label)
+            .id_salt(label)
+            .select(SelectMode::None)
+            .natural_height(true)
+            .drag_payload(move |_: &ListDrag<u8>| Some(payload.clone()))
+            .show_items(ui, &craft_behavior::keyed(&keys, |key: &u8| *key), &mut |_, _| ListRow::new(label));
+    }
+
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let second_type = Rc::new(Cell::new(true));
+    let seen = Rc::clone(&taken);
+    let with_second = Rc::clone(&second_type);
+    let mut fixture = Fixture::new(move |ui| {
+        source(ui, "Accepted number", 4_u8);
+        source(ui, "Accepted word", "word");
+        source(ui, "Rejected word", "other");
+        let action =
+            FooterAction::new(IconId::new("trash"), "Delete").enabled(false).takes_drops_disabled(true).accepts_drops(|number: &u8| *number == 4);
+        let action = if with_second.get() { action.also_accepts_drops(|word: &&str| *word == "word") } else { action };
+        let out = FooterBar::actions([action]).show_footer(ui);
+        if let Some(drop) = out.dropped {
+            assert_eq!(drop.index, 0, "both payloads belong to the same action");
+            let report = (drop.payload::<u8>().copied(), drop.payload::<&str>().copied());
+            seen.borrow_mut().push(report);
+        }
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let delete = fixture.by_label("Delete").expect("the one footer action");
+    assert!(fixture.tree().is_disabled_key(delete.node));
+
+    for (label, accepted) in [("Accepted number", true), ("Accepted word", true), ("Rejected word", false)] {
+        let from = fixture.by_label(label).expect("the source").center();
+        fixture.drag_hold_at(from, delete.center() - from);
+        assert_eq!(drag::mark(fixture.ctx()).is_some(), accepted, "{label}: the indicator follows the predicate");
+        let current = fixture.by_label("Delete").expect("the same footer action");
+        assert_eq!(current.node, delete.node, "{label}: handling a different payload keeps the control's identity");
+        assert_eq!(fixture.tree().is_disabled_key(current.node), !accepted, "{label}: an accepted drag enables the action");
+        fixture.release_at(delete.center()).settle();
+    }
+    assert_eq!(&*taken.borrow(), &[(Some(4), None), (None, Some("word"))], "each accepted drop reports its original typed payload once");
+
+    let from = fixture.by_label("Accepted number").unwrap().center();
+    fixture.drag_hold_at(from, delete.center() - from);
+    assert!(drag::mark(fixture.ctx()).is_some());
+    second_type.set(false);
+    fixture.release_at(delete.center()).settle();
+    assert_eq!(fixture.by_label("Delete").unwrap().node, delete.node, "removing the second predicate also keeps the control's identity");
+    assert_eq!(taken.borrow().get(2), Some(&(Some(4), None)), "the same action can still take the drop on the pass the predicate is removed");
+}
+
+#[trial]
 fn the_start_and_end_groups_of_a_footer_bar_sit_at_their_edges() {
     use craft_ui::runtime::env::Direction;
     let ltr = split(Direction::Ltr);
     assert_eq!(ltr.len(), 4);
+    assert!(ltr.iter().all(|rect| rect.min.y == ltr[0].min.y), "a bar wide enough for both groups keeps them on one line: {ltr:?}");
     let (pair, between) = (ltr[1].min.x - ltr[0].max.x, ltr[3].min.x - ltr[1].max.x);
     assert!(between > pair + WIDE / 4.0, "the room lies between the groups: {ltr:?}");
     assert!(ltr[0].min.x < WIDE / 4.0 && ltr[2].max.x > WIDE * 3.0 / 4.0, "the groups reach the edges: {ltr:?}");
@@ -154,4 +243,357 @@ fn the_start_and_end_groups_of_a_footer_bar_sit_at_their_edges() {
     assert!(ltr[3].max.x < ltr[2].min.x, "the end group reads from the end edge: {ltr:?}");
     let rtl = split(Direction::Rtl);
     assert!(rtl[0].min.x > rtl[2].max.x, "right to left the start group sits at the right: {rtl:?}");
+    let all = split_at(Direction::Ltr, 4);
+    assert!(all.windows(2).all(|two| two[1].min.x - two[0].max.x <= pair + 0.5), "a start group of every action stays together: {all:?}");
+    assert!(all[0].min.x < WIDE / 4.0 && all[3].max.x < WIDE / 2.0, "a start group of every action sits at the start edge: {all:?}");
+}
+
+/// A bar of eight icon actions too narrow for them on one line keeps every action inside it, with or without a start
+/// group or leading controls.
+#[trial]
+fn a_footer_bar_too_narrow_for_its_actions_keeps_them_inside_it() {
+    for (start, leading) in [(0, false), (2, false), (8, false), (0, true), (2, true)] {
+        let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let icons = ["ban", "check", "copy", "trash", "plus", "more", "list", "grid"];
+            let bar = FooterBar::actions(icons.map(|icon| FooterAction::new(IconId::new(icon), icon))).at_start(start);
+            let output = if leading {
+                bar.show_footer_leading(ui, |ui, _| {
+                    IconButton::new(IconId::new("settings")).label("Settings").show(ui);
+                })
+                .0
+            } else {
+                bar.show_footer(ui)
+            };
+            *out.borrow_mut() = (output.response.rect, output.responses.iter().map(|response| response.rect).collect::<Vec<_>>());
+        });
+        fixture.room(Vec2::new(120.0, 200.0)).settle();
+        let (bar, actions) = seen.borrow().clone();
+        assert_eq!(actions.len(), 8);
+        for rect in &actions {
+            assert!(bar.expand(0.5).contains_rect(*rect), "start {start}, leading {leading}: {rect:?} lies outside the bar {bar:?}");
+        }
+    }
+}
+
+/// A bar too narrow for its start group and end group side by side, even with an action on each of their lines, keeps
+/// every action inside it, and a focused action keeps the focus as the bar narrows.
+#[trial]
+fn a_footer_bar_too_narrow_for_its_two_groups_side_by_side_keeps_them_inside_it() {
+    let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let actions = ["ban", "check", "copy", "trash"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        let output = FooterBar::actions(actions).at_start(2).show_footer(ui);
+        *out.borrow_mut() = (output.response.rect, output.responses.iter().map(|response| response.rect).collect::<Vec<_>>());
+    });
+    fixture.room(Vec2::new(WIDE, 300.0)).settle();
+    let trash = fixture.by_label("trash").expect("the trash action");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &trash).settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("trash"), "the action takes the focus");
+    fixture.room(Vec2::new(40.0, 300.0)).settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("trash"), "the focused action keeps its focus");
+    let (bar, actions) = seen.borrow().clone();
+    assert_eq!(actions.len(), 4);
+    for rect in &actions {
+        assert!(bar.expand(0.5).contains_rect(*rect), "{rect:?} lies outside the bar {bar:?}");
+    }
+}
+
+/// The slider's rect and the rects of three actions of a footer bar whose leading control is a thumbnail slider, in a
+/// room `width` wide.
+fn slider_footer(width: f32) -> (Rect, Vec<Rect>) {
+    slider_footer_in(width, craft_ui::runtime::env::Direction::Ltr)
+}
+
+fn slider_footer_in(width: f32, direction: craft_ui::runtime::env::Direction) -> (Rect, Vec<Rect>) {
+    slider_footer_at(width, direction, 0)
+}
+
+/// The slider's rect and the rects of a slider footer's three actions, the first `start` of them at the start edge
+/// through [`FooterBar::at_start`] when `start` is not 0.
+fn slider_footer_at(width: f32, direction: craft_ui::runtime::env::Direction, start: usize) -> (Rect, Vec<Rect>) {
+    let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut zoom = 1.0;
+        let actions = ["trash", "plus", "new_folder"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        let bar = FooterBar::actions(actions);
+        let bar = if start > 0 { bar.at_start(start) } else { bar };
+        let (output, slider) =
+            bar.show_footer_leading(ui, |ui, _| ThumbnailSlider::new("Size", Bind::bound(&mut zoom), TileZoom::Ladder).show(ui).response.rect);
+        *out.borrow_mut() = (slider.unwrap_or(Rect::NOTHING), output.responses.iter().map(|response| response.rect).collect());
+    });
+    fixture.direction(direction).room(Vec2::new(width, 200.0)).settle();
+    seen.borrow().clone()
+}
+
+/// Beside a leading slider, the slider narrows before the actions continue on a new line: a bar with room for the
+/// actions and half the slider keeps the actions on one line at its end edge.
+#[trial]
+fn a_footer_bar_narrows_its_leading_slider_before_its_actions_wrap() {
+    let (wide, actions) = slider_footer(900.0);
+    let span =
+        actions.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max) - actions.iter().map(|rect| rect.min.x).fold(f32::INFINITY, f32::min);
+    let width = (wide.width() / 2.0 + span + 32.0).ceil();
+    let (slider, actions) = slider_footer(width);
+    assert_eq!(actions.len(), 3);
+    assert!(actions.iter().all(|rect| (rect.min.y - actions[0].min.y).abs() < 0.5), "the actions stay on one line: {actions:?}");
+    assert!(actions.iter().all(|rect| rect.max.x <= width + 0.5), "the actions end inside the {width}-point bar: {actions:?}");
+    assert!(slider.width() < wide.width() - 0.5, "the slider kept its width {} in a narrow bar", slider.width());
+}
+
+#[trial]
+fn a_footer_bar_moves_its_actions_below_a_leading_control_that_cannot_narrow_further() {
+    let width = 40.0;
+    for direction in [craft_ui::runtime::env::Direction::Ltr, craft_ui::runtime::env::Direction::Rtl] {
+        let (slider, actions) = slider_footer_in(width, direction);
+        assert_eq!(actions.len(), 3);
+        assert!(actions.iter().all(|rect| rect.is_finite()), "the actions must have finite rectangles: {actions:?}");
+        assert!(actions.iter().all(|rect| rect.min.x >= -0.5 && rect.max.x <= width + 0.5), "the actions overflow: {actions:?}");
+        assert!(actions.iter().all(|rect| rect.min.y >= slider.max.y), "the actions must follow the slider on later lines: {slider:?}, {actions:?}");
+    }
+}
+
+/// A narrow bar whose start group holds every action wraps the actions after its leading slider inside the bar.
+#[trial]
+fn a_footer_bar_wraps_a_start_group_of_every_action_after_its_leading_control() {
+    let width = 40.0;
+    for direction in [craft_ui::runtime::env::Direction::Ltr, craft_ui::runtime::env::Direction::Rtl] {
+        let (_, actions) = slider_footer_at(width, direction, 3);
+        assert_eq!(actions.len(), 3);
+        assert!(actions.iter().all(|rect| rect.is_finite()), "the actions must have finite rectangles: {actions:?}");
+        assert!(actions.iter().all(|rect| rect.min.x >= -0.5 && rect.max.x <= width + 0.5), "the actions overflow: {actions:?}");
+    }
+}
+
+/// A bar whose actions wrapped beside a leading slider puts them back on one line, narrowing the slider, once fewer of
+/// them fit there.
+#[trial]
+fn a_footer_bar_whose_wrapped_actions_shorten_puts_them_back_on_one_line() {
+    let (wide, three) = slider_footer(900.0);
+    let span =
+        three.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max) - three.iter().map(|rect| rect.min.x).fold(f32::INFINITY, f32::min);
+    let width = (wide.width() / 2.0 + span + 32.0).ceil();
+    let count = Rc::new(std::cell::Cell::new(8));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (asked, out) = (Rc::clone(&count), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut zoom = 1.0;
+        let icons = ["trash", "plus", "new_folder", "ban", "check", "copy", "more", "list"];
+        let actions = icons.into_iter().take(asked.get()).map(|icon| FooterAction::new(IconId::new(icon), icon));
+        let (output, _) = FooterBar::actions(actions)
+            .show_footer_leading(ui, |ui, _| ThumbnailSlider::new("Size", Bind::bound(&mut zoom), TileZoom::Ladder).show(ui));
+        *out.borrow_mut() = output.responses.iter().map(|response| response.rect).collect::<Vec<_>>();
+    });
+    fixture.room(Vec2::new(width, 200.0)).settle();
+    let eight = seen.borrow().clone();
+    assert!(eight.iter().any(|rect| (rect.min.y - eight[0].min.y).abs() >= 0.5), "eight actions take more lines: {eight:?}");
+    count.set(3);
+    fixture.settle();
+    let three = seen.borrow().clone();
+    assert_eq!(three.len(), 3);
+    assert!(three.iter().all(|rect| (rect.min.y - three[0].min.y).abs() < 0.5), "three actions share one line: {three:?}");
+    assert!(three.iter().all(|rect| rect.max.x <= width + 0.5), "the three actions end inside the bar: {three:?}");
+
+    // A focused action keeps the focus as the bar widens and its actions go back on one line.
+    count.set(8);
+    fixture.settle();
+    let trash = fixture.by_label("trash").expect("the trash action");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &trash).settle();
+    fixture.room(Vec2::new(900.0, 200.0)).settle();
+    let eight = seen.borrow().clone();
+    assert!(eight.iter().all(|rect| (rect.min.y - eight[0].min.y).abs() < 0.5), "eight actions share one line in a wide bar: {eight:?}");
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("trash"), "the focused action keeps its focus");
+    fixture.room(Vec2::new(40.0, 400.0)).frame(Vec::new());
+    let tree = fixture.tree();
+    assert_eq!(
+        tree.name_of(craft_ui::testing::access::focused_key(tree)),
+        Some("trash"),
+        "the focused action keeps its focus below the leading control"
+    );
+}
+
+/// A bar with a leading control narrowed until its actions wrap keeps them inside it in the first frame at the new
+/// width, and each action keeps its id on the new lines.
+#[trial]
+fn a_footer_bar_wraps_its_actions_beside_a_leading_control_in_the_first_frame() {
+    let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let icons = ["ban", "check", "copy", "trash", "plus", "more", "list", "grid"];
+        let (output, _) = FooterBar::actions(icons.map(|icon| FooterAction::new(IconId::new(icon), icon))).show_footer_leading(ui, |ui, _| {
+            IconButton::new(IconId::new("settings")).label("Settings").show(ui);
+        });
+        *out.borrow_mut() = (output.response.rect, output.responses.iter().map(|response| (response.id, response.rect)).collect::<Vec<_>>());
+    });
+    fixture.room(Vec2::new(900.0, 200.0)).settle();
+    let wide = seen.borrow().1.clone();
+    assert!(wide.iter().all(|(_, rect)| (rect.min.y - wide[0].1.min.y).abs() < 0.5), "one line in a wide bar: {wide:?}");
+    for width in [120.0, 40.0] {
+        fixture.room(Vec2::new(width, 400.0)).frame(Vec::new());
+        let (bar, narrow) = seen.borrow().clone();
+        assert_eq!(narrow.len(), 8);
+        assert!(narrow.iter().any(|(_, rect)| (rect.min.y - narrow[0].1.min.y).abs() >= 0.5), "the actions take more lines: {narrow:?}");
+        for (_, rect) in &narrow {
+            assert!(bar.expand(0.5).contains_rect(*rect), "{rect:?} lies outside the bar {bar:?} in the first narrow frame");
+        }
+        for ((was, _), (now, _)) in wide.iter().zip(&narrow) {
+            assert_eq!(was, now, "an action's id changed when the actions wrapped");
+        }
+    }
+}
+
+/// A leading control that keeps its state in the bar's memory is measured with that state: once a click widens it,
+/// the bar's end group continues on more lines and stays inside the bar, for a bar of actions and a bar of dialog
+/// buttons.
+#[trial]
+fn a_footer_bar_places_its_end_group_by_the_leading_controls_remembered_state() {
+    use craft_ui::contract::Remember as _;
+    for buttons in [false, true] {
+        let seen = Rc::new(RefCell::new(Rect::NOTHING));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let leading = |ui: &mut Ui, cx: &mut craft_ui::contract::BodyCx<'_>| {
+                let wide = *cx.memory::<bool>();
+                if craft_ui::contract::clicked(&IconButton::new(IconId::new("more")).label("More").show(ui)) {
+                    *cx.memory::<bool>() = true;
+                }
+                if wide {
+                    for icon in ["ban", "check", "copy", "list", "grid", "settings"] {
+                        IconButton::new(IconId::new(icon)).label(icon).show(ui);
+                    }
+                }
+            };
+            let output = if buttons {
+                let roles = [DialogRole::Other, DialogRole::Alternate, DialogRole::Cancel, DialogRole::Accept];
+                FooterBar::buttons(DIALOG_BUTTONS.into_iter().zip(roles).map(|(label, role)| FooterButton::new(label, role)))
+                    .show_footer_leading(ui, leading)
+                    .0
+            } else {
+                let icons = ["trash", "plus", "new_folder"];
+                FooterBar::actions(icons.into_iter().map(|icon| FooterAction::new(IconId::new(icon), icon))).show_footer_leading(ui, leading).0
+            };
+            *out.borrow_mut() = output.response.rect;
+        });
+        let labels: &[&str] = if buttons { &DIALOG_BUTTONS } else { &["trash", "plus", "new_folder"] };
+        let line =
+            |fixture: &Fixture| labels.iter().map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect)).collect::<Vec<_>>();
+        fixture.room(Vec2::new(900.0, 200.0)).settle();
+        let wide = line(&fixture);
+        let more = fixture.by_label("More").expect("the leading control").rect;
+        let width = wide.iter().map(|rect| rect.width()).sum::<f32>() + more.width() + 48.0;
+        fixture.room(Vec2::new(width, 400.0)).settle();
+        let one = line(&fixture);
+        let more = fixture.by_label("More").expect("the leading control");
+        assert!(
+            one.iter().all(|rect| rect.min.y < more.rect.max.y - 0.5 && rect.max.y > more.rect.min.y + 0.5),
+            "buttons {buttons}: one line beside the narrow control {:?}: {one:?}",
+            more.rect
+        );
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &more).settle();
+        assert!(fixture.by_label("settings").is_some(), "buttons {buttons}: the click widened the leading control");
+        let bar = *seen.borrow();
+        let more = fixture.by_label("More").expect("the leading control").rect;
+        let shown = line(&fixture);
+        assert!(
+            shown.iter().any(|rect| rect.min.y >= more.max.y - 0.5),
+            "buttons {buttons}: the end group moves below the widened control: {shown:?}"
+        );
+        for rect in shown {
+            assert!(bar.expand(0.5).contains_rect(rect), "buttons {buttons}: {rect:?} lies outside the bar {bar:?} beside the widened control");
+        }
+    }
+}
+
+const DIALOG_BUTTONS: [&str; 4] = ["Reset", "Don't Save", "Cancel", "OK"];
+
+#[trial]
+fn a_footer_bar_moves_its_buttons_below_leading_controls_when_they_do_not_fit_beside_them() {
+    let (_, wide) = dialog_buttons(900.0, false);
+    let width = wide.iter().map(Rect::width).fold(0.0, f32::max) + 8.0;
+    let (bar, buttons) = dialog_buttons(width, true);
+    assert!(buttons.iter().all(|rect| bar.expand(0.5).contains_rect(*rect)), "buttons overflow the bar {bar:?}: {buttons:?}");
+}
+
+/// A focused leading control keeps the focus when the bar narrows and its end group moves below it, for a bar of
+/// actions and a bar of dialog buttons.
+#[trial]
+fn a_focused_leading_control_keeps_its_focus_when_the_end_group_moves_below_it() {
+    for buttons in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let leading = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+                IconButton::new(IconId::new("settings")).label("Settings").show(ui);
+            };
+            if buttons {
+                let roles = [DialogRole::Other, DialogRole::Alternate, DialogRole::Cancel, DialogRole::Accept];
+                FooterBar::buttons(DIALOG_BUTTONS.into_iter().zip(roles).map(|(label, role)| FooterButton::new(label, role)))
+                    .show_footer_leading(ui, leading);
+            } else {
+                let icons = ["trash", "plus", "new_folder"];
+                FooterBar::actions(icons.into_iter().map(|icon| FooterAction::new(IconId::new(icon), icon))).show_footer_leading(ui, leading);
+            }
+        });
+        fixture.room(Vec2::new(900.0, 200.0)).settle();
+        let settings = fixture.by_label("Settings").expect("the leading control");
+        fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &settings).settle();
+        let tree = fixture.tree();
+        assert_eq!(tree.name_of(craft_ui::testing::access::focused_key(tree)), Some("Settings"), "buttons {buttons}: the control takes the focus");
+        fixture.room(Vec2::new(60.0, 400.0)).frame(Vec::new());
+        let tree = fixture.tree();
+        assert_eq!(
+            tree.name_of(craft_ui::testing::access::focused_key(tree)),
+            Some("Settings"),
+            "buttons {buttons}: the leading control keeps its focus once the end group moves below it"
+        );
+    }
+}
+
+/// The rect of a bar of four dialog buttons and the rect of each button, in a room `width` wide; `leading` puts a
+/// control at the start of the buttons' line.
+fn dialog_buttons(width: f32, leading: bool) -> (Rect, Vec<Rect>) {
+    let seen = Rc::new(RefCell::new(Rect::NOTHING));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let roles = [DialogRole::Other, DialogRole::Alternate, DialogRole::Cancel, DialogRole::Accept];
+        let buttons = DIALOG_BUTTONS.into_iter().zip(roles).map(|(label, role)| FooterButton::new(label, role));
+        let bar = FooterBar::buttons(buttons);
+        let output = if leading {
+            bar.show_footer_leading(ui, |ui, _| {
+                IconButton::new(IconId::new("settings")).label("Settings").show(ui);
+            })
+            .0
+        } else {
+            bar.show_footer(ui)
+        };
+        *out.borrow_mut() = output.response.rect;
+    });
+    fixture.room(Vec2::new(width, 200.0)).settle();
+    let buttons = DIALOG_BUTTONS.iter().map(|label| fixture.by_label(label).map_or(Rect::NOTHING, |target| target.rect)).collect();
+    (*seen.borrow(), buttons)
+}
+
+/// A bar of dialog buttons too narrow for them on one line keeps every button inside it, on more lines; a bar wide
+/// enough keeps them on one line at its end edge.
+#[trial]
+fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
+    for leading in [false, true] {
+        let (bar, buttons) = dialog_buttons(240.0, leading);
+        for (label, rect) in DIALOG_BUTTONS.iter().zip(&buttons) {
+            assert!(rect.is_positive(), "leading {leading}: {label} is shown: {rect:?}");
+            assert!(bar.expand(0.5).contains_rect(*rect), "leading {leading}: {label} at {rect:?} lies outside the bar {bar:?}");
+        }
+        // Dialog button order is the platform's, so the first label may sit on any line: compare with the top line.
+        let top_line = buttons.iter().map(|rect| rect.max.y).fold(f32::INFINITY, f32::min);
+        assert!(buttons.iter().any(|rect| rect.min.y > top_line - 0.5), "leading {leading}: the buttons take more lines: {buttons:?}");
+
+        let (bar, buttons) = dialog_buttons(900.0, leading);
+        assert!(buttons.iter().all(|rect| (rect.min.y - buttons[0].min.y).abs() < 0.5), "leading {leading}: one line in a wide bar: {buttons:?}");
+        let end = buttons.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
+    }
 }

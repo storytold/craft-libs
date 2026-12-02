@@ -162,8 +162,12 @@ pub enum PadEdges {
     Inline,
 }
 
-/// The padding of every popup surface around its content.
+/// The padding of a menu's or a list's popup surface around its rows, which carry their own inset.
 pub const POPUP_PAD: Pad = Pad::Control;
+
+/// The padding of a popover's surface around its content: `space.pad.regular`, as a panel's, so controls stand clear of
+/// its edge.
+pub const POPOVER_PAD: Pad = Pad::Regular;
 
 /// How a container's size follows its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,6 +222,9 @@ pub enum LeastWidth {
     SideMenu,
     /// `size.dock.column`: a fixed side pane is as wide as a dock column.
     DockColumn,
+    /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
+    /// while its results change instead of following its widest row.
+    Palette,
 }
 
 impl LeastWidth {
@@ -232,6 +239,7 @@ impl LeastWidth {
             LeastWidth::WideDialog => tokens.size.dialog.least + tokens.size.dialog.wrap,
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
+            LeastWidth::Palette => tokens.size.dialog.wrap,
         }
     }
 }
@@ -392,6 +400,10 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
+    /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
+    /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
+    pub os_title: bool,
 }
 
 impl HeaderRegion {
@@ -407,7 +419,14 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            os_title: false,
         }
+    }
+
+    /// Whether the OS title bar stands for the header (see [`HeaderRegion::os_title`]).
+    pub const fn os_title(mut self, on: bool) -> Self {
+        self.os_title = on;
+        self
     }
 
     /// The surface of a band behind the header.

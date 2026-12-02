@@ -1,8 +1,9 @@
 //! Step 15, settle.
 
-use super::apply::{ValueEdit, apply_values};
+use super::apply::ValueEdit;
+use super::erased::ValueSteps;
 use super::scroll_owner::{Reveal, RevealTo, Reveals};
-use crate::contract::{Component, Cx, ValueOf};
+use crate::contract::{Component, Cx};
 use crate::runtime::egui::repaint;
 use crate::runtime::focus::{self};
 use crate::runtime::pass_state;
@@ -11,31 +12,32 @@ use crate::runtime::pass_state;
 /// component's popups is written. A reveal request goes to the scroll owner around the component, from a component
 /// `in_flow` (one that takes room in its parent's flow); anything queued for the next pass requests a repaint.
 pub(crate) fn settle<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, in_flow: bool) -> ValueEdit {
-    let adopted = std::mem::take(&mut cx.core.paint.borrow_mut().adopted);
-    for event in adopted.into_iter().filter_map(|adopted| adopted.take::<ValueOf<C>>()) {
-        if let Some(event) = cx.absorb(event) {
-            cx.events.push(event);
-        }
+    settle_in(&mut cx.steps(comp), in_flow, C::OVERLAYS)
+}
+
+/// [`settle`] apart from the component type. `overlays` is the component's `OVERLAYS`.
+fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> ValueEdit {
+    v.adopt_children();
+    let edit = v.apply_values();
+    let core = v.core();
+    let id = core.id;
+    if overlays {
+        crate::contract::overlay::write_open(&mut *core.memory, id);
     }
-    let edit = apply_values(comp, cx);
-    let id = cx.core.id;
-    if C::OVERLAYS {
-        crate::contract::overlay::write_open(&mut *cx.core.memory, id);
-    }
-    if let Some(part) = focus::take_reveal_of(&cx.core.ctx, id) {
+    if let Some(part) = focus::take_reveal_of(&core.ctx, id) {
         // Focus on a part reveals the part, as a pin of a canvas overlay that spans the canvas.
-        let rect = part.and_then(|part| cx.core.results.get(&(part.key, part.index))).map_or(cx.core.rect, |result| result.rect);
-        cx.core.reveal.get_or_insert(rect);
+        let rect = part.and_then(|part| core.results.get(&(part.key, part.index))).map_or(core.rect, |result| result.rect);
+        core.reveal.get_or_insert(rect);
     }
     // The owner is the innermost scrolling body or collection the component is shown in, as its scope names it: a
     // region beside it on screen holds none of it, and with no owner around it nothing scrolls. A component on its own
     // layer or window starts a scope with no owner, so its reveals end at it.
-    if let Some(rect) = cx.core.reveal.take()
+    if let Some(rect) = core.reveal.take()
         && in_flow
-        && let Some(owner) = cx.core.env.scroll_owner()
+        && let Some(owner) = core.env.scroll_owner()
     {
-        pass_state::with::<Reveals, _>(&cx.core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
-        repaint::request(&cx.core.ctx);
+        pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect) }));
+        repaint::request(&core.ctx);
     }
     edit
 }

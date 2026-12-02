@@ -19,6 +19,18 @@ use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+/// The drawing pointers used for selection, panning and aiming on artwork.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DrawingCursorLook {
+    /// Draw the pointer in the theme's cursor and halo colours.
+    #[default]
+    Themed,
+    /// Black selection arrow, white direct-selection arrow and hand, and a cross with an open centre.
+    Monochrome,
+}
+
 /// The window image of the painted pointer `cursor` at `scale` device pixels per point, rasterised from the art the
 /// ghost paints; `None` when the art does not fit a cursor image.
 pub fn painted_image(env: &Env, cursor: &PaintedCursor, scale: f32) -> Option<CursorBitmap> {
@@ -30,10 +42,27 @@ pub fn painted_image(env: &Env, cursor: &PaintedCursor, scale: f32) -> Option<Cu
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
     use craft_behavior::PointerGlyph;
     let overlay = &env.tokens.color.overlay;
+    let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome
+        && matches!(
+            cursor,
+            PaintedCursor::Arrow { .. }
+                | PaintedCursor::Hand
+                | PaintedCursor::Crosshair
+                | PaintedCursor::Tool { .. }
+                | PaintedCursor::PointerTool { .. }
+        );
+    let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
+    let (fill, halo) = if monochrome {
+        // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
+        if cross || matches!(cursor, PaintedCursor::Tool { .. }) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+    } else {
+        (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo))
+    };
     let pen = Pen {
         art: RefCell::new(Art::default()),
-        fill: crate::style::rgba_color(overlay.stroke),
-        halo: crate::style::rgba_color(overlay.halo),
+        fill,
+        halo,
+        open_cross: monochrome && cross,
         thin: env.tokens.stroke.thin,
         rtl: env.direction.is_rtl(),
     };
@@ -56,7 +85,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Hand => hand(&pen, closed),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
-            let side = env.tokens.size.icon.md;
+            let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             tool(&pen, icon, *hotspot, *badge, side);
         }
@@ -194,6 +223,7 @@ pub(crate) struct Pen {
     pub halo: Color32,
     pub thin: f32,
     pub rtl: bool,
+    open_cross: bool,
 }
 
 impl Pen {
@@ -268,6 +298,13 @@ pub(crate) fn circle(pen: &Pen, radius: f32, width: f32, color: Color32) {
 
 /// A crosshair with arms of `arm` points.
 pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
+    if pen.open_cross {
+        // Nine-point arms stop two points before the hotspot so the target stays visible.
+        let horizontal = Vec2::X;
+        let vertical = Vec2::Y;
+        pen.lines(1.2, pen.fill, &[horizontal, -horizontal, vertical, -vertical].map(|axis| Line::Segment(axis * 2.0, axis * 9.0)));
+        return;
+    }
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
 }
 
@@ -496,7 +533,14 @@ fn minus(center: Vec2, half: f32) -> Line {
 /// badges use, for interface icons that show the same mark. The hairline and the reading direction are those of the
 /// component that paints the icon: `tokens` and `direction`.
 pub(crate) fn paint_badge(painter: &egui::Painter, tokens: &UiTokens, direction: Direction, rect: Rect, badge: CursorBadge, ink: Color32) {
-    let pen = Pen { art: RefCell::new(Art::default()), fill: ink, halo: Color32::TRANSPARENT, thin: tokens.stroke.thin, rtl: direction.is_rtl() };
+    let pen = Pen {
+        art: RefCell::new(Art::default()),
+        fill: ink,
+        halo: Color32::TRANSPARENT,
+        open_cross: false,
+        thin: tokens.stroke.thin,
+        rtl: direction.is_rtl(),
+    };
     self::badge(&pen, Vec2::ZERO, badge);
     pen.art.into_inner().paint(painter, rect.center());
 }

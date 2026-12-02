@@ -8,7 +8,9 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
 use craft_theme::{Srgba, ThemeId};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
 
@@ -118,6 +120,35 @@ fn the_well_corner_follows_the_theme_well_shape() {
     assert_eq!(clicks("craft.pro"), [Some(Well::Primary), Some(Well::Primary)], "square wells");
 }
 
+/// A rest of the pointer on a well shows the well's label, and one on the Swap or Default button shows that button's
+/// label: a host that names a well "Fill (X)" shows its key there.
+#[trial]
+fn a_rest_on_a_well_or_a_button_shows_its_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::new("Fill (X)", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke (X)", Srgba::rgb(1.0, 1.0, 1.0))];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .swap_button("Swap (Shift+X)")
+            .default_button("Default (D)")
+            .popover(false)
+            .show(ui);
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let swap = fixture.by_label("Swap (Shift+X)").expect("the Swap button").rect.center();
+    let default = fixture.by_label("Default (D)").expect("the Default button").rect.center();
+    let spots =
+        [(in_primary(wells[0].rect), "Fill (X)"), (in_secondary(wells[1].rect), "Stroke (X)"), (swap, "Swap (Shift+X)"), (default, "Default (D)")];
+    for (at, tip) in spots {
+        fixture.frame(vec![moved(egui::pos2(199.0, 199.0))]);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|run| run.text == tip), "no {tip:?} before the rest");
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == tip), "a rest there shows {tip:?}");
+    }
+}
+
 /// A popover that opens with the pair as its first stop puts the focus on the active well, as Tab into the pair does:
 /// the arrival makes no other well active (a Color panel opened over the Stroke chip leaves Stroke active).
 #[trial]
@@ -171,4 +202,83 @@ fn the_host_activates_the_other_well_while_one_keeps_the_focus_and_an_arrow_acti
     assert_eq!(active.get(), Well::Secondary, "an arrow that keeps the focus on Fill changes nothing");
     fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowLeft, Modifiers::NONE).settle();
     assert_eq!(active.get(), Well::Primary, "the arrow onto Fill makes it active");
+}
+
+/// The rects of the pair, its two wells and its Default and Swap buttons with the pair laid out in a column `width`
+/// wide at `pixels_per_point`.
+fn pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4], Vec<Rect>) {
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+                .swap_button("Swap")
+                .default_button("Default")
+                .popover(false)
+                .show(ui);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")], fixture.shape_bounds().to_vec())
+}
+
+/// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps
+/// them and its buttons inside the column; in a wide column it keeps its full size.
+#[trial]
+fn a_pair_in_a_narrow_column_fits_its_wells_and_buttons_inside_it() {
+    for pixels_per_point in [1.0, 2.0] {
+        let (wide, [wide_fill, ..], _) = pair_in(200.0, pixels_per_point);
+        let narrow_width = wide.width() * 0.6;
+        let (pair, parts, shapes) = pair_in(narrow_width, pixels_per_point);
+        assert!(pair.width() <= narrow_width + 0.01, "at {pixels_per_point}x the pair {pair:?} fits in {narrow_width}");
+        for part in parts {
+            assert!(pair.expand(0.01).contains_rect(part), "at {pixels_per_point}x the part {part:?} is inside the pair {pair:?}");
+        }
+        let [fill, stroke, default, swap] = parts;
+        assert!(fill.width() < wide_fill.width(), "the wells shrink: {fill:?} against {wide_fill:?}");
+        assert!(stroke.min.x > fill.min.x && stroke.min.y > fill.min.y, "the Stroke well stays offset from the Fill well");
+        assert!(!default.intersects(swap.shrink(0.01)), "the Default and Swap buttons do not overlap");
+        // The buttons' glyphs shrink with the buttons.
+        for button in [default, swap] {
+            for shape in shapes.iter().filter(|shape| button.contains(shape.center())) {
+                assert!(button.expand(0.5).contains_rect(*shape), "at {pixels_per_point}x a glyph {shape:?} stays inside its button {button:?}");
+            }
+        }
+    }
+}
+
+/// A pair in a column narrower than its wells' edges draws nothing outside the column.
+#[trial]
+fn a_pair_narrower_than_its_wells_edges_draws_nothing_outside_it() {
+    for pixels_per_point in [1.0, 2.0] {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+            ui.allocate_ui(vec2(0.5, 200.0), |ui| {
+                SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+            });
+        });
+        fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+        let pair = fixture.by_label("Fill and Stroke").unwrap_or_else(|| panic!("the pair is drawn")).rect;
+        for (shape, overshoot) in fixture.shape_bounds().iter().zip(fixture.shape_overshoot()) {
+            let drawn = shape.expand(*overshoot);
+            assert!(pair.expand(0.01).contains_rect(drawn), "at {pixels_per_point}x the shape {drawn:?} is inside the pair {pair:?}");
+        }
+    }
+}
+
+/// Each well is named by its own label, not the pair's: a screen reader, and a test, tells the two apart.
+#[trial]
+fn each_well_is_named_by_its_own_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let names: Vec<Option<&str>> = wells.iter().map(|well| fixture.tree().name_of(well.node)).collect();
+    assert_eq!(names, vec![Some("Fill"), Some("Stroke")], "the two wells are radio buttons named by their own labels, the primary first");
+    let fill = fixture.by_label("Fill").expect("a node is named Fill");
+    let stroke = fixture.by_label("Stroke").expect("a node is named Stroke");
+    assert_eq!(fill.node, wells[0].node, "Fill names the primary well's radio button");
+    assert_eq!(stroke.node, wells[1].node, "Stroke names the secondary well's radio button");
 }

@@ -125,7 +125,7 @@ impl StackDialog for ContourEditorDialog {
         let shown = FormDialog::new(words.editor.clone(), Bind::bound(&mut self.draft))
             .outer_gesture(true)
             .history(true)
-            .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other)))
+            .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other).stays_open(true)))
             .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
             .show(ui, |ui, _, draft| {
                 FieldGroup::new(words.preset.clone()).show(ui, |ui, _| {
