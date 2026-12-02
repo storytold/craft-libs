@@ -401,6 +401,9 @@ pub struct DialogSizes {
     pub least: f32,
     /// The line length a dialog's paragraphs wrap at; content wider than it widens the dialog.
     pub wrap: f32,
+    /// The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower
+    /// room stacks them.
+    pub columns: f32,
     /// The least width of a footer button.
     pub button: f32,
     /// The height of a footer button. An app that sets `size.button` and not this keeps its footer buttons a push

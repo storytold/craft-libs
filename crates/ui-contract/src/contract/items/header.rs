@@ -260,8 +260,11 @@ impl Header {
 
     /// The width of each column, in display order, in a row `room` wide: a `Content` column its widest cell (capped by
     /// its `max_share` of `room`), and the `Fill` columns share what is left, none narrower than the least column
-    /// width: a fill column whose share would be less takes the least and the others share the rest. Columns wider
-    /// together than `room` run past it, and the collection scrolls sideways.
+    /// width: a fill column whose share would be less takes the least and the others share the rest. A `Fill` column
+    /// whose widest cell the items' measure recorded (its table takes its width from its rows, `natural_width`) is
+    /// floored at that cell instead while `room` holds every column at its content's width, so the room the rows asked
+    /// for reaches the column that asked for it. Columns wider together than `room` run past it, and the collection
+    /// scrolls sideways.
     fn widths(&self, room: f32) -> Vec<f32> {
         let content: Vec<f32> = self.content.iter().map(|wide| wide.max(self.min)).collect();
         let mut kinds: Vec<ColumnWidth> = self
@@ -273,12 +276,14 @@ impl Header {
                 (kind, _) => kind,
             })
             .collect();
+        let natural = room >= self.natural_width();
         loop {
             let widths = resolve_columns(&kinds, &content, room, 0.0);
             let mut floored = false;
-            for (kind, width) in kinds.iter_mut().zip(&widths) {
-                if matches!(kind, ColumnWidth::Fill { .. }) && *width < self.min {
-                    *kind = ColumnWidth::Fixed(self.min);
+            for ((kind, width), wide) in kinds.iter_mut().zip(&widths).zip(&content) {
+                let floor = if natural { *wide } else { self.min };
+                if matches!(kind, ColumnWidth::Fill { .. }) && *width < floor {
+                    *kind = ColumnWidth::Fixed(floor);
                     floored = true;
                 }
             }

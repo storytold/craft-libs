@@ -1,7 +1,7 @@
 //! Stories of `PreferencesPage`.
 
 use super::PreferencesLayout;
-use crate::patterns::preferences::{PageSpec, PrefValue, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec};
+use crate::patterns::preferences::{GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_theme::Rgba;
 use egui::Ui;
@@ -99,4 +99,41 @@ fn preferences_page_searching(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 #[story(PreferencesPage<'static>, covers = [], drive = Drive::Never)]
 fn preferences_page_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     laid_out(ui, data, PreferencesLayout::Cards)
+}
+
+/// A page of three titled groups in two columns: the tall group alone in the first column, the two short ones under
+/// each other in the second.
+struct Columned;
+
+impl PreferencesModel for Columned {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let check = |key, label| RowSpec::new(key, label, RowKind::Bool(true));
+        let colors = ["Red", "Orange", "Yellow", "Green", "Blue", "Violet"].iter().map(|name| check(*name, *name)).collect();
+        let mut page = PageSpec::new("labels", "Labels", Vec::new()).arrangement(PageArrangement::Two);
+        page.groups = vec![
+            GroupSpec::new(Some("Colors"), colors),
+            GroupSpec::new(Some("Defaults"), vec![check("labels.video", "Video"), check("labels.audio", "Audio")]),
+            GroupSpec::new(Some("Presets"), vec![check("labels.preset", "Keep the preset")]),
+        ];
+        vec![page]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// A page whose groups stand in two columns (`PageArrangement::Two`); a room narrower than `size.dialog.columns`
+/// stacks them.
+#[story(PreferencesPage<'static>, covers = [], drive = Drive::Never)]
+fn preferences_page_two_columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    PreferencesPage::new(data.bind("state", PreferencesState::default())).layout(PreferencesLayout::Classic).show(ui, &mut Columned).into()
 }
