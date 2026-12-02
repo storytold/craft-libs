@@ -220,6 +220,12 @@ Windows discovery reports driver duplex support in `Printer::two_sided` (a two-s
 the driver's PrintCapabilities); CUPS leaves it unknown. Explicit simplex/duplex choices that the driver
 drops are refused before submission.
 
+`windows_paper_catalog(queue)` reads one driver's default paper key, sheet sizes and printable
+areas using the same serialized PrintTicket provider as submission. It reports up to 256 finite
+sheets and measures the first 64. Use `WindowsPaper::conservative_margins` for a size-based
+preview when several driver options share the same size, including a borderless option.
+Request the catalog on a worker because a driver may take time to respond.
+
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;
 `roxmltree` reads PrintTickets and `miniz_oxide` inflates PDF streams. `winprint` 0.2.1 lists
