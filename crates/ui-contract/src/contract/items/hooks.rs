@@ -449,9 +449,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
         let mut lead_bounds = None;
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
-        let hashes: Vec<u64> = order.iter().map(|&at| super::members::item_hash(&ctx, id, &self.source.key(at))).collect();
+        // Section stops build no item row, so they take no place among the item keys.
+        let hashes: Vec<Option<u64>> =
+            order.iter().map(|&at| (!self.source.section_stop(at)).then(|| super::members::item_hash(&ctx, id, &self.source.key(at)))).collect();
         let fresh: Vec<(Option<Vec2>, Option<Vec2>)> = rows::measured_this_pass(&ctx, id, |fresh| {
-            hashes.iter().map(|&hash| (fresh(rows::measured_id(id, hash)), fresh(rows::measured_width_id(id, hash)))).collect()
+            hashes
+                .iter()
+                .map(|hash| hash.map_or((None, None), |hash| (fresh(rows::measured_id(id, hash)), fresh(rows::measured_width_id(id, hash)))))
+                .collect()
         });
         let mut row_groups = Vec::with_capacity(order.len());
         let mut shown_rows: Vec<ShownRow<C::Key>> = Vec::with_capacity(order.len());
@@ -502,7 +507,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let key = self.source.key(at);
                 let item_id = super::members::item_id(&ctx, id, &key);
-                let item_hash = hashes[place];
+                let item_hash = hashes[place].unwrap_or_else(|| super::members::item_hash(&ctx, id, &key));
                 let row_group = rows::row_group(item_id);
                 row_groups.push(row_group);
                 let mut row = self.screen(&layout, rect, at, offset, rtl);

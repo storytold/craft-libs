@@ -91,24 +91,30 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
-        if !cx.core.resolved.enabled {
+        if !cx.core.resolved.enabled || !cx.core.intents.has_targeted_access() {
             return;
         }
         let (_, built) = self.built(layout, place.rect, place.offset);
-        // Each row's parts: an item row's node is its `ITEM_NODE` part, a section row's its `section_part`.
-        let rows: Vec<(craft_behavior::PartRef, usize)> = built
+        let built: Vec<usize> = built
             .into_iter()
             .filter(|&at| {
                 !self.source.section_stop(at)
                     || self.source.selectable_section(at)
                     || cx.part_if_declared(section_part(&self.source.key(at))).is_none()
             })
-            .flat_map(|at| {
-                let key = self.source.key(at);
-                let item = ITEM_NODE.at(super::members::item_hash(&cx.core.ctx, cx.core.id, &key));
-                [(item, at), (section_part(&key), at)]
-            })
             .collect();
+        // Each row's parts: an item row's node is its `ITEM_NODE` part, a section row's its `section_part`. The keys are
+        // read without recording them: the rows the pass builds take their places.
+        let source = &*self.source;
+        let rows: Vec<(craft_behavior::PartRef, usize)> = super::members::with_item_hashes(&cx.core.ctx, cx.core.id, |hash| {
+            built
+                .into_iter()
+                .flat_map(|at| {
+                    let key = source.key(at);
+                    [(ITEM_NODE.at(hash(&key)), at), (section_part(&key), at)]
+                })
+                .collect()
+        });
         let wanted = |request: &craft_behavior::AccessRequest| request.target.is_some_and(|part| rows.iter().any(|(held, _)| *held == part));
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(at) = request.target.and_then(|part| rows.iter().find(|(held, _)| *held == part)).map(|(_, at)| *at) else {
