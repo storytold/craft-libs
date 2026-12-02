@@ -20,6 +20,9 @@
 //! Lengths are PDF points (1/72 inch) throughout; screen lengths are egui points.
 #![warn(missing_docs)]
 
+pub mod imposition;
+#[cfg(test)]
+pub(crate) mod imposition_tests;
 pub mod layout;
 #[cfg(test)]
 pub(crate) mod layout_tests;
