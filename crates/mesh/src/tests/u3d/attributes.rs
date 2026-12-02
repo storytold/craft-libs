@@ -50,6 +50,45 @@ fn a_progressive_split_updates_corner_colours_and_texture_seams() {
 }
 
 #[test]
+fn a_later_continuation_repeats_the_previous_faces_colour() {
+    // §9.6.1.3.4.9.1.1: a duplicate repeats the index of the previous diffuse face. Here that face
+    // is the last of the previous continuation block, and nothing resets the history at a block
+    // boundary (§9.6.1.3).
+    let mut base_data = Vec::new();
+    string(&mut base_data, "shape");
+    u32s(&mut base_data, &[0, 1, 3, 0, 2, 0, 0]);
+    floats(&mut base_data, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    floats(&mut base_data, &[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]); // red, green
+    u32s(&mut base_data, &[0, 0, 0, 1, 0, 2, 0]); // a red face
+    let mut blocks = vec![block(0xffff_ff3b, &base_data)];
+    for (range, third, faces_at_split, duplicate) in [([3, 4], 1, 1, 0), ([4, 5], 2, 2, 7)] {
+        let mut update = Vec::new();
+        string(&mut update, "shape");
+        u32s(&mut update, &[0, range[0], range[1], 0]); // split position 0
+        update.extend([0; 6]); // no new attribute values
+        u32s(&mut update, &[1, 0]); // one new face, shading zero
+        update.extend([1, 2]);
+        u32s(&mut update, &[third]);
+        update.extend(vec![0; faces_at_split]); // the faces at the split position stay
+        update.push(duplicate);
+        if duplicate == 0 {
+            for _ in 0..3 {
+                update.push(3);
+                u32s(&mut update, &[1]); // green, by global index
+            }
+        }
+        update.push(0);
+        u32s(&mut update, &[0, 0, range[0] - 2]);
+        blocks.push(block(0xffff_ff3c, &update));
+    }
+    let b = file(&[declaration_with("shape", [3, 5, 0, 2, 0, 0], 3, 1, 1, 0)], &blocks);
+    let scene = crate::u3d::read(&b, &Limits::default()).unwrap();
+    let mesh = &scene.meshes[0];
+    let last = mesh.parts[0].triangles().last().unwrap();
+    assert!(last.iter().all(|c| mesh.colors[c.position as usize][1] > mesh.colors[c.position as usize][0]), "{:?}", mesh.colors);
+}
+
+#[test]
 fn compressed_face_moves_take_their_context_from_neighbours_decoded_moves() {
     let mut base = Encoder::new();
     base.string("shape");
