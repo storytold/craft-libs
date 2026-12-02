@@ -1,7 +1,7 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace,
+    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace,
     TrailingPart,
 };
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
@@ -23,6 +23,17 @@ fn list_row(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn list_row_lead_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     show_as_only_item(ui, ListRow::new("A caption").lead_column(LeadColumn::new("00:00:00:00").text("12").text("00:01:24:10").text("00:01:27:04")))
         .into()
+}
+
+/// `LeadAlign::Top`: the number heads its stack of times at the slot's start, and the label stands at the row's top.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_column_top(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let lead = LeadColumn::new("00:00:00:00")
+        .align(LeadAlign::Top)
+        .text("2")
+        .field(crate::buttons::Link::new("00:00:04:23"), |_| {})
+        .field(crate::buttons::Link::new("00:00:07:23"), |_| {});
+    show_as_only_item(ui, ListRow::new("Tonight we look at the sea").lead_column(lead)).into()
 }
 
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
