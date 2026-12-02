@@ -119,3 +119,23 @@ SHA-256 of the `large` capture is
 `6e4f39e5b190550c8e2e119f4b0c629ba2943b3407059ebcdc6c816ef0580acd`.
 SHA-256 of the `uncollated` capture is
 `035184574a77172da431b9922f68c7fc3020bd3e2fa54232bc92aca37395a2b6`.
+
+### Windows v4 grayscale output, 2026-12-02
+
+The baseline above records the shared library before software grayscale preparation. A
+second run on the same Windows test host exercised integration revision
+`2d78336d7` with that preparation enabled. A disposable Microsoft Print to PDF
+queue used a dedicated file port and Letter paper. Neither job supplied private
+driver settings.
+
+| Request | Independent capture check |
+| --- | --- |
+| Colour | Four pages in order (1–4), with red and blue source marks preserved. |
+| Grayscale | Four pages in order (1–4). Both coloured source marks rendered with gray channels on every page. |
+
+The colour PDF's SHA-256 was
+`70c43c5bbcd3459062a8d8a3a52b7831f3bf4ee2cb3d0812cd7bdc47eb3cab2b`.
+The grayscale PDF's SHA-256 was
+`7e03873310a0f10ef189cf57e91828bc78da691133d14c4bb5ef39819cc24896`.
+This fixture exercises device-colour vector marks. Coverage of the per-job driver
+dialog, complex artwork and physical output is tracked separately in #4859.
