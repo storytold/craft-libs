@@ -432,7 +432,7 @@ impl<'a> RasterDisplay<'a> {
     }
 
     /// The texture of `level`, which holds the level's region of the document at one texel per `factor` pixels in the
-    /// store of sampling `sharp`, brought up to the source's revision, and the pixels read to do it.
+    /// store of sampling `sharp` (and `wrap`), brought up to the source's revision, and the pixels read to do it.
     /// - A texture with the revision is kept.
     /// - A texture of an older revision is updated with what the source reports damaged since then: that part is
     ///   read again alone, and damage elsewhere moves the texture to the revision without a read.
@@ -445,9 +445,7 @@ impl<'a> RasterDisplay<'a> {
         id: Id,
         held: &mut Held,
         level: Level,
-        factor: u32,
-        sharp: bool,
-        wrap: bool,
+        (factor, sharp, wrap): (u32, bool, bool),
     ) -> (CachedTexture, PixelRect) {
         let region = level.region();
         // A key never lives in two samplings: another store's copy is from before the factor, the zoom or the wrap
@@ -570,7 +568,7 @@ impl Component for RasterDisplay<'_> {
         // A mapped mesh scales the document by its frame before the view does, so the view's zoom alone does not say
         // how a texel lands on screen: a mapped full-resolution texture keeps the sampling it had, sharp.
         let base_sharp = if self.mapping.is_some() { factor == 1 } else { sharp(factor, &space.view, ppp) };
-        let (base, base_read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Base(bounds), factor, base_sharp, wrap.is_some());
+        let (base, base_read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Base(bounds), (factor, base_sharp, wrap.is_some()));
         // Gated on the factor the base reads at: a wrap divisor can make it much coarser than the side needs.
         let plans = if self.mapping.is_some() {
             Vec::new()
@@ -586,7 +584,7 @@ impl Component for RasterDisplay<'_> {
                 // sampling store stable when the view crosses the repeat threshold.
                 let repeats = wrap.is_some() && (plan.region.width() == bounds.width() || plan.region.height() == bounds.height());
                 let detail_sharp = sharp(plan.factor, &space.view, ppp);
-                let (texture, read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Detail(plan), plan.factor, detail_sharp, repeats);
+                let (texture, read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Detail(plan), (plan.factor, detail_sharp, repeats));
                 self.read = self.read.union(&read);
                 (texture, plan)
             })
