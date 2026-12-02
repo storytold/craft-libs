@@ -11,7 +11,7 @@ use egui::{Response, Ui};
 pub(crate) mod stories;
 
 /// A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a
-/// hold, a drag away or a right click lists the modes without cycling. The face is the Cycle command's icon and tooltip; disabled
+/// pointer Shift+click cycles backwards. A hold, a drag away or a right click lists the modes without cycling. The face is the Cycle command's icon and tooltip; disabled
 /// while Cycle is disabled.
 #[must_use = "show the button with `show`"]
 #[derive(crate::contract::Pattern)]
@@ -50,7 +50,12 @@ impl ScreenModeButton {
         let tools: Vec<RailTool<ScreenMode>> = modes.iter().map(|mode| RailTool::new(*mode, ScreenModeCommands::of(*mode))).collect();
         // The shell's own word names the button when the Cycle command does not resolve.
         let name = env.words::<ShellWords>().screen_mode.clone();
-        let out = FlyoutButton::new(&tools, &self.mode).label(name).hold_selects(false).click(ScreenModeCommands::Cycle).show(ui);
+        let out = FlyoutButton::new(&tools, &self.mode)
+            .label(name)
+            .hold_selects(false)
+            .click(ScreenModeCommands::Cycle)
+            .shift_click(ScreenModeCommands::CycleBack)
+            .show(ui);
         ScreenModeButtonOutput { response: out.response }
     }
 }
