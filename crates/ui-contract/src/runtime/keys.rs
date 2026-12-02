@@ -75,6 +75,12 @@ pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
     current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
 }
 
+/// The key and pointer events applied in this pass, with their places shared by routed intents and claimed chords.
+#[doc(hidden)]
+pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
+    current(ctx, |stage| stage.events.clone())
+}
+
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
@@ -187,6 +193,7 @@ struct LeftClip {
 /// What the input hook recorded for the next pass's begin hook.
 #[derive(Default)]
 struct Batch {
+    events: Vec<(usize, Event)>,
     presses: Vec<Press>,
     pointer_presses: Vec<(usize, egui::Pos2)>,
     /// How many key presses the strip left in egui's input.
@@ -354,6 +361,7 @@ struct AltTrack {
 #[derive(Default)]
 pub(crate) struct Stage {
     batch: Batch,
+    events: Vec<(usize, Event)>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.

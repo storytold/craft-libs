@@ -555,7 +555,10 @@ impl Component for RadialMenu<'_> {
 
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup(RING);
-        let Some(at) = self.at else { return };
+        let Some(at) = self.at else {
+            ui.show_container(popup, RingLayer::new(Overlay::menu()), |_, _| {});
+            return;
+        };
         let room = layer_room(&cx.core.ctx);
         let mut size = RadialRing::new(cx.style.control);
         if let Some(radius) = self.radius {
@@ -706,6 +709,8 @@ struct RingMemory {
     keyed: bool,
     /// The enabled item under the pointer in the last pass.
     hovered: Option<usize>,
+    /// The last pointer position on the screen.
+    pointer: Option<Pos2>,
     /// The key that opened the ring is still down: its release picks by the pointer's direction.
     holding: bool,
     /// The arrows or Tab moved the highlight while the opening key was held: its release leaves the ring open.
@@ -720,16 +725,23 @@ struct RingMemory {
 enum Step {
     Move(NavMove),
     Up(Key, Option<Pos2>),
-    Activate,
+    Activate(bool),
+    Pointer(Option<Pos2>),
+    Press(Pos2),
+    Click(PartRef),
     /// Assistive technology focused the item part.
     Focus(PartRef),
     /// Tab (forward) or Shift+Tab stepped the highlight round the ring.
     Tab(bool),
 }
 
-/// The returned steps contain navigation, activation, assistive focus on an item, and releases of the opening key and
-/// arrows in arrival order, each with its place among the frame's events.
-fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, arrows: &[Key]) -> Vec<(Step, Option<usize>)> {
+/// The ring's input steps, each with its place among the frame's events.
+fn ring_steps(
+    intents: &mut crate::runtime::keys::Intents,
+    held: Option<Key>,
+    arrows: &[Key],
+    events: &[(usize, egui::Event)],
+) -> Vec<(Step, Option<usize>)> {
     use craft_behavior::Intent;
 
     let mut steps = Vec::new();
@@ -737,17 +749,39 @@ fn ring_steps(intents: &mut crate::runtime::keys::Intents, held: Option<Key>, ar
         Intent::Move(_, mods) => !mods.fine && !mods.lead,
         Intent::Release { key, .. } => Some(*key) == held || matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) || arrows.contains(key),
         Intent::Activate => true,
-        Intent::Access(request) => request.action == craft_behavior::AccessAction::Focus && request.target.is_some_and(|part| part.key == ITEM),
+        Intent::Access(request) => {
+            matches!(request.action, craft_behavior::AccessAction::Focus | craft_behavior::AccessAction::Click)
+                && request.target.is_some_and(|part| part.key == ITEM || part == CLOSE.into())
+        }
         _ => false,
     }) {
         let step = match intent {
             Intent::Move(mv, _) => Some(Step::Move(mv)),
             Intent::Release { key, pointer, .. } => Some(Step::Up(key, pointer)),
-            Intent::Activate => Some(Step::Activate),
+            Intent::Activate => {
+                let allowed = events.iter().find(|(at, _)| Some(*at) == place).is_none_or(|(_, event)| match event {
+                    egui::Event::Key { modifiers, .. } => !modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd,
+                    _ => true,
+                });
+                Some(Step::Activate(allowed))
+            }
+            Intent::Access(request) if request.action == craft_behavior::AccessAction::Click => request.target.map(Step::Click),
             Intent::Access(request) => request.target.map(Step::Focus),
             _ => None,
         };
         steps.extend(step.map(|step| (step, place)));
+    }
+    for (place, event) in events {
+        let step = match event {
+            egui::Event::PointerMoved(at) => Some(Step::Pointer(Some(*at))),
+            egui::Event::PointerGone => Some(Step::Pointer(None)),
+            egui::Event::PointerButton { pos, .. } => Some(Step::Pointer(Some(*pos))),
+            _ => None,
+        };
+        steps.extend(step.map(|step| (step, Some(*place))));
+        if let egui::Event::PointerButton { pos, pressed: true, .. } = event {
+            steps.push((Step::Press(*pos), Some(*place)));
+        }
     }
     steps
 }
@@ -835,7 +869,75 @@ impl Ring<'_> {
         tabs
     }
 
-    /// Tracks the press on item `index` and returns whether a click picks it. `live` says the item is enabled and holds
+    /// The enabled item under the screen position `at`, in the ring layer's own coordinates.
+    fn item_at(&self, cx: &Cx<'_, Self>, at: Pos2, enabled: &[bool], rtl: bool) -> Option<usize> {
+        let at = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse() * at;
+        let radius = (self.size.button / 2.0).max(crate::runtime::pointer::frame(&cx.core.ctx).target / 2.0);
+        (0..self.items.len()).find(|index| {
+            enabled.get(*index).copied().unwrap_or(false)
+                && at.distance(self.size.item_center(cx.rect.center(), *index, self.items.len(), rtl)) <= radius
+        })
+    }
+
+    fn move_pointer(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, pointer: Option<Pos2>, enabled: &[bool], rtl: bool) {
+        let hovered = pointer.and_then(|at| self.item_at(cx, at, enabled, rtl));
+        if pointer != memory.pointer || hovered != memory.hovered {
+            memory.keyed = false;
+            if hovered.is_some() {
+                memory.highlight = hovered;
+            }
+        }
+        memory.pointer = pointer;
+        memory.hovered = hovered;
+    }
+
+    /// Follows a hover change that no pointer event of this pass explains, such as the ring moving under a still pointer.
+    /// Pointer events are applied as steps, in arrival order with the keys.
+    fn sync_hover(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, enabled: &[bool], events: &[(usize, egui::Event)]) {
+        let hovered = (0..self.items.len()).find(|at| enabled.get(*at).copied().unwrap_or(false) && cx.part(Self::item(*at)).hovered);
+        let pointer_input = events
+            .iter()
+            .any(|(_, event)| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone | egui::Event::PointerButton { .. }));
+        if !pointer_input {
+            if hovered != memory.hovered {
+                if hovered.is_some() {
+                    memory.highlight = hovered;
+                    memory.keyed = false;
+                }
+                memory.hovered = hovered;
+            }
+            memory.pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
+        }
+    }
+
+    fn move_highlight(&self, memory: &mut RingMemory, mv: NavMove, enabled: &[bool], rtl: bool) {
+        let Some(base) = arrow_direction(mv) else { return };
+        let mut direction = base;
+        // Another arrow the ring saw go down and not yet up gives a diagonal with this one.
+        for other in memory.arrows.iter().filter_map(|key| held_arrow(*key, rtl)) {
+            if other != base && other != -base {
+                direction += other;
+            }
+        }
+        if let Some(key) = arrow_key(mv, rtl)
+            && !memory.arrows.contains(&key)
+        {
+            memory.arrows.push(key);
+        }
+        if let Some(next) = nearest_enabled(direction, enabled) {
+            memory.highlight = Some(next);
+            memory.keyed = true;
+            memory.acted = memory.holding;
+        }
+    }
+
+    /// Whether the screen position `at` lies outside the disc, in the ring layer's own coordinates.
+    fn outside_disc(&self, cx: &Cx<'_, Self>, at: Pos2) -> bool {
+        let to_layer = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse();
+        (to_layer * at).distance(cx.rect.center()) > self.size.outer_radius()
+    }
+
+    /// Tracks the press on item `index` and returns whether a pointer click picks it. `live` says the item is enabled and holds
     /// the command it was drawn with.
     fn read_item(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, index: usize, live: bool, ids: &[String]) -> bool {
         let part = cx.part(Self::item(index));
@@ -845,9 +947,9 @@ impl Ring<'_> {
             // A held press whose item the app disabled or replaced picks nothing, also after the item comes back.
             memory.pressed = None;
         }
-        // A click picks only the command its press went down on; an AccessKit click has no press.
+        // A pointer click picks only the command its press went down on.
         let held = memory.pressed.as_ref().is_some_and(|(at, id)| *at == index && ids.get(index) == Some(id));
-        cx.part_activated(Self::item(index)).is_some_and(|activation| live && (activation != FireSource::Pointer || held))
+        cx.part_activated(Self::item(index)).is_some_and(|activation| live && activation == FireSource::Pointer && held)
     }
 
     /// Whether an Escape or a press outside the disc arrived before `release` of the opening key.
@@ -855,6 +957,29 @@ impl Ring<'_> {
         // The recorded presses are on the screen; the ring's rect is in its layer.
         let to_layer = cx.core.ctx.layer_transform_to_global(cx.response.layer_id).unwrap_or_default().inverse();
         release.escape_before || release.presses_before.iter().any(|pos| (to_layer * *pos).distance(cx.rect.center()) > self.size.outer_radius())
+    }
+
+    fn released_pick(
+        &self,
+        cx: &Cx<'_, Self>,
+        memory: &mut RingMemory,
+        key: Key,
+        pointer: Option<Pos2>,
+        release: Option<&crate::runtime::keys::KeyRelease>,
+        close: Option<CloseReason>,
+    ) -> Option<usize> {
+        memory.arrows.retain(|arrow| *arrow != key);
+        if !memory.holding || Some(key) != memory.opener {
+            return None;
+        }
+        memory.holding = false;
+        let dismissed = release.is_some_and(|release| self.dismissed_before(cx, release));
+        if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
+            return None;
+        }
+        let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick())?;
+        let at = nearest_enabled(mirrored(aim, cx.flow.is_rtl()), &self.enabled_items())?;
+        (memory.ids.get(at) == self.items.get(at).map(|item| &item.id)).then_some(at)
     }
 
     /// The enabled item `step` places from `from` in drawn order, round the ring.
@@ -966,18 +1091,8 @@ impl Component for Ring<'_> {
         let moved_on = moved_on || restored;
         // The pointer coming onto an enabled item, or moving over it after the keys moved the highlight, makes it the
         // highlight, so the caption and Enter name one command.
-        let hovered = (0..self.items.len()).find(|at| enabled[*at] && cx.part(Self::item(*at)).hovered);
-        let pointer_moved = crate::runtime::pointer::frame(&cx.core.ctx).delta != Vec2::ZERO;
-        if pointer_moved {
-            memory.keyed = false;
-        }
-        if hovered != memory.hovered || (pointer_moved && hovered.is_some()) {
-            if hovered.is_some() {
-                memory.highlight = hovered;
-                memory.keyed = false;
-            }
-            memory.hovered = hovered;
-        }
+        let events = crate::runtime::keys::pass_events(&cx.core.ctx);
+        self.sync_hover(cx, &mut memory, &enabled, &events);
         // A slot whose command the app replaced since the last pass picks nothing in this pass: the press or the key
         // was aimed at the command drawn before.
         let drawn = memory.ids.clone();
@@ -987,7 +1102,7 @@ impl Component for Ring<'_> {
         if let PressPhase::Down { start, .. } = cx.press().phase {
             memory.pressed = None;
             // The layer is the ring's square; a press in a corner past the disc is a press outside the ring.
-            if start.origin.distance(cx.rect.center()) > self.size.outer_radius() {
+            if self.outside_disc(cx, start.origin) {
                 close = Some(CloseReason::Outside);
             }
         }
@@ -996,7 +1111,7 @@ impl Component for Ring<'_> {
                 pick = Some(index);
             }
         }
-        if cx.part_activated(CLOSE).is_some() {
+        if cx.part_activated(CLOSE) == Some(FireSource::Pointer) {
             close = Some(CloseReason::Requested);
         }
         // Tab steps among the arrows, Enter and focus requests in the order they arrived. While the opening key is held,
@@ -1006,14 +1121,12 @@ impl Component for Ring<'_> {
             memory.acted = true;
         }
         let rtl = cx.flow.is_rtl();
-        let activation = cx
-            .activation()
-            .filter(|activation| activation.by_key && !moved_on && !activation.mods.alt && !activation.mods.ctrl && !activation.mods.cmd);
-        if activation.is_some() {
+        let key_activation = cx.activation().is_some_and(|activation| activation.by_key);
+        if key_activation {
             cx.intents().restore_activation();
         }
         let release = memory.opener.and_then(|key| crate::runtime::keys::release(&cx.core.ctx, key));
-        let mut steps = ring_steps(cx.intents(), memory.opener, &memory.arrows);
+        let mut steps = ring_steps(cx.intents(), memory.opener, &memory.arrows, &events);
         if self.fresh
             && let Some(key) = memory.opener
             && let Some(release) = &release
@@ -1031,9 +1144,25 @@ impl Component for Ring<'_> {
                     memory.keyed = true;
                     memory.acted = memory.holding;
                 }
-                Step::Activate => {
-                    if activation.is_some() && close.is_none() {
+                Step::Activate(allowed) => {
+                    if key_activation && allowed && !moved_on && close.is_none() {
                         pick = memory.highlight.filter(|at| enabled.get(*at).copied().unwrap_or(false) && same(*at));
+                    }
+                }
+                Step::Pointer(pointer) => {
+                    self.move_pointer(cx, &mut memory, pointer, &enabled, rtl);
+                }
+                Step::Press(at) => {
+                    // The press that opened the ring is not a press on it, also when placement moved the disc off it.
+                    if !self.fresh && self.outside_disc(cx, at) {
+                        close = Some(CloseReason::Outside);
+                    }
+                }
+                Step::Click(part) => {
+                    if part == CLOSE.into() {
+                        close = Some(CloseReason::Requested);
+                    } else if close.is_none() {
+                        pick = (0..self.items.len()).find(|at| part == Self::item(*at) && enabled[*at] && same(*at));
                     }
                 }
                 Step::Focus(part) => {
@@ -1046,40 +1175,10 @@ impl Component for Ring<'_> {
                     }
                 }
                 Step::Move(mv) => {
-                    let Some(base) = arrow_direction(mv) else { continue };
-                    let mut direction = base;
-                    // Another arrow the ring saw go down and not yet up gives a diagonal with this one.
-                    for other in memory.arrows.iter().filter_map(|key| held_arrow(*key, rtl)) {
-                        if other != base && other != -base {
-                            direction += other;
-                        }
-                    }
-                    if let Some(key) = arrow_key(mv, rtl)
-                        && !memory.arrows.contains(&key)
-                    {
-                        memory.arrows.push(key);
-                    }
-                    if let Some(next) = nearest_enabled(direction, &enabled) {
-                        memory.highlight = Some(next);
-                        memory.keyed = true;
-                        memory.acted = memory.holding;
-                    }
+                    self.move_highlight(&mut memory, mv, &enabled, rtl);
                 }
                 Step::Up(key, pointer) => {
-                    memory.arrows.retain(|arrow| *arrow != key);
-                    if !memory.holding || Some(key) != memory.opener {
-                        continue;
-                    }
-                    memory.holding = false;
-                    let dismissed = release.as_ref().is_some_and(|release| self.dismissed_before(cx, release));
-                    if memory.acted || dismissed || close.is_some_and(|why| why != CloseReason::Outside) {
-                        continue;
-                    }
-                    let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick());
-                    if let Some(aim) = aim
-                        && let Some(at) = nearest_enabled(mirrored(aim, rtl), &enabled)
-                        && same(at)
-                    {
+                    if let Some(at) = self.released_pick(cx, &mut memory, key, pointer, release.as_ref(), close) {
                         pick = Some(at);
                         close = None;
                         self.flick = true;

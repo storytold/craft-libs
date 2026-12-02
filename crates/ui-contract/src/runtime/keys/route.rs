@@ -269,6 +269,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.scalar_rows = scalar_rows;
         stage.scalar_rows.clear();
         stage.routed = routed;
+        stage.events = batch.events;
         stage.claimed = claimed;
         stage.activated = activated;
         stage.menu = batch.menu;
@@ -1161,7 +1162,9 @@ fn route_access(
                 }
             }
         }
-        ActionKind::Click if node.part.is_some() && !node.focusable => push(routed, owner, Intent::Access(request.request(node.part)), false),
+        ActionKind::Click if node.part.is_some() && (!node.focusable || focus::stop_rec(ctx, (node.owner, node.part)).is_none()) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+        }
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),

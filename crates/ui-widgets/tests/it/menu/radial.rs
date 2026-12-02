@@ -23,6 +23,9 @@ struct State {
     closed: usize,
     last_closed: Option<CloseReason>,
     held: Option<KeymapKey>,
+    /// The app opens the ring where a secondary press goes down, in the press's own pass.
+    open_on_press: bool,
+    read_only: bool,
 }
 
 fn items() -> Vec<RadialItem> {
@@ -45,12 +48,22 @@ fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
         let mut state = shared.borrow_mut();
         let list = state.items.clone();
         let mut open = state.open;
+        if state.open_on_press
+            && let Some(at) = ui.ctx().input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, .. } => Some(*pos),
+                    _ => None,
+                })
+            })
+        {
+            open = Some(at);
+        }
         let menu = RadialMenu::new(Bind::bound(&mut open), &list).label("Commands");
         let menu = match state.held {
             Some(key) => menu.held_key(key),
             None => menu,
         };
-        let shown = menu.show(ui);
+        let shown = craft_ui::runtime::env::with_env(ui, |overrides| overrides.read_only = Some(state.read_only), |ui| menu.show(ui));
         state.open = open;
         if let Some(picked) = shown.picked {
             state.picked.push(picked);
@@ -189,6 +202,189 @@ fn moving_onto_an_item_highlights_it_for_enter() {
 }
 
 #[trial]
+fn pointer_moves_and_enter_pick_in_arrival_order() {
+    for pointer_first in [false, true] {
+        let (mut fixture, state) = opened();
+        let enter = key_press(Key::Enter, Modifiers::NONE);
+        let moved = pointer::moved(item_center(&fixture, "Paste"));
+        fixture.frame(if pointer_first { vec![moved, enter] } else { vec![enter, moved] });
+        fixture.idle(2);
+        let expected = if pointer_first { "paste" } else { "copy" };
+        assert_eq!(picked(&state), vec![expected.to_owned()]);
+        assert!(!is_open(&state));
+    }
+}
+
+#[trial]
+fn pointer_moves_and_arrows_highlight_in_arrival_order() {
+    for pointer_first in [false, true] {
+        let (mut fixture, state) = opened();
+        let arrow = key_press(Key::ArrowDown, Modifiers::NONE);
+        let moved = pointer::moved(item_center(&fixture, "Paste"));
+        let mut events = if pointer_first { vec![moved, arrow] } else { vec![arrow, moved] };
+        events.push(key_press(Key::Enter, Modifiers::NONE));
+        fixture.frame(events);
+        fixture.idle(2);
+        let expected = if pointer_first { "group" } else { "paste" };
+        assert_eq!(picked(&state), vec![expected.to_owned()]);
+    }
+}
+
+#[trial]
+fn queued_enter_and_space_require_an_accepted_key_activation() {
+    for read_only in [false, true] {
+        for enter_first in [false, true] {
+            let (mut fixture, state) = opened();
+            state.borrow_mut().read_only = read_only;
+            fixture.settle();
+            let enter = key_press(Key::Enter, Modifiers::NONE);
+            let space = key_press(Key::Space, Modifiers::NONE);
+            fixture.frame(if enter_first { vec![enter, space] } else { vec![space, enter] });
+            fixture.idle(2);
+            if read_only {
+                assert!(picked(&state).is_empty(), "neither queued key can pick in a read-only environment");
+                assert!(is_open(&state));
+            } else {
+                assert_eq!(picked(&state), vec!["copy".to_owned()]);
+                assert!(!is_open(&state));
+            }
+        }
+    }
+}
+
+#[trial]
+fn unchanged_pointer_events_preserve_the_keyboard_highlight() {
+    for same_pass in [false, true] {
+        for button in [None, Some(egui::PointerButton::Primary), Some(egui::PointerButton::Secondary), Some(egui::PointerButton::Middle)] {
+            let (mut fixture, state) = opened();
+            let paste = item_center(&fixture, "Paste");
+            fixture.frame(vec![pointer::moved(paste)]);
+            let arrow = key_press(Key::ArrowDown, Modifiers::NONE);
+            let unchanged = button.map_or_else(
+                || pointer::moved(paste),
+                |button| egui::Event::PointerButton { pos: paste, button, pressed: true, modifiers: Modifiers::NONE },
+            );
+            let mut events = if same_pass {
+                vec![arrow, unchanged]
+            } else {
+                fixture.frame(vec![arrow]);
+                vec![unchanged]
+            };
+            events.push(key_press(Key::Enter, Modifiers::NONE));
+            fixture.frame(events);
+            fixture.idle(2);
+            assert_eq!(picked(&state), vec!["group".to_owned()], "same pass: {same_pass}, button: {button:?}");
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
+fn moving_within_an_item_restores_its_pointer_highlight() {
+    let (mut fixture, state) = opened();
+    let paste = item_center(&fixture, "Paste");
+    fixture.frame(vec![pointer::moved(paste)]);
+    fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE), pointer::moved(paste + vec2(2.0, 0.0)), key_press(Key::Enter, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["paste".to_owned()]);
+    assert!(!is_open(&state));
+}
+
+#[trial]
+fn accessible_close_and_picks_follow_arrival_order() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for close_first in [false, true] {
+        for accessible_pick in [false, true] {
+            let (mut fixture, state) = opened();
+            let close = fixture.by_label("Close").expect("the close button");
+            let cut = fixture.by_label("Cut").expect("the item Cut");
+            let close = access_request_on(AccessActionKind::Click, &close);
+            let pick = if accessible_pick { access_request_on(AccessActionKind::Click, &cut) } else { key_press(Key::Enter, Modifiers::NONE) };
+            fixture.frame(if close_first { vec![close, pick] } else { vec![pick, close] });
+            fixture.idle(2);
+            if close_first {
+                assert!(picked(&state).is_empty());
+                assert_eq!(state.borrow().last_closed, Some(CloseReason::Requested));
+                assert_eq!(state.borrow().closed, 1);
+            } else {
+                let expected = if accessible_pick { "cut" } else { "copy" };
+                assert_eq!(picked(&state), vec![expected.to_owned()]);
+                assert_eq!(state.borrow().closed, 0);
+            }
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
+fn enter_uses_its_own_modifiers_before_alt_changes() {
+    for alt_first in [false, true] {
+        let (mut fixture, state) = opened();
+        let modified = key_press(Key::Enter, Modifiers::ALT);
+        let plain = key_press(Key::Enter, Modifiers::NONE);
+        fixture.frame(if alt_first {
+            vec![modified, egui::Event::ModifiersChanged(Modifiers::NONE)]
+        } else {
+            vec![plain, egui::Event::ModifiersChanged(Modifiers::ALT)]
+        });
+        fixture.idle(2);
+        if alt_first {
+            assert!(picked(&state).is_empty(), "releasing Alt after Alt+Enter does not pick");
+            assert!(is_open(&state));
+        } else {
+            assert_eq!(picked(&state), vec!["copy".to_owned()], "pressing Alt after Enter does not cancel its pick");
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
+fn a_secondary_press_in_the_windows_corner_opens_the_ring_and_leaves_it_open() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    assert!(!is_open(&state));
+    state.borrow_mut().open_on_press = true;
+    let corner = Pos2::new(2.0, 2.0);
+    fixture.frame(vec![
+        pointer::moved(corner),
+        egui::Event::PointerButton { pos: corner, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    state.borrow_mut().open_on_press = false;
+    fixture.idle(2);
+    let ring = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
+    assert!(corner.distance(ring.center()) > ring.width() / 2.0, "placement moved the disc off the opening press");
+    assert!(is_open(&state), "the opening press does not close the ring it opened");
+}
+
+#[trial]
+fn every_pointer_button_closes_the_ring_from_a_corner() {
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        let (mut fixture, state) = opened();
+        let outside = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect.min + Vec2::splat(4.0);
+        fixture.frame(vec![pointer::moved(outside), egui::Event::PointerButton { pos: outside, button, pressed: true, modifiers: Modifiers::NONE }]);
+        fixture.idle(2);
+        assert!(!is_open(&state), "{button:?} closes the ring from outside the disc");
+        assert!(picked(&state).is_empty());
+        assert_eq!(state.borrow().last_closed, Some(CloseReason::Outside));
+        assert_eq!(state.borrow().closed, 1, "the dismissal is reported once");
+    }
+}
+
+#[trial]
+fn an_accessible_click_picks_its_target_without_moving_the_highlight_first() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let (mut fixture, state) = opened();
+    let cut = fixture.by_label("Cut").expect("the item Cut");
+    fixture.access(AccessActionKind::Click, &cut).settle();
+    assert_eq!(picked(&state), vec!["cut".to_owned()]);
+    assert!(!is_open(&state));
+    fixture.idle(2);
+    assert_eq!(picked(&state).len(), 1, "the accessible click picks once");
+}
+
+#[trial]
 fn reopening_after_escape_highlights_the_first_enabled_item() {
     let (mut fixture, state) = opened();
     key(&mut fixture, Key::ArrowDown, Modifiers::NONE);
@@ -255,6 +451,99 @@ fn the_window_losing_focus_closes_the_ring() {
     fixture.idle(2);
     assert!(!is_open(&state) && picked(&state).is_empty(), "the ring closed without a pick");
     assert_eq!(state.borrow().closed, 1, "the close is reported once");
+}
+
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct RadialPalette {
+    #[common]
+    common: craft_ui::contract::Common,
+    #[container]
+    props: craft_ui::contract::ContainerProps,
+}
+
+impl craft_ui::contract::Component for RadialPalette {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: RadialPaletteStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::min(vec2(300.0, 240.0))
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+impl craft_ui::contract::Container for RadialPalette {}
+
+#[trial]
+fn a_blurred_palette_tears_down_the_ring_popup_and_returns_os_focus() {
+    use craft_host::target::{Backend, ShellInfo};
+    use craft_ui::contract::{Common, ContainerProps, Mount, Overlay, ShowContainer as _};
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::runtime::windows::WindowSpec;
+    use craft_ui::testing::windows::FakeSystem;
+    use craft_ui_test_kit::windows::Windows;
+    use egui::{ViewportCommand, ViewportId, ViewportInfo};
+    use std::sync::Arc;
+
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), Arc::new(FakeSystem::new())));
+    windows.root_env(craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    windows.root_info(ViewportInfo {
+        focused: Some(false),
+        inner_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        ..ViewportInfo::default()
+    });
+    windows.child_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+        ..ViewportInfo::default()
+    });
+    let state = RefCell::new(State { items: items(), ..State::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            RadialPalette {
+                common: Common::new(),
+                props: ContainerProps::new().mount(Mount::viewport_with(Overlay::floating(), WindowSpec::tool())),
+            }
+            .label("Commands palette")
+            .show(ui, |ui, _| {
+                let mut state = state.borrow_mut();
+                let list = state.items.clone();
+                let shown = RadialMenu::new(Bind::bound(&mut state.open), &list).label("Commands").show(ui);
+                if let Some(picked) = shown.picked {
+                    state.picked.push(picked);
+                }
+                if shown.closed.is_some() {
+                    state.closed += 1;
+                    state.last_closed = shown.closed;
+                }
+            });
+        })
+    };
+    let first = frame();
+    let palette = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Commands palette")).expect("the palette").0;
+    state.borrow_mut().open = Some(pos2(150.0, 120.0));
+    let mut out = frame();
+    for _ in 0..3 {
+        out = frame();
+    }
+    let popup = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, palette].contains(id)).expect("the ring's native popup");
+    assert!(state.borrow().open.is_some(), "the ring stays open before the palette loses focus");
+    assert_eq!(state.borrow().closed, 0);
+    windows.focus(popup);
+    let out = frame();
+    assert!(state.borrow().open.is_none(), "the palette's focus loss closes the binding");
+    assert!(state.borrow().picked.is_empty());
+    assert_eq!(state.borrow().closed, 1, "the focus loss is reported once");
+    assert!(out.commands.contains(&(palette, ViewportCommand::Focus)), "tearing down the focused popup returns OS focus to the palette");
+    for _ in 0..3 {
+        let out = frame();
+        assert!(!out.builders.iter().any(|(id, _)| *id == popup), "the closed popup is no longer shown");
+    }
+    assert_eq!(state.borrow().closed, 1);
 }
 
 #[trial]
@@ -501,6 +790,43 @@ fn an_outside_press_before_release_cancels_the_flick() {
         assert!(!is_open(&state));
         assert_eq!(state.borrow().closed, closed + 1, "the dismissal is reported once");
         assert_eq!(state.borrow().last_closed, Some(CloseReason::Outside));
+    }
+}
+
+#[trial]
+fn a_press_inside_a_translated_ring_does_not_cancel_the_flick() {
+    for same_pass in [false, true] {
+        let (mut fixture, state) = held_open();
+        let rect = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
+        let layer = fixture.ctx().layer_id_at(rect.center()).expect("the ring's layer");
+        let inside = rect.min + Vec2::splat(4.0);
+        let local = rect.center() + vec2(30.0, 0.0);
+        let transform = egui::emath::TSTransform::from_translation(inside - local);
+        fixture.ctx().set_transform_layer(layer, transform);
+        fixture.settle();
+        assert_eq!(fixture.ctx().layer_transform_to_global(layer), Some(transform));
+        assert_eq!(fixture.ctx().layer_id_at(inside), Some(layer), "the translated ring receives the press");
+        assert!(rect.contains(inside), "the press stays inside the overlay's recorded bounds");
+        assert!(inside.distance(rect.center()) > rect.width() / 2.0, "the screen position is outside the untranslated disc");
+        let closed = state.borrow().closed;
+        let mut events = vec![pointer::moved(inside), pointer::press(inside)];
+        if !same_pass {
+            fixture.frame(events);
+            assert!(is_open(&state), "the press-outside check accepts the local position");
+            assert!(picked(&state).is_empty());
+            assert_eq!(state.borrow().closed, closed);
+            events = Vec::new();
+        }
+        events.extend([pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+        fixture.frame(events);
+        fixture.idle(2);
+        assert_eq!(
+            picked(&state),
+            vec!["cut".to_owned()],
+            "the press inside the transformed disc does not dismiss the flick, same pass: {same_pass}"
+        );
+        assert!(!is_open(&state));
+        assert_eq!(state.borrow().closed, closed, "the pick is not reported as a dismissal");
     }
 }
 

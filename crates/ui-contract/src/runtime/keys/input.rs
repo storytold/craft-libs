@@ -692,6 +692,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             stage.keyed = false;
             stage.stirred = false;
             stage.releases.clear();
+            stage.events.clear();
             stage.textless_paste = false;
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
@@ -779,6 +780,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             if !later.is_empty() || escape_after_release || strip.ends_pass(&batch, &read) {
                 later.push(arrived.clone());
                 return false;
+            }
+            if matches!(arrived.event, Event::Key { .. } | Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }) {
+                batch.events.push((batch.place, arrived.event.clone()));
             }
             released |= matches!(arrived.event, egui::Event::PointerButton { pressed: false, .. });
             if let egui::Event::PointerButton { pressed: true, pos, .. } = arrived.event {

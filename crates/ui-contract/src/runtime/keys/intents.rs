@@ -201,9 +201,15 @@ impl Intents {
     }
 
     /// Like [`take_where`](Self::take_where), and also returns the intent's place among the frame's events, which a
-    /// claimed chord carries too (`keys::take_first_claimed_placed`); an intent of no one event has none.
+    /// claimed chord carries too (`keys::take_first_claimed_placed`); an intent of no one event has none and comes first.
     pub fn take_where_placed(&mut self, wanted: impl Fn(&Intent) -> bool) -> Option<(Intent, Option<usize>)> {
-        let at = self.items.iter().position(|(item, taken)| !taken && wanted(item))?;
+        let at = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, (item, taken))| !taken && wanted(item))
+            .min_by_key(|(at, _)| self.sources.get(*at).copied().flatten().map(|source| source.place))
+            .map(|(at, _)| at)?;
         self.items[at].1 = true;
         let intent = self.items[at].0.clone();
         if let Intent::Move(mv @ (NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down), _) = &intent {
