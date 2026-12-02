@@ -18,6 +18,11 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
+pub(crate) mod media;
+#[cfg(unix)]
+pub use media::media_catalog;
+pub use media::{CustomMediaRange, MediaCatalog, MediaSize, media_catalog_at};
+
 use super::{Duplex, Error, Job, Printer, Scaling};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -861,6 +866,16 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Option<u16> {
         self.array::<2>().map(u16::from_be_bytes)
     }
+
+    fn attribute(&mut self) -> Option<(&'a str, &'a [u8])> {
+        let name_len = usize::from(self.u16()?);
+        if name_len > MAX_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(self.take(name_len)?).ok()?;
+        let value_len = usize::from(self.u16()?);
+        Some((name, self.take(value_len)?))
+    }
 }
 
 fn check_queue_limit(max_queues: usize) -> Result<(), Error> {
@@ -912,14 +927,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             // are ignored). Group tags not in the registry and collections (the attributes
             // requested here are never collections) are refused, not guessed.
             0x10..=0x33 | 0x35..=0x4A => {
-                let name_len = r.u16().ok_or_else(malformed)?;
-                if usize::from(name_len) > MAX_NAME {
-                    return Err(malformed());
-                }
-                let name_bytes = r.take(usize::from(name_len)).ok_or_else(malformed)?;
-                let name = std::str::from_utf8(name_bytes).map_err(|_| malformed())?;
-                let value_len = r.u16().ok_or_else(malformed)?;
-                let value = r.take(usize::from(value_len)).ok_or_else(malformed)?;
+                let (name, value) = r.attribute().ok_or_else(malformed)?;
                 match (group, name, tag) {
                     (GROUP_PRINTER, "printer-name", TAG_NAME) => {
                         if let Some(printer) = std::str::from_utf8(value).ok().filter(|n| !n.is_empty() && n.len() <= MAX_NAME) {
