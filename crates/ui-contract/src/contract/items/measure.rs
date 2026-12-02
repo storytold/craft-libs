@@ -37,11 +37,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The width a collection that fills the width takes where it is not given one, in a measuring run under a body
-    /// sized from its content: the header's least width, else its largest row's, with no rows its empty text's, at
+    /// sized from its content: its columns' at their content's width (`Header::natural_width`), else its largest row's, with no rows its empty text's, at
     /// least the width it asks for (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that
     /// width and shows it across the width the column settles on.
     pub(super) fn width_from_content(&mut self, comp: &C, at: (&Ui, &Env), id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
-        let rows = if self.header.has_columns() { self.header.least_width() } else { self.largest_in(comp, at, id, room).x };
+        let rows = if self.header.has_columns() { self.header.natural_width() } else { self.largest_in(comp, at, id, room).x };
         let empty = match comp.items().empty.as_ref() {
             Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
             _ => 0.0,
@@ -76,8 +76,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             }
             return;
         }
-        if self.source.is_empty() || (room.x.is_finite() && !self.content_sized(comp) && !comp.measures_items() && !self.header.has_content_columns())
-        {
+        // A collection its body gives no width takes its width from its rows (`width_from_content`).
+        let from_rows = !at.place.gives_width() || self.content_sized(comp);
+        if self.source.is_empty() || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns()) {
             return;
         }
         self.header.measure(at.scx);
@@ -117,7 +118,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             let (largest, run, cells) = self.largest_row(comp, (ui, env), id);
             layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(room, largest));
             layout_memory::emit_record(&ctx, run_id(id), layout_memory::Measured::new(room, Vec2::new(run, 0.0)));
-            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.content_columns().map(|(at, key)| (at, key.clone())).collect();
+            let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.measured_columns().map(|(at, key)| (at, key.clone())).collect();
             for (at, column) in content {
                 let widest = cells.iter().find(|(held, _)| *held == column).map_or(0.0, |(_, width)| *width);
                 let wide = widest.max(self.header.label_width(ui, &env.view(), at));

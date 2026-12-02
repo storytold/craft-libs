@@ -40,6 +40,18 @@ pub enum NoticeLayout {
     Centred,
 }
 
+/// How the actions of a centred notice (an empty state) stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CentredActions {
+    /// Side by side, stacked when they do not fit.
+    #[default]
+    Row,
+    /// One under the other, all as wide as the widest: an empty state whose choices read as a list. FilmCraft's, as
+    /// production drew its panels' empty states.
+    Column,
+}
+
 /// How many large icons wide the picture of a centred notice (an empty state) is.
 const EMPTY_ICON_IN_LARGE: f32 = 1.5;
 
@@ -231,6 +243,9 @@ pub struct Notice<'a> {
     /// arrow keys are left to the surrounding scope.
     #[prop(flag)]
     footer_actions: bool,
+    /// How a centred notice's actions stand; other layouts ignore it.
+    #[prop]
+    centred_actions: CentredActions,
     /// Makes the notice a live region of this politeness: its title and message are announced when it appears and
     /// whenever they change.
     #[prop]
@@ -329,6 +344,7 @@ impl<'a> Notice<'a> {
             icon: NoticeIcon::Tone,
             dismiss: false,
             footer_actions: false,
+            centred_actions: CentredActions::Row,
             announce: None,
             actions: Vec::new(),
             lines: Vec::new(),
@@ -502,7 +518,9 @@ impl<'a> Notice<'a> {
         let lines_height = line_sizes.iter().chain(more.iter()).map(|size| stack + size.y).sum::<f32>();
         let leaves_height = self.content_sizes.iter().map(|size| stack + size.y).sum::<f32>();
         let action_rows = if row && !inline_actions { wrap_actions(&actions, width, gap) } else { Vec::new() };
-        let stacked = !row && column.is_finite() && actions_width > column;
+        let stacked = !row && (self.centred_actions == CentredActions::Column || (column.is_finite() && actions_width > column));
+        // Stacked actions are as wide as the widest of them; side by side, as their run.
+        let actions_span = if stacked { actions.iter().map(|size| size.x).fold(0.0, f32::max) } else { actions_width };
         let actions_height = if row {
             action_rows.iter().map(|(_, height)| *height).sum::<f32>() + gap * action_rows.len().saturating_sub(1) as f32
         } else if stacked {
@@ -510,7 +528,7 @@ impl<'a> Notice<'a> {
         } else {
             actions.iter().map(|size| size.y).fold(0.0, f32::max)
         };
-        let column_width = if row { 0.0 } else { actions_width.max(content_width) };
+        let column_width = if row { 0.0 } else { actions_span.max(content_width) };
         let text_width = title.map_or(0.0, |size| size.x).max(message.x).max(column_width);
         // The head line: the icon, the first line of the text and the dismiss button share its centre line.
         let first = title_layout.as_ref().or(message_layout.as_ref()).and_then(|layout| layout.galley.rows.first()).map_or(0.0, |row| row.row.size.y);

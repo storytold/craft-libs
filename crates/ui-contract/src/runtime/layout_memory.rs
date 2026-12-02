@@ -242,6 +242,14 @@ struct Typical {
     touched: u64,
 }
 
+/// A text or width a kept transcript gave the pass, handed forward again by a run of the pass: the runs that hand it
+/// forward may run more than once (a row's first sweep, then its sweep at the settled widths), so the last one counts.
+struct HandedAgain {
+    kept: Recorded,
+    /// The bodies whose kept transcripts a change drops: the one that gave it and those the run was inside.
+    bodies: Vec<Id>,
+}
+
 #[derive(Default)]
 pub(crate) struct Entries {
     entries: IdMap<Entry>,
@@ -261,6 +269,9 @@ pub(crate) struct Entries {
     /// The texts and widths handed forward in each memoized view's sizing run open (`handing_forward`), innermost
     /// last.
     handing: Vec<Vec<(Id, Recorded)>>,
+    /// The texts and widths a kept transcript gave this pass that a run of the pass handed forward again, by id: the
+    /// end hook compares each with the last one handed forward (`settle_handed`).
+    handed: IdMap<HandedAgain>,
     /// This pass asked for the frame's discard pass; the end hook requests it.
     ask: bool,
     /// How many times a discard pass was asked, so a record open around the asking run notes it (`with`).
@@ -280,24 +291,44 @@ impl Entries {
     /// inside, up to the first boundary, and asks for the discard pass.
     fn changed(&mut self, frame: u64, body: Option<Id>) {
         log::debug!(target: sizing::RERUN_LOG, "the content of {body:?} changed from its kept transcript");
-        let invalidate = |kept: &mut IdMap<Kept>, body: Id| {
-            if let Some(kept) = kept.get_mut(&body) {
-                kept.valid = false;
-                kept.moved = Some(frame);
-            }
-        };
-        if let Some(body) = body {
-            invalidate(&mut self.kept, body);
-        }
+        let bodies = self.open_bodies(body);
+        self.invalidate(frame, &bodies);
+    }
+
+    /// `body` and every body the real run is inside, up to the first boundary: the kept transcripts a change found now
+    /// drops.
+    fn open_bodies(&self, body: Option<Id>) -> Vec<Id> {
+        let mut bodies: Vec<Id> = body.into_iter().collect();
         for scope in self.scopes.iter().rev() {
-            if let Some(body) = scope.body {
-                invalidate(&mut self.kept, body);
-            }
+            bodies.extend(scope.body);
             if scope.boundary {
                 break;
             }
         }
+        bodies
+    }
+
+    /// Drops the kept transcripts of `bodies` and asks for the discard pass.
+    fn invalidate(&mut self, frame: u64, bodies: &[Id]) {
+        for body in bodies {
+            if let Some(kept) = self.kept.get_mut(body) {
+                kept.valid = false;
+                kept.moved = Some(frame);
+            }
+        }
         self.ask_discard();
+    }
+
+    /// Compares each text and width a kept transcript gave this pass with the last one a run of the pass handed
+    /// forward under its id (`emit_text`, `emit_width`), and drops the transcripts that gave the ones that changed.
+    fn settle_handed(&mut self, frame: u64, tolerance: f32) {
+        for (id, handed) in std::mem::take(&mut self.handed) {
+            let Some(now) = self.measured.get(&id).map(|found| &found.recorded) else { continue };
+            if handed_differs(&handed.kept, now, tolerance) {
+                log::debug!(target: sizing::RERUN_LOG, "{id:?} handed forward {now:?}; its kept transcript said {:?}", handed.kept);
+                self.invalidate(frame, &handed.bodies);
+            }
+        }
     }
 
     /// The innermost open transcript: a body's or a boundary, past the measure calls open inside it.
@@ -688,6 +719,12 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
         // A draft finds a change when it is kept, against the record it replaced.
         if let Some(draft) = memory.drafts.last_mut() {
             draft.undo.push(Undo::Record(id, last));
+        } else if let (Recorded::Text(_) | Recorded::Width(_), Some(Found { pass: at, recorded: kept, kept: Some(from) })) = (&recorded, &last)
+            && *at == pass
+        {
+            // A handed-forward value counts as the last run of the pass hands it forward: the end hook compares.
+            let bodies = memory.open_bodies(Some(*from));
+            memory.handed.entry(id).or_insert(HandedAgain { kept: kept.clone(), bodies });
         } else if let Some(from) = last.and_then(|last| kept_differs(&last, &recorded, pass, tolerance)) {
             memory.changed(moment.frame, Some(from));
         }
@@ -697,6 +734,15 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
 
 /// The body whose kept transcript gave `last` to this pass, when a run of the pass found, at the same room and inputs,
 /// something else (`now`): that transcript changed.
+/// Whether a run found `now` where `was` was recorded, for records other than measures: a width past the measuring
+/// tolerance, or another text.
+fn handed_differs(was: &Recorded, now: &Recorded, tolerance: f32) -> bool {
+    match (was, now) {
+        (Recorded::Width(was), Recorded::Width(now)) => (was - now).abs() > tolerance,
+        (was, now) => was != now,
+    }
+}
+
 fn kept_differs(last: &Found, now: &Recorded, pass: u64, tolerance: f32) -> Option<Id> {
     let Found { pass: at, recorded: was, kept: Some(from) } = last else { return None };
     let measures = |was: &Measured, now: &Measured, others_differ: bool| {
@@ -707,8 +753,7 @@ fn kept_differs(last: &Found, now: &Recorded, pass: u64, tolerance: f32) -> Opti
     let differs = match (was, now) {
         (Recorded::Measured(was), Recorded::Measured(now)) => measures(was, now, false),
         (Recorded::Shrink(was, was_given), Recorded::Shrink(now, now_given)) => measures(was, now, was_given != now_given),
-        (Recorded::Width(was), Recorded::Width(now)) => (was - now).abs() > tolerance,
-        (was, now) => was != now,
+        (was, now) => handed_differs(was, now, tolerance),
     };
     if *at != pass || !differs {
         return None;
@@ -1370,7 +1415,9 @@ pub(crate) fn keep(ctx: &Context, ids: &[Id]) {
 /// the next frame shows it; then drops the entries no pass touched in the last frame.
 pub(crate) fn end_hook(ctx: &Context) {
     let moment = Moment::of(ctx);
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     let (wanted, ask) = with(ctx, &moment, |memory| {
+        memory.settle_handed(moment.frame, tolerance);
         let wanted = std::mem::take(&mut memory.ask);
         let ask = wanted && memory.asked != Some(moment.frame);
         if ask {
@@ -1425,6 +1472,10 @@ pub(crate) mod guard {
         ("layout::body::FillCounts", "fill counts: opened and closed by the body's own measuring sweep"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
+        (
+            "layout::body::LineBreaks",
+            "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
+        ),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",

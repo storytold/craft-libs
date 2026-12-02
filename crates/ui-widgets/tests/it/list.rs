@@ -109,6 +109,32 @@ fn a_leading_column_and_a_label_field_set_the_row_height() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })));
 }
 
+/// A top-aligned lead column starts its lines and the row's label at the row's top, where a centred one sets them on
+/// the row's middle.
+#[trial]
+fn a_top_aligned_lead_column_starts_the_lead_and_the_label_at_the_rows_top() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::{LeadAlign, LeadColumn};
+    fn row(key: usize, align: LeadAlign) -> ListRow<'static> {
+        let lead = LeadColumn::new("00:00:00:00").align(align).text("1").field(Link::new("In"), |_| {}).field(Link::new("Out"), |_| {});
+        ListRow::new(NAMES[key]).lead_column(lead).label_field(Text::new("Caption"), |_| {})
+    }
+    let (centred, _) = rows_rig(Vec2::new(600.0, 400.0), |key| row(key, LeadAlign::Center));
+    let (top, _) = rows_rig(Vec2::new(600.0, 400.0), |key| row(key, LeadAlign::Top));
+    let offsets = |fixture: &Fixture| {
+        let row = fixture.by_label(NAMES[0]).expect("row").rect;
+        let label = fixture.by_label("Caption").expect("label field").rect;
+        let first = fixture.by_label("In").expect("first lead field").rect;
+        assert!(row.contains_rect(label) && row.contains_rect(first), "the parts stay inside the row");
+        (label.top() - row.top(), first.top() - row.top())
+    };
+    let (centred_label, centred_lead) = offsets(&centred);
+    let (top_label, top_lead) = offsets(&top);
+    assert!(top_label < centred_label, "the label moves up to the row's top");
+    assert!(top_lead <= centred_lead, "the lead lines start no lower");
+}
+
 /// A partially scrolled row's icon and action targets stay within the list viewport.
 #[trial]
 fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {

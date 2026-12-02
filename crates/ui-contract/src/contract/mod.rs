@@ -111,7 +111,7 @@ pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::PaintUi;
-pub use props::{Common, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 
 impl Common {
     /// The fill axis requested by the caller's sizing.
@@ -474,6 +474,12 @@ pub trait Component: Meta + Sized {
     /// overrides it: a vertical rule fills its row's height.
     fn fills(&self) -> Option<craft_behavior::Axis> {
         self.common(Internal::new()).sizing_fill_axis()
+    }
+
+    /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
+    /// width is measured again at the width its body gave it, so its height is its content's at that width.
+    fn height_follows_width(&self) -> bool {
+        false
     }
 
     /// Whether the content is made to be cut where it does not fit: an elided line or a path. In a row too short for

@@ -908,7 +908,13 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         adapter::select(ctx, widget, 0, 0);
         return;
     }
-    match if opened || select_all { Caret::All } else { decl.caret } {
+    // A dialog that opens on a single line selects it with the caret at the start, so a text longer than the field
+    // reads from its start, as a field the user has not touched shows it; typing still replaces the whole text.
+    if opened && !select_all {
+        adapter::select(ctx, widget, len, 0);
+        return;
+    }
+    match if select_all { Caret::All } else { decl.caret } {
         Caret::All => adapter::select(ctx, widget, 0, len),
         // A bound caret is where the app put it: focus arriving keeps it.
         _ if decl.options.caret.is_some() => {}

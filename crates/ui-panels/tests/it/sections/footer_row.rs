@@ -512,6 +512,32 @@ fn a_footer_bar_places_its_end_group_by_the_leading_controls_remembered_state() 
 
 const DIALOG_BUTTONS: [&str; 4] = ["Reset", "Don't Save", "Cancel", "OK"];
 
+/// A bar whose end group sits beside leading view modes and a thumbnail slider (a media bin's footer), in a column that
+/// sizes its width from its content (a panel's), settles at any width: once it has, a frame with nothing new runs one
+/// pass. egui warns, and draws the warning over the window, when frame after frame runs a second pass.
+#[trial]
+fn a_footer_bar_beside_leading_controls_in_a_content_column_settles_at_every_width() {
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = [Entry::new(0u8, "List").icon(IconId::new("list")), Entry::new(1, "Icons").icon(IconId::new("grid"))];
+        let actions = ["trash", "plus", "new_folder", "search", "sort"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+        Stack::new().fill_width().show(ui, |ui, _| {
+            FooterBar::actions(actions.clone()).show_footer_leading(ui, |ui, _| {
+                Segmented::new("View", Bind::given(1u8), &modes).show(ui);
+                ThumbnailSlider::new("Size", Bind::given(1.0), TileZoom::Ladder).show(ui);
+            });
+        });
+    });
+    let mut unsettled = Vec::new();
+    for at in (120..520).step_by(7) {
+        fixture.room(Vec2::new(at as f32, 200.0)).settle();
+        let passes: Vec<usize> = (0..3).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        if passes.iter().any(|&n| n > 1) {
+            unsettled.push((at, passes));
+        }
+    }
+    assert!(unsettled.is_empty(), "widths whose idle frames still run a second pass: {unsettled:?}");
+}
+
 #[trial]
 fn a_footer_bar_moves_its_buttons_below_leading_controls_when_they_do_not_fit_beside_them() {
     let (_, wide) = dialog_buttons(900.0, false);

@@ -117,7 +117,8 @@ impl<'a> Fader<'a> {
 }
 
 /// An `AngleDial` (relative, sweep 135, reset 0) whose value text is the pan value, with captions for its two ends and an
-/// inline `NumberField` whose commit is `typed`. L and R are physical sides, so the knob does not mirror in RTL.
+/// inline `NumberField` whose commit is `typed` and whose Enter ends the edit. L and R are physical sides, so the knob
+/// does not mirror in RTL.
 #[must_use = "show the knob with `show`"]
 #[derive(Pattern, Props)]
 pub struct PanKnob<'a> {
@@ -208,6 +209,7 @@ impl<'a> PanKnob<'a> {
                         field
                             .range(self.range.clone())
                             .look(FieldLook::Inline)
+                            .enter_leaves()
                             .step(1.0)
                             .commit_decimals(0)
                             .max_decimals(0)

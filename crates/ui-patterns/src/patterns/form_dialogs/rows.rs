@@ -15,7 +15,7 @@ use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
-    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, clicked,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
@@ -823,7 +823,9 @@ impl<'p> Pass<'p> {
                 [one] => draw(self, ui, *one),
                 run => {
                     let outer = std::mem::replace(&mut self.beside_run, true);
-                    Row::new().wrap(true).id_salt(at).show(ui, |ui, _| {
+                    // The line holds together up to the room the form has, widening a dialog past its paragraph length
+                    // (a search's criterion: two selects and a field), and breaks only where that room is short.
+                    Row::new().wrap(true).wrap_width(WrapWidth::Room).id_salt(at).show(ui, |ui, _| {
                         for (place, item) in run.iter().enumerate() {
                             Stack::new().id_salt(place).show(ui, |ui, _| draw(self, ui, *item));
                         }

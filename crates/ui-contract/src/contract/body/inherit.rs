@@ -112,7 +112,7 @@ impl BodyHooks<'_> {
         }
         // A container given its width (a resized dialog) leaves its paragraphs the room it has.
         if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
-            scoped.measure = Some(wrap.points(scoped.tokens.tokens()));
+            scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
         }
         // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
         // wrapping rows across that width when it is longer than the line it inherits, in the same pass it widens. A

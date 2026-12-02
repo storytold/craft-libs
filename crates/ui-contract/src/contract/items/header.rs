@@ -179,9 +179,9 @@ pub(super) struct Header {
     /// The columns whose header cell the collection hosts a component in (`Collection::hosts_header`): they paint no
     /// label and are no sort target.
     hosted: Vec<ColumnKey>,
-    /// The widest cell of each `Content` column among all rows, or its header label or its least width
+    /// The widest cell of each `Content` and `Fill` column among all rows, or its header label or its least width
     /// (`ColumnSpec::min_width`) when wider, from the items' measure of this pass (`content_id`); zero for the other
-    /// columns and while unknown.
+    /// columns and while unknown. A `Fill` column's is only its natural width (`natural_width`): it still fills.
     content: Vec<f32>,
     /// The column a double click on its edge fits to its widest cell in view, with its width as shown.
     pub(super) fit: Option<(ColumnKey, f32)>,
@@ -288,13 +288,14 @@ impl Header {
         }
     }
 
-    /// Reads the widest cell of each `Content` column the items' measure recorded in this pass under the collection `id`.
+    /// Reads the widest cell of each `Content` and `Fill` column the items' measure recorded in this pass under the
+    /// collection `id`.
     pub(super) fn read_content(&mut self, ctx: &Context, id: Id) {
         self.content = self
             .specs
             .iter()
             .map(|spec| {
-                if !matches!(spec.width, ColumnWidth::Content) {
+                if !matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }) {
                     return 0.0;
                 }
                 layout_memory::measured(ctx, content_id(id, &spec.key)).map_or(0.0, |measured| measured.took.x).max(spec.min_width)
@@ -310,6 +311,15 @@ impl Header {
     /// The `Content` columns with their keys, in display order.
     pub(super) fn content_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
         self.specs.iter().enumerate().filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content)).map(|(at, spec)| (at, &spec.key))
+    }
+
+    /// The columns whose widest cell the items' measure records, `Content` and `Fill`, with their keys, in display order.
+    pub(super) fn measured_columns(&self) -> impl Iterator<Item = (usize, &ColumnKey)> + '_ {
+        self.specs
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| matches!(spec.width, ColumnWidth::Content | ColumnWidth::Fill { .. }))
+            .map(|(at, spec)| (at, &spec.key))
     }
 
     /// The width of the header label of the column at display position `at`, its insets and sort mark included; zero
@@ -329,6 +339,21 @@ impl Header {
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content => wide.max(self.min),
+                _ => self.min,
+            })
+            .sum()
+    }
+
+    /// The width the columns take side by side at their content's width, for a container that sizes to its content: a
+    /// fixed column its width, a `Content` or `Fill` column its widest cell, every other column its least width. A
+    /// `Fill` column still fills when the container then gives it more.
+    pub(super) fn natural_width(&self) -> f32 {
+        self.specs
+            .iter()
+            .zip(&self.content)
+            .map(|(spec, wide)| match self.width_of(spec) {
+                ColumnWidth::Fixed(width) => width,
+                ColumnWidth::Content | ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
             .sum()

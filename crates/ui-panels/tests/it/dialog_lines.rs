@@ -1,0 +1,147 @@
+//! A dialog sizes its width from its content, and its paragraphs, notes and wrapping rows add at most the line length
+//! (`size.dialog.wrap`) to that width: alone they break their lines there. Once other content (a wide table) makes the
+//! dialog wider, they lay their lines out across the dialog's width, not at the line length.
+
+use craft_ui::buttons::Button;
+use craft_ui::choice::{Radio, RadioGroup};
+use craft_ui::contract::{Bind, FieldLayout, Props as _, Role, Show as _, ShowContainer as _, SideLabel, WrapWidth};
+use craft_ui::dialog::Dialog;
+use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
+use craft_ui::runtime::env::Env;
+use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::SelectableText;
+use egui::{Rect, Ui, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// A paragraph far longer than the line length.
+const LONG: &str = "Search a folder for the missing media of the project. Each candidate shows whether its file name, extension, \
+                    clip identity, duration, media start and frame size match the clip's, and the preview shows its picture.";
+
+/// Column headings whose unwrapped row is far wider than the line length, as a table's columns are.
+const COLUMNS: [&str; 10] =
+    ["Clip Name", "File Name", "File Path", "Media Start", "Duration", "Frame Size", "Frame Rate", "Reel Name", "Tape Name", "Clip ID"];
+
+/// Short controls, each far narrower than the line length.
+const NARROW: [&str; 2] = ["Name", "Source"];
+
+/// Option labels whose row is far wider than the line length.
+const OPTIONS: [&str; 6] = ["No grid", "Lines only", "Lines and characters", "Text snaps to characters", "Left-to-right", "Right-to-left"];
+
+/// What a settled dialog showed: its rect, the rect of the text under test, the first and last other child, and the
+/// line length (`size.dialog.wrap`).
+#[derive(Clone, Copy)]
+struct Shown {
+    dialog: Rect,
+    text: Rect,
+    first: Rect,
+    last: Rect,
+    line: f32,
+}
+
+/// Shows a dialog whose body `body` runs, in a wide room, until it settles. `body` returns the rect of the text under
+/// test and of its first and last other child.
+fn shown(body: fn(&mut Ui) -> (Rect, Rect, Rect)) -> Shown {
+    let seen = Rc::new(Cell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let line = WrapWidth::Dialog.points(Env::of(ui).tokens.tokens());
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING));
+        let _ = Dialog::new("Lines").show(ui, |ui, _| rects.set(body(ui)));
+        if !ui.is_sizing_pass() {
+            let (text, first, last) = rects.get();
+            out.set(Some((text, first, last, line)));
+        }
+    });
+    fixture.room(Vec2::new(1600.0, 900.0)).settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    let (text, first, last, line) = seen.get().expect("the dialog ran");
+    Shown { dialog, text, first, last, line }
+}
+
+/// An unwrapped row of `labels`: the rects of its first and last button.
+fn row_of(ui: &mut Ui, labels: &[&'static str]) -> (Rect, Rect) {
+    let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    Row::new().show(ui, |ui, _| {
+        for (at, label) in labels.iter().enumerate() {
+            let rect = Button::new(*label).id_salt(*label).show(ui).rect;
+            let (first, _) = rects.get();
+            rects.set((if at == 0 { rect } else { first }, rect));
+        }
+    });
+    rects.get()
+}
+
+/// The note row of a form (`form_dialogs` rows' `show_across`): a row that fills the form, its text muted, selectable
+/// and wrapping.
+fn note(ui: &mut Ui) -> Rect {
+    let rect = Cell::new(Rect::NOTHING);
+    Row::new().id_salt("note").fill().show(ui, |ui, _| rect.set(SelectableText::new("note", LONG).multiline().show(ui).rect));
+    rect.get()
+}
+
+/// Trial A: a paragraph in a dialog that a wide table makes wider than the line length lays its lines across the
+/// dialog's width. It used to break them at the line length, leaving most of the dialog beside it empty (Link Media).
+#[trial]
+fn a_paragraph_spans_a_dialog_a_wide_table_widens() {
+    let shown = shown(|ui| {
+        let text = Text::new(LONG).show(ui).rect;
+        let (first, last) = row_of(ui, &COLUMNS);
+        (text, first, last)
+    });
+    let Shown { dialog, text, first, last, line } = shown;
+    let table = first.union(last);
+    let dump = format!("dialog {dialog:?}, paragraph {text:?}, table {table:?}, line length {line}");
+    assert!(table.width() > line * 1.5, "the table is far wider than the line length: {dump}");
+    assert!(text.width() > line + 0.5, "the paragraph's lines run past the line length: {dump}");
+    assert!(text.width() > table.width() * 0.9 && text.right() <= dialog.right(), "the paragraph spans the dialog: {dump}");
+}
+
+/// Trial B: a dialog that holds only a long paragraph is as wide as the line length, its padding beside it.
+#[trial]
+fn a_dialog_of_a_long_paragraph_is_the_line_length_wide() {
+    let Shown { dialog, text, line, .. } = shown(|ui| (Text::new(LONG).show(ui).rect, Rect::NOTHING, Rect::NOTHING));
+    let dump = format!("dialog {dialog:?}, paragraph {text:?}, line length {line}");
+    assert!(text.width() <= line + 0.5 && text.width() > line * 0.75, "the paragraph breaks its lines at the line length: {dump}");
+    assert!(dialog.width() < line * 1.5, "the paragraph does not widen the dialog past the line length: {dump}");
+}
+
+/// Trial C: a note row in a dialog of narrow controls breaks its lines at the line length, as a paragraph does, and
+/// does not widen the dialog to its one-line width. A note row used to measure in no room and widen the dialog to the
+/// whole note on one line (Voice-Over Record Settings).
+#[trial]
+fn a_note_row_breaks_at_the_line_length_and_keeps_the_dialog_narrow() {
+    let Shown { dialog, text, first, last, line } = shown(|ui| {
+        let (first, last) = row_of(ui, &NARROW);
+        (note(ui), first, last)
+    });
+    let dump = format!("dialog {dialog:?}, note {text:?}, controls {first:?} to {last:?}, line length {line}");
+    assert!(first.union(last).width() < line, "the controls are narrower than the line length: {dump}");
+    assert!(text.width() <= line + 0.5 && text.height() > first.height(), "the note breaks into lines at the line length: {dump}");
+    assert!(dialog.width() < line * 1.5, "the note does not widen the dialog to its one-line width: {dump}");
+}
+
+/// Trial D: a row of radio options in a dialog breaks onto further lines at the line length, as a paragraph does,
+/// instead of widening the dialog to hold every option on one line.
+#[trial]
+fn radio_options_in_a_dialog_wrap_at_the_line_length() {
+    let Shown { dialog, first, last, line, .. } = shown(|ui| {
+        let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+        let _ = RadioGroup::new("Grid", Bind::given(0u8)).show(ui, |ui, cx| {
+            let after = SideLabel::new().layout(FieldLayout::After);
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for (value, option) in (0u8..).zip(OPTIONS) {
+                    let rect = cx.labelled(ui, option, option.into(), after.clone(), Radio::new(value)).rect;
+                    let (first, _) = rects.get();
+                    rects.set((if value == 0 { rect } else { first }, rect));
+                }
+            });
+        });
+        let (first, last) = rects.get();
+        (Rect::NOTHING, first, last)
+    });
+    let dump = format!("dialog {dialog:?}, first option {first:?}, last option {last:?}, line length {line}");
+    assert!(last.top() >= first.bottom(), "the options break onto a further line: {dump}");
+    assert!(dialog.width() < line * 1.5, "the options do not widen the dialog past the line length: {dump}");
+}

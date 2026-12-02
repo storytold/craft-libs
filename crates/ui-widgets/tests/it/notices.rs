@@ -476,3 +476,29 @@ fn a_status_card_with_reserved_texts_holds_one_size() {
     assert!(status_card_size("Post-roll", TypeRole::Heading, false).y < digit.y, "the words alone make a shorter card than the reserved digit");
     assert!(status_card_size("3", TypeRole::Display, false).x < digit.x, "a card with no reserve hugs its digit");
 }
+
+/// An empty state with room for its two actions side by side stands them side by side by default, and one under the
+/// other, as wide as each other, under `CentredActions::Column` (FilmCraft's).
+#[trial]
+fn a_column_empty_state_stacks_its_actions_where_a_row_one_sets_them_side_by_side() {
+    use craft_ui::notices::CentredActions;
+    for actions in [CentredActions::Row, CentredActions::Column] {
+        let mut fixture = Fixture::new(move |ui| {
+            Notice::new(Tone::Neutral, "Create a caption track or import a caption file.")
+                .layout(NoticeLayout::Centred)
+                .centred_actions(actions)
+                .action(NoticeAction::new("Create"))
+                .action(NoticeAction::new("Import captions file"))
+                .show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let create = fixture.by_label("Create").expect("the first action").rect;
+        let import = fixture.by_label("Import captions file").expect("the second action").rect;
+        if actions == CentredActions::Column {
+            assert!(import.top() >= create.bottom(), "stacked: {create:?} over {import:?}");
+            assert!((import.width() - create.width()).abs() < 0.5, "as wide as each other: {create:?} {import:?}");
+        } else {
+            assert!(import.left() >= create.right() && (import.center().y - create.center().y).abs() < 0.5, "side by side");
+        }
+    }
+}

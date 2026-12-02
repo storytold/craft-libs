@@ -1094,9 +1094,12 @@ struct EndPlacement {
 
 /// Hands one probe's answer, whether the end group ran past the bar's line, forward through layout memory under `id`.
 /// Called inside the probe's measure, it is recorded with that measure and comes back when the measure serves again.
+/// A run that found no answer hands nothing forward: the group's row reused the record a measuring run of this pass
+/// made in the same room, and the answer that run handed forward stands.
 fn hand_forward(ctx: &Context, id: Id, ran_past: Option<bool>) {
-    let text = ran_past.map(|ran_past| if ran_past { "past" } else { "within" });
-    crate::runtime::layout_memory::emit_text(ctx, id, text);
+    if let Some(ran_past) = ran_past {
+        crate::runtime::layout_memory::emit_text(ctx, id, Some(if ran_past { "past" } else { "within" }));
+    }
 }
 
 /// The answer a probe of this pass handed forward under `id`.

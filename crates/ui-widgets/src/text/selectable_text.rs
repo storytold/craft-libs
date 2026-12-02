@@ -129,6 +129,10 @@ impl Component for SelectableText<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let run = self.run(cx.style.text.role);
+        // A wrapping text breaks its lines where a paragraph does: at its column's width, up to the line length.
+        if self.wrap == Wrap::Wrap {
+            return cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY)).size();
+        }
         if !self.wrap.cuts() {
             return cx.layout(&run).size();
         }

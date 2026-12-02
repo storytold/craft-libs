@@ -150,6 +150,38 @@ fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
     assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
 }
 
+/// The pan readout opens for typing with its value selected, by a click or a script's activation, so what is typed
+/// replaces it; Enter applies the typed pan to the knob and ends the edit, as production's readout did.
+#[trial]
+fn enter_applies_a_typed_pan_that_replaced_the_selected_value() {
+    use craft_audio::ui::controls::PanKnob;
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::Cell, rc::Rc};
+    for by_script in [false, true] {
+        let pan = Rc::new(Cell::new(30.0));
+        let model = Rc::clone(&pan);
+        let mut fixture = Fixture::new(move |ui| {
+            let typed = PanKnob::new("Pan", Bind::given(model.get())).automation_key("pan").value_key("panValue").show(ui).typed;
+            if let Some(value) = typed {
+                model.set(value);
+            }
+        });
+        fixture.settle();
+        let node = *fixture.tree().find_key("panValue").first().expect("the keyed readout");
+        let readout = fixture.target(node).expect("the readout's bounds");
+        if by_script {
+            fixture.access(AccessActionKind::Click, &readout).settle();
+        } else {
+            fixture.click(&readout).settle();
+        }
+        fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pan.get(), 7.0, "the typed pan replaced the selected value and Enter applied it (script: {by_script})");
+        assert!(fixture.focused_stop().is_none(), "Enter ended the edit (script: {by_script})");
+    }
+}
+
 #[trial]
 fn audio_controls_expose_their_own_automation_nodes() {
     use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};

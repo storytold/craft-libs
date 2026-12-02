@@ -175,3 +175,21 @@ fn an_icons_row_deletes_a_user_preset_and_keeps_a_built_in() {
     let field = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the prompt's field");
     assert!(field.rect.top() >= save.rect.bottom(), "the prompt sits under the row: {:?} below {:?}", field.rect, save.rect);
 }
+
+/// The Icons style's prompt line holds the name field and its Save on one line: the field takes the room Save leaves,
+/// not the whole line with Save set under it.
+#[trial]
+fn the_icons_prompt_keeps_its_field_and_save_on_one_line() {
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    let open = rig.fixture.by_label("Save as New Preset…").expect("the Icons style shows Save");
+    rig.fixture.click(&open).settle();
+    let field = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the prompt's field");
+    let commit = rig.fixture.by_label("Save").expect("the prompt's Save");
+    assert!(
+        commit.rect.top() < field.rect.bottom() && field.rect.top() < commit.rect.bottom(),
+        "Save shares the field's line: {:?} beside {:?}",
+        commit.rect,
+        field.rect
+    );
+    assert!(field.rect.right() <= commit.rect.left(), "the field ends before Save: {:?} then {:?}", field.rect, commit.rect);
+}
