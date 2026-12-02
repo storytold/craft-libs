@@ -108,6 +108,35 @@ impl WindowSystem for NoWindows {
     }
 }
 
+/// How long the DPI of the window under the pointer is kept while the pointer stays on one monitor.
+#[cfg(windows)]
+const POINTER_DPI_KEPT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The DPI of the window under `at` (physical pixels). Finding that window (`WindowFromPhysicalPoint`) sends it a hit
+/// test, which took about 0.6 ms, every frame, so the answer is kept while the pointer stays on the same monitor, for
+/// [`POINTER_DPI_KEPT`]: windows on one monitor share its DPI unless an app is not per-monitor aware, and such a window
+/// is read again within that time.
+#[cfg(windows)]
+fn pointer_dpi(at: winsafe::POINT) -> Option<u32> {
+    use std::cell::RefCell;
+    use std::time::Instant;
+    use winsafe::{HMONITOR, HWND, co};
+    thread_local! {
+        static KEPT: RefCell<Option<(HMONITOR, Instant, u32)>> = const { RefCell::new(None) };
+    }
+    let monitor = HMONITOR::MonitorFromPoint(at, co::MONITOR::DEFAULTTONULL);
+    let now = Instant::now();
+    let kept = KEPT.with(|kept| {
+        kept.borrow().as_ref().filter(|(on, since, _)| *on == monitor && now.duration_since(*since) < POINTER_DPI_KEPT).map(|(_, _, dpi)| *dpi)
+    });
+    if kept.is_some() {
+        return kept;
+    }
+    let dpi = HWND::WindowFromPhysicalPoint(at)?.GetDpiForWindow();
+    KEPT.with(|kept| *kept.borrow_mut() = Some((monitor, now, dpi)));
+    Some(dpi)
+}
+
 /// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS (with the
 /// `appkit` feature); Windows tells the pointer; elsewhere none is told. It warps no pointer and lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
@@ -133,7 +162,7 @@ impl WindowSystem for SystemWindows {
         {
             // Physical pixels whatever this thread's DPI awareness.
             let at = winsafe::GetPhysicalCursorPos().ok()?;
-            let dpi = winsafe::HWND::WindowFromPhysicalPoint(at)?.GetDpiForWindow();
+            let dpi = pointer_dpi(at)?;
             // 0 is an invalid window; 96 DPI is a scale of 1.
             let scale = (dpi > 0).then(|| dpi as f32 / 96.0)?;
             Some([at.x as f32 / scale, at.y as f32 / scale])
