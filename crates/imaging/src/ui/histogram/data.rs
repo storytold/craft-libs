@@ -106,6 +106,9 @@ pub enum HistogramScale {
     Peak,
     /// Camera Raw's: the 95th-percentile column at two thirds of the height; taller spikes run off the top.
     Typical,
+    /// For a one-channel plot, scale to the sixth tallest occupied bin, so isolated spikes do not flatten the
+    /// distribution. A sparse histogram keeps its peak scale. Channel ribbons keep their peak scale.
+    ClipSpikes,
 }
 
 /// How a [`HistogramData`] is drawn by [`paint_bins`](super::paint_bins).

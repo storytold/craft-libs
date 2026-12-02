@@ -20,7 +20,7 @@ use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
 use super::{AdjustContext, AdjustWords, Levels, LevelsClip, LevelsEditor, ToneChannelCommands, ToneChannels, TonePicker, TonePickerRow};
-use crate::ui::histogram::{ChannelColor, HistogramData};
+use crate::ui::histogram::{ChannelColor, HistogramData, HistogramScale};
 
 impl Levels {
     /// Photoshop's Auto: the black and white inputs clip 0.1 % of the pixels at each end of
@@ -208,7 +208,7 @@ impl<'a> LevelsPanel<'a> {
             let value = all.get(channel).copied().unwrap_or_else(|| Levels::identity(0.0..=255.0));
             let counts = histograms.get(channel);
             let color = channels.as_slice().get(channel).map_or(ChannelColor::Neutral, |c| c.color());
-            let data = counts.map(|counts| HistogramData::tone(counts, color));
+            let data = counts.map(|counts| HistogramData::tone(counts, color).scale(HistogramScale::ClipSpikes));
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
 
             let mut picked = channel;
