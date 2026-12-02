@@ -495,8 +495,12 @@ pub(crate) fn state(ctx: &Context) -> DragState {
     })
 }
 
-/// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload.
+/// The mark of the target that would take a drop now, in screen space: `None` while no target accepts the payload, and
+/// once the release was seen and the drop only waits to be delivered.
 pub fn mark(ctx: &Context) -> Option<DropMark> {
+    if delivering(ctx) {
+        return None;
+    }
     board(ctx, |board| board.session.as_ref().and_then(|session| session.mark.as_ref().map(|shown| shown.mark)))
 }
 
@@ -508,6 +512,12 @@ fn carries_os_files(ctx: &Context) -> bool {
 /// Whether a session runs.
 pub(crate) fn running(ctx: &Context) -> bool {
     board(ctx, |board| board.session.is_some())
+}
+
+/// Whether the running session's release has been seen and its drop only waits to be delivered: the drag is over for
+/// the user, so an Escape no longer cancels it and its ghost and mark no longer paint.
+pub(crate) fn delivering(ctx: &Context) -> bool {
+    board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() || session.released.is_some()))
 }
 
 /// Ends the session without a drop; the source's press ends with it, so nobody gets a drop.
@@ -1123,6 +1133,9 @@ pub(crate) struct Ghost {
 /// it, and also in the window the session moves, mapped to the same desktop place: that window lies over the mark,
 /// which would otherwise show only through it.
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
+    if delivering(ctx) {
+        return None;
+    }
     let viewport = pass::current_viewport(ctx);
     let (preview, env, mark, moves_this) = board(ctx, |board| {
         board

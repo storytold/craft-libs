@@ -379,6 +379,26 @@ fn a_cancelled_drag_reports_no_end() {
     assert!(seen.ended.is_empty(), "a cancel is no end: {:?}", seen.ended);
 }
 
+/// A drop whose release already found its target is over for the user: an Escape in the frame its drop is delivered
+/// does not cancel it, and its mark does not paint in that frame.
+#[trial]
+fn an_escape_while_a_won_drop_is_delivered_keeps_the_drop() {
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+    };
+    let mut frames = Frames::new();
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    assert!(drag::mark(&frames.ctx).is_none(), "the released drag shows no mark while its drop waits");
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Escape, egui::Modifiers::NONE)], &mut show);
+    frames.idle(2, &mut show);
+    let dropped: Vec<u32> = seen.borrow().dropped.iter().map(|(payload, _)| *payload).collect();
+    assert_eq!(dropped, [7], "the slot that won the release takes the drop");
+}
+
 /// Sb-9 (3): a drag out of an OS window whose window-wide target (a tab strip's tear-off) takes what no other target
 /// does, released over a target in the main window in the frame after the pointer reached it: that target takes the
 /// drop, not the window-wide one. Released where no window lies, the window-wide target takes it.
