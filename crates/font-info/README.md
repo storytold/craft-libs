@@ -14,7 +14,11 @@ font controls, OpenType feature toggles and their previews:
   substitution changes, for a preview that shows exactly those: how many in all, and a sample of
   up to 24 taking a few of each kind in turn (`012ABCabc345…`), so even a short preview shows
   that a set changes letters as well as figures. The read is bounded, so a feature too large to
-  read whole is marked `partial`: its count is then a lower bound.
+  read whole is marked `partial`: its count is then a lower bound. Separately, `features_partial`
+  means more feature records existed than were read: an unlisted feature may still be present.
+
+Tags read from the font are four bytes (`[u8; 4]`), including any trailing spaces.
+The lookup helpers accept these bytes directly (`feature_name(f.tag)`) or a string literal (`details.axis("wght")`).
 
 ```rust
 let bytes = std::fs::read("Inter.ttf")?;

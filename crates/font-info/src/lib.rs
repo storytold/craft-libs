@@ -16,7 +16,7 @@
 //! let bytes = std::fs::read("Inter.ttf")?;
 //! let details = craft_font_info::read(&bytes, 0)?;
 //! for axis in &details.axes {
-//!     println!("{} {:?} {}..{}", axis.tag, axis.name, axis.min, axis.max);
+//!     println!("{} {:?} {}..{}", String::from_utf8_lossy(&axis.tag), axis.name, axis.min, axis.max);
 //! }
 //! if let Some(ss01) = details.feature("ss01") {
 //!     println!("ss01 is {:?} and changes {}", ss01.name, ss01.sample);
@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
-use skrifa::raw::tables::layout::{CoverageTable, FeatureParams};
+use skrifa::raw::tables::layout::{CoverageTable, FeatureList, FeatureParams, FeatureRecord};
 use skrifa::raw::{ReadError, TableProvider};
 use skrifa::string::{LocalizedString, StringId};
 use skrifa::{Axis, FontRef, MetadataProvider};
@@ -60,7 +60,7 @@ const MAX_NAME_BUDGET: usize = 1 << 18;
 #[non_exhaustive]
 pub struct AxisDetail {
     /// Four-character tag (`wght`, `GRAD`).
-    pub tag: String,
+    pub tag: [u8; 4],
     /// The font's own (English, else first) name for the axis ("Parametric Thick Stroke"), if it
     /// has one. Names are cut at 256 characters (see [`FaceDetails::names_partial`]).
     pub name: Option<String>,
@@ -83,14 +83,14 @@ pub struct InstanceDetail {
     /// 256 characters.
     pub postscript_name: Option<String>,
     /// User-space coordinates, one per axis in [`FaceDetails::axes`] order: (tag, value).
-    pub coords: Vec<(String, f32)>,
+    pub coords: Vec<([u8; 4], f32)>,
 }
 
 /// An OpenType layout feature the face has (in `GSUB` or `GPOS`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FeatureDetail {
-    pub tag: String,
+    pub tag: [u8; 4],
     /// The font's UI name for a stylistic set or character variant (`ss01`–`ss20`,
     /// `cv01`–`cv99` feature parameters), if it gives one. Cut at 256 characters (see
     /// [`FaceDetails::names_partial`]).
@@ -113,7 +113,7 @@ pub struct FeatureDetail {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StatAxisDetail {
-    pub tag: String,
+    pub tag: [u8; 4],
     /// This face's value on the axis: its first single-axis value record (formats 1–3), if any.
     pub value: Option<f32>,
 }
@@ -129,8 +129,10 @@ pub struct FaceDetails {
     pub variations_prefix: Option<String>,
     /// `STAT` design axes, in the table's order.
     pub stat_axes: Vec<StatAxisDetail>,
-    /// Sorted by tag, each tag once.
+    /// Sorted by tag, each tag once. See [`Self::features_partial`] before treating a missing tag as unsupported.
     pub features: Vec<FeatureDetail>,
+    /// More than 512 feature records occurred in either GSUB or GPOS; only the first 512 of each were read.
+    pub features_partial: bool,
     /// A name was cut at 256 characters or shortened or omitted to stay within the face's name
     /// budget. Names are handed out in this order: the prefix, axes, features, then instances.
     /// Leaving out a name does not leave out the instance it names.
@@ -138,18 +140,20 @@ pub struct FaceDetails {
 }
 
 impl FaceDetails {
-    /// Whether the face has the layout feature `tag`.
-    pub fn has_feature(&self, tag: &str) -> bool {
-        self.features.binary_search_by(|f| f.tag.as_str().cmp(tag)).is_ok()
+    /// Whether the read found layout feature `tag`. If [`Self::features_partial`] is set, absence is inconclusive.
+    pub fn has_feature(&self, tag: impl AsRef<[u8]>) -> bool {
+        self.feature(tag).is_some()
     }
 
     /// The face's feature `tag`, if it has it.
-    pub fn feature(&self, tag: &str) -> Option<&FeatureDetail> {
-        self.features.binary_search_by(|f| f.tag.as_str().cmp(tag)).ok().and_then(|i| self.features.get(i))
+    pub fn feature(&self, tag: impl AsRef<[u8]>) -> Option<&FeatureDetail> {
+        let tag = tag.as_ref();
+        self.features.binary_search_by(|f| f.tag.as_slice().cmp(tag)).ok().and_then(|i| self.features.get(i))
     }
 
     /// The face's axis `tag`, if it has it.
-    pub fn axis(&self, tag: &str) -> Option<&AxisDetail> {
+    pub fn axis(&self, tag: impl AsRef<[u8]>) -> Option<&AxisDetail> {
+        let tag = tag.as_ref();
         self.axes.iter().find(|a| a.tag == tag)
     }
 }
@@ -184,10 +188,12 @@ pub fn read(data: &[u8], index: u32) -> Result<FaceDetails, NotAFont> {
 /// shared, the strings are.
 fn read_names<'a>(font: &FontRef<'a>, wanted: &BTreeSet<u16>) -> BTreeMap<u16, LocalizedString<'a>> {
     let Ok(table) = font.name() else { return BTreeMap::new() };
-    // The ranking of `english_or_first` (skrifa 0.48, `string.rs`), kept in step with it: en-US,
+    // The ranking of `english_or_first` (skrifa, `string.rs`), kept in step with it: en-US,
     // then en, then a string with no language, then whatever comes first.
     let mut out: BTreeMap<u16, (u8, LocalizedString<'a>)> = BTreeMap::new();
     for record in table.name_record() {
+        #[cfg(test)]
+        name_tests::RECORD_VISITS.set(name_tests::RECORD_VISITS.get() + 1);
         let id = record.name_id().to_u16();
         if !wanted.contains(&id) {
             continue;
@@ -258,21 +264,22 @@ fn read_face(font: &FontRef) -> FaceDetails {
         .iter()
         .map(|inst| {
             let user: Vec<f32> = inst.user_coords().collect();
-            let coords: Vec<(String, f32)> = kept.iter().filter_map(|&i| Some((fvar.get(i)?.tag().to_string(), *user.get(i)?))).collect();
+            let coords: Vec<([u8; 4], f32)> = kept.iter().filter_map(|&i| Some((fvar.get(i)?.tag().to_be_bytes(), *user.get(i)?))).collect();
             (inst.subfamily_name_id(), inst.postscript_name_id(), coords)
         })
         .collect();
-    let mut features: BTreeMap<String, FeatureDetail> = BTreeMap::new();
-    let mut ui_names: BTreeMap<String, Vec<StringId>> = BTreeMap::new();
+    let mut features: BTreeMap<[u8; 4], FeatureDetail> = BTreeMap::new();
+    let mut ui_names: BTreeMap<[u8; 4], Vec<StringId>> = BTreeMap::new();
+    let mut features_partial = false;
     if let Ok(gsub) = font.gsub() {
-        let _ = gsub_features(font, &gsub, &mut ui_names, &mut features);
+        let _ = gsub_features(font, &gsub, &mut ui_names, &mut features, &mut features_partial);
     }
     if let Ok(gpos) = font.gpos()
         && let Ok(list) = gpos.feature_list()
     {
-        for record in list.feature_records().iter().take(MAX_FEATURES) {
-            let tag = record.feature_tag().to_string();
-            features.entry(tag.clone()).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
+        for record in capped_records(&list, &mut features_partial) {
+            let tag = record.feature_tag().to_be_bytes();
+            features.entry(tag).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
         }
     }
 
@@ -294,7 +301,7 @@ fn read_face(font: &FontRef) -> FaceDetails {
         .map(|&i| {
             let a = &fvar[i];
             AxisDetail {
-                tag: a.tag().to_string(),
+                tag: a.tag().to_be_bytes(),
                 name: names.take(a.name_id()),
                 min: a.min_value(),
                 default: a.default_value().clamp(a.min_value(), a.max_value()),
@@ -324,6 +331,7 @@ fn read_face(font: &FontRef) -> FaceDetails {
         variations_prefix,
         stat_axes: stat_axes(font),
         features: features.into_values().collect(),
+        features_partial,
         names_partial: names.partial,
     }
 }
@@ -350,7 +358,7 @@ fn stat_axes(font: &FontRef) -> Vec<StatAxisDetail> {
         .take(MAX_STAT)
         .enumerate()
         .map(|(i, a)| StatAxisDetail {
-            tag: a.axis_tag().to_string(),
+            tag: a.axis_tag().to_be_bytes(),
             value: u16::try_from(i).ok().and_then(|i| values.get(&i)).copied().filter(|v| v.is_finite()),
         })
         .collect()
@@ -419,8 +427,16 @@ pub const FEATURE_NAMES: &[(&str, &str)] = &[
 ];
 
 /// The English name of the registered feature `tag` ([`FEATURE_NAMES`]), if it has one.
-pub fn feature_name(tag: &str) -> Option<&'static str> {
-    FEATURE_NAMES.iter().find(|(t, _)| *t == tag).map(|(_, name)| *name)
+pub fn feature_name(tag: impl AsRef<[u8]>) -> Option<&'static str> {
+    let tag = tag.as_ref();
+    FEATURE_NAMES.iter().find(|(t, _)| t.as_bytes() == tag).map(|(_, name)| *name)
+}
+
+/// The limit is per table, before merging tags that repeat across scripts.
+fn capped_records<'a>(list: &FeatureList<'a>, partial: &mut bool) -> &'a [FeatureRecord] {
+    let records = list.feature_records();
+    *partial |= records.len() > MAX_FEATURES;
+    records.get(..MAX_FEATURES).unwrap_or(records)
 }
 
 /// Adds the `GSUB` features and their substituted characters to `out`, and the name IDs each
@@ -428,23 +444,23 @@ pub fn feature_name(tag: &str) -> Option<&'static str> {
 fn gsub_features(
     font: &FontRef,
     gsub: &skrifa::raw::tables::gsub::Gsub,
-    ui_names: &mut BTreeMap<String, Vec<StringId>>,
-    out: &mut BTreeMap<String, FeatureDetail>,
+    ui_names: &mut BTreeMap<[u8; 4], Vec<StringId>>,
+    out: &mut BTreeMap<[u8; 4], FeatureDetail>,
+    features_partial: &mut bool,
 ) -> Result<(), ReadError> {
     let list = gsub.feature_list()?;
     let lookups = gsub.lookup_list().ok();
     let reverse = reverse_cmap(font);
     let data = list.offset_data();
     // Glyphs per tag; one tag can have several records (one per script/language).
-    let mut glyphs: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
+    let mut glyphs: BTreeMap<[u8; 4], BTreeSet<u16>> = BTreeMap::new();
     // Lookups already read for a tag: records repeat a tag across scripts and languages, and
     // re-reading a lookup would only spend the read's budget twice on the same glyphs.
-    let mut seen: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
+    let mut seen: BTreeMap<[u8; 4], BTreeSet<u16>> = BTreeMap::new();
     let mut budget = Budget { subtables: MAX_SUBTABLES, glyphs: MAX_GLYPHS };
-    for record in list.feature_records().iter().take(MAX_FEATURES) {
-        let tag = record.feature_tag().to_string();
-        let entry =
-            out.entry(tag.clone()).or_insert(FeatureDetail { tag: tag.clone(), name: None, sample: String::new(), changed: 0, partial: false });
+    for record in capped_records(&list, features_partial) {
+        let tag = record.feature_tag().to_be_bytes();
+        let entry = out.entry(tag).or_insert(FeatureDetail { tag, name: None, sample: String::new(), changed: 0, partial: false });
         let Ok(feature) = record.feature(data) else { continue };
         let ui_name = match feature.feature_params() {
             Some(Ok(FeatureParams::StylisticSet(p))) => Some(p.ui_name_id()),
@@ -452,10 +468,10 @@ fn gsub_features(
             _ => None,
         };
         if let Some(id) = ui_name {
-            ui_names.entry(tag.clone()).or_default().push(id);
+            ui_names.entry(tag).or_default().push(id);
         }
         let Some(lookups) = &lookups else { continue };
-        let set = glyphs.entry(tag.clone()).or_default();
+        let set = glyphs.entry(tag).or_default();
         let seen = seen.entry(tag).or_default();
         let indices = feature.lookup_list_indices();
         if indices.len() > MAX_LOOKUPS {
@@ -603,6 +619,9 @@ fn sample(chars: BTreeSet<char>) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod name_tests;
 
 #[cfg(test)]
 mod tests {

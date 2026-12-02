@@ -107,24 +107,26 @@ fn reads_axes_instances_and_named_features() {
     assert_eq!((xopq.name.as_deref(), xopq.hidden), (Some("Parametric Thick Stroke"), true));
     assert_eq!(d.instances.len(), 2, "{:?}", d.instances);
     assert_eq!(d.instances[0].name, "Heavy");
-    assert_eq!(d.instances[0].coords, vec![("wght".to_string(), 800.0), ("XOPQ".to_string(), 96.0)]);
+    assert_eq!(d.instances[0].coords, vec![(*b"wght", 800.0), (*b"XOPQ", 96.0)]);
     assert_eq!(d.instances[0].postscript_name.as_deref(), Some("TestVF-Heavy"));
     assert!(d.instances[1].name.is_empty());
-    assert_eq!(d.instances[1].coords, vec![("wght".to_string(), 100.0), ("XOPQ".to_string(), 96.0)]);
+    assert_eq!(d.instances[1].coords, vec![(*b"wght", 100.0), (*b"XOPQ", 96.0)]);
     assert!(d.instances[1].postscript_name.is_none());
     assert_eq!(d.variations_prefix.as_deref(), Some("TestVF"));
-    let stat: Vec<(&str, Option<f32>)> = d.stat_axes.iter().map(|a| (a.tag.as_str(), a.value)).collect();
-    assert_eq!(stat, [("wght", None), ("ital", Some(0.0))]);
+    let stat: Vec<_> = d.stat_axes.iter().map(|a| (a.tag, a.value)).collect();
+    assert_eq!(stat, [(*b"wght", None), (*b"ital", Some(0.0))]);
 
-    let tags: Vec<&str> = d.features.iter().map(|f| f.tag.as_str()).collect();
-    assert_eq!(tags, ["cv11", "kern", "ss01"], "sorted, each tag once");
+    let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
+    assert_eq!(tags, [*b"cv11", *b"kern", *b"ss01"], "sorted, each tag once");
     let ss01 = d.feature("ss01").unwrap();
     assert_eq!((ss01.name.as_deref(), ss01.sample.as_str()), (Some("Open digits"), "1"));
     let cv11 = d.feature("cv11").unwrap();
     assert_eq!((cv11.name.as_deref(), cv11.sample.as_str()), (Some("Single-story a"), "a"));
     assert_eq!((ss01.changed, cv11.changed, d.feature("kern").map(|f| f.changed)), (1, 1, Some(0)));
     assert!(d.features.iter().all(|f| !f.partial), "everything was read");
-    assert_eq!(d.feature("kern").map(|f| (f.name.clone(), f.sample.clone())), Some((None, String::new())), "positioning has no sample");
+    let kern = d.feature(b"kern").unwrap();
+    assert!(kern.name.is_none() && kern.sample.is_empty(), "positioning has no sample");
+    assert_eq!(craft_font_info::feature_name(kern.tag), Some("Kerning"));
     assert!(d.has_feature("kern") && !d.has_feature("liga") && d.feature("zzzz").is_none());
 }
 
@@ -178,13 +180,13 @@ fn font_with_a_bad_axis() -> Vec<u8> {
 #[test]
 fn instance_coordinates_pair_with_the_axes_kept() {
     let d = craft_font_info::read(&font_with_a_bad_axis(), 0).unwrap();
-    let tags: Vec<&str> = d.axes.iter().map(|a| a.tag.as_str()).collect();
-    assert_eq!(tags, ["wght", "wdth"], "the malformed axis is left out");
+    let tags: Vec<_> = d.axes.iter().map(|a| a.tag).collect();
+    assert_eq!(tags, [*b"wght", *b"wdth"], "the malformed axis is left out");
     let coords = &d.instances[0].coords;
-    assert_eq!(coords, &[("wght".to_string(), 800.0), ("wdth".to_string(), 75.0)]);
+    assert_eq!(coords, &[(*b"wght", 800.0), (*b"wdth", 75.0)]);
     for (axis, (tag, value)) in d.axes.iter().zip(coords) {
         assert_eq!(&axis.tag, tag, "coordinate and axis line up");
-        assert!((axis.min..=axis.max).contains(value), "{tag} {value} is outside its axis");
+        assert!((axis.min..=axis.max).contains(value), "{tag:?} {value} is outside its axis");
     }
 }
 
@@ -283,51 +285,6 @@ fn hostile_gsub(subtables: usize, indices: usize, records: usize, resolvable: bo
     gsub
 }
 
-/// A `name` table with `count` UTF-16 records, the last of them carrying ID 30000; one `x` each.
-/// `stringOffset` is a `uint16`, so about 5,460 records is as long as a valid table gets.
-fn long_name_table(count: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend(0u16.to_be_bytes());
-    out.extend((count as u16).to_be_bytes());
-    out.extend(((6 + 12 * count) as u16).to_be_bytes());
-    for i in 0..count {
-        let id: u16 = if i + 1 == count { 30_000 } else { 1 };
-        out.extend(
-            [3u16.to_be_bytes(), 1u16.to_be_bytes(), 0x409u16.to_be_bytes(), id.to_be_bytes(), 2u16.to_be_bytes(), (2 * i as u16).to_be_bytes()]
-                .concat(),
-        );
-    }
-    for _ in 0..count {
-        out.extend([0u8, b'x']); // UTF-16BE "x"
-    }
-    out
-}
-
-/// A font whose `instances` named instances all take their name from ID 30000.
-fn many_instances(instances: u16) -> Vec<u8> {
-    let cmap = Cmap::from_mappings([('a', GlyphId::new(1))]).unwrap();
-    let axes = vec![VariationAxisRecord::new(
-        Tag::new(b"wght"),
-        Fixed::from_f64(100.0),
-        Fixed::from_f64(400.0),
-        Fixed::from_f64(900.0),
-        0,
-        NameId::new(30000),
-    )];
-    let inst: Vec<InstanceRecord> = (0..instances)
-        .map(|_| InstanceRecord {
-            subfamily_name_id: NameId::new(30000),
-            flags: 0,
-            coordinates: vec![Fixed::from_f64(400.0)],
-            post_script_name_id: None,
-        })
-        .collect();
-    let fvar = Fvar::new(AxisInstanceArrays::new(axes, inst));
-    let mut b = FontBuilder::new();
-    b.add_table(&cmap).unwrap().add_table(&Name::new(vec![name(30000, "Heavy")])).unwrap().add_table(&fvar).unwrap();
-    b.build()
-}
-
 /// `font` with `tag`'s table replaced (or added), recomputing the table directory.
 fn with_table(font: &[u8], tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
     let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
@@ -378,13 +335,11 @@ fn one_glyph_font() -> Vec<u8> {
 #[test]
 fn repeated_lookup_references_stay_within_budget() {
     let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(32_759, 48, 512, true));
-    let started = std::time::Instant::now();
     let d = craft_font_info::read(&bytes, 0).unwrap();
-    let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(2), "{took:?} for {} bytes", bytes.len());
     // What the budget reads is still the right answer, but the read can't know it saw it all.
     let first = d.feature("0000").unwrap();
     assert_eq!((first.sample.as_str(), first.changed, first.partial), ("1", 1, true));
+    assert!(d.features.iter().skip(1).all(|f| f.changed == 0 && f.partial), "the first tag spent the shared budget");
 }
 
 /// Skipping a lookup the face has already read is per tag: two tags naming one lookup both see
@@ -392,11 +347,36 @@ fn repeated_lookup_references_stay_within_budget() {
 #[test]
 fn a_lookup_shared_by_two_tags_still_counts_for_both() {
     let d = craft_font_info::read(&with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(1, 1, 2, true)), 0).unwrap();
-    let tags: Vec<&str> = d.features.iter().map(|f| f.tag.as_str()).collect();
-    assert_eq!(tags, ["0000", "0001"]);
-    for tag in tags {
-        let feature = d.feature(tag).unwrap();
-        assert_eq!((feature.sample.as_str(), feature.changed, feature.partial), ("1", 1, false), "{tag}");
+    let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
+    assert_eq!(tags, [*b"0000", *b"0001"]);
+    for feature in &d.features {
+        assert_eq!((feature.sample.as_str(), feature.changed, feature.partial), ("1", 1, false));
+    }
+}
+
+/// Each layout table has its own record cap. Hitting it exactly is not truncation,
+/// and skipping records is distinct from cutting a known feature's coverage short.
+#[test]
+fn reports_feature_records_skipped_in_either_table() {
+    let list = |count| {
+        FeatureList::new(
+            (0..count)
+                .map(|i| {
+                    let tag: [u8; 4] = format!("{i:04}").as_bytes().try_into().unwrap();
+                    FeatureRecord::new(Tag::new(&tag), Feature::new(None, vec![]))
+                })
+                .collect(),
+        )
+    };
+    for (sub, pos) in [(512, 512), (513, 512), (512, 513)] {
+        let scripts = ScriptList::new(vec![]);
+        let mut b = FontBuilder::new();
+        b.add_table(&Gsub::new(scripts.clone(), list(sub), SubstitutionLookupList::new(vec![]))).unwrap();
+        b.add_table(&Gpos::new(scripts, list(pos), PositionLookupList::new(vec![]))).unwrap();
+        let d = craft_font_info::read(&b.build(), 0).unwrap();
+        assert_eq!(d.features_partial, sub > 512 || pos > 512);
+        assert!(d.has_feature("0511") && !d.has_feature("0512"));
+        assert!(d.features.iter().all(|f| !f.partial));
     }
 }
 
@@ -418,38 +398,15 @@ fn a_cut_coverage_table_marks_the_count_partial() {
     assert!(salt.changed > 0 && salt.changed < usize::from(glyphs), "{}", salt.changed);
 }
 
-/// Asking for a name by ID scans the whole `name` table, so a face that names 60 000 instances
-/// from a long table spends a scan per instance. Naming the same instances must not get slower
-/// when the table it reads them from gets 54 times longer.
-#[test]
-fn a_long_name_table_does_not_slow_every_instance() {
-    let base = many_instances(60_000);
-    let short = with_table(&base, b"name", &long_name_table(100));
-    let long = with_table(&base, b"name", &long_name_table(5_400));
-    let time = |bytes: &[u8]| {
-        let started = std::time::Instant::now();
-        let d = craft_font_info::read(bytes, 0).unwrap();
-        assert_eq!(d.instances.len(), 60_000, "every instance keeps its name");
-        assert_eq!(d.instances[0].name, "x");
-        started.elapsed().as_secs_f64()
-    };
-    time(&short); // warm the allocator up before comparing
-    let ratio = time(&long) / time(&short);
-    assert!(ratio < 5.0, "a 54× longer name table took {ratio:.1}× as long");
-}
-
 /// A malformed table whose subtable offsets all fail to resolve must not walk them for free: the
 /// budget pays for each offset it resolves, successful or not.
 #[test]
 fn unresolvable_subtables_stay_within_budget() {
     let bytes = with_table(&one_glyph_font(), b"GSUB", &hostile_gsub(16_000, 48, 512, false));
-    let started = std::time::Instant::now();
     let d = craft_font_info::read(&bytes, 0).unwrap();
-    let took = started.elapsed();
-    // Uncharged, resolving 393 million of them took 2 s optimized and ~20 s in a test build.
-    assert!(took < std::time::Duration::from_secs(1), "{took:?} for {} bytes", bytes.len());
     // Nothing resolved, so nothing changed; the tags are still listed.
-    assert!(d.features.is_empty() || d.features.iter().all(|f| f.changed == 0));
+    assert_eq!(d.features.len(), 512);
+    assert!(d.features.iter().all(|f| f.changed == 0 && f.partial));
 }
 
 /// `tag`'s table in `font`, as the table directory places it.
@@ -498,15 +455,15 @@ fn a_feature_list_pointing_past_its_end_is_left_out() {
     let mut overcounted = gsub.clone();
     overcounted[features..features + 2].copy_from_slice(&u16::MAX.to_be_bytes()); // featureCount
     let d = craft_font_info::read(&with_table(&f, b"GSUB", &overcounted), 0).unwrap();
-    let tags: Vec<&str> = d.features.iter().map(|f| f.tag.as_str()).collect();
-    assert_eq!(tags, ["kern"], "only GPOS's feature is left");
+    let tags: Vec<_> = d.features.iter().map(|f| f.tag).collect();
+    assert_eq!(tags, [*b"kern"], "only GPOS's feature is left");
     assert_eq!(d.axes.len(), 2, "the axes still read");
 
     // The first record's offset, after the count and its tag.
     gsub[features + 6..features + 8].copy_from_slice(&u16::MAX.to_be_bytes());
     let d = craft_font_info::read(&with_table(&f, b"GSUB", &gsub), 0).unwrap();
-    let changed: Vec<(&str, usize)> = d.features.iter().map(|f| (f.tag.as_str(), f.changed)).collect();
-    assert_eq!(changed, [("cv11", 1), ("kern", 0), ("ss01", 0)], "ss01's first record is skipped, its tag kept");
+    let changed: Vec<_> = d.features.iter().map(|f| (f.tag, f.changed)).collect();
+    assert_eq!(changed, [(*b"cv11", 1), (*b"kern", 0), (*b"ss01", 0)], "ss01's first record is skipped, its tag kept");
 }
 
 /// A `name` table of Windows English records, each distinct string stored once: records with the
@@ -602,7 +559,7 @@ fn a_name_shared_by_thousands_of_instances_stays_within_budget() {
     assert_eq!(d.instances[0].name.chars().count(), 256);
     assert!(d.instances[1_999].name.is_empty());
     assert!(d.instances[1_999].postscript_name.is_none());
-    let coords = [("wght".to_string(), 400.0)];
+    let coords = [(*b"wght", 400.0)];
     assert!(d.instances.iter().all(|i| i.coords == coords));
 }
 
@@ -617,10 +574,7 @@ fn many_records_sharing_one_long_string_stay_within_budget() {
     let records: Vec<(u16, &str)> = ids.iter().map(|&id| (id, long.as_str())).collect();
     let instances: Vec<(u16, Option<u16>)> = ids.iter().map(|&id| (id, Some(id))).collect();
     let bytes = named_instances_font(&instances, &shared_name_table(&records));
-    let started = std::time::Instant::now();
     let d = craft_font_info::read(&bytes, 0).unwrap();
-    let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(1), "{took:?} for {} bytes", bytes.len());
     assert!(d.names_partial);
     assert!(name_chars(&d) <= NAME_BUDGET, "{} name characters", name_chars(&d));
     assert_eq!(d.instances.len(), ids.len());
@@ -635,7 +589,7 @@ fn instances_with_missing_or_blank_display_names_are_kept() {
     assert_eq!(d.instances.len(), 2);
     assert_eq!(d.instances[0].postscript_name.as_deref(), Some("Test-Medium"));
     assert_eq!(d.instances[1].postscript_name.as_deref(), Some("Test-Regular"));
-    let coords = [("wght".to_string(), 400.0)];
+    let coords = [(*b"wght", 400.0)];
     assert!(d.instances.iter().all(|i| i.name.is_empty() && i.coords == coords));
 }
 
