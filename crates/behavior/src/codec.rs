@@ -319,6 +319,11 @@ impl NumberCodec {
 
     /// The same codec reading empty (or blank) text as `value` instead of as no value, as a field does whose cleared
     /// text means a number ("0"). A value that is not finite is ignored: empty text stays no value.
+    ///
+    /// A `NumberField` hands blank text to its codec only when its value can be blank (an `Option<f64>` binding, as a
+    /// form's Number row has) and it is not showing mixed values. A field bound to a value with no blank (`f32`, a
+    /// named choice) or showing mixed values rejects blank text before the codec reads it, so this value does not apply
+    /// there and the field keeps what it held.
     pub fn empty_as(mut self, value: f64) -> Self {
         self.empty = value.is_finite().then_some(value);
         self
