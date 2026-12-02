@@ -111,18 +111,25 @@ craft_ui::words! {
         previous: "markerDialog.previous" = "Previous";
         next: "markerDialog.next" = "Next";
         author: "markerDialog.author" = "Author:";
-        range: "markerDialog.range" = "Range";
+        /// The Review's range check box, beside the start time: checked, the marker lasts the duration after it.
+        range: "markerDialog.range" = "Duration";
         kind: "markerDialog.kind" = "Type:";
-        kind_comment: "markerDialog.kindComment" = "Comment";
-        kind_chapter: "markerDialog.kindChapter" = "Chapter";
-        kind_segmentation: "markerDialog.kindSegmentation" = "Segmentation";
+        kind_comment: "markerDialog.kindComment" = "Comment Marker";
+        kind_chapter: "markerDialog.kindChapter" = "Chapter Marker";
+        kind_segmentation: "markerDialog.kindSegmentation" = "Segmentation Marker";
         kind_web_link: "markerDialog.kindWebLink" = "Web Link";
         url: "markerDialog.url" = "URL:";
         open_link: "markerDialog.openLink" = "Open Link";
         invalid_url: "markerDialog.invalidUrl" = "This is not a web address.";
         add_color: "markerDialog.addColor" = "Add Color";
+        /// The Review's comment field.
+        notes: "markerDialog.notes" = "Notes:";
+        /// The Review's framed group of the colour and the type.
+        options: "markerDialog.options" = "Options";
+        /// The caption over the Review's colour swatches.
+        color_caption: "markerDialog.colorCaption" = "Color";
         /// The Review title: `{time}` is the marker's start in the dialog's format.
-        title_at: template "markerDialog.titleAt" = "Marker at {time}";
+        title_at: template "markerDialog.titleAt" = "Edit Marker @ {time}";
         /// The end of a marker with a length, which a drag moves: `{name}` is the marker's name.
         end_of: template "markerStrip.endOf" = "End of {name}";
     }
