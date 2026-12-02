@@ -109,9 +109,11 @@ desktop's bridge runs, which the session's names can't tell; without the file an
 GNOME's default. A window manager started with another configuration file (Openbox's `--config-file`, labwc's
 `-C`, labwc's `--merge-config`) is not followed, except Budgie's known folder. A lost portal keeps the last answer; a new
 portal that has no such key gives way to the next source. A read that fails or gets no answer keeps the last answer
-and is made again: `gsettings` on a timer while its monitor runs, from 5 s doubling to five minutes, which also takes a
-change the monitor never showed; Xfconf on its next connection, for any error that says nothing of the property. A
-value no layout holds gives way to the next source. `None`
+and is made again: the portal's layout keys on a timer while the rest of the portal is followed, and `gsettings` on a
+timer while its monitor runs, both from 5 s doubling to five minutes (the latter also takes a change the monitor never
+showed); a configuration file on the same timer even when its metadata stays the same; Xfconf on its next connection,
+for any error that says nothing of the property. A configuration file that is gone, unreadable, not a regular file,
+over 1 MiB or not UTF-8 gives way until its metadata changes. A value no layout holds gives way to the next source. `None`
 when no source answers; the caller keeps the
 desktop's default. A change runs the wake callback; `wait_first` does not wait for it. `set_active(true)` looks at
 the files at once.

@@ -74,25 +74,40 @@ fn read_capped(path: &Path) -> Option<String> {
     read_text(path, CAP).ok().flatten()
 }
 
-/// A settings file's text: `Ok(None)` when it does not exist, `Err` when it exists but can't be read whole (no
-/// permission, not a regular file, over `cap` bytes, not UTF-8). The open does not wait, as it would for a FIFO with no
-/// writer, and the type is taken from the opened file itself, so a file swapped for a FIFO meanwhile is refused too.
-pub(super) fn read_text(path: &Path, cap: u64) -> Result<Option<String>, ()> {
+/// Why a file gave no text. An I/O failure says nothing about its contents and may recover without a metadata change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadError {
+    Retry,
+    Unusable,
+}
+
+/// A settings file's text: `Ok(None)` when it does not exist, `Retry` for an I/O failure, `Unusable` for a file that
+/// is not regular, over `cap` bytes, not UTF-8 or not readable (its or a folder's permissions). The open does not wait,
+/// as it would for a FIFO with no writer, and the type is taken from the opened file itself, so a file swapped for a
+/// FIFO meanwhile is refused too.
+pub(super) fn read_text(path: &Path, cap: u64) -> Result<Option<String>, ReadError> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
+        // A non-directory path component also proves that the requested file is absent.
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+        // Made unreadable, it stays so until its permissions change, which its metadata shows: no failure to retry.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Err(ReadError::Unusable),
+        Err(_) => {
+            // A socket or device can refuse the open itself. It is still an unusable settings file, rather than
+            // an I/O failure of a regular one. The successful-open path checks the opened file, as before.
+            return Err(if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) { ReadError::Unusable } else { ReadError::Retry });
+        }
     };
-    if !file.metadata().map_err(|_| ())?.is_file() {
-        return Err(());
+    if !file.metadata().map_err(|_| ReadError::Retry)?.is_file() {
+        return Err(ReadError::Unusable);
     }
     let mut bytes = Vec::new();
-    file.take(cap + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    file.take(cap + 1).read_to_end(&mut bytes).map_err(|_| ReadError::Retry)?;
     if bytes.len() as u64 > cap {
-        return Err(());
+        return Err(ReadError::Unusable);
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| ())
+    String::from_utf8(bytes).map(Some).map_err(|_| ReadError::Unusable)
 }
 
 #[cfg(test)]

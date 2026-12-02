@@ -35,6 +35,8 @@ const TEXT_SCALE_KEY: &str = "text-scaling-factor";
 /// The text scales applied; outside them a desktop's factor is no scaling, never clamped.
 const TEXT_SCALES: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// The first wait before a session, or a layout key whose read failed, is tried again.
+const RETRY: Duration = Duration::from_secs(5);
 
 // Outer None means unknown/malformed; Some(None) is an explicit no-preference answer.
 // GNOME 42-46 writes 'default' (portal value 0) for Settings > Appearance > Light, so on GNOME
@@ -177,23 +179,28 @@ fn caption_reading(namespace: &str, key: &str, value: &Value<'_>, source: Layout
 /// Waits until the desktop is found for the layout, which is once the layout is asked for, then reads its layout keys
 /// and publishes each answer: a value replaces the key's last one, a key the portal has no value for gives way to the
 /// next source, and a failed read keeps the last one. A change the portal sent while a read was on its way is newer
-/// than the read's answer, which is then dropped. Whether any key answered.
-async fn read_captions(shared: &Shared, connection: &zbus::Connection) -> bool {
+/// than the read's answer, which is then dropped. What the read found.
+async fn read_captions(shared: &Shared, connection: &zbus::Connection) -> CaptionRead {
     shared.until_desktop_found().await;
-    let mut answered = false;
+    let mut read = CaptionRead { answered: false, failed: false };
     for (namespace, key, source) in caption_keys(shared) {
         let since = shared.caption_version(source);
         match read_key(connection, namespace, key, |value| caption_reading(namespace, key, value, source)).await {
             Answer::Value(reading) => {
-                answered = true;
+                read.answered = true;
                 shared.publish_read_caption(source, since, Some(reading));
             }
             Answer::Missing => shared.publish_read_caption(source, since, None),
-            Answer::Failed => {}
+            Answer::Failed => read.failed = true,
         }
     }
     shared.captions_asked.store(true, std::sync::atomic::Ordering::Release);
-    answered
+    read
+}
+/// What one read of the layout keys found: whether a key answered, and whether a read failed, to be made again.
+struct CaptionRead {
+    answered: bool,
+    failed: bool,
 }
 // `None` means malformed. A blank name is no answer.
 fn decode_icons(value: &Value<'_>) -> Option<String> {
@@ -349,7 +356,7 @@ impl Fallbacks {
 }
 pub(super) async fn watch(shared: Arc<Shared>) {
     let mut fallbacks = Fallbacks::from_env();
-    watch_sessions(&shared, Duration::from_secs(5), async |connected: &mut bool| session(&shared, &mut fallbacks, connected).await).await;
+    watch_sessions(&shared, RETRY, async |connected: &mut bool| session(&shared, &mut fallbacks, connected).await).await;
 }
 /// Runs `session` again and again, `retry` apart: from `first`, doubling to five minutes, and from `first` again after a
 /// session that connected. A session that began before the window-button layout was asked for is followed by the next
@@ -402,7 +409,7 @@ async fn session(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut boo
         fallbacks.text_scale(shared).await;
         return None;
     };
-    watch_connection(shared, fallbacks, connected, connection).await
+    watch_connection(shared, fallbacks, connected, connection, RETRY).await
 }
 enum Event {
     Setting(zbus::Result<zbus::Message>),
@@ -534,7 +541,15 @@ fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Opt
         shared.publish_text_scale(scale);
     }
 }
-async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut bool, connection: zbus::Connection) -> Option<()> {
+/// Follows the portal on `connection` until it fails or its owner changes. A layout key whose read failed is read again
+/// on a timer, from `retry` doubling to five minutes, while the rest is followed.
+async fn watch_connection(
+    shared: &Shared,
+    fallbacks: &mut Fallbacks,
+    connected: &mut bool,
+    connection: zbus::Connection,
+    retry: Duration,
+) -> Option<()> {
     // MatchRule installs before activation: unlike a proxy subscription it needs no current owner.
     let mut settings = [
         subscribe(&connection, rule(KEY), 64).await?,
@@ -563,18 +578,31 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
     let themed = read_the_rest(shared, fallbacks, connected, &connection, combined(standard, gnome), text_scale.is_none()).await;
     // A portal that knows neither colour key is followed for the window-button layout keys it has, when the layout is
     // asked for by then.
+    let mut failed = false;
     if !themed {
-        if !(shared.captions_wanted() && read_captions(shared, &connection).await) {
+        if !shared.captions_wanted() {
             return None;
         }
+        let read = read_captions(shared, &connection).await;
+        if !read.answered {
+            return None;
+        }
+        failed = read.failed;
         // The theme's fallbacks have run: `wait_first` waits no longer, whatever they found.
         shared.settle();
         *connected = true;
     }
     // Otherwise its layout keys are read once the layout is asked for and the desktop found, while the rest is followed.
+    // Nothing else reads a key whose read failed until the portal signals a change: a timer reads the keys again.
     let captions = async {
         if themed {
-            read_captions(shared, &connection).await;
+            failed = read_captions(shared, &connection).await.failed;
+        }
+        let mut wait = retry;
+        while failed {
+            async_io::Timer::after(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(300));
+            failed = read_captions(shared, &connection).await.failed;
         }
         std::future::pending::<Option<()>>().await
     };
@@ -907,7 +935,7 @@ mod tests {
                         super::super::fake_bus::serve(server, keys, emits).await;
                     },
                     async {
-                        let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client).await;
+                        let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client, super::RETRY).await;
                     },
                 )
                 .await;
@@ -979,7 +1007,7 @@ mod tests {
                         serve(server, keys.clone(), emits).await;
                     },
                     async {
-                        let _ = super::watch_connection(&shared, &mut fallbacks, connected, client).await;
+                        let _ = super::watch_connection(&shared, &mut fallbacks, connected, client, super::RETRY).await;
                     },
                 )
                 .await;
@@ -1116,7 +1144,7 @@ mod tests {
                     serve(server, keys, emits).await;
                 },
                 async {
-                    let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client).await;
+                    let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client, super::RETRY).await;
                 },
             );
             futures_lite::future::zip(follow_desktop(&shared, &env, desktop, None), portal).await;
@@ -1152,6 +1180,46 @@ mod tests {
         assert_eq!(next_end(&sessions_ended), Some((0, kept.clone())), "the first session ended with its owner, its layout kept");
         assert_eq!(next_end(&sessions_ended), Some((1, kept)), "a failed read keeps the layout");
         assert_eq!(next_end(&sessions_ended), Some((2, None)), "a portal without the key gives way");
+        Ok(())
+    }
+
+    // A portal that answers a colour key goes on being followed while a layout key's read fails: the key is read again
+    // on the timer, without a change signal and in the same session, once the portal answers it.
+    #[test]
+    fn a_failed_layout_key_is_read_again_while_the_rest_is_followed() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::fake_bus::{Answer, Keys, eventually, owned, pair, serve};
+        use crate::appearance::LayoutSource;
+        use craft_host::caption_layout::LayoutDesktop;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let keys = Keys::default();
+        keys.set(STANDARD, super::KEY, Answer::Value(owned(1u32)));
+        keys.set(STANDARD, super::PLACEMENT_KEY, Answer::Error("org.freedesktop.DBus.Error.Failed"));
+        let sessions = std::sync::Arc::new(AtomicUsize::new(0));
+        let (counted, served) = (std::sync::Arc::clone(&sessions), keys.clone());
+        let watcher = Watcher::spawn_shared(crate::appearance::Shared::new(false, Box::new(|| {})), move |shared| async move {
+            shared.find_desktop(LayoutDesktop::Gnome);
+            loop {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let Some((client, server)) = pair().await else { return };
+                let (_emit, emits) = async_channel::unbounded();
+                let (mut fallbacks, mut connected) = (no_fallbacks(), false);
+                futures_lite::future::or(
+                    async {
+                        serve(server, served.clone(), emits).await;
+                    },
+                    async {
+                        let _ = super::watch_connection(&shared, &mut fallbacks, &mut connected, client, Duration::from_millis(50)).await;
+                    },
+                )
+                .await;
+            }
+        })
+        .ok_or("worker creation failed")?;
+        assert!(eventually(|| watcher.shared.captions_asked.load(Ordering::Acquire)), "the layout keys were read");
+        assert!(!watcher.shared.has_caption(LayoutSource::StandardPortal), "the failed read gave no layout");
+        keys.set(STANDARD, super::PLACEMENT_KEY, Answer::Value(standard_value(&["close"], &[])));
+        assert!(eventually(|| watcher.shared.has_caption(LayoutSource::StandardPortal)), "the key was read again");
+        assert_eq!(sessions.load(Ordering::SeqCst), 1, "in the same session");
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! The window managers' configuration files and GTK's settings file. None of them announces a change, so each is
 //! looked at (its size, times, inode and permissions) once a second while the app is active, every ten seconds
-//! otherwise and at once when the app becomes active, and read again only when that changed. A file replaced by a
+//! otherwise and at once when the app becomes active, and read again when that changed. An I/O failure keeps the last
+//! reading and is retried with backoff even when the metadata stays the same. A file replaced by a
 //! rename, removed, made again or made unreadable is seen as such. A file over 1 MiB, or not UTF-8, is no answer
 //! rather than a cut-off one. A file is opened without waiting and read only when it is a regular file: a FIFO with no
 //! writer, a device or a socket in its place is no answer, and holds up neither this worker's other sources nor the
@@ -20,14 +21,14 @@
 //! system folders are the runtime's, so only the user's files are read. A window manager started with another
 //! configuration file (Openbox's `--config-file`, labwc's `-C`) is not followed, except Budgie's known folder.
 
-use super::super::files::{ini_value, read_text};
+use super::super::files::{ReadError, ini_value, read_text};
 use super::super::{LayoutSource, RawLayout, Shared};
-use super::Env;
+use super::{Env, RETRY, RETRY_MAX};
 use craft_host::caption_layout::{LayoutDesktop, LayoutReading, MAX_LAYOUT_BYTES, kwin_layout};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The largest configuration file read.
 const CAP: u64 = 1 << 20;
@@ -102,14 +103,11 @@ pub(super) fn watched(env: &Env, desktop: LayoutDesktop) -> Vec<Watched> {
 /// Follows the files of `desktop` until the watcher is dropped.
 pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
     let sources = watched(env, desktop);
-    let mut stamps: Vec<Option<Vec<Stamp>>> = vec![None; sources.len()];
+    let mut observations: Vec<_> = sources.iter().map(|_| Observation::new()).collect();
     loop {
-        for (source, last) in sources.iter().zip(&mut stamps) {
-            let stamp: Vec<Stamp> = source.paths.iter().map(|path| Stamp::of(path)).collect();
-            if last.as_ref() != Some(&stamp) {
-                *last = Some(stamp);
-                shared.publish_caption(source.source(), read(source));
-            }
+        for (source, observation) in sources.iter().zip(&mut observations) {
+            let stamp = source.paths.iter().map(|path| Stamp::of(path)).collect();
+            observation.refresh(shared, source, Instant::now(), stamp, read_file);
         }
         let wait = if shared.active.load(Ordering::Acquire) { ACTIVE } else { INACTIVE };
         futures_lite::future::race(
@@ -124,8 +122,51 @@ pub(super) async fn watch(shared: &Shared, env: &Env, desktop: LayoutDesktop) {
     }
 }
 
+/// A source's last metadata and its next retry, on the existing file-watcher cadence. Only an I/O failure retries:
+/// absence and unusable contents are definitive until the metadata changes.
+struct Observation {
+    stamp: Option<Vec<Stamp>>,
+    retry: Duration,
+    retry_at: Option<Instant>,
+}
+
+impl Observation {
+    fn new() -> Self {
+        Self { stamp: None, retry: RETRY, retry_at: None }
+    }
+
+    fn refresh(
+        &mut self,
+        shared: &Shared,
+        source: &Watched,
+        now: Instant,
+        stamp: Vec<Stamp>,
+        read_file: impl FnMut(&Path) -> Result<Option<String>, ReadError>,
+    ) {
+        let changed = self.stamp.as_ref() != Some(&stamp);
+        if !changed && self.retry_at.is_none_or(|at| now < at) {
+            return;
+        }
+        if changed {
+            self.retry = RETRY;
+        }
+        self.stamp = Some(stamp);
+        match read(source, read_file) {
+            Err(ReadError::Retry) => {
+                self.retry_at = Some(now + self.retry);
+                self.retry = (self.retry * 2).min(RETRY_MAX);
+            }
+            answer => {
+                shared.publish_caption(source.source(), answer.ok().flatten());
+                self.retry_at = None;
+                self.retry = RETRY;
+            }
+        }
+    }
+}
+
 /// What a file's metadata says, to tell that it changed: its size, change times (to the nanosecond), inode (a rename
-/// over it is a new one) and permissions. `None` when it does not exist.
+/// over it is a new one) and permissions. `None` when metadata is unavailable; the read decides whether it is absent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Stamp(Option<Meta>);
 
@@ -153,12 +194,13 @@ impl Stamp {
 /// A file's text, at most [`CAP`], read as every settings file on the worker is (`files::read_text`): `Ok(None)` when it
 /// does not exist, `Err` when it exists but can't be read whole, a FIFO or another file that is not a regular one too,
 /// whose open does not wait.
-fn read_file(path: &Path) -> Result<Option<String>, ()> {
+fn read_file(path: &Path) -> Result<Option<String>, ReadError> {
     read_text(path, CAP)
 }
 
-/// The source's layout now, `None` when its files give none.
-fn read(source: &Watched) -> Option<LayoutReading> {
+/// The source's layout now, `Ok(None)` when its files give none. An I/O failure in a file that could decide the
+/// layout leaves the whole source unknown, including a cascade's otherwise readable lower-priority files.
+fn read(source: &Watched, mut read_file: impl FnMut(&Path) -> Result<Option<String>, ReadError>) -> Result<Option<LayoutReading>, ReadError> {
     let reading = |raw: RawLayout, origin: String| Some(LayoutReading::new(source.source(), raw, origin));
     let defaulted = |what: &str| source.default.clone().and_then(|raw| reading(raw, format!("{what}'s built-in default: no configuration file")));
     match source.kind {
@@ -166,37 +208,50 @@ fn read(source: &Watched) -> Option<LayoutReading> {
             // KDE reads the least important file first; one that exists but can't be read leaves the value unknown.
             let mut texts = Vec::new();
             for path in source.paths.iter().rev() {
-                texts.extend(read_file(path).ok()?);
+                texts.extend(read_file(path)?);
             }
             if texts.is_empty() {
-                return defaulted("KWin");
+                return Ok(defaulted("KWin"));
             }
             let user = source.paths.first().map_or_else(String::new, |path| path.display().to_string());
-            reading(kwin_layout(&texts.iter().map(String::as_str).collect::<Vec<_>>()), format!("{user} and the system's kwinrc"))
+            Ok(reading(kwin_layout(&texts.iter().map(String::as_str).collect::<Vec<_>>()), format!("{user} and the system's kwinrc")))
         }
-        Kind::Xfwm => source.paths.iter().find_map(|path| {
-            let value = xfwm_channel_layout(&read_file(path).ok()??)?;
-            reading(RawLayout::Xfwm(value), format!("{} (as Xfconf last saved it)", path.display()))
-        }),
+        Kind::Xfwm | Kind::Gtk => {
+            for path in &source.paths {
+                let text = match read_file(path) {
+                    Ok(Some(text)) => text,
+                    Ok(None) | Err(ReadError::Unusable) => continue,
+                    Err(error) => return Err(error),
+                };
+                let raw = if source.kind == Kind::Xfwm {
+                    xfwm_channel_layout(&text).map(RawLayout::Xfwm)
+                } else {
+                    ini_value(&text, "Settings", "gtk-decoration-layout")
+                        .filter(|value| value.len() <= MAX_LAYOUT_BYTES)
+                        .map(|value| RawLayout::Names(value.to_owned()))
+                };
+                if let Some(raw) = raw {
+                    let origin =
+                        if source.kind == Kind::Xfwm { format!("{} (as Xfconf last saved it)", path.display()) } else { path.display().to_string() };
+                    return Ok(reading(raw, origin));
+                }
+            }
+            Ok(None)
+        }
         Kind::Openbox | Kind::Labwc => {
             let what = if source.kind == Kind::Openbox { "Openbox" } else { "labwc" };
             // The first file that exists is the one in force; one that can't be read leaves the value unknown.
             let Some((path, text)) = source.paths.iter().find_map(|path| read_file(path).transpose().map(|text| (path, text))) else {
-                return defaulted(what);
+                return Ok(defaulted(what));
             };
-            let text = text.ok()?;
+            let text = text?;
             let raw = if source.kind == Kind::Openbox {
-                RawLayout::Openbox(openbox_title_layout(&text)?.unwrap_or_else(|| "NLIMC".into()))
+                openbox_title_layout(&text).map(|layout| RawLayout::Openbox(layout.unwrap_or_else(|| "NLIMC".into())))
             } else {
-                RawLayout::Labwc(labwc_title_layout(&text)?.unwrap_or_else(|| "icon:iconify,max,close".into()))
+                labwc_title_layout(&text).map(|layout| RawLayout::Labwc(layout.unwrap_or_else(|| "icon:iconify,max,close".into())))
             };
-            reading(raw, path.display().to_string())
+            Ok(raw.and_then(|raw| reading(raw, path.display().to_string())))
         }
-        Kind::Gtk => source.paths.iter().find_map(|path| {
-            let text = read_file(path).ok()??;
-            let value = ini_value(&text, "Settings", "gtk-decoration-layout")?;
-            (value.len() <= MAX_LAYOUT_BYTES).then(|| reading(RawLayout::Names(value.to_owned()), path.display().to_string())).flatten()
-        }),
     }
 }
 
@@ -270,7 +325,9 @@ pub(super) fn lxqt_window_manager(env: &Env) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Env, labwc_title_layout, openbox_title_layout, watch, watched, xfwm_channel_layout};
+    use super::{
+        Env, Kind, Observation, ReadError, Stamp, Watched, labwc_title_layout, openbox_title_layout, read_file, watch, watched, xfwm_channel_layout,
+    };
     use crate::appearance::fake_bus::eventually;
     use crate::appearance::{LayoutSource, RawLayout, Shared, Watcher};
     use craft_host::caption_layout::LayoutDesktop;
@@ -298,6 +355,148 @@ mod tests {
 
     fn kwin(left: Option<&str>, right: Option<&str>) -> Option<RawLayout> {
         Some(RawLayout::Kwin { left: left.map(str::to_owned), right: right.map(str::to_owned) })
+    }
+
+    // Synthetic settings and injected I/O failures, with the existing watcher's single observation step and a manual
+    // clock. An error must neither publish a fallback nor cache a successful read of unchanged metadata.
+    #[test]
+    fn a_transient_file_failure_keeps_the_layout_and_retries_unchanged_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-file-retry")?;
+        let path = dir.path().join("settings.ini");
+        let fallback = dir.path().join("system.ini");
+        std::fs::write(&fallback, "[Settings]\ngtk-decoration-layout=minimize:\n")?;
+        let source = Watched { kind: Kind::Gtk, paths: vec![path.clone(), fallback], default: None };
+        let shared = Shared::new(false, Box::new(|| {}));
+        let best = || shared.captions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[LayoutSource::GtkConfig.rank()].clone();
+        let mut observation = Observation::new();
+        let now = std::time::Instant::now();
+        let stamp = || source.paths.iter().map(|path| Stamp::of(path)).collect();
+        std::fs::write(&path, "[Settings]\ngtk-decoration-layout=close:\n")?;
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        let before = best().ok_or("the first file was not read")?;
+
+        std::fs::write(&path, "[Settings]\ngtk-decoration-layout=:minimize,close\n")?;
+        let unavailable = |file: &Path| if file == path.as_path() { Err(ReadError::Retry) } else { read_file(file) };
+        observation.refresh(&shared, &source, now, stamp(), unavailable);
+        assert_eq!(best(), Some(before.clone()), "an I/O failure is not absence");
+        let first_retry = observation.retry_at.ok_or("no retry after an I/O failure")?;
+        observation.refresh(&shared, &source, now, stamp(), |_| panic!("read before its retry"));
+        observation.refresh(&shared, &source, first_retry, stamp(), unavailable);
+        let second_retry = observation.retry_at.ok_or("no retry after another I/O failure")?;
+        assert!(second_retry - first_retry > first_retry - now, "repeated failures back off");
+        assert_eq!(best(), Some(before.clone()), "the readable system file must not replace the unread user file");
+        observation.refresh(&shared, &source, second_retry, stamp(), read_file);
+        assert_ne!(best(), Some(before), "the same metadata is reread after recovery");
+        assert_eq!(best().map(|reading| reading.raw), Some(RawLayout::Names(":minimize,close".into())));
+        observation.refresh(&shared, &source, second_retry + super::RETRY_MAX, stamp(), |_| panic!("reread after success"));
+        Ok(())
+    }
+
+    // A rejected file must still give way and must not be reread on every retry tick; a file change takes effect even
+    // if the previous I/O failure's backoff has not elapsed.
+    #[test]
+    fn a_changed_file_ends_backoff_and_unusable_contents_are_not_retried() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-file-unusable")?;
+        let path = dir.path().join("rc.xml");
+        let source = Watched { kind: Kind::Openbox, paths: vec![path.clone()], default: Some(RawLayout::Openbox("NLIMC".into())) };
+        let shared = Shared::new(false, Box::new(|| {}));
+        let mut observation = Observation::new();
+        let now = std::time::Instant::now();
+        let stamp = || source.paths.iter().map(|path| Stamp::of(path)).collect();
+        std::fs::write(&path, "<openbox_config><theme><titleLayout>C</titleLayout></theme></openbox_config>")?;
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert!(shared.has_caption(LayoutSource::WmConfig));
+        // A new stamp starts a read that fails before the next replacement arrives.
+        std::fs::write(&path, "<openbox_config/>")?;
+        observation.refresh(&shared, &source, now, stamp(), |_| Err(ReadError::Retry));
+        assert!(observation.retry_at.is_some());
+        // Original synthetic invalid UTF-8, rejected by the real capped reader.
+        std::fs::write(&path, [0xff])?;
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert!(!shared.has_caption(LayoutSource::WmConfig), "unusable contents give way without waiting for backoff");
+        observation.refresh(&shared, &source, now + super::RETRY_MAX, stamp(), |_| panic!("reread unchanged rejected contents"));
+        // A path that has never existed is a definitive absence; Openbox's default is then applicable.
+        let absent = Watched { paths: vec![dir.path().join("absent.xml")], ..source };
+        let stamp = absent.paths.iter().map(|path| Stamp::of(path)).collect();
+        observation.refresh(&shared, &absent, now + super::RETRY_MAX, stamp, read_file);
+        assert!(shared.has_caption(LayoutSource::WmConfig), "confirmed absence permits the built-in default");
+        Ok(())
+    }
+
+    // A settings file made unreadable gives way to the next file, as a removed one does, and is no I/O failure to retry:
+    // it is read again once its permissions change, and is back once readable.
+    #[test]
+    fn a_settings_file_made_unreadable_gives_way_until_it_is_readable() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::temp::TempDir::new("craft-caption-file-unreadable")?;
+        let path = dir.path().join("settings.ini");
+        let fallback = dir.path().join("system.ini");
+        std::fs::write(&path, "[Settings]\ngtk-decoration-layout=close:\n")?;
+        std::fs::write(&fallback, "[Settings]\ngtk-decoration-layout=:minimize,close\n")?;
+        let source = Watched { kind: Kind::Gtk, paths: vec![path.clone(), fallback], default: None };
+        let shared = Shared::new(false, Box::new(|| {}));
+        let best = || {
+            shared.captions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[LayoutSource::GtkConfig.rank()]
+                .clone()
+                .map(|reading| reading.raw)
+        };
+        let stamp = || source.paths.iter().map(|path| Stamp::of(path)).collect();
+        let mut observation = Observation::new();
+        let now = std::time::Instant::now();
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert_eq!(best(), Some(RawLayout::Names("close:".into())));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+        if std::fs::read(&path).is_ok() {
+            // Root reads it anyway: the file can't be made unreadable for this user.
+            return Ok(());
+        }
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert_eq!(best(), Some(RawLayout::Names(":minimize,close".into())), "an unreadable file gives way to the next");
+        assert!(observation.retry_at.is_none(), "and is not an I/O failure to retry");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert_eq!(best(), Some(RawLayout::Names("close:".into())), "readable again, it is back");
+        Ok(())
+    }
+
+    // Original synthetic settings: a regular file replacing the user's settings directory makes the requested
+    // settings file absent, not temporarily unreadable. The system layout takes over until the directory returns.
+    #[test]
+    fn a_non_directory_parent_withdraws_the_old_file_reading() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = crate::temp::TempDir::new("craft-caption-file-parent")?;
+        let user = dir.path().join("gtk-3.0");
+        std::fs::create_dir(&user)?;
+        let path = user.join("settings.ini");
+        let fallback = dir.path().join("system.ini");
+        std::fs::write(&path, "[Settings]\ngtk-decoration-layout=close:\n")?;
+        std::fs::write(&fallback, "[Settings]\ngtk-decoration-layout=:minimize,close\n")?;
+        let source = Watched { kind: Kind::Gtk, paths: vec![path, fallback], default: None };
+        let shared = Shared::new(false, Box::new(|| {}));
+        let best = || {
+            shared.captions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[LayoutSource::GtkConfig.rank()]
+                .clone()
+                .map(|reading| reading.raw)
+        };
+        let stamp = || source.paths.iter().map(|path| Stamp::of(path)).collect();
+        let mut observation = Observation::new();
+        let now = std::time::Instant::now();
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        let before = best();
+        assert_eq!(before, Some(RawLayout::Names("close:".into())));
+
+        let saved = dir.path().join("gtk-3.0.saved");
+        std::fs::rename(&user, &saved)?;
+        std::fs::write(&user, "not a directory")?;
+        observation.refresh(&shared, &source, now, stamp(), read_file);
+        assert_eq!(best(), Some(RawLayout::Names(":minimize,close".into())), "a non-directory parent cannot contain the user's settings");
+        assert!(observation.retry_at.is_none(), "confirmed absence needs no I/O retry");
+        observation.refresh(&shared, &source, now + super::RETRY_MAX, stamp(), |_| panic!("reread unchanged absent settings"));
+
+        std::fs::rename(&user, dir.path().join("obstruction.saved"))?;
+        std::fs::rename(&saved, &user)?;
+        observation.refresh(&shared, &source, now + super::RETRY_MAX, stamp(), read_file);
+        assert_eq!(best(), before, "restoring the directory restores the higher-priority layout");
+        Ok(())
     }
 
     /// Writes `text` to `path` the way settings tools do: to a new file, then renamed over the old one.
