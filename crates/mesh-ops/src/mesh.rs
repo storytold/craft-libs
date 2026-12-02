@@ -162,8 +162,9 @@ impl Mesh {
                         .filter(|edge| seen.insert(*edge))
                         .collect();
                 }
-                // Each edge stores its visibility and endpoint aliases, in first-seen order.
-                type Edge = ((u32, u32), bool, (u32, u32));
+                // Each edge stores its visibility and its polygon with the endpoint aliases there, in
+                // first-seen order.
+                type Edge = ((u32, u32), bool, (usize, (u32, u32)));
                 let mut edges: Vec<Edge> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
                 let mut aliases = std::collections::HashMap::new();
@@ -188,18 +189,18 @@ impl Mesh {
                 // cannot be matched to its own polygon, so it stays visible.
                 // Each triangle counts once per position pair.
                 let hidden_diagonals = |t: usize, hidden: u8| {
-                    let mut found: Vec<EdgePositions> = Vec::with_capacity(3);
+                    let mut found: [Option<EdgePositions>; 3] = [None; 3];
                     if let Some(v) = self.indices.get(t * 3..t * 3 + 3) {
                         for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                             if hidden >> i & 1 != 0
                                 && let Some(diagonal) = diagonal_at(a, b)
-                                && !found.contains(&diagonal)
+                                && !found.contains(&Some(diagonal))
                             {
-                                found.push(diagonal);
+                                found[i] = Some(diagonal);
                             }
                         }
                     }
-                    found
+                    found.into_iter().flatten()
                 };
                 let mut diagonal_uses: std::collections::HashMap<EdgePositions, u32> = std::collections::HashMap::new();
                 for t in self.listed_triangles(m) {
@@ -240,18 +241,19 @@ impl Mesh {
                         parent[a.max(b)] = a.min(b);
                     }
                 }
-                let mut incidents: std::collections::HashMap<(u32, u32), u8> = std::collections::HashMap::new();
+                // Incidents count per polygon, since aliases are vertex indices within one polygon.
+                let mut incidents: std::collections::HashMap<(usize, (u32, u32)), u8> = std::collections::HashMap::new();
                 for (j, &(t, hidden)) in triangles.iter().enumerate() {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
                     let polygon = find(&mut parent, j);
                     // A degenerate triangle can map two of its edges to one pair; it counts once.
-                    let mut counted: Vec<(u32, u32)> = Vec::with_capacity(3);
+                    let mut counted: [Option<(u32, u32)>; 3] = [None; 3];
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                         let key = (a.min(b), a.max(b));
                         let (a, b) = (canonical_vertex(a, polygon), canonical_vertex(b, polygon));
-                        let connected = (a.min(b), a.max(b));
-                        if !counted.contains(&connected) {
-                            counted.push(connected);
+                        let connected = (polygon, (a.min(b), a.max(b)));
+                        if !counted.contains(&Some(connected.1)) {
+                            counted[i] = Some(connected.1);
                             let n = incidents.entry(connected).or_default();
                             *n = n.saturating_add(1);
                         }
@@ -2919,6 +2921,19 @@ mod tests {
         m.submeshes[0].count = 3;
         m.diagonals = vec![0b011];
         assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2)]]);
+    }
+
+    #[test]
+    fn wire_edges_count_incidents_per_polygon() {
+        // Vertices 4 and 5 copy vertices 0 and 2, so the hidden edge (4, 5) of the first
+        // polygon matches (0, 2) there, and the separate triangle [0, 2, 8] also has (0, 2).
+        let positions = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (1.5, 1.0), (0.0, 0.0), (2.0, 0.0), (1.0, 1.0), (2.0, 1.0), (1.0, -1.0)];
+        let positions: Vec<Vec3> = positions.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect();
+        let uvs = positions.iter().map(|p| p.truncate()).collect();
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 6, 1, 7, 6, 7, 2, 6, 7, 4, 5, 0, 2, 8], "Default").unwrap();
+        m.normals = vec![Vec3::Z; 9];
+        m.diagonals = vec![0b010, 0b110, 0b101, 0b110, 0];
+        assert!(m.wire_edges()[0].contains(&(4, 5)), "{:?}", m.wire_edges());
     }
 
     #[test]
