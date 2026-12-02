@@ -1,8 +1,11 @@
 //! `GraphEditor`: keyframed values (or their speed) as curves over time (N1.08), a leaf with a content painter for the
 //! plot and parts for the keys, the handles and the bottom bar.
 
+pub(crate) mod scale;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+pub use scale::GraphScale;
 
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -466,6 +469,9 @@ pub struct GraphEditorStyle {
     button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
     plot: f32,
+    /// The plot's height under a property row (`GraphLayout::Inline`), as a value graph and as a speed graph.
+    row: f32,
+    row_short: f32,
     /// The side of a key's square, and the diameter of a handle's dot.
     key_side: f32,
     /// A key's and a handle's pointer reach.
@@ -478,6 +484,15 @@ pub struct GraphEditorStyle {
     /// The reference graph's dashes.
     dash: f32,
     dash_gap: f32,
+}
+
+/// The inks of a graph's dimensions in order, by the app's [`GraphInks`]: its curves' and its scale's legend's.
+fn dimension_inks(cx: &StyleCx<'_>) -> [StyleColor; 4] {
+    let c = &cx.tokens.color;
+    match cx.env::<GraphInks>() {
+        GraphInks::Video => [cx.color(c.data.blue), cx.color(c.data.green), cx.color(c.data.red), cx.color(c.data.yellow)],
+        _ => [cx.color(c.data.red), cx.color(c.data.green), cx.color(c.data.blue), cx.color(c.data.yellow)],
+    }
 }
 
 impl GraphEditorStyle {
@@ -836,10 +851,7 @@ impl Component for GraphEditor<'_> {
             marquee_fill: cx.color(c.accent.soft),
             marquee_edge: cx.color(c.accent.border),
             bar_fill: cx.color(c.surface.panel),
-            dimensions: match cx.env::<GraphInks>() {
-                GraphInks::Video => [cx.color(c.data.blue), cx.color(c.data.green), cx.color(c.data.red), cx.color(c.data.yellow)],
-                _ => [cx.color(c.data.red), cx.color(c.data.green), cx.color(c.data.blue), cx.color(c.data.yellow)],
-            },
+            dimensions: dimension_inks(cx),
             speed: match cx.env::<GraphInks>() {
                 GraphInks::Video => cx.color(c.data.yellow),
                 _ => cx.color(c.data.red),
@@ -847,6 +859,8 @@ impl Component for GraphEditor<'_> {
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
             button: cx.control().height,
             plot: tokens.size.plot.height,
+            row: tokens.size.plot.row,
+            row_short: tokens.size.plot.row_short,
             key_side: tokens.size.handle.sm,
             hit: tokens.size.hit.target,
             gap: tokens.space.gap.inline,
@@ -861,9 +875,15 @@ impl Component for GraphEditor<'_> {
         Some(Axis::X)
     }
 
-    /// As wide as its room, a plot high over the bottom bar.
+    /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is a row plot high, and a
+    /// speed graph, one curve read against zero, a short one.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.plot + if self.layout == GraphLayout::Full { cx.style.button } else { 0.0 })
+        let height = match self.layout {
+            GraphLayout::Full => cx.style.plot + cx.style.button,
+            GraphLayout::Inline if cx.value().is_some_and(|range| range.mode == GraphMode::Speed) => cx.style.row_short,
+            GraphLayout::Inline => cx.style.row,
+        };
+        Vec2::new(0.0, height)
     }
 
     fn sense(&self) -> Sense {

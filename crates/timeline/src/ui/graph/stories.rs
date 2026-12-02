@@ -1,7 +1,7 @@
 //! Stories of the graph editor: Position X and Y curves with four keys, one selected with its handles, in the value
 //! graph; a range that differs across a selection; and one the check refuses.
 
-use super::{GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange};
+use super::{GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale};
 use crate::time::{Tick, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::keyframes::{KeyframeId, KeyframeInterpolation};
@@ -175,4 +175,14 @@ fn graph_inline_speed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let out = shown(ui, &mut demo, range_at.bind(range), GraphLayout::Inline);
     *data.value("demo", Demo::new()) = demo;
     out
+}
+
+#[story(GraphScale, covers = [Default], drive = Drive::Never)]
+fn graph_scale_value(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GraphScale::new("Value", GraphMode::Value, "1532.0").low("168.0").legend(["X", "Y"]).show(ui).into()
+}
+
+#[story(GraphScale, covers = [], drive = Drive::Never)]
+fn graph_scale_speed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GraphScale::new("Velocity", GraphMode::Speed, "209.4/s").show(ui).into()
 }
