@@ -354,3 +354,32 @@ fn tab_runs_the_app_command_bound_to_it_where_it_would_toggle_the_panels() {
     focus_on(&mut frames, &mut with_canvas, "field");
     assert!(tab(&mut frames).1.is_empty(), "a text field keeps Tab as its focus move");
 }
+
+/// A focused editor that keeps Tab (`KeyUse::CODE`: a canvas text box or a code editor, where Tab types) takes the press
+/// as its own `Intent::Tab`; the window's panels stay, whether or not the app turned the Tab toggle on and whether or not
+/// the window has a canvas. Guards against the shortcut leg toggling the chrome on the press the editor kept.
+#[trial]
+fn tab_in_an_editor_that_keeps_tab_toggles_nothing() {
+    for (enabled, canvas) in [(false, false), (true, true)] {
+        let tabs = Rc::new(Cell::new(0));
+        let sink = Rc::clone(&tabs);
+        let mut show = move |ui: &mut Ui| {
+            if canvas {
+                with_canvas(ui)
+            } else {
+                without_canvas(ui)
+            }
+            stop(ui, "editor", KeyUse::CODE);
+            if intents_of(ui.ctx(), Some(id("editor")), false).take(Intent::Tab) {
+                sink.set(sink.get() + 1);
+            }
+        };
+        let mut frames = shown(enabled, &mut show);
+        focus_on(&mut frames, &mut show, "editor");
+        let case = format!("toggle on: {enabled}, canvas: {canvas}");
+        assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "{case}: Tab toggled the panels");
+        assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty(), "{case}: Shift+Tab toggled the panels");
+        assert_eq!(tabs.get(), 1, "{case}: the editor took the Tab");
+        assert_eq!(egui_focused(&frames.ctx), Some(id("editor")), "{case}: the editor kept the focus");
+    }
+}
