@@ -621,8 +621,7 @@ impl Mesh {
             }
         }
 
-        // UVs compare by their bits, so a NaN UV left as it was is unchanged. Signed zeros compare
-        // equal.
+        // UVs compare by their bits. Signed zeros compare equal.
         let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
             // Each vertex once; a map without the centroid cannot split a vertex.
@@ -2871,15 +2870,18 @@ mod tests {
     }
 
     #[test]
-    fn material_uv_remaps_that_change_nothing_keep_the_tangents_with_a_nan_uv() {
+    fn material_uv_remaps_leave_a_mesh_with_a_nan_uv_unchanged() {
+        // `validate` rejects non-finite UVs, so the remap fails before it changes anything.
         let mut m = quad();
         m.uvs[0] = Vec2::new(f32::NAN, 0.0);
         m.tangents = vec![Vec4::new(0.6, 0.8, 0.0, -1.0); m.vertex_count()];
         let before = m.clone();
-        m.map_material_uvs(0, |uv| uv).unwrap();
+        assert!(m.map_material_uvs(0, |uv| uv).is_err());
+        assert!(m.map_material_uvs_with(0, |_, uv| uv).is_err());
         assert_eq!(m.tangents, before.tangents);
-        m.map_material_uvs_with(0, |_, uv| uv).unwrap();
-        assert_eq!(m.tangents, before.tangents);
+        assert_eq!(m.uvs[1..], before.uvs[1..]);
+        assert!(m.uvs[0].x.is_nan());
+        assert_eq!(m.indices, before.indices);
     }
 
     #[test]
