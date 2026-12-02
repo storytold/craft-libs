@@ -280,6 +280,31 @@ fn an_alt_numpad_code_types_its_character_once() {
     assert!(!option.lone_alt, "macOS has no lone Alt either");
 }
 
+/// Alt+Tab to another window: the Tab goes to the window manager, so the window sees Alt go down, the focus leave and
+/// Alt come up, in either order. That release is no lone Alt, and the next lone Alt still is one.
+#[trial]
+fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        let lost = || Event::WindowFocused(false);
+        let back = || Event::WindowFocused(true);
+        for leave in [
+            vec![vec![alt(false), lost()], vec![back()]],
+            vec![vec![alt(false), key_release(Key::Tab, Modifiers::NONE), lost()], vec![back()]],
+            vec![vec![lost(), alt(false)], vec![back()]],
+            vec![vec![lost()], vec![alt(false)], vec![back()]],
+            vec![vec![lost()], vec![back(), alt(false)]],
+        ] {
+            let mut frames = vec![vec![alt(true)]];
+            frames.extend(leave.clone());
+            assert_eq!(session.send(frames), typed(""), "{os:?}: {leave:?} switches windows");
+            session.focus();
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {leave:?} alerts");
+        }
+    }
+}
+
 /// The press, text and release that winit on Windows reports a composed Alt code's character with: the press has no
 /// physical key, and its key is the one egui names the character by.
 fn composed_on_key(key: Key, composed: &str) -> Vec<Event> {

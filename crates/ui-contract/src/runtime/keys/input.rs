@@ -82,6 +82,8 @@ struct Arrival {
     ime_next: bool,
     /// A key press follows the event: a text before it is that press's (the web sends a press's text first).
     press_next: bool,
+    /// The window loses the focus later in the frame.
+    focus_lost_next: bool,
 }
 
 /// The key a typed `text` stands for: one character that names a key, or the US base key of a shifted character no key
@@ -282,7 +284,7 @@ impl Strip<'_> {
                 if (held.cmd, held.ctrl, held.alt) != (last.cmd, last.ctrl, last.alt) {
                     batch.mods.push((batch.shortcuts.len(), held));
                 }
-                self.alt_change(batch, alt, held);
+                self.alt_change(batch, alt, held, arrival);
                 alt.last = Some(held);
                 true
             }
@@ -331,8 +333,9 @@ impl Strip<'_> {
     /// A lone Alt press, pressed and released with no other key, pointer press, wheel turn, touch or Shift, Ctrl or Cmd
     /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
     /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
-    /// lone Alt: the code's digits were the keys between.
-    fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods) {
+    /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
+    /// in the frame: Alt+Tab switched windows, and its Tab never came.
+    fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods, arrival: Arrival) {
         if held.alt && !alt.down {
             alt.other_key = alt.right;
         }
@@ -340,7 +343,8 @@ impl Strip<'_> {
         if held.alt && (held.shift || held.ctrl || held.cmd) {
             alt.other_key = true;
         }
-        if !held.alt && alt.down && !alt.other_key && !self.alt_code_ended && (self.alt_claimed || self.os != Os::Mac) {
+        let lone = !alt.other_key && !self.alt_code_ended && !arrival.focus_lost_next;
+        if !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac) {
             if self.holds_drafts {
                 batch.refused = true;
             } else if self.alt_claimed {
@@ -795,6 +799,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let press_next: Vec<bool> = (0..events.len())
             .map(|at| matches!(events.get(at + 1).map(|arrived| &arrived.event), Some(egui::Event::Key { pressed: true, .. })))
             .collect();
+        let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
         events.retain(|arrived| {
             // Every event the IME engine left counts, as the engine counts them (`ime::take_placed`).
             batch.place = place;
@@ -854,10 +859,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 // The releases of the keys held now go to another window.
                 stage.fired_down.clear();
             }
+            if matches!(arrived.event, egui::Event::WindowFocused(false)) {
+                // So does the release of an Alt held now.
+                stage.alt.down = false;
+            }
             let arrival = Arrival {
                 at: arrived.at,
                 ime_next: ime_presses.contains(&arrived.event),
                 press_next: press_next.get(batch.place).copied().unwrap_or(false),
+                focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place),
             };
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             batch.egui_events += usize::from(kept);
