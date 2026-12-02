@@ -151,6 +151,42 @@ pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
     out
 }
 
+/// The longest miter a closed run is stroked with, as a multiple of the line width: SVG's default `stroke-miterlimit`.
+const MITER_LIMIT: f32 = 4.0;
+
+/// The points of a run of [`path_runs`] (or any closed outline of document geometry) to stroke, and whether to stroke
+/// them as a closed line (`Shape::closed_line`) or an open one (`Shape::line`). A closed run with a corner whose miter
+/// would pass [`MITER_LIMIT`] comes back open: egui joins every corner of a closed line with a miter of unbounded
+/// length, so a corner that turns back nearly on itself draws a spike far outside the run, and an open line cuts such
+/// corners off. The open line starts and ends at the middle of the closing edge (or of the first edge after it with
+/// any length), so every corner keeps its join and the two ends meet square on a straight edge. Other runs come back
+/// as they are.
+pub fn line_run(points: Vec<Pos2>, closed: bool) -> (Vec<Pos2>, bool) {
+    if !closed || !exceeds_miter_limit(&points) {
+        return (points, closed);
+    }
+    let n = points.len();
+    let Some(edge) = std::iter::once(n - 1).chain(0..n - 1).find(|&i| points[i] != points[(i + 1) % n]) else {
+        return (points, closed);
+    };
+    let seam = points[edge] + (points[(edge + 1) % n] - points[edge]) * 0.5;
+    let mut open = Vec::with_capacity(n + 2);
+    open.push(seam);
+    open.extend((1..=n).map(|k| points[(edge + k) % n]));
+    open.push(seam);
+    (open, false)
+}
+
+/// Whether a corner of the closed polygon `points` has a miter longer than [`MITER_LIMIT`] line widths. The miter of a
+/// corner that turns by `t` is `1 / cos(t / 2)` line widths long, so the limit holds while `cos t` is at least
+/// `2 / MITER_LIMIT² - 1`. Repeated points are skipped, as egui skips them.
+fn exceeds_miter_limit(points: &[Pos2]) -> bool {
+    let n = points.len();
+    let edges: Vec<Vec2> = (0..n).map(|i| points[(i + 1) % n] - points[i]).filter(|edge| *edge != Vec2::ZERO).collect();
+    let min_cos = 2.0 / (MITER_LIMIT * MITER_LIMIT) - 1.0;
+    edges.iter().zip(edges.iter().cycle().skip(1)).any(|(a, b)| a.normalized().dot(b.normalized()) < min_cos)
+}
+
 /// The start point and every point of one drawing segment.
 fn segment_hull(from: kurbo::Point, segment: PathEl) -> Vec<kurbo::Point> {
     match segment {
@@ -269,6 +305,7 @@ impl Component for HoverOutline {
             }
             HoverShape::Path(path) => {
                 for (points, closed) in path_runs(&view, path) {
+                    let (points, closed) = line_run(points, closed);
                     stroke_run(&painter, style, points, closed, self.color, style.medium);
                 }
             }
@@ -355,10 +392,14 @@ impl SelectionOutline<'_> {
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
                 match self.look {
-                    SelectionOutlineLook::Solid => shapes.extend(run_shapes(style, points, closed, self.color, style.thin)),
+                    SelectionOutlineLook::Solid => {
+                        let (points, closed) = line_run(points, closed);
+                        shapes.extend(run_shapes(style, points, closed, self.color, style.thin));
+                    }
                     SelectionOutlineLook::Faint => {
                         let color = self.color.map_or(style.line.egui(), |color| color.0);
                         let stroke = egui::Stroke::new(style.thin, color);
+                        let (points, closed) = line_run(points, closed);
                         shapes.push(if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) });
                     }
                     SelectionOutlineLook::Dashed => {
@@ -373,6 +414,7 @@ impl SelectionOutline<'_> {
         }
         if let Some(key) = self.key {
             for (points, closed) in path_runs(view, key) {
+                let (points, closed) = line_run(points, closed);
                 shapes.extend(run_shapes(style, points, closed, self.color, style.medium));
             }
         }
