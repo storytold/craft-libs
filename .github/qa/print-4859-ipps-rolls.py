@@ -1,4 +1,8 @@
-"""Verify the production catalog using real ipptool over an authenticated loopback TLS connection."""
+"""Exercise stock noninteractive failure and authenticated catalog transport in a private loopback fixture.
+
+The fixture supplies its own libcups credential callback only for the authenticated case.
+That case covers the protocol and catalog mapping. It does not configure or test desktop credential stores.
+"""
 import base64
 import hmac
 import http.server
@@ -125,7 +129,11 @@ static void install_callback(void) {
 """)
     subprocess.run(["cc", "-shared", "-fPIC", "-o", str(library), str(source), "-lcups"], check=True)
     ipptool = tools / "ipptool"
-    ipptool.write_text('#!/bin/sh\nexport LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY"\nexec /usr/bin/ipptool "$@"\n')
+    ipptool.write_text(
+        '#!/bin/sh\n'
+        'if [ -n "${CUPS_FIXTURE_AUTH_LIBRARY:-}" ]; then export LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY"; fi\n'
+        'exec /usr/bin/ipptool "$@"\n'
+    )
     ipptool.chmod(0o700)
     return library
 
@@ -166,14 +174,29 @@ def run_catalog(binary, directory):
             "HOME": str(directory),
             "CUPS_USER": "fixture",
             "CUPS_SERVER": f"{host}:{server.server_port}",
-            "CUPS_FIXTURE_AUTH_LIBRARY": str(library),
-            "CUPS_FIXTURE_PASSWORD_FILE": str(secret_file),
             "LC_ALL": "C",
         }
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            result = subprocess.run([binary], env=env, capture_output=True, timeout=15)
+            refused = subprocess.run(
+                [binary, "without-credential"], env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=8, start_new_session=True,
+            )
+            sanitized = (refused.stdout + refused.stderr).replace(server.password, b"[fixture password]")
+            print(sanitized.decode(errors="replace").strip())
+            assert refused.returncode == 0
+            assert server.challenge and server.authorized is None
+            server.challenge = False
+
+            # This callback is injected only into the real ipptool of this QA process.
+            # It validates TLS, HTTP authentication and catalog data, not desktop credential stores.
+            env["CUPS_FIXTURE_AUTH_LIBRARY"] = str(library)
+            env["CUPS_FIXTURE_PASSWORD_FILE"] = str(secret_file)
+            result = subprocess.run(
+                [binary], env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=8, start_new_session=True,
+            )
         finally:
             server.shutdown()
         sanitized = (result.stdout + result.stderr).replace(server.password, b"[fixture password]")

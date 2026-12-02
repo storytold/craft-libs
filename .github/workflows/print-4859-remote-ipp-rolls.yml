@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: verify-print-cups-remote-rolls-4859
+  cancel-in-progress: true
+
 jobs:
   remote-rolls:
     runs-on: ubuntu-24.04
@@ -35,8 +39,14 @@ jobs:
           fn main() {
               let catalog = craft_print::cups::media_catalog("roll");
               let keys: Vec<_> = catalog.sizes.iter().map(|size| size.key.as_str()).collect();
-              assert_eq!(keys, ["Letter", "iso_a4_210x297mm", "na_index-4x6_4x6in"]);
               assert_eq!(catalog.default.as_deref(), Some("Letter"));
+              if std::env::args().nth(1).as_deref() == Some("without-credential") {
+                  assert_eq!(keys, ["Letter"]);
+                  assert!(catalog.custom_ranges.is_empty());
+                  println!("Stock ipptool left the client-visible options available after an authentication challenge");
+                  return;
+              }
+              assert_eq!(keys, ["Letter", "iso_a4_210x297mm", "na_index-4x6_4x6in"]);
               let [narrow, wide] = catalog.custom_ranges.as_slice() else {
                   panic!("expected two distinct remote roll ranges, got {:?}", catalog.custom_ranges);
               };
