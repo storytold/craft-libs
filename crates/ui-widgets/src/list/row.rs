@@ -365,7 +365,8 @@ pub struct ListRow<'a> {
     pub(super) detail: Option<Label>,
     /// The detail follows the label on the label's line, a gap after it, instead of taking a second line: a one-line
     /// row such as a recent file with its folder. The label is cut first to the band and the detail to the room left.
-    /// A row of document text (`List::document_rows`) keeps the detail on its second line.
+    /// A row of document text (`List::document_rows`) and a row whose label column holds a cell field (`cell_field`)
+    /// keep the detail on the second line.
     #[prop(flag)]
     pub(super) detail_after: bool,
     /// Secondary text under the detail line, wrapped to the label band's width. The row's height follows the

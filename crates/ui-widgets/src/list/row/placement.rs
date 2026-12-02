@@ -237,10 +237,10 @@ impl ListRow<'_> {
         self.detail.as_ref().filter(|_| self.detail_inline())
     }
 
-    /// `detail_after` takes effect: a heading keeps its detail at the line's end, and a row of document text keeps it
-    /// on the second line.
+    /// `detail_after` takes effect: a heading keeps its detail at the line's end, and a row of document text or a row
+    /// whose label column holds a cell field keeps it on the second line.
     fn detail_inline(&self) -> bool {
-        self.detail_after && !self.heading && self.document.is_none()
+        self.detail_after && !self.heading && self.document.is_none() && !self.label_has_field()
     }
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.

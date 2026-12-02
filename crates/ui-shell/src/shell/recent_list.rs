@@ -307,9 +307,9 @@ pub(super) fn recent_body(
                 };
                 match (page.thumbnails, page.recent_rows) {
                     (Some((thumbnails, source)), RecentRows::TwoLines) => {
-                        let key = ThumbKey::Recent(file.path.clone());
+                        let (key, icon) = (ThumbKey::Recent(file.path.clone()), icon.clone());
                         row.thumb_aspect(ThumbSize::Medium, ThumbAspect::new(page.picture.0, page.picture.1), move |cx, rect| {
-                            paint_thumb(cx, rect, thumbnails, source, &key, page.paper);
+                            paint_thumb(cx, rect, thumbnails, source, &key, page.paper, &icon);
                         })
                     }
                     _ => row.icon(IconSpec::svg(icon.clone())),

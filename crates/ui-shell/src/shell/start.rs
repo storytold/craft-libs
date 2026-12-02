@@ -655,7 +655,7 @@ impl<'p> Page<'p> {
         match self.thumbnails {
             Some((thumbnails, source)) => tile.thumb(ThumbAspect::new(self.picture.0, self.picture.1), {
                 let paper = self.paper;
-                move |cx, rect| paint_thumb(cx, rect, thumbnails, source, &key, paper)
+                move |cx, rect| paint_thumb(cx, rect, thumbnails, source, &key, paper, &IconId::new("file"))
             }),
             None => tile.icon(IconId::new("file")),
         }
@@ -679,8 +679,8 @@ impl<'p> Page<'p> {
 }
 
 /// The thumbnail of `key` in `rect`, asked for at the size it paints. The store paints the placeholder while the
-/// picture is not ready and the failure mark when it failed; a key the source has no picture for (`Blank`) gets the
-/// file icon on the sunken tile.
+/// picture is not ready and the failure mark when it failed; a key the source has no picture for (`Blank`) gets
+/// `icon` on the sunken tile.
 pub(super) fn paint_thumb(
     cx: &ContentPainterCx,
     rect: Rect,
@@ -688,6 +688,7 @@ pub(super) fn paint_thumb(
     source: &dyn ThumbSource<ThumbKey>,
     key: &ThumbKey,
     paper: Option<DataColor>,
+    icon: &IconId,
 ) {
     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
     let state = thumbnails.state(cx.painter.ctx(), source, key, &request, Priority::VISIBLE);
@@ -702,7 +703,7 @@ pub(super) fn paint_thumb(
         cx.surface(rect, SurfaceKind::Sunken, Corners::None);
     }
     let side = cx.style_cx().tokens.size.icon.lg;
-    cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::svg(IconId::new("file")));
+    cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::svg(icon.clone()));
 }
 
 /// The folder a path is in, for the line under a file's name.

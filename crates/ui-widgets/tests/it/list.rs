@@ -2841,3 +2841,37 @@ fn an_accent_row_draws_its_label_in_the_accent_text_color() {
     let (normal, _) = label_color(RowInk::Normal);
     assert_ne!(normal, accent, "a normal row's label is not");
 }
+
+/// A row whose label column holds a cell field keeps a `detail_after` detail on a second line under the field: the
+/// detail is drawn, and the row is as tall as the same row without `detail_after`.
+#[trial]
+fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Link;
+    use craft_ui::contract::ColumnSpec;
+    use craft_ui::table::Table;
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let row_of = |after: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = Table::<usize>::new("Appearance", vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0))]).show_items(
+                ui,
+                &source,
+                &mut |_, icx| {
+                    let row = ListRow::new("Fill").detail("Solid").cells(icx.cells()).cell_field(NAME, Link::new("Fill:"), |_| {});
+                    if after { row.detail_after() } else { row }
+                },
+            );
+        });
+        fixture.room(Vec2::new(400.0, 200.0)).settle();
+        let row = fixture.by_label("Fill, Solid").expect("the row is named by its label and detail").rect;
+        let shapes = fixture.frame_shapes();
+        (row, painted_at(&shapes, "Solid"))
+    };
+    let (below, _) = row_of(false);
+    let (row, detail) = row_of(true);
+    let detail = detail.expect("the detail is drawn");
+    assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
+    assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
+}

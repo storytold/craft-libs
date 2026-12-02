@@ -734,6 +734,49 @@ fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
     assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
 }
 
+/// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
+fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => textures_in(inner, within, out),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && within.contains(mesh.calc_bounds().center()) => {
+                out.push((mesh.texture_id, mesh.vertices.iter().map(|vertex| [vertex.uv.x.to_bits(), vertex.uv.y.to_bits()]).collect()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A two-line recent row whose file has no picture draws the list's `icon` on its thumbnail tile, and the `file` icon
+/// when the list names none.
+#[trial]
+fn a_recent_row_without_a_picture_draws_the_lists_icon_on_its_tile() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::shell::ThumbKey;
+    let files = |name: &str| vec![RecentFile::new(format!("/tmp/{name}/{name}.psd"), format!("{name}.psd"))];
+    let (clock, plain) = (files("clock"), files("plain"));
+    let source = FakeThumbSource::<ThumbKey>::new()
+        .blank([ThumbKey::Recent(PathBuf::from("/tmp/clock/clock.psd")), ThumbKey::Recent(PathBuf::from("/tmp/plain/plain.psd"))]);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<ThumbKey>::in_context(ui.ctx(), "recent-icon", ThumbnailOptions::new());
+        ui.push_id("clock", |ui| {
+            let _ = RecentList::new(&clock).heading("Clock").icon(IconId::new("clock")).thumbnails(&thumbnails, &source).show(ui);
+        });
+        ui.push_id("plain", |ui| {
+            let _ = RecentList::new(&plain).heading("Plain").thumbnails(&thumbnails, &source).show(ui);
+        });
+    });
+    fixture.room(egui::Vec2::new(700.0, 700.0)).settle();
+    let (clock, plain) = (target(&fixture, "clock.psd, /tmp/clock").rect, target(&fixture, "plain.psd, /tmp/plain").rect);
+    let shapes = fixture.frame_shapes();
+    let (mut drawn_clock, mut drawn_plain) = (Vec::new(), Vec::new());
+    textures_in(&shapes, clock, &mut drawn_clock);
+    textures_in(&shapes, plain, &mut drawn_plain);
+    assert!(!drawn_clock.is_empty() && !drawn_plain.is_empty(), "both tiles draw an icon: {drawn_clock:?} {drawn_plain:?}");
+    assert_ne!(drawn_clock, drawn_plain, "the list's icon replaces the file icon on the tile");
+}
+
 fn home_screen(has_recent: bool) -> (Fixture, Log) {
     let log: Log = Rc::default();
     let seen = Rc::clone(&log);
