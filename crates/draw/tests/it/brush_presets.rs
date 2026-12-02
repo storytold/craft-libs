@@ -5,18 +5,18 @@
 //! presets and Show Recent Brushes hides it.
 
 use craft_draw::ui::brush_presets::{
-    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, brush_row,
+    BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
 };
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
-use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource};
+use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,6 +27,55 @@ const HARD: u32 = 2;
 fn two_rows(parts: &BrushCardParts, env: &Env) -> Vec<PresetRow<u32>> {
     let paint = BrushRowPaint::new(FacePaint::new(1, |_, _| {}), FacePaint::new(2, |_, _| {}));
     vec![brush_row(1, "Soft Round", 0, 45.0, *parts, env, &paint), brush_row(HARD, "Hard Round", 0, 12.0, *parts, env, &paint)]
+}
+
+fn panel_rows(_: &(), _: &Env) -> Vec<PresetRow<u32>> {
+    vec![PresetRow::group(3, "General Brushes", 0), PresetRow::item(1, "Soft Round", 1), PresetRow::item(HARD, "Hard Round", 1)]
+}
+
+#[trial]
+fn brushes_panel_search_and_context_change_the_outline_without_picking_a_brush() {
+    for view in [PresetView::Grid, PresetView::List] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let seen_picks = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new((), PresetFns::new(panel_rows));
+            let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+            seen_picks.borrow_mut().extend(out.picks);
+        });
+        fixture.room(Vec2::new(480.0, 480.0));
+        fixture.settle();
+
+        let selected = |fixture: &Fixture, label| {
+            fixture.by_label(label).is_some_and(|target| fixture.tree().selected_of(target.node) == Some(true))
+        };
+        assert!(selected(&fixture, "Hard Round"), "the loaded brush starts outlined in {view:?}");
+
+        let search = fixture.by_label("Search").expect("the panel has a search field");
+        for query in ["Hard", "general", "qzxv"] {
+            fixture.click(&search).key(Key::A, Modifiers::COMMAND).type_text(query).settle();
+            assert!(fixture.by_label("No presets match").is_none(), "{query}: no search notice in {view:?}");
+            assert!(fixture.by_label("Soft Round").is_none(), "{query}: no unrelated tile in {view:?}");
+            assert_eq!(fixture.by_label("General Brushes").is_some(), query != "qzxv");
+            assert_eq!(fixture.by_label("Hard Round").is_some(), query == "Hard");
+            assert!(!selected(&fixture, "Hard Round"), "editing clears the outline in {view:?}");
+        }
+
+        fixture.click(&search).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        assert!(!selected(&fixture, "Hard Round"), "clearing the search does not reload the selection in {view:?}");
+        let at = fixture.by_label("Soft Round").expect("the tile is back after clearing the search").center();
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        fixture.settle();
+        assert!(selected(&fixture, "Soft Round"), "the menu target has the outline in {view:?}");
+        assert!(!selected(&fixture, "Hard Round"));
+        assert!(!picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_) | BrushPick::Activate(_))));
+    }
 }
 
 struct Host {

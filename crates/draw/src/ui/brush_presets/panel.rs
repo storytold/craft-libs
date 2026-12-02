@@ -92,6 +92,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             }
             let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                 .toolbar(true)
+                .group_search(true)
+                .view_selection(true)
                 .reorder(PresetReorder::items_and_groups())
                 .thumb_range(BRUSH_THUMBS)
                 .footer(footer);
