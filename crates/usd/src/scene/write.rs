@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use crate::codec::{self, ty};
 use crate::compress;
 use crate::integers::{self, Width};
-use crate::scene::{MAX_DECODED_BYTES, Result, SceneError, UsdAttr, UsdLayer, UsdPrim, UsdValue};
+use crate::scene::{MAX_DECODED_BYTES, Result, SceneError, Specifier, UsdArc, UsdAttr, UsdLayer, UsdPrim, UsdValue, UsdVariantSet};
 
 const VERSION: [u8; 3] = [0, 8, 0];
 const SPEC_ATTRIBUTE: i64 = 1;
@@ -70,24 +70,70 @@ fn usda_value(s: &mut String, v: &UsdValue) {
         }),
         UsdValue::Vec2fs(v) => list(s, v.len(), &mut |s, i| tuple(s, v.get(i).map_or(&[][..], |x| &x[..]))),
         UsdValue::Vec3fs(v) => list(s, v.len(), &mut |s, i| tuple(s, v.get(i).map_or(&[][..], |x| &x[..]))),
+        UsdValue::Bool(b) => {
+            let _ = write!(s, "{b}");
+        }
+        UsdValue::Float(x) => {
+            let _ = write!(s, "{x}");
+        }
+        UsdValue::Vec3d(v) => double_tuple(s, v),
+        UsdValue::Quatf(q) => tuple(s, q),
+        UsdValue::Matrix4d(m) => {
+            s.push_str("( ");
+            for (i, row) in m.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                double_tuple(s, row);
+            }
+            s.push_str(" )");
+        }
     }
 }
 
-fn usda_prim(s: &mut String, p: &UsdPrim, depth: usize) {
-    let pad = "    ".repeat(depth);
-    let _ = write!(s, "\n{pad}def {} \"{}\"", p.type_name, p.name);
-    if p.binding_api {
-        let _ = write!(s, " (\n{pad}    prepend apiSchemas = [\"MaterialBindingAPI\"]\n{pad})");
+fn double_tuple(s: &mut String, c: &[f64]) {
+    s.push('(');
+    for (i, x) in c.iter().enumerate() {
+        let _ = write!(s, "{}{x}", if i > 0 { ", " } else { "" });
     }
-    let _ = writeln!(s, "\n{pad}{{");
-    for a in &p.attrs {
-        s.push_str(&pad);
-        s.push_str("    ");
-        if a.type_name == "rel" {
-            let _ = write!(s, "rel {}", a.name);
-        } else {
-            let _ = write!(s, "{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name);
-        }
+    s.push(')');
+}
+
+fn specifier_word(s: Specifier) -> &'static str {
+    match s {
+        Specifier::Def => "def",
+        Specifier::Over => "over",
+        Specifier::Class => "class",
+    }
+}
+
+/// `@asset@` or `@asset@</Prim>`.
+fn arc_text(a: &UsdArc) -> String {
+    match &a.prim {
+        Some(p) => format!("@{}@<{p}>", a.asset),
+        None => format!("@{}@", a.asset),
+    }
+}
+
+/// A list op's text: one item bare, several in brackets.
+fn arc_list(arcs: &[UsdArc]) -> String {
+    match arcs {
+        [one] => arc_text(one),
+        many => format!("[{}]", many.iter().map(arc_text).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// An attribute or relationship line (and its `timeSamples` line) at `pad`.
+fn usda_attr(s: &mut String, a: &UsdAttr, pad: &str) {
+    let decl = if a.type_name == "rel" {
+        format!("rel {}", a.name)
+    } else {
+        format!("{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name)
+    };
+    let has_default = a.connect.is_some() || a.value.is_some() || a.samples.is_empty();
+    if has_default {
+        s.push_str(pad);
+        s.push_str(&decl);
         if let Some(c) = &a.connect {
             let _ = write!(s, ".connect = <{c}>");
         } else if let Some(v) = &a.value {
@@ -95,12 +141,77 @@ fn usda_prim(s: &mut String, p: &UsdPrim, depth: usize) {
             usda_value(s, v);
         }
         if let Some(i) = &a.interpolation {
-            let _ = write!(s, " (\n{pad}        interpolation = \"{i}\"\n{pad}    )");
+            let _ = write!(s, " (\n{pad}    interpolation = \"{i}\"\n{pad})");
         }
         s.push('\n');
     }
+    if !a.samples.is_empty() {
+        let _ = writeln!(s, "{pad}{decl}.timeSamples = {{");
+        for (t, v) in &a.samples {
+            let _ = write!(s, "{pad}    {t}: ");
+            usda_value(s, v);
+            s.push_str(",\n");
+        }
+        let _ = writeln!(s, "{pad}}}");
+    }
+}
+
+fn usda_variant_set(s: &mut String, set: &UsdVariantSet, depth: usize) {
+    let pad = "    ".repeat(depth);
+    let _ = writeln!(s, "{pad}variantSet \"{}\" = {{", set.name);
+    for v in &set.variants {
+        let _ = writeln!(s, "{pad}    \"{}\" {{", v.name);
+        for a in &v.attrs {
+            usda_attr(s, a, &"    ".repeat(depth + 2));
+        }
+        for c in &v.children {
+            usda_prim(s, c, depth + 2);
+        }
+        let _ = writeln!(s, "{pad}    }}");
+    }
+    let _ = writeln!(s, "{pad}}}");
+}
+
+fn usda_prim(s: &mut String, p: &UsdPrim, depth: usize) {
+    let pad = "    ".repeat(depth);
+    let word = specifier_word(p.specifier);
+    if p.type_name.is_empty() {
+        let _ = write!(s, "\n{pad}{word} \"{}\"", p.name);
+    } else {
+        let _ = write!(s, "\n{pad}{word} {} \"{}\"", p.type_name, p.name);
+    }
+    let mut meta: Vec<String> = Vec::new();
+    if p.binding_api {
+        meta.push("prepend apiSchemas = [\"MaterialBindingAPI\"]".into());
+    }
+    if !p.references.is_empty() {
+        meta.push(format!("prepend references = {}", arc_list(&p.references)));
+    }
+    if !p.payloads.is_empty() {
+        meta.push(format!("prepend payload = {}", arc_list(&p.payloads)));
+    }
+    let selected: Vec<String> =
+        p.variant_sets.iter().filter_map(|v| v.selection.as_ref().map(|sel| format!("string {} = \"{sel}\"", v.name))).collect();
+    if !selected.is_empty() {
+        meta.push(format!("variants = {{\n{}\n{pad}    }}", selected.iter().map(|l| format!("{pad}        {l}")).collect::<Vec<_>>().join("\n")));
+    }
+    if !p.variant_sets.is_empty() {
+        let names: Vec<String> = p.variant_sets.iter().map(|v| format!("\"{}\"", v.name)).collect();
+        meta.push(format!("prepend variantSets = [{}]", names.join(", ")));
+    }
+    if !meta.is_empty() {
+        let _ = write!(s, " (\n{}\n{pad})", meta.iter().map(|m| format!("{pad}    {m}")).collect::<Vec<_>>().join("\n"));
+    }
+    let _ = writeln!(s, "\n{pad}{{");
+    let inner = "    ".repeat(depth + 1);
+    for a in &p.attrs {
+        usda_attr(s, a, &inner);
+    }
     for c in &p.children {
         usda_prim(s, c, depth + 1);
+    }
+    for set in &p.variant_sets {
+        usda_variant_set(s, set, depth + 1);
     }
     let _ = writeln!(s, "{pad}}}");
 }
@@ -111,7 +222,15 @@ pub fn usda(layer: &UsdLayer) -> String {
     if let Some(doc) = &layer.doc {
         let _ = writeln!(s, "    doc = \"{doc}\"");
     }
-    let _ = writeln!(s, "    metersPerUnit = {}\n    upAxis = \"{}\"\n)", layer.meters_per_unit, layer.up_axis);
+    let _ = writeln!(s, "    metersPerUnit = {}", layer.meters_per_unit);
+    for (key, v) in
+        [("startTimeCode", layer.start_time_code), ("endTimeCode", layer.end_time_code), ("timeCodesPerSecond", layer.time_codes_per_second)]
+    {
+        if let Some(v) = v {
+            let _ = writeln!(s, "    {key} = {v}");
+        }
+    }
+    let _ = writeln!(s, "    upAxis = \"{}\"\n)", layer.up_axis);
     usda_prim(&mut s, &layer.root, 0);
     s
 }
@@ -276,7 +395,48 @@ impl Writer {
                 let id = self.path_id(p)?;
                 self.list_op(ty::PATH_LIST_OP, LIST_EXPLICIT, &[id])
             }
+            UsdValue::Bool(b) => rep(ty::BOOL, codec::IS_INLINED, u64::from(*b)),
+            UsdValue::Float(x) => rep(ty::FLOAT, codec::IS_INLINED, u64::from(x.to_bits())),
+            UsdValue::Vec3d(v) => self.doubles(ty::VEC2D + 4, v),
+            // Stored imaginary part first.
+            UsdValue::Quatf([w, x, y, z]) => {
+                let at = self.offset();
+                self.out.extend(floats(&mut [*x, *y, *z, *w].into_iter()));
+                rep(ty::QUATF, 0, at)
+            }
+            UsdValue::Matrix4d(m) => self.doubles(ty::MATRIX4D, m.as_flattened()),
         })
+    }
+
+    /// A value of `t` held as these little-endian doubles at an offset.
+    fn doubles(&mut self, t: u8, v: &[f64]) -> u64 {
+        let at = self.offset();
+        for x in v {
+            self.out.extend_from_slice(&x.to_le_bytes());
+        }
+        rep(t, 0, at)
+    }
+
+    /// Time samples: the times as a double vector, then each value; the rep points at
+    /// `[offset to the times][times][offset to the values][count][value reps]`, the offsets
+    /// relative to where each is stored.
+    fn time_samples(&mut self, samples: &[(f64, UsdValue)]) -> Result<u64> {
+        let times_at = self.offset();
+        self.u64(samples.len());
+        for (t, _) in samples {
+            self.out.extend_from_slice(&t.to_le_bytes());
+        }
+        let times = rep(ty::DOUBLE_VECTOR, 0, times_at);
+        let values: Vec<u64> = samples.iter().map(|(_, v)| self.value(v)).collect::<Result<_>>()?;
+        let at = self.offset();
+        self.out.extend_from_slice(&8i64.to_le_bytes());
+        self.out.extend_from_slice(&times.to_le_bytes());
+        self.out.extend_from_slice(&8i64.to_le_bytes());
+        self.u64(values.len());
+        for v in values {
+            self.out.extend_from_slice(&v.to_le_bytes());
+        }
+        Ok(rep(ty::TIME_SAMPLES, 0, at))
     }
 
     /// Compressed integers: their compressed size, then the LZ4-framed coding.
@@ -314,10 +474,18 @@ impl Writer {
 
     fn prim_specs(&mut self, text: &str, p: &UsdPrim) -> Result<()> {
         let id = *self.path_ids.get(text).ok_or_else(|| SceneError::Invalid(format!("USD export: unknown path {text}")))?;
-        let mut fields = vec![
-            ("specifier", rep(ty::SPECIFIER, codec::IS_INLINED, 0)),
-            ("typeName", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(&p.type_name)))),
-        ];
+        if !(p.references.is_empty() && p.payloads.is_empty() && p.variant_sets.is_empty()) {
+            return Err(SceneError::Unsupported(format!("{text}: references, payloads and variant sets are written to .usda only so far")));
+        }
+        let specifier = match p.specifier {
+            Specifier::Def => 0,
+            Specifier::Over => 1,
+            Specifier::Class => 2,
+        };
+        let mut fields = vec![("specifier", rep(ty::SPECIFIER, codec::IS_INLINED, specifier))];
+        if !p.type_name.is_empty() {
+            fields.push(("typeName", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(&p.type_name)))));
+        }
         if p.binding_api {
             let api = self.token("MaterialBindingAPI");
             fields.push(("apiSchemas", self.list_op(ty::TOKEN_LIST_OP, LIST_PREPENDED, &[api])));
@@ -356,6 +524,9 @@ impl Writer {
         }
         if let Some(v) = &a.value {
             fields.push((if rel { "targetPaths" } else { "default" }, self.value(v)?));
+        }
+        if !rel && !a.samples.is_empty() {
+            fields.push(("timeSamples", self.time_samples(&a.samples)?));
         }
         if let Some(i) = &a.interpolation {
             fields.push(("interpolation", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(i)))));
@@ -485,13 +656,21 @@ impl Writer {
         Ok(())
     }
 
-    fn root_spec(&mut self, default_prim: &str, meters_per_unit: f64, up_axis: &str) -> Result<()> {
-        let fields = vec![
+    fn root_spec(&mut self, layer: &UsdLayer) -> Result<()> {
+        let default_prim = layer.root.name.as_str();
+        let mut fields = vec![
             ("defaultPrim", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(default_prim)))),
-            ("metersPerUnit", self.value(&UsdValue::Double(meters_per_unit))?),
-            ("upAxis", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(up_axis)))),
-            ("primChildren", self.token_vector(&[default_prim])),
+            ("metersPerUnit", self.value(&UsdValue::Double(layer.meters_per_unit))?),
+            ("upAxis", rep(ty::TOKEN, codec::IS_INLINED, u64::from(self.token(&layer.up_axis)))),
         ];
+        for (key, v) in
+            [("startTimeCode", layer.start_time_code), ("endTimeCode", layer.end_time_code), ("timeCodesPerSecond", layer.time_codes_per_second)]
+        {
+            if let Some(v) = v {
+                fields.push((key, self.value(&UsdValue::Double(v))?));
+            }
+        }
+        fields.push(("primChildren", self.token_vector(&[default_prim])));
         self.spec(0, SPEC_PSEUDO_ROOT, fields);
         Ok(())
     }
@@ -507,7 +686,7 @@ pub fn usdc(layer: &UsdLayer) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     let root = &layer.root;
     w.add_prim_paths(0, "/", root);
-    w.root_spec(&root.name, layer.meters_per_unit, &layer.up_axis)?;
+    w.root_spec(layer)?;
     w.prim_specs(&format!("/{}", root.name), root)?;
     w.finish()
 }
@@ -517,7 +696,7 @@ pub fn usdc(layer: &UsdLayer) -> Result<Vec<u8>> {
 mod tests {
     use super::{SPEC_ATTRIBUTE, SPEC_PRIM, Writer, rep, usda, usdc};
     use crate::codec::{self, ty};
-    use crate::scene::{Specifier, UsdAttr, UsdLayer, UsdPrim, UsdValue, Val, read_layer};
+    use crate::scene::{SceneError, Specifier, UsdArc, UsdAttr, UsdLayer, UsdPrim, UsdValue, UsdVariant, UsdVariantSet, Val, read_layer};
 
     impl Writer {
         fn raw(&mut self, bytes: &[u8]) -> u64 {
@@ -589,7 +768,7 @@ mod tests {
         let (mp, mt) = w.add_path(pp, &pt, "M", false);
         let ops = ["xformOp:translate", "xformOp:transform", "xformOpOrder"].map(|n| w.prop_path((wp, &wt), n));
         let attrs = ["points", "faceVertexCounts", "faceVertexIndices"].map(|n| w.prop_path((mp, &mt), n));
-        w.root_spec("W", 1.0, "Y").unwrap();
+        w.root_spec(&UsdLayer::new(UsdPrim::new("W", "Xform"))).unwrap();
         let empty = w.token("");
         let key = w.token("note");
         w.strings = vec![empty, key];
@@ -658,5 +837,107 @@ mod tests {
         );
         let p_prim = layer.prims.iter().find(|p| p.path == "/P").unwrap();
         assert_eq!(p_prim.specifier, Specifier::Class);
+    }
+
+    /// A layer with a moving, turning `Xform` and the newer value types, in both formats.
+    fn animated_layer() -> UsdLayer {
+        let mut root = UsdPrim::new("World", "Xform");
+        let mut ball = UsdPrim::new("Ball", "Xform");
+        ball.attrs = vec![
+            UsdAttr::new("xformOp:translate", "double3", None)
+                .with_samples(vec![(10.0, UsdValue::Vec3d([2.0, 0.5, -1.0])), (1.0, UsdValue::Vec3d([0.0, 0.0, 0.0]))]),
+            UsdAttr::new("xformOp:orient", "quatf", Some(UsdValue::Quatf([0.5, 0.5, 0.5, 0.5]))),
+            UsdAttr::new(
+                "xformOp:transform",
+                "matrix4d",
+                Some(UsdValue::Matrix4d([[2.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [1.0, 2.0, 3.0, 1.0]])),
+            ),
+            UsdAttr::new("visible", "bool", Some(UsdValue::Bool(true))),
+            UsdAttr::new("radius", "float", Some(UsdValue::Float(0.25)))
+                .with_samples(vec![(1.0, UsdValue::Float(0.25)), (5.0, UsdValue::Float(1.5))]),
+        ];
+        root.children.push(ball);
+        let mut layer = UsdLayer::new(root);
+        layer.start_time_code = Some(1.0);
+        layer.end_time_code = Some(10.0);
+        layer.time_codes_per_second = Some(24.0);
+        layer
+    }
+
+    fn ball(bytes: &[u8]) -> crate::scene::PrimSpec {
+        read_layer(bytes).unwrap().prims.into_iter().find(|p| p.path == "/World/Ball").unwrap()
+    }
+
+    #[test]
+    fn values_and_every_time_sample_read_back_from_both_formats() {
+        let layer = animated_layer();
+        let text = usda(&layer);
+        assert!(text.contains("double3 xformOp:translate.timeSamples = {"), "{text}");
+        assert!(text.contains("startTimeCode = 1") && text.contains("timeCodesPerSecond = 24"), "{text}");
+        let binary = usdc(&layer).unwrap();
+        for prim in [ball(text.as_bytes()), ball(&binary)] {
+            let prop = |n: &str| prim.props.get(n).unwrap().clone();
+            let translate = prop("xformOp:translate");
+            assert_eq!(translate.samples, vec![(1.0, Val::Num(vec![0.0, 0.0, 0.0])), (10.0, Val::Num(vec![2.0, 0.5, -1.0]))], "sorted by time");
+            assert_eq!(translate.value, Some(Val::Num(vec![0.0, 0.0, 0.0])), "the first sample stands in for a missing default");
+            assert_eq!(prop("xformOp:orient").value, Some(Val::Num(vec![0.5, 0.5, 0.5, 0.5])));
+            let m = prop("xformOp:transform").value;
+            assert_eq!(m, Some(Val::Num(vec![2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0])), "rows in order");
+            assert_eq!(prop("visible").value, Some(Val::Num(vec![1.0])));
+            let radius = prop("radius");
+            assert_eq!(radius.value, Some(Val::Num(vec![0.25])), "the default beside the samples");
+            assert_eq!(radius.samples, vec![(1.0, Val::Num(vec![0.25])), (5.0, Val::Num(vec![1.5]))]);
+        }
+    }
+
+    #[test]
+    fn a_quaternion_keeps_its_real_part_first() {
+        let mut root = UsdPrim::new("World", "Xform");
+        root.attrs.push(UsdAttr::new("q", "quatf", Some(UsdValue::Quatf([1.0, 2.0, 3.0, 4.0]))));
+        let bytes = usdc(&UsdLayer::new(root)).unwrap();
+        let layer = read_layer(&bytes).unwrap();
+        let world = layer.prims.iter().find(|p| p.path == "/World").unwrap();
+        assert_eq!(world.props.get("q").unwrap().value, Some(Val::Num(vec![1.0, 2.0, 3.0, 4.0])));
+    }
+
+    #[test]
+    fn references_payloads_variants_and_overs_are_written_as_text() {
+        let mut root = UsdPrim::new("World", "Xform");
+        let mut set = UsdPrim::new("Set", "Xform");
+        set.references = vec![UsdArc::to("props/table.usda"), UsdArc { asset: "lib.usdc".into(), prim: Some("/Chair".into()) }];
+        set.payloads = vec![UsdArc::to("heavy/forest.usdz")];
+        let mut red = UsdVariant::new("red");
+        let mut cloth = UsdPrim::over("Cloth");
+        cloth.attrs.push(UsdAttr::new("primvars:displayColor", "color3f[]", Some(UsdValue::Vec3fs(vec![[1.0, 0.0, 0.0]]))));
+        red.children.push(cloth);
+        let mut tall = UsdVariant::new("tall");
+        tall.attrs.push(UsdAttr::new("extent", "float3[]", Some(UsdValue::Vec3fs(vec![[1.0, 2.0, 1.0]]))));
+        set.variant_sets = vec![
+            UsdVariantSet { name: "look".into(), selection: Some("red".into()), variants: vec![red, UsdVariant::new("plain")] },
+            UsdVariantSet { name: "size".into(), selection: None, variants: vec![tall] },
+        ];
+        root.children.push(set);
+        let layer = UsdLayer::new(root);
+        let text = usda(&layer);
+        for want in [
+            "prepend references = [@props/table.usda@, @lib.usdc@</Chair>]",
+            "prepend payload = @heavy/forest.usdz@",
+            "string look = \"red\"",
+            "prepend variantSets = [\"look\", \"size\"]",
+            "variantSet \"look\" = {",
+            "\"red\" {",
+            "over \"Cloth\"",
+            "\"plain\" {",
+            "float3[] extent = [(1, 2, 1)]",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
+        assert!(!text.contains("string size"), "a set without a selection selects nothing");
+        // The text parses: the reader reports what it does not compose.
+        let back = read_layer(text.as_bytes()).unwrap();
+        assert!(back.prims.iter().any(|p| p.path == "/World/Set"));
+        assert!(back.warnings.iter().any(|w| w.contains("variant")), "{:?}", back.warnings);
+        // Binary arcs and variant sets are refused rather than written wrongly.
+        assert!(matches!(usdc(&layer), Err(SceneError::Unsupported(_))));
     }
 }

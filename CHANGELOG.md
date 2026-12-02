@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-usd writer: animation, transforms, references, payloads and variant sets
+
+- `UsdValue` gains `Bool`, `Float`, `Vec3d`, `Quatf` (real part first) and `Matrix4d` (rows), and
+  `UsdAttr::with_samples` writes an attribute's `timeSamples`, to `.usda` and `.usdc`.
+  `UsdLayer` can carry `startTimeCode`, `endTimeCode` and `timeCodesPerSecond`.
+- `UsdPrim` gains a `specifier` (`UsdPrim::over`), `references` and `payloads` (`UsdArc`) and
+  `variant_sets` (`UsdVariantSet`, `UsdVariant`), written to `.usda`. `write_usdc` returns
+  `SceneError::Unsupported` for a prim with references, payloads or variant sets instead of
+  writing them, until their Crate encoding is checked against files from another USD reader.
+- Readers keep every time sample: `Prop::samples` holds `(time code, value)` in file order.
+  `Prop::value` is unchanged (the default, else the first sample).
+- Source-compatible for code that builds these types with their constructors; code that matches
+  `UsdValue` exhaustively or builds `UsdPrim`, `UsdAttr`, `UsdLayer` or `Prop` by struct
+  literal needs the new variants and fields.
+
 ### StencilCraft document model
 
 - Geometry is stored once in `Document.shapes`. Organizational layers reference shape IDs

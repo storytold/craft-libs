@@ -87,6 +87,9 @@ pub struct Prop {
     pub interpolation: Option<String>,
     /// The first connection source (`name.connect`): an attribute path.
     pub connect: Option<String>,
+    /// Every time sample `(time code, value)` in file order; `value` holds the default, else
+    /// the first sample.
+    pub samples: Vec<(f64, Val)>,
 }
 
 /// Prim specifier (`def`, `over`, `class`).
@@ -187,6 +190,14 @@ pub enum UsdValue {
     Vec3fs(Vec<[f32; 3]>),
     /// A relationship target or attribute connection (absolute path).
     Target(String),
+    Bool(bool),
+    Float(f32),
+    /// `double3` (and its roles: `point3d`, `vector3d`, ...).
+    Vec3d([f64; 3]),
+    /// `quatf`, real part first as USD text writes it: `(w, x, y, z)`.
+    Quatf([f32; 4]),
+    /// `matrix4d`, row by row as USD text writes it (translation in the last row).
+    Matrix4d([[f64; 4]; 4]),
 }
 
 /// An attribute (or, with type `"rel"`, a relationship) to write.
@@ -199,12 +210,15 @@ pub struct UsdAttr {
     /// Connection source of an attribute (`name.connect`).
     pub connect: Option<String>,
     pub interpolation: Option<String>,
+    /// Time samples `(time code, value)`, in increasing time order; written as the attribute's
+    /// `timeSamples` (beside its default `value`, when it has one).
+    pub samples: Vec<(f64, UsdValue)>,
 }
 
 impl UsdAttr {
     /// Create a new attribute with `name`, `type_name`, and optional `value`.
     pub fn new(name: &str, type_name: &str, value: Option<UsdValue>) -> Self {
-        Self { name: name.into(), type_name: type_name.into(), uniform: false, value, connect: None, interpolation: None }
+        Self { name: name.into(), type_name: type_name.into(), uniform: false, value, connect: None, interpolation: None, samples: Vec::new() }
     }
 
     /// Mark this attribute as `uniform`.
@@ -219,6 +233,13 @@ impl UsdAttr {
         self
     }
 
+    /// Set the attribute's time samples (`(time code, value)`, sorted by time here).
+    pub fn with_samples(mut self, mut samples: Vec<(f64, UsdValue)>) -> Self {
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.samples = samples;
+        self
+    }
+
     /// Create a relationship (`rel`) targeting `target`.
     pub fn rel(name: &str, target: String) -> Self {
         Self::new(name, "rel", Some(UsdValue::Target(target)))
@@ -230,21 +251,83 @@ impl UsdAttr {
     }
 }
 
+/// A composition arc to another layer (a reference or a payload): the layer's asset path and,
+/// optionally, the prim in it (else its default prim).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsdArc {
+    pub asset: String,
+    pub prim: Option<String>,
+}
+
+impl UsdArc {
+    /// An arc to the default prim of the layer at `asset`.
+    pub fn to(asset: &str) -> Self {
+        Self { asset: asset.into(), prim: None }
+    }
+}
+
+/// One variant of a [`UsdVariantSet`]: the opinions it holds on its prim (attributes, and child
+/// prims, usually `over`s of existing children or new `def`s).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsdVariant {
+    pub name: String,
+    pub attrs: Vec<UsdAttr>,
+    pub children: Vec<UsdPrim>,
+}
+
+impl UsdVariant {
+    /// An empty variant named `name`.
+    pub fn new(name: &str) -> Self {
+        Self { name: name.into(), attrs: Vec::new(), children: Vec::new() }
+    }
+}
+
+/// A variant set on a prim: its variants and the one selected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsdVariantSet {
+    pub name: String,
+    pub selection: Option<String>,
+    pub variants: Vec<UsdVariant>,
+}
+
 /// A prim to write into a [`UsdLayer`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsdPrim {
     pub name: String,
+    /// The schema type (`Xform`, `Mesh`, ...); empty for a typeless prim (usual for `over`s).
     pub type_name: String,
+    /// `def` (the default), `over` or `class`.
+    pub specifier: Specifier,
     /// Applies `MaterialBindingAPI` (when the prim has a `material:binding`).
     pub binding_api: bool,
     pub attrs: Vec<UsdAttr>,
     pub children: Vec<UsdPrim>,
+    /// References to other layers (prepended, strongest first).
+    pub references: Vec<UsdArc>,
+    /// Payloads: like references, but loaded on demand by the reading application.
+    pub payloads: Vec<UsdArc>,
+    pub variant_sets: Vec<UsdVariantSet>,
 }
 
 impl UsdPrim {
     /// Create a new `def` prim with `name` and `type_name`.
     pub fn new(name: &str, type_name: &str) -> Self {
-        Self { name: name.into(), type_name: type_name.into(), binding_api: false, attrs: Vec::new(), children: Vec::new() }
+        Self {
+            name: name.into(),
+            type_name: type_name.into(),
+            specifier: Specifier::Def,
+            binding_api: false,
+            attrs: Vec::new(),
+            children: Vec::new(),
+            references: Vec::new(),
+            payloads: Vec::new(),
+            variant_sets: Vec::new(),
+        }
+    }
+
+    /// Create an `over` (an opinion on a prim defined elsewhere) named `name`, without a type.
+    pub fn over(name: &str) -> Self {
+        Self { specifier: Specifier::Over, ..Self::new(name, "") }
     }
 }
 
@@ -255,12 +338,17 @@ pub struct UsdLayer {
     pub doc: Option<String>,
     pub meters_per_unit: f64,
     pub up_axis: String,
+    /// Animation range metadata (`startTimeCode`, `endTimeCode`, `timeCodesPerSecond`), written
+    /// when set.
+    pub start_time_code: Option<f64>,
+    pub end_time_code: Option<f64>,
+    pub time_codes_per_second: Option<f64>,
 }
 
 impl UsdLayer {
     /// Create a writable layer with `root` as the default prim, `metersPerUnit = 1`, `upAxis = "Y"`.
     pub fn new(root: UsdPrim) -> Self {
-        Self { root, doc: None, meters_per_unit: 1.0, up_axis: "Y".into() }
+        Self { root, doc: None, meters_per_unit: 1.0, up_axis: "Y".into(), start_time_code: None, end_time_code: None, time_codes_per_second: None }
     }
 }
 

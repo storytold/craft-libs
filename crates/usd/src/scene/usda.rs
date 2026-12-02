@@ -459,9 +459,12 @@ impl Parser<'_, '_> {
         };
         let mut acc = Acc::default();
         let mut has_value = false;
+        let mut samples = Vec::new();
         if self.lx.eat(b'=')? {
             has_value = true;
-            if suffix == "timeSamples" || suffix == "spline" {
+            if suffix == "timeSamples" {
+                self.samples(&mut acc, &mut samples)?;
+            } else if suffix == "spline" {
                 self.first_sample(&mut acc)?;
             } else {
                 self.value(&mut acc, 0)?;
@@ -488,11 +491,45 @@ impl Parser<'_, '_> {
         if has_value && (suffix != "timeSamples" || prop.value.is_none()) {
             prop.value = acc.into_val();
         }
+        if suffix == "timeSamples" {
+            prop.samples = samples;
+        }
         prop.type_name = type_name;
         if interpolation.is_some() {
             prop.interpolation = interpolation;
         }
         Ok(())
+    }
+
+    /// `{ time: value, ... }`: every sample into `out` (each charged to the budget as it is
+    /// read) and the first one's value into `acc`.
+    fn samples(&mut self, acc: &mut Acc, out: &mut Vec<(f64, Val)>) -> Result<()> {
+        self.lx.expect(b'{')?;
+        loop {
+            match self.lx.next()? {
+                Tok::Punct(b'}') => return Ok(()),
+                Tok::Punct(b',') => {}
+                Tok::Num(t) => {
+                    self.lx.expect(b':')?;
+                    let mut one = Acc::default();
+                    self.value(&mut one, 0)?;
+                    if one.none {
+                        continue;
+                    }
+                    if out.is_empty() {
+                        acc.nums.clone_from(&one.nums);
+                        acc.strs.clone_from(&one.strs);
+                        acc.paths.clone_from(&one.paths);
+                        self.budget.take(8 * acc.nums.len())?;
+                    }
+                    self.budget.take(16)?;
+                    if let Some(v) = one.into_val() {
+                        out.push((t, v));
+                    }
+                }
+                t => return Err(self.lx.err(format!("unexpected {t:?} in time samples"))),
+            }
+        }
     }
 
     /// `{ time: value, ... }`: the first sample's value into `acc`, the rest skipped.

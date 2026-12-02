@@ -439,10 +439,11 @@ impl<'a> Crate<'a> {
                 _ => {}
             }
         }
-        if prop.value.is_none()
-            && let Some(rep) = samples
-        {
-            prop.value = self.value(rep, budget)?;
+        if let Some(rep) = samples {
+            if prop.value.is_none() {
+                prop.value = self.value(rep, budget)?;
+            }
+            prop.samples = self.time_samples(rep, budget)?;
         }
         if let Some(spec) = layer.prims.get_mut(owner) {
             spec.props.insert(el.name.clone(), prop);
@@ -587,6 +588,32 @@ impl<'a> Crate<'a> {
                 None => return Ok(None),
             },
         }))
+    }
+
+    /// Every `(time, value)` of a time samples rep; empty for any other rep.
+    fn time_samples(&self, rep: u64, budget: &mut Budget) -> Result<Vec<(f64, Val)>> {
+        if ((rep >> 48) & 0xFF) as u8 != ty::TIME_SAMPLES || rep & (codec::IS_INLINED | codec::IS_ARRAY) != 0 {
+            return Ok(Vec::new());
+        }
+        let mut c = self.at(rep & codec::PAYLOAD_MASK)?;
+        c.jump()?;
+        let times = match self.value_at_depth(c.u64()?, budget, 1)? {
+            Some(Val::Num(t)) => t,
+            _ => return Err(SceneError::Malformed("time samples without their times".into())),
+        };
+        c.jump()?;
+        let n = c.count(8)?;
+        if n != times.len() {
+            return Err(SceneError::Malformed(format!("{} sample times for {n} values", times.len())));
+        }
+        budget.take(n.saturating_mul(16))?;
+        let mut out = Vec::with_capacity(n);
+        for t in times {
+            if let Some(v) = self.value_at_depth(c.u64()?, budget, 1)? {
+                out.push((t, v));
+            }
+        }
+        Ok(out)
     }
 
     /// Element count of an array at `c` (`elem` bytes each), past the pre-0.5 shape word.
