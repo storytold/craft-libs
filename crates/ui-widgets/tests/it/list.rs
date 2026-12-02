@@ -2814,12 +2814,12 @@ fn a_document_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
 }
 
-/// `RowInk::Accent` draws the label in the theme's accent text colour, where a normal row draws it in another ink.
+/// `RowInk::Accent` draws the label in the theme's accent text color, where a normal row draws it in another ink.
 #[trial]
-fn an_accent_row_draws_its_label_in_the_accent_text_colour() {
+fn an_accent_row_draws_its_label_in_the_accent_text_color() {
     use craft_ui::list::RowInk;
     use craft_ui::runtime::env::Env;
-    let label_colour = |ink: RowInk| {
+    let label_color = |ink: RowInk| {
         let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
         let seen = Rc::clone(&accent);
         let mut fixture = Fixture::new(move |ui| {
@@ -2836,8 +2836,8 @@ fn an_accent_row_draws_its_label_in_the_accent_text_colour() {
         let accent = *accent.borrow();
         (drawn.expect("the row draws its label"), accent)
     };
-    let (accented, accent) = label_colour(RowInk::Accent);
-    assert_eq!(accented, accent, "the accent row's label is in the accent text colour");
-    let (normal, _) = label_colour(RowInk::Normal);
+    let (accented, accent) = label_color(RowInk::Accent);
+    assert_eq!(accented, accent, "the accent row's label is in the accent text color");
+    let (normal, _) = label_color(RowInk::Normal);
     assert_ne!(normal, accent, "a normal row's label is not");
 }

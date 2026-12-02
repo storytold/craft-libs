@@ -669,7 +669,7 @@ fn the_recent_section_takes_the_apps_title() {
     }
 }
 
-/// The painted recent rows of `files` on a Column page with `rows`, the accent text colour of the page's theme, and the
+/// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
 /// fixture, in a 1600 by 900 room.
 fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
     let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
@@ -691,7 +691,7 @@ fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell
     (fixture, accent, log)
 }
 
-/// The colour of the run `text` the frame draws inside `within`.
+/// The color of the run `text` the frame draws inside `within`.
 fn ink_in(fixture: &mut Fixture, text: &str, within: egui::Rect) -> Option<egui::Color32> {
     fixture.frame_shapes().iter().find_map(|shape| match shape {
         egui::Shape::Text(shown) if shown.galley.text() == text && within.contains(shown.pos) => {
