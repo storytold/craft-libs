@@ -1151,7 +1151,7 @@ pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Contex
 
 /// Whether the running pass may take kept transcripts: it is not a rerun that shows something the measuring pass did
 /// not see (an edit, a held update, input, an app's own reason).
-fn reuse_allowed(ctx: &Context) -> bool {
+pub(crate) fn reuse_allowed(ctx: &Context) -> bool {
     sizing::rerun_reasons(ctx).is_none_or(|reasons| !reasons.is_empty() && reasons.iter().all(|reason| *reason == sizing::Rerun::Layout))
 }
 

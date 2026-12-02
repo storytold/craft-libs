@@ -3,10 +3,10 @@
 
 use crate::layout::{flow_region, take_cell, take_in_flow};
 use crate::runtime::egui::alloc;
-use crate::runtime::env::{Env, Flow, Shrink};
+use crate::runtime::env::{Env, Flow, LevelledCacheGate, Shrink};
 use crate::runtime::focus;
 use crate::runtime::layout_memory;
-use crate::runtime::lazy::{self, Call, Decision, Key, Place};
+use crate::runtime::lazy::{self, Call, Decision, Key, Place, SettledDecision};
 #[cfg(feature = "testing")]
 use crate::runtime::measure::{MemoRun, count_memo_run};
 use crate::runtime::memory::sub;
@@ -159,13 +159,7 @@ impl Lazy {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
         }
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow } };
-        // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
-        let settled = if memo {
-            let moving = crate::contract::steps::scroll_owner::move_targets(&ctx);
-            lazy::settled(&ctx, owner, id, call, view, key, &moving)
-        } else {
-            None
-        };
+        let (settled, view_cache) = settle_view(&ctx, memo, owner, id, call, view, key);
         // The replay audit runs a view that would replay for real in place of the replay, and compares the two.
         let audited = settled.as_ref().filter(|_| audits(&ctx, real)).map(|replay| replay.shift);
         if let Some(lazy::Replay { size, fills, handed, rect: ran_at, shift }) = settled
@@ -195,6 +189,7 @@ impl Lazy {
         let mark = focus::mark(&ctx);
         let mut run = Run {
             recording: memo && real,
+            view_cache,
             output: None,
             #[cfg(feature = "testing")]
             same_output: None,
@@ -259,6 +254,27 @@ impl Lazy {
         // The name is read by the count trials only.
         let _ = name;
         Shown::Ran(out)
+    }
+}
+
+/// Checks whether a memoized view replays its kept run or runs fresh with its `LevelledCacheGate`.
+fn settle_view(
+    ctx: &egui::Context,
+    memo: bool,
+    owner: Option<egui::Id>,
+    id: egui::Id,
+    call: Call,
+    view: Option<lazy::View>,
+    key: Key,
+) -> (Option<lazy::Replay>, LevelledCacheGate) {
+    if !memo {
+        return (None, LevelledCacheGate::Unscoped);
+    }
+    // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
+    let moving = crate::contract::steps::scroll_owner::move_targets(ctx);
+    match lazy::settled(ctx, owner, id, call, view, key, &moving) {
+        SettledDecision::Replay(replay) => (Some(replay), LevelledCacheGate::Unscoped),
+        SettledDecision::Run(gate) => (None, gate),
     }
 }
 
@@ -430,6 +446,7 @@ pub(super) enum Shown<R> {
 /// The run of a child: whether it records what it adds for a replay.
 pub(super) struct Run {
     recording: bool,
+    pub(super) view_cache: LevelledCacheGate,
     /// What a memoized view's run returned, which its replays return.
     pub(super) output: Option<lazy::Output>,
     /// Whether two outputs of a memoized view are equal, for the replay audit.

@@ -104,6 +104,8 @@ impl crate::runtime::env::EnvValue for PopupRegion {
     fn root() -> Self {
         PopupRegion(None)
     }
+
+    fn levelled_key(&self, _key: &mut crate::contract::MemoKey) {}
 }
 
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the

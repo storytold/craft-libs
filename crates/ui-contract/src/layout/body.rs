@@ -594,11 +594,11 @@ impl ShrinkUnit {
     }
 }
 
-type LevelledCacheKey = (Id, u64, usize, u32, u32, usize, crate::style::EnvKey, u128, u64);
+type LevelledCacheKey = (Id, u64, u64, usize, u32, u32, usize, crate::style::EnvKey, u128, u64);
 type LevelledCacheEntry = (Vec<f32>, Vec<f32>, Vec2, usize);
 
 /// Cached measured widths `(widths, heights, widest, expected_levels)` for levelled units keyed by
-/// `(unit_id, host_version, levels, ppp_bits, line_ratio_bits, tokens_ptr, env_key, scope_key, font_generation)`.
+/// `(unit_id, host_version, view_epoch, levels, ppp_bits, line_ratio_bits, tokens_ptr, env_key, scope_key, font_generation)`.
 #[derive(Default, Clone)]
 pub(crate) struct LevelledCache {
     entries: std::collections::HashMap<LevelledCacheKey, LevelledCacheEntry>,
@@ -764,16 +764,23 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
             let (full_only, probe_rest) =
                 pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.1.get(&row).map_or((false, false), |m| (m.full_only, m.probe_rest)));
             let viewport = crate::runtime::egui::pass::current_viewport(&ctx);
-            let font_rev = env
-                .host_version
-                .zip(env.levelled_scope_key())
-                .map(|(ver, scope_key)| (ver, scope_key, ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used())));
+            let cache_epoch = match env.levelled_cache {
+                crate::runtime::env::LevelledCacheGate::Unscoped => layout_memory::reuse_allowed(&ctx).then_some(0),
+                crate::runtime::env::LevelledCacheGate::Epoch(epoch) => layout_memory::reuse_allowed(&ctx).then_some(epoch),
+                crate::runtime::env::LevelledCacheGate::Bypass => None,
+            };
+            let font_rev = env.host_version.and_then(|ver| {
+                let epoch = cache_epoch?;
+                let scope_key = env.levelled_scope_key()?;
+                Some((ver, epoch, scope_key, ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used())))
+            });
             let (cache_key, cached) = match &font_rev {
-                Some((ver, scope_key, rev)) => crate::runtime::frame::PerViewport::<LevelledCache>::with(&ctx, viewport, |cache| {
+                Some((ver, epoch, scope_key, rev)) => crate::runtime::frame::PerViewport::<LevelledCache>::with(&ctx, viewport, |cache| {
                     let font_gen = cache.sync_fonts(rev);
                     let ck = (
                         key,
                         *ver,
+                        *epoch,
                         expected,
                         ctx.pixels_per_point().to_bits(),
                         env.line_ratio.to_bits(),
@@ -859,7 +866,9 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
                 }
                 (widths, heights, widest)
             };
-            if let Some((ck, (_, _, ref rev))) = cache_key.zip(font_rev) {
+            if !layout_memory::drafting(&ctx)
+                && let Some((ck, (_, _, _, ref rev))) = cache_key.zip(font_rev)
+            {
                 crate::runtime::frame::PerViewport::<LevelledCache>::with(&ctx, viewport, |cache| {
                     cache.sync_fonts(rev);
                     if cache.entries.len() >= 512 && !cache.entries.contains_key(&ck) {

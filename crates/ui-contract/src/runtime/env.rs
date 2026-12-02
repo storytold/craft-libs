@@ -109,6 +109,31 @@ impl Flow {
     }
 }
 
+/// How a `MemoView` gates `LevelledCache` lookups inside its scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LevelledCacheGate {
+    /// Outside any `MemoView`: keys on `host_version` only (and bypasses non-layout discard reruns).
+    Unscoped,
+    /// Inside one or more `MemoView`s with no input/reactive trigger this pass; the epoch folds all enclosing views.
+    Epoch(u64),
+    /// Inside a `MemoView` where input or reactive state triggered a rerun: bypass cache read and write.
+    Bypass,
+}
+
+impl LevelledCacheGate {
+    pub(crate) fn combine(self, inner: LevelledCacheGate) -> LevelledCacheGate {
+        match (self, inner) {
+            (LevelledCacheGate::Bypass, _) | (_, LevelledCacheGate::Bypass) => LevelledCacheGate::Bypass,
+            (LevelledCacheGate::Unscoped, LevelledCacheGate::Epoch(epoch)) => LevelledCacheGate::Epoch(epoch),
+            (LevelledCacheGate::Epoch(outer), LevelledCacheGate::Epoch(inner)) => {
+                let mixed = (outer.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ inner.rotate_left(17);
+                LevelledCacheGate::Epoch(mixed.max(1))
+            }
+            (current, LevelledCacheGate::Unscoped) => current,
+        }
+    }
+}
+
 /// The values of an env.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -125,6 +150,8 @@ pub struct Scoped {
     pub key: EnvKey,
     /// The key of what a memoized view shown in the scope inherits beyond `key` (`scope_key`), once a view asked.
     scope_key: std::sync::OnceLock<(u128, bool)>,
+    /// Memoised `levelled_scope_key` for this env, computed at most once when a levelled unit asks.
+    levelled_scope_key: std::sync::OnceLock<Option<u128>>,
     /// The key of the memoized view whose content the scope runs in, when that key follows every input of the view
     /// (`MemoKey::follows`): its content version. A body inside measures under it (`EnvFacts`), so a run of the view
     /// with other inputs measures afresh instead of taking a transcript its last inputs left.
@@ -132,6 +159,8 @@ pub struct Scoped {
     /// The host's content version for an `AppShell` slot, invariant across window resizes.
     #[doc(hidden)]
     pub host_version: Option<u64>,
+    /// Whether an enclosing `MemoView` allows `LevelledCache` hits and which input-free epoch it is at.
+    pub(crate) levelled_cache: LevelledCacheGate,
     /// Ambient control size; the root default is `Md`.
     pub size: ControlSize,
     /// How the icon-only buttons of the scope show their glyph; the root default and a layer's is `Control`.
@@ -492,6 +521,8 @@ impl Scoped {
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
         self.footer_slot = None;
+        self.host_version = None;
+        self.levelled_cache = LevelledCacheGate::Unscoped;
         self.inherited_mut().values.set(InBar(false));
     }
 
@@ -609,7 +640,7 @@ impl Scoped {
         matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_) | Shrink::Fit))
     }
 
-    fn feed_scope_fields(&self, key: &mut crate::contract::MemoKey) -> usize {
+    fn feed_scope_fields(&self, key: &mut crate::contract::MemoKey, levelled: bool) -> usize {
         use crate::contract::MemoProps as _;
         key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
         key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
@@ -629,18 +660,41 @@ impl Scoped {
             self.today,
         ));
         (&self.format, &self.dates, &self.host).key(key);
-        self.values.key(key)
+        if levelled {
+            // Probe layout state (`least`, `content`, `unbounded`) and non-resize `ShellInfo` facts (`MenuPlacement`,
+            // window state/chrome/caps) affect probe sizing while staying invariant across window resizes.
+            key.feed_hash(&(self.least, self.content, self.unbounded));
+            key.feed_hash(&(
+                self.shell.os,
+                self.shell.runtime,
+                self.shell.backend,
+                self.shell.desktop,
+                self.shell.caps,
+                self.shell.double_click,
+                self.shell.window.kind,
+                self.shell.window.chrome,
+                self.shell.window.state,
+                self.shell.window.active,
+            ));
+            let insets = self.shell.window.insets;
+            (insets.top, insets.left, insets.bottom, insets.right).key(key);
+            self.values.levelled_key(key)
+        } else {
+            self.values.key(key)
+        }
     }
 
     /// Hash of scope inputs that affect pure layout probes without mutating pass key counters; `None` inside
-    /// per-pass item or inside-label scopes.
+    /// per-pass item, inside-label, or non-trackable (`!key.follows()`) scopes. Memoised once per `Env`.
     pub(crate) fn levelled_scope_key(&self) -> Option<u128> {
-        if self.item_facts.is_some() || self.inside_label.is_some() {
-            return None;
-        }
-        let mut key = crate::contract::MemoKey::new();
-        self.feed_scope_fields(&mut key);
-        Some(key.finish())
+        *self.levelled_scope_key.get_or_init(|| {
+            if self.item_facts.is_some() || self.inside_label.is_some() {
+                return None;
+            }
+            let mut key = crate::contract::MemoKey::of_view(&self.ctx);
+            self.feed_scope_fields(&mut key, true);
+            key.follows().then(|| key.finish())
+        })
     }
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
@@ -653,7 +707,7 @@ impl Scoped {
         *self.scope_key.get_or_init(|| {
             use crate::contract::MemoKey;
             let mut key = MemoKey::of_view(&self.ctx);
-            let value_bytes = self.feed_scope_fields(&mut key);
+            let value_bytes = self.feed_scope_fields(&mut key, false);
             // State a key cannot follow, rebuilt each pass: a view under it runs in every pass.
             if self.item_facts.is_some() || self.inside_label.is_some() {
                 key.changes_every_pass();
@@ -797,8 +851,10 @@ impl Env {
                 }),
                 key,
                 scope_key: std::sync::OnceLock::new(),
+                levelled_scope_key: std::sync::OnceLock::new(),
                 view_version: None,
                 host_version: None,
+                levelled_cache: LevelledCacheGate::Unscoped,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
                 size: ControlSize::Md,
@@ -936,6 +992,7 @@ impl Env {
         let mut scoped = (*self.scoped).clone();
         f(&mut scoped);
         scoped.scope_key = std::sync::OnceLock::new();
+        scoped.levelled_scope_key = std::sync::OnceLock::new();
         scoped.key = EnvKey::new(scoped.tokens.key(), scoped.direction, scoped.scale, scoped.os, scoped.active, scoped.values.style_hash())
             .with_line(scoped.line_ratio)
             .with_words(scoped.words.generation());
@@ -969,6 +1026,7 @@ impl Env {
         let mut scoped = (*self.scoped).clone();
         f(&mut scoped);
         scoped.scope_key = std::sync::OnceLock::new();
+        scoped.levelled_scope_key = std::sync::OnceLock::new();
         Env { scoped: Arc::new(scoped) }
     }
 
@@ -977,6 +1035,7 @@ impl Env {
     pub(crate) fn local_mut(&mut self) -> &mut Scoped {
         let scoped = Arc::make_mut(&mut self.scoped);
         scoped.scope_key = std::sync::OnceLock::new();
+        scoped.levelled_scope_key = std::sync::OnceLock::new();
         scoped
     }
 
@@ -1036,6 +1095,10 @@ impl Env {
     }
 
     /// Runs `body` with `host_version` recorded on `ui`'s env for memoizing slot-internal layout probes.
+    ///
+    /// Matches the `AppShell` slot-version contract: `version` covers app data that can change while no input reaches
+    /// the slot; inside a `MemoView`, input-triggered reruns bypass and invalidate cached probes automatically. Outside
+    /// a `MemoView`, callers must bump `version` whenever probe-visible content changes.
     #[doc(hidden)]
     pub fn run_with_host_version<R>(ui: &mut Ui, version: u64, body: impl FnOnce(&mut Ui) -> R) -> R {
         let env = Env::of(ui).derive_local(|scoped| scoped.host_version = Some(version));

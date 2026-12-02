@@ -16,7 +16,7 @@
 
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::{input as input_state, pass};
-use crate::runtime::env::Flow;
+use crate::runtime::env::{Flow, LevelledCacheGate};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::{self, Input};
@@ -205,6 +205,11 @@ struct Entry {
     measured_in: Option<u64>,
     /// The last frame that read or wrote the entry.
     touched: u64,
+    /// Monotonic cache epoch for `LevelledCache` probes inside this `MemoView`, bumped whenever input or reactive state
+    /// triggers a rerun so stale probes from before the input can never hit later at the same host version.
+    cache_epoch: u64,
+    /// The pass number in which `cache_epoch` was last bumped, preventing duplicate bumps within one pass.
+    bumped_pass: Option<u64>,
 }
 
 /// What a run that showed a child measured: the extent it took, the key of the content it showed, the room it was
@@ -401,6 +406,15 @@ pub(crate) struct Store {
     placed: IdMap<Placed>,
     /// The frame the entries were last pruned in.
     pruned: u64,
+    /// Next monotonic cache epoch for `Entry::cache_epoch`.
+    next_cache_epoch: u64,
+}
+
+impl Store {
+    fn next_epoch(&mut self) -> u64 {
+        self.next_cache_epoch = self.next_cache_epoch.wrapping_add(1).max(1);
+        self.next_cache_epoch
+    }
 }
 
 impl Entry {
@@ -607,6 +621,12 @@ pub(crate) struct Replay {
     pub(crate) shift: RecordShift,
 }
 
+/// Result of querying whether a memoized view settles (`settled`).
+pub(crate) enum SettledDecision {
+    Replay(Replay),
+    Run(LevelledCacheGate),
+}
+
 /// Whether the memoized view `id` adds its last real run to this pass in place of running, and how (`Replay`). The
 /// first real run of a pass decides from what changed since that run and from its key, and every later real run of the
 /// pass takes its answer; a real run also needs a place the run can move to (`Place::shift_to`), which a measuring run
@@ -645,7 +665,7 @@ pub(crate) struct Replay {
 /// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
 ///   it, and no close waits for a layer it shows.
-pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view: Option<View>, key: Key, moving: &[Id]) -> Option<Replay> {
+pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view: Option<View>, key: Key, moving: &[Id]) -> SettledDecision {
     let (place, sizing, flow) = match call {
         Call::Real(place) => (Some(place), None, place.flow),
         Call::Measuring { room, flow } => (None, room, flow),
@@ -658,29 +678,39 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
     let dragged = input_state::dragged(ctx);
     let focused = replay::Held::focused(ctx);
     let transformed = place.is_some_and(|place| ctx.layer_transform_to_global(place.layer).is_some());
-    let settled = write(ctx, id, |store, pass_nr, frame| {
+    let reuse_pass = layout_memory::reuse_allowed(ctx);
+    let (candidate, settled_ref, inner_input, cache_epoch, already_bumped) = write(ctx, id, |store, pass_nr, frame| {
         let changes = &store.changes;
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
+        let fresh_epoch = store.entries.get(&id).is_none_or(|e| e.cache_epoch == 0).then(|| store.next_epoch());
         let entry = store.touch(owner, id, frame);
+        if let Some(fresh) = fresh_epoch {
+            entry.cache_epoch = fresh;
+        }
+        let cache_epoch = entry.cache_epoch;
+        let already_bumped = entry.bumped_pass == Some(pass_nr);
+        let settled_opt = entry.settled.clone();
+        let Some(settled) = settled_opt else {
+            if real {
+                entry.replays = Some((pass_nr, false));
+            }
+            return (None, None, !reuse_pass, cache_epoch, already_bumped);
+        };
+        let facts = &settled.record.facts;
+        let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
+        let inner_input = settled.engaged
+            || facts.blocked
+            || facts.discards
+            || !facts.quiet(now, edited.as_ref())
+            || settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
+            || routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
+            || dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
+            || focused.within(&settled.record.focus, &settled.record.widgets) != settled.record.held;
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
-                let replays = entry.settled.as_ref().is_some_and(|settled| {
-                    let facts = &settled.record.facts;
-                    // A run of this frame read the values edited before it started.
-                    let edited = edited_since(edited.as_ref(), if settled.frame < frame { 0 } else { settled.edits });
-                    (settled.frame < frame || settled.pass < pass_nr)
-                        && settled.key == key
-                        && !settled.engaged
-                        && !facts.blocked
-                        && !facts.discards
-                        && facts.quiet(now, edited.as_ref())
-                        && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
-                        && !routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
-                        && !dragged.is_some_and(|widget| settled.record.widgets.contains(&widget))
-                        && focused.within(&settled.record.focus, &settled.record.widgets) == settled.record.held
-                });
+                let replays = (settled.frame < frame || settled.pass < pass_nr) && settled.key == key && !inner_input;
                 if real {
                     entry.replays = Some((pass_nr, replays));
                 }
@@ -688,15 +718,11 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
             }
         };
         // A measuring run cannot tell the place: it replays where the run was.
-        let moved = |settled: &Settled| match place {
+        let moved_place = match place {
             Some(place) => settled.place.shift_to(settled.rect, place, &settled.record, transformed),
             None => Some(Moved { shift: RecordShift::none(settled.place.clip), with_clip: true }),
         };
-        let settled = entry.settled.clone().filter(|_| replays).and_then(|settled| Some((moved(&settled)?, settled)));
-        if real && replays && settled.is_none() {
-            entry.replays = Some((pass_nr, false));
-        }
-        settled.and_then(|(moved, settled)| {
+        let candidate = moved_place.filter(|_| replays).and_then(|moved| {
             // An extent depends on the room's size, not on where the room is.
             let (size, fills, handed) = match sizing {
                 Some(room) => {
@@ -712,32 +738,88 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                     }
                 }
             };
-            Some((size, fills, handed, moved, settled))
-        })
+            Some((size, fills, handed, moved))
+        });
+        if real && replays && candidate.is_none() {
+            entry.replays = Some((pass_nr, false));
+        }
+        (candidate, Some(settled), inner_input, cache_epoch, already_bumped)
     });
     // The pointer over it, a press that started on it, the memory of the components it showed, the framework inputs it
     // read and the commands queued for its instances are read outside the store.
-    let (size, fills, handed, Moved { shift, with_clip }, settled) = settled?;
-    let rect = shift.rect(settled.rect);
-    // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
-    // that lay wholly in its clip ran every nested child, which holds at any view.
-    let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
-    let shown = rect.intersect(shift.clip);
-    if pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays)
-        || pointer_reaches(ctx, &settled, shown, shift.offset)
-        || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
-        || moved(ctx, &settled, view)
-    {
-        if real {
-            write(ctx, id, |store, pass_nr, _| {
-                if let Some(entry) = store.entries.get_mut(&id) {
-                    entry.replays = Some((pass_nr, false));
-                }
-            });
+    let Some(settled) = settled_ref else {
+        let gate = if inner_input {
+            if !already_bumped {
+                write(ctx, id, |store, pass_nr, _| {
+                    let next = store.next_epoch();
+                    if let Some(entry) = store.entries.get_mut(&id) {
+                        entry.cache_epoch = next;
+                        entry.bumped_pass = Some(pass_nr);
+                    }
+                });
+            }
+            LevelledCacheGate::Bypass
+        } else {
+            LevelledCacheGate::Epoch(cache_epoch)
+        };
+        return SettledDecision::Run(gate);
+    };
+    let (offset, clip, with_clip) = match (&candidate, place) {
+        (Some((_, _, _, Moved { shift, with_clip })), _) => (shift.offset, shift.clip, *with_clip),
+        (None, Some(place)) => {
+            let offset = place.room.min - settled.place.room.min;
+            (offset, place.clip, place.clip == settled.place.clip.translate(offset))
         }
-        return None;
+        (None, None) => (Vec2::ZERO, settled.place.clip, true),
+    };
+    let rect = settled.rect.translate(offset);
+    let shown = rect.intersect(clip);
+    let view_pair = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(offset)), view)));
+    let outer_pressed = pressed(ctx, settled.place.layer, shown, &settled.record.facts.overlays);
+    let outer_pointer = pointer_reaches(ctx, &settled, shown, offset);
+    let outer_ended = crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives);
+    let outer_moved = moved(ctx, &settled, view_pair);
+    let had_candidate = candidate.is_some();
+    if !(outer_pressed || outer_pointer || outer_ended || outer_moved)
+        && let Some((size, fills, handed, Moved { shift, .. })) = candidate
+    {
+        return SettledDecision::Replay(Replay { size, fills, handed, rect, shift });
     }
-    Some(Replay { size, fills, handed, rect, shift })
+    if real && had_candidate {
+        write(ctx, id, |store, pass_nr, _| {
+            if let Some(entry) = store.entries.get_mut(&id) {
+                entry.replays = Some((pass_nr, false));
+            }
+        });
+    }
+    let moved_non_shell = moved_excluding_shell(ctx, &settled, view_pair);
+    let input_triggered = inner_input || outer_pressed || outer_pointer || outer_ended || moved_non_shell || !reuse_pass;
+    if !input_triggered {
+        return SettledDecision::Run(LevelledCacheGate::Epoch(cache_epoch));
+    }
+    if !already_bumped {
+        write(ctx, id, |store, pass_nr, _| {
+            let next = store.next_epoch();
+            if let Some(entry) = store.entries.get_mut(&id)
+                && entry.bumped_pass != Some(pass_nr)
+            {
+                entry.cache_epoch = next;
+                entry.bumped_pass = Some(pass_nr);
+            }
+        });
+    }
+    SettledDecision::Run(LevelledCacheGate::Bypass)
+}
+
+/// Like [`moved`], excluding `Input::Shell` so window-geometry changes during resize do not count as slot input.
+fn moved_excluding_shell(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<View>)>) -> bool {
+    let facts = &settled.record.facts;
+    let mut non_shell = facts.inputs;
+    non_shell.remove(Input::Shell);
+    inputs::moved(ctx, non_shell, &settled.seen)
+        || (facts.inputs.contains(Input::Scroll) && view.is_some_and(|(needs, now)| needs != now))
+        || crate::runtime::commands::queued_for(ctx, &facts.instances)
+        || crate::runtime::overlay::close_queued(ctx, &facts.layers)
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another

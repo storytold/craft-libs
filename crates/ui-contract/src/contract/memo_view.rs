@@ -165,6 +165,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
                 env.derive_local(|scoped| {
                     scoped.start_view_room(id, flow);
                     scoped.view_version = follows.then_some(key);
+                    scoped.levelled_cache = scoped.levelled_cache.combine(run.view_cache);
                 }),
             );
             let out = show(&mut props, ui);
