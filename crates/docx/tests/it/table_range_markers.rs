@@ -1018,3 +1018,166 @@ fn a_column_range_over_part_of_a_merged_cell_covers_none_of_it() {
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
+
+/// A package whose body is `body`, with the document relationships `rels` (id, type, target) to
+/// the parts `parts` (name, markup).
+fn package_with(body: &str, rels: &[(&str, &str, &str)], parts: &[(&str, String)]) -> Vec<u8> {
+    let doc = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>{body}<w:sectPr/></w:body></w:document>"#);
+    let rels: String = rels
+        .iter()
+        .map(|(id, ty, target)| {
+            format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#)
+        })
+        .collect();
+    let rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#
+    );
+    let mut entries: Vec<(&str, &[u8])> =
+        vec![("_rels/.rels", ROOT_RELS.as_bytes()), ("word/document.xml", doc.as_bytes()), ("word/_rels/document.xml.rels", rels.as_bytes())];
+    entries.extend(parts.iter().map(|(name, xml)| (*name, xml.as_bytes())));
+    zip(&entries)
+}
+
+/// The text of part `name` of a package.
+fn part_xml(docx: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut s = String::new();
+    z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+/// A table in a note's separator, continuation separator or continuation notice (`w:type`,
+/// §17.11.10) has its permission ranges cleaned up as the body's are: a start read in its
+/// structure whose end the reader drops (in a cell past the 63 it keeps) goes, and so does a range
+/// limited to a column the reader doesn't keep, start and end; a range whose markers it keeps
+/// stays. In all six, the footnotes' three and the endnotes', as read, saved and read again.
+#[test]
+fn permission_ranges_in_note_separators_are_cleaned_up_as_the_bodys_are() {
+    let cells = |n: usize, last: &str| {
+        (0..n)
+            .map(|c| if c + 1 == n { format!(r#"<w:tc><w:p><w:r><w:t>c{c}</w:t></w:r>{last}</w:p></w:tc>"#) } else { cell(&format!("c{c}")) })
+            .collect::<String>()
+    };
+    let rows = format!(
+        r#"<w:tr><w:permStart w:id="1" w:ed="no-end"/>{}</w:tr><w:tr><w:permStart w:id="2" w:ed="no-column" w:colFirst="64" w:colLast="64"/>{}<w:permEnd w:id="2"/></w:tr><w:tr><w:permStart w:id="3" w:ed="kept"/>{}<w:permEnd w:id="3"/></w:tr>"#,
+        cells(65, r#"<w:permEnd w:id="1"/>"#),
+        cells(65, ""),
+        cells(2, ""),
+    );
+    let table = format!(r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>"#, r#"<w:gridCol w:w="100"/>"#.repeat(65));
+    let notes = |kind: &str| {
+        let slot = |id: i32, ty: &str| format!(r#"<w:{kind} w:type="{ty}" w:id="{id}"><w:p/>{table}<w:p/></w:{kind}>"#);
+        format!(r#"<w:{kind}s {W_NS}>{}{}{}</w:{kind}s>"#, slot(-1, "separator"), slot(0, "continuationSeparator"), slot(1, "continuationNotice"))
+    };
+    let docx = package_with(
+        r#"<w:p><w:r><w:t>body</w:t></w:r></w:p>"#,
+        &[("rId1", "footnotes", "footnotes.xml"), ("rId2", "endnotes", "endnotes.xml")],
+        &[("word/footnotes.xml", notes("footnote")), ("word/endnotes.xml", notes("endnote"))],
+    );
+    // Each slot's permission starts, by editor, and its ends.
+    let slots = |d: &Document| {
+        let mut out = Vec::new();
+        for (notes, seps) in [("footnote", &d.footnote_separators), ("endnote", &d.endnote_separators)] {
+            for (ty, blocks) in [
+                ("separator", &seps.separator),
+                ("continuation separator", &seps.continuation_separator),
+                ("continuation notice", &seps.continuation_notice),
+            ] {
+                let (mut starts, mut ends) = (Vec::new(), 0);
+                for b in blocks.iter().flatten() {
+                    each_para(b, 0, &mut |p| {
+                        for o in &p.objects {
+                            match o {
+                                InlineObject::PermStart { editor, .. } => starts.push(editor.clone()),
+                                InlineObject::PermEnd { .. } => ends += 1,
+                                _ => {}
+                            }
+                        }
+                    });
+                }
+                out.push((format!("the {notes} {ty}"), starts, ends));
+            }
+        }
+        out
+    };
+    let mut problems = Vec::new();
+    let d = craft_docx::read(&docx).unwrap();
+    let saved = craft_docx::write(&d).unwrap();
+    for (round, d) in [("as read", d), ("saved and read again", craft_docx::read(&saved).unwrap())] {
+        for (slot, starts, ends) in slots(&d) {
+            if starts != ["kept"] || ends != 1 {
+                problems.push(format!("{slot}, {round}: starts {starts:?} and {ends} ends, want the one range, kept"));
+            }
+        }
+    }
+    for part in ["word/footnotes.xml", "word/endnotes.xml"] {
+        let xml = part_xml(&saved, part);
+        let editors: Vec<String> = tags(&xml, "w:permStart").map(|t| attr(t, "w:ed")).collect();
+        let ends = tags(&xml, "w:permEnd").count();
+        if editors != ["kept"; 3] || ends != 3 {
+            problems.push(format!("{part}, saved: starts {editors:?} and {ends} ends, want three ranges, kept"));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Permission markers pair by their `w:id` as the file spells it, an `ST_String` (§17.13.7.2):
+/// an end whose id differs from a start's by a space doesn't close it, in a paragraph or in a
+/// table's structure. A start in a table's structure without the `w:id` the attribute requires
+/// pairs with nothing and is dropped, with its end; an empty one is an id like any other, and a
+/// paragraph's markers without one pair as before. As read, saved, and through two saves.
+#[test]
+fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
+    let t = |w: &str| format!(r#"<w:r><w:t xml:space="preserve">{w} </w:t></w:r>"#);
+    let p = |inner: &str| format!("<w:p>{inner}</w:p>");
+    let rows = |start: &str, mid: &str, last: &str| {
+        table(
+            &(row(&format!("{start}{}{}", cell("a1"), cell("a2"))) + &row(&format!("<w:tc><w:p>{}{mid}</w:p></w:tc>{}{last}", t("b1"), cell("b2")))),
+        )
+    };
+    type IdCase = (&'static str, String, &'static [(&'static str, &'static [&'static str])]);
+    let cases: [IdCase; 5] = [
+        (
+            "a space, in a paragraph",
+            p(&format!(
+                r#"<w:permStart w:id="alpha " w:ed="spaced"/>{}<w:permEnd w:id="alpha"/>{}<w:permEnd w:id="alpha "/>{}"#,
+                t("one"),
+                t("two"),
+                t("three")
+            )),
+            &[("spaced", &["one", "two"])],
+        ),
+        (
+            "a space, in a table's structure",
+            rows(r#"<w:permStart w:id="alpha " w:ed="spaced"/>"#, r#"<w:permEnd w:id="alpha"/>"#, r#"<w:permEnd w:id="alpha "/>"#),
+            &[("spaced", &["a1", "a2", "b1", "b2"])],
+        ),
+        ("no w:id, in a table's structure", rows(r#"<w:permStart w:ed="none"/>"#, "", "<w:permEnd/>"), &[]),
+        (
+            "an empty w:id, in a table's structure",
+            rows(r#"<w:permStart w:id="" w:ed="empty"/>"#, "", r#"<w:permEnd w:id=""/>"#),
+            &[("empty", &["a1", "a2", "b1", "b2"])],
+        ),
+        ("no w:id, in a paragraph", p(&format!(r#"<w:permStart w:ed="none"/>{}<w:permEnd/>{}"#, t("one"), t("two"))), &[("none", &["one"])]),
+    ];
+    let mut problems = Vec::new();
+    for (name, markup, want) in &cases {
+        let body = format!("<w:p>{}</w:p>{markup}<w:p>{}</w:p>", t("before"), t("after"));
+        let want: Vec<(String, Vec<String>)> = want.iter().map(|(e, w)| (e.to_string(), w.iter().map(|w| w.to_string()).collect())).collect();
+        let mut d = craft_docx::read(&package(&body)).unwrap();
+        for round in ["as read", "after one save", "after two saves"] {
+            let got: Vec<(String, Vec<String>)> = d.perm_ranges().iter().map(|r| (r.editor.clone(), range_words(&d, r))).collect();
+            if got != want {
+                problems.push(format!("{name}, {round}: ranges {got:?}, want {want:?}"));
+            }
+            let saved = craft_docx::write(&d).unwrap();
+            let xml = document_xml(&saved);
+            let (starts, ends) = (tags(&xml, "w:permStart").count(), tags(&xml, "w:permEnd").count());
+            if (starts, ends) != (want.len(), want.len()) {
+                problems.push(format!("{name}, saved {round}: {starts} starts and {ends} ends, want {} of each", want.len()));
+            }
+            d = craft_docx::read(&saved).unwrap();
+        }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}

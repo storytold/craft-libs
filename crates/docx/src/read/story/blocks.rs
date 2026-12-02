@@ -182,8 +182,8 @@ impl Reader<'_> {
                 .or_else(|| e.attr("w:name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 256).map(str::to_string))
                 .map(|name| InlineObject::BookmarkEnd { name }),
             "w:commentRangeStart" => self.comment_id(&id).map(|id| InlineObject::CommentStart { id }),
-            "w:permStart" => self.perm_start(sc, e, id, structural),
-            "w:permEnd" => self.perm_end(sc, e, &id, structural),
+            "w:permStart" => self.perm_start(sc, e, structural),
+            "w:permEnd" => self.perm_end(sc, e, structural),
             "w:commentRangeEnd" => {
                 let cid = self.comment_id(&id)?;
                 self.comments_ended.insert(cid);

@@ -91,9 +91,10 @@ pub(crate) struct Reader<'p> {
     pub comment_map: HashMap<String, u32>,
     pub comments_ended: HashSet<u32>,
     pub bookmarks: HashMap<String, String>,
-    /// The `w:id`s of the Restrict Editing exception starts (`w:permStart`) read so far: an end
-    /// that closes none of the starts read is kept only after one of them (see `perm_end`).
-    pub perm_ids: HashSet<String>,
+    /// The `w:id`s of the Restrict Editing exception starts (`w:permStart`) read so far, as the
+    /// file spells them (`None`: a start without one): an end that closes none of the starts read
+    /// is kept only after one of them (see `perm_end`).
+    pub perm_ids: HashSet<Option<String>>,
     /// The next permission range id to give out (chunks' ranges take theirs from it too).
     pub next_perm: u32,
     /// The ids of the permission starts the reader placed elsewhere than the file has them: read

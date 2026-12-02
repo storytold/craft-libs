@@ -24,7 +24,9 @@ pub(crate) const MAX_COLUMN_CHECKS: usize = 1 << 24;
 /// The file's own pairing of a story's permission markers, made before the story is read: in
 /// document order, an end closes the latest start before it with its `w:id` that no end has
 /// closed yet, as [`craft_wordmodel::Document::perm_ranges`] pairs a model's. A text box's markers
-/// are its own story's; of alternate content, only the branch the reader reads counts.
+/// are its own story's; of alternate content, only the branch the reader reads counts. The ids are
+/// compared as the file spells them: a permission's `w:id` is an `ST_String` (ECMA-376-1:2016
+/// §17.13.7.2), so `"a "` and `"a"` are two ids, and so are an empty one and none at all.
 ///
 /// The reader gives each start an id of its own, and an end the id of the start the file pairs it
 /// with, or one no start has. So in the model an end closes no start but its own, however the
@@ -60,7 +62,7 @@ impl PermPairs {
         pairs
     }
 
-    fn walk<'a>(&mut self, e: &'a El, open: &mut HashMap<&'a str, Vec<u32>>, depth: usize) {
+    fn walk<'a>(&mut self, e: &'a El, open: &mut HashMap<Option<&'a str>, Vec<u32>>, depth: usize) {
         if depth > crate::xml::MAX_DEPTH {
             return;
         }
@@ -78,9 +80,9 @@ impl PermPairs {
         }
     }
 
-    fn mark<'a>(&mut self, e: &'a El, open: &mut HashMap<&'a str, Vec<u32>>) {
+    fn mark<'a>(&mut self, e: &'a El, open: &mut HashMap<Option<&'a str>, Vec<u32>>) {
         let Some(at) = u32::try_from(self.marks.len()).ok().filter(|_| self.marks.len() < MAX_MARKS) else { return };
-        let stack = open.entry(e.attr("w:id").map(str::trim).unwrap_or("")).or_default();
+        let stack = open.entry(e.attr("w:id")).or_default();
         let mut mark = Mark::default();
         if e.name == "w:permStart" {
             // With two or more open, each is contested already.
@@ -180,14 +182,16 @@ impl Reader<'_> {
     /// A `w:permStart`: it gets an id of its own. Dropped, so that nothing of it can widen what
     /// is editable:
     /// - one whose columns are there but aren't column numbers ([`perm_cols`]), and its end;
-    /// - one read in a table's structure (`w:tbl`, `w:tr` or a wrapper there) that the file gives
-    ///   no end, or while another start with its `w:id` is open (which end closes which is then
-    ///   unclear), and its end. Such starts were dropped before markers there were read.
-    pub(super) fn perm_start(&mut self, sc: &mut StoryCtx, e: &El, file_id: String, structural: bool) -> Option<InlineObject> {
+    /// - one read in a table's structure (`w:tbl`, `w:tr` or a wrapper there) that has no `w:id`
+    ///   (the attribute is required: the file pairs it with nothing), that the file gives no end,
+    ///   or that is read while another start with its `w:id` is open (which end closes which is
+    ///   then unclear), and its end. Such starts were dropped before markers there were read.
+    pub(super) fn perm_start(&mut self, sc: &mut StoryCtx, e: &El, structural: bool) -> Option<InlineObject> {
         let at = sc.pairs.place(e)?;
         let mark = sc.pairs.get(at)?;
+        let file_id = e.attr("w:id");
         let cols = match perm_cols(e) {
-            Ok(cols) if !structural || (mark.partner.is_some() && !mark.contested) => cols,
+            Ok(cols) if !structural || (file_id.is_some() && mark.partner.is_some() && !mark.contested) => cols,
             _ => {
                 sc.pairs.update(at, |m| m.dropped = true);
                 return None;
@@ -198,7 +202,7 @@ impl Reader<'_> {
         }
         let n = self.next_perm;
         self.next_perm += 1;
-        self.perm_ids.insert(file_id);
+        self.perm_ids.insert(file_id.map(str::to_string));
         sc.pairs.update(at, |m| m.id = Some(n));
         let text = |a: &str| e.attr(a).filter(|v| v.len() <= 256).unwrap_or("").to_string();
         let (group, editor) = (text("w:edGrp"), text("w:ed"));
@@ -224,9 +228,14 @@ impl Reader<'_> {
     /// (and didn't drop it with its end); then it closes that start and no other. One that closes
     /// no start read: in a table's structure, where nothing was read before, it is dropped; in a
     /// paragraph or between blocks it is kept as before, when the reader has read a start with its
-    /// `w:id`, but under an id no start has, so it can't close one.
-    pub(super) fn perm_end(&mut self, sc: &mut StoryCtx, e: &El, file_id: &str, structural: bool) -> Option<InlineObject> {
+    /// `w:id`, but under an id no start has, so it can't close one. One in a table's structure
+    /// without a `w:id` is dropped too: the file pairs it with nothing.
+    pub(super) fn perm_end(&mut self, sc: &mut StoryCtx, e: &El, structural: bool) -> Option<InlineObject> {
         let at = sc.pairs.place(e)?;
+        let file_id = e.attr("w:id");
+        if structural && file_id.is_none() {
+            return None;
+        }
         let start = sc.pairs.get(at).and_then(|m| m.partner).and_then(|p| sc.pairs.get(p));
         match start {
             Some(Mark { dropped: true, .. }) => None,
@@ -236,7 +245,7 @@ impl Reader<'_> {
                 }
                 Some(InlineObject::PermEnd { id })
             }
-            _ if structural || !self.perm_ids.contains(file_id) || self.next_perm >= MAX_PERMS => None,
+            _ if structural || !self.perm_ids.contains(&file_id.map(str::to_string)) || self.next_perm >= MAX_PERMS => None,
             _ => {
                 let n = self.next_perm;
                 self.next_perm += 1;
@@ -247,7 +256,8 @@ impl Reader<'_> {
 
     /// When the read ends, drop, start and end, the permission ranges [`Self::perm_start`] and
     /// [`Self::check_columns`] marked, and the starts the reader read in a table's structure or
-    /// held past a table that no end after them in their story closes.
+    /// held past a table that no end after them in their story closes: in every story, the
+    /// notes' separators and continuation notice among them.
     pub(crate) fn finish_perms(&mut self) {
         if self.relocated_perms.is_empty() && self.perms_dropped.is_empty() {
             return;
@@ -275,6 +285,9 @@ impl Reader<'_> {
         visit(&self.doc.body);
         self.doc.parts.values().for_each(|part| visit(&part.blocks));
         self.doc.glossary.iter().for_each(|entry| visit(&entry.blocks));
+        for seps in [&self.doc.footnote_separators, &self.doc.endnote_separators] {
+            [&seps.separator, &seps.continuation_separator, &seps.continuation_notice].into_iter().flatten().for_each(&mut visit);
+        }
         let mut gone = std::mem::take(&mut self.perms_dropped);
         gone.extend(self.relocated_perms.iter().filter(|id| !closed.contains(*id)));
         if gone.is_empty() {
@@ -298,6 +311,9 @@ impl Reader<'_> {
         drop_in(&mut self.doc.body);
         self.doc.parts.values_mut().for_each(|part| drop_in(&mut part.blocks));
         self.doc.glossary.iter_mut().for_each(|entry| drop_in(&mut entry.blocks));
+        for seps in [&mut self.doc.footnote_separators, &mut self.doc.endnote_separators] {
+            [&mut seps.separator, &mut seps.continuation_separator, &mut seps.continuation_notice].into_iter().flatten().for_each(&drop_in);
+        }
     }
 
     /// When table `number` is read (`table`; `None` when it kept no row): each column range that
