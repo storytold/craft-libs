@@ -109,7 +109,6 @@ use crate::contract::{
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
-use crate::runtime::egui::LayerId;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
@@ -934,7 +933,7 @@ impl<'a> Canvas<'a> {
                     .rev()
                     .find(|canvas| {
                         hits.iter().any(|(owner, _)| *owner == canvas.id)
-                            || (canvas.screen.contains(start.origin) && top.is_some_and(|layer| canvas.transformed_children.contains(&layer)))
+                            || (canvas.screen.contains(start.origin) && top.is_some_and(|layer| canvas.transformed_children.contains(&layer.id)))
                     })
                     .map(|canvas| canvas.id)
             });
@@ -1259,7 +1258,9 @@ impl Component for Canvas<'_> {
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        remember_middle_canvas(&cx.response.ctx, cx.core.id, cx.response.layer_id, cx.visible);
+        let ctx = &cx.response.ctx;
+        let screen = ctx.layer_transform_to_global(cx.response.layer_id).map_or(cx.visible, |map| map * cx.visible);
+        remember_middle_canvas(ctx, cx.core.id, screen);
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
         self.pasted = match cx.clipboard().paste() {
@@ -1334,7 +1335,8 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
-        remember_middle_canvas_children(&cx.response.ctx, cx.core.id, cx.response.layer_id);
+        let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);
+        remember_middle_canvas_children(&cx.response.ctx, cx.core.id, children);
         let pass = self.tool_pass(&cx);
         let multi_tap = cx.take_multi_tap();
         let autoscroll = self.settled.and_then(|settled| settled.mark);
@@ -1367,19 +1369,19 @@ struct MiddleCanvases {
 struct MiddleCanvas {
     id: egui::Id,
     screen: Rect,
-    transformed_children: Vec<LayerId>,
+    /// The ids of the transformed layers under the canvas (`pointer::transformed_sublayers`).
+    transformed_children: Vec<egui::Id>,
 }
 
 fn middle_canvases_key(ctx: &Context) -> egui::Id {
     global("craft-ui middle content canvases", ctx.viewport_id())
 }
 
-fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: LayerId, rect: Rect) {
+fn remember_middle_canvas(ctx: &Context, id: egui::Id, screen: Rect) {
     if measure::active(ctx) {
         return;
     }
     let Some(pass) = frame::running(ctx) else { return };
-    let screen = crate::runtime::egui::areas::screen_rect(ctx, layer, rect);
     with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
         if canvases.pass != Some(pass.pass_nr) {
             canvases.last = std::mem::take(&mut canvases.current);
@@ -1392,11 +1394,10 @@ fn remember_middle_canvas(ctx: &Context, id: egui::Id, layer: LayerId, rect: Rec
 /// A node graph's transformed body sits on its own egui layer and hides the canvas's background hit.
 /// Remember child layers at the end of the canvas, while egui still has this pass's sublayer hierarchy.
 /// An untransformed child (for example a popup) is not canvas content.
-fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, parent: LayerId) {
+fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, children: Vec<egui::Id>) {
     if measure::active(ctx) {
         return;
     }
-    let children = crate::runtime::egui::areas::transformed_descendants(ctx, parent);
     with_session(ctx, middle_canvases_key(ctx), |canvases: &mut MiddleCanvases| {
         if let Some(canvas) = canvases.current.iter_mut().rev().find(|canvas| canvas.id == id) {
             canvas.transformed_children = children;

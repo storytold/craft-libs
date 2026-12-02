@@ -1582,6 +1582,13 @@ pub(crate) fn foreign_target(ctx: &Context, widget: Id) -> bool {
     })
 }
 
+/// The ids of the layers under `parent` that have a transform (a node graph's transformed body), and of those under
+/// them in turn: a press on one of them is a press on content of `parent`'s window region even though no part of
+/// `parent` lies under the pointer there. An untransformed child, such as a popup, is left out with everything under it.
+pub fn transformed_sublayers(ctx: &egui::Context, parent: crate::runtime::egui::LayerId) -> Vec<egui::Id> {
+    crate::runtime::egui::areas::transformed_descendants(ctx, parent).into_iter().map(|layer| layer.id).collect()
+}
+
 /// Every shape of the last pass on the topmost layer at `at` (screen points) whose area contains it, as
 /// `(owner, part)`, sensing or not, in no particular order; empty where no layer is. The hit record a press is
 /// classified on, for rules that ask what lies under a point rather than who wins it.
