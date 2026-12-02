@@ -199,9 +199,9 @@ fn a_settled_select_measures_again_at_a_new_control_size() {
     assert!((resized - small).abs() <= SLACK, "the select that turned small takes a small select's width in its frame: {resized} {small}");
 }
 
-/// Two picture selects sharing a labelled grid row with a button measure none of their faces in an idle frame.
+/// Two picture selects sharing a labeled grid row with a button measure none of their faces in an idle frame.
 #[trial]
-fn picture_selects_in_a_labelled_grid_measure_no_face_when_idle() {
+fn picture_selects_in_a_labeled_grid_measure_no_face_when_idle() {
     static COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
     let entries: Vec<Entry<u8>> = MODES.iter().zip(0u8..).map(|(label, at)| Entry::new(at, *label)).collect();
     let mut scene = |ui: &mut egui::Ui| {
