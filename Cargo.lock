@@ -3966,9 +3966,11 @@ dependencies = [
 name = "craft-plugin-ui"
 version = "0.1.0"
 dependencies = [
+ "craft-host",
  "craft-plugin-abi",
  "craft-plugin-host",
  "craft-ui",
+ "craft-window",
  "egui",
  "egui_kittest",
  "serde",

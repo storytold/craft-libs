@@ -22,7 +22,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # The renderer tests install the craft-ui runtime that the pickers need.
-craft-ui = { workspace = true, features = ["testing"] }
+craft-host.workspace = true
+craft-window = { workspace = true, features = ["ui"] }
 egui = { workspace = true, features = ["default_fonts"] }
 egui_kittest = "0.37"
 

@@ -16,7 +16,8 @@ fn harness(tree: Value) -> Harness<'static, App> {
     // The pickers need the craft-ui runtime on the context.
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
-            craft_ui::install(ctx, craft_ui::testing::install_spec()).expect("the runtime installs once");
+            let spec = craft_ui::InstallSpec::new(craft_host::target::ShellInfo::default(), std::sync::Arc::new(craft_window::system::NoWindows));
+            craft_ui::install(ctx, spec).expect("the runtime installs once");
         })
         .build_ui_state(
             |ui, app: &mut App| {
