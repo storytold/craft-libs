@@ -14,8 +14,8 @@ workspace = true
 roxmltree = { workspace = true }
 thiserror = { workspace = true }
 
-# The blocking HTTP transport. Plain http only (no TLS, no proxy, no redirects): a DeviceUrl is
-# always a numeric local address. Not built for wasm32, where there is no native HTTP client.
+# The blocking HTTP transport (optional verified TLS, no proxy or redirects).
+# A DeviceUrl is always a numeric local address. No native HTTP client on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { workspace = true }
 
@@ -24,5 +24,7 @@ ureq = { workspace = true }
 craft-wsd = { path = ".", features = ["testing"] }
 
 [features]
+# Consumers opt in explicitly without altering the WS-Print URL parser.
+tls = ["ureq/rustls-no-provider", "ureq/_ring", "ureq/platform-verifier"]
 # A loopback HTTP server and an in-memory device for tests of clients built on this crate.
 testing = []

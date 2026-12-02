@@ -1,9 +1,9 @@
 //! IPP (RFC 8010/8011, PWG 5100.x) as a [`crate::backends::Backend`]. Cargo feature `ipp`, on by
 //! default; not compiled for `wasm32`.
 //!
-//! [`IppBackend`] prints to network printers that speak the Internet Printing Protocol over plain
-//! HTTP (`ipp://` and `http://` URIs, port 631 by default), over the numeric-local-address URL
-//! policy and the blocking HTTP transport of `craft-wsd`. It registers as `ipp`, has
+//! [`IppBackend`] prints to network printers that speak the Internet Printing Protocol over
+//! HTTP (`ipp://` and `http://`) or verified HTTPS (`ipps://` and `https://`). The default port
+//! is 631. It shares the numeric-local-address policy and blocking transport of `craft-wsd`. It registers as `ipp`, has
 //! [`crate::BackendClass::Network`] (so the registry only hands it requests that carry a
 //! [`crate::UserConfirmed`]), names its printers `ipp:<printer uri>` and its jobs
 //! `ipp:<printer uri>#<job id>` (see [`IppBackend::job_id`]).
@@ -15,9 +15,9 @@
 //! * Building a backend, adding a printer and listing printers open no connection. A connection is
 //!   made by [`Backend::printer_details`](crate::backends::Backend::printer_details) (one
 //!   `Get-Printer-Attributes`) and by a job.
-//! * Printer URIs must be `ipp://` or `http://` with a numeric loopback, link-local or private
-//!   address; host names, public addresses, redirects and proxies are refused, and so is `ipps://`
-//!   ([`error::IppError::Tls`]): there is no TLS.
+//! * Printer URIs name a numeric loopback, link-local or private address. The transport refuses
+//!   host names, public addresses, redirects and proxies. For IPPS, the platform verifier checks
+//!   trust and the certificate's identity for the exact IP address.
 //!
 //! # Layers
 //!

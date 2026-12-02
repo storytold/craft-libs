@@ -12,14 +12,17 @@ The codec, the operations and the mappings are this crate's own code.
 
 | What | Form |
 |---|---|
-| Printer | `ipp:<printer uri>`; the native id is the canonical URI `ipp://<ip>:<port><path>` (the port is always written) |
-| Job | `ipp:<printer uri>#<job id>`; `IppBackend::job_id(uri, n)`, `parse_native`, `parse_job_id` (typed, no string concatenation) |
-| Accepted URIs | `ipp://` and `http://`, a numeric loopback, link-local or private address, port 631 when none is named. `ipp://h/p` and `http://h:631/p` are the same printer |
-| Refused | host names, public addresses, user information, queries, fragments (`craft-wsd`'s `DeviceUrl` policy); `ipps://` and `https://` with a TLS-specific error (`IppError::Tls`, `ErrorKind::InvalidRequest`); no redirects, no proxies |
+| Printer | `ipp:<printer uri>`; the native id is canonical `ipp://<ip>:<port><path>` or `ipps://<ip>:<port><path>` |
+| Job | `ipp:<printer uri>#<job id>`; `IppBackend::job_id(uri, n)`, `parse_native`, `parse_job_id` |
+| Accepted URIs | Explicit `ipp://` / `http://` and `ipps://` / `https://` on a numeric loopback, link-local or private address. The default port is 631. |
+| Refused | Host names, public addresses, user information, queries, fragments, redirects and proxies. |
 
 The app adds printers (`add`, `add_named`, `with_printers`); nothing is discovered, no multicast is sent,
 and no connection is opened by building a backend, adding a printer or listing printers. A connection is
 made by `printer_details` (one `Get-Printer-Attributes`) and by a job. Every job needs a `UserConfirmed`.
+IPPS uses the platform certificate verifier and checks the certificate's IP identity against the
+exact selected endpoint. Certificate and TLS errors end the request. IPP and IPPS have separate
+printer identities even when their addresses and queue paths match.
 
 IPP is `POST application/ipp` over the transport of `craft-wsd`. That transport also sends a `SOAPAction`
 header and a SOAP `Accept` header, which IPP servers ignore. The reply must be HTTP 200 with an IPP body
@@ -208,9 +211,8 @@ every prefix of a message and every single-byte corruption.
 
 ## Not implemented
 
-* **TLS.** `ipps://` and `https://` are refused (`craft-wsd` has no TLS). A numeric local address has no
-  certificate to check anyway.
-* **Authentication** (HTTP Basic or Digest, `client-error-not-authenticated`): reported, not answered.
+* **Credentials.** HTTP authentication challenges and IPP's `client-error-not-authenticated`
+  are reported to the caller. Authenticated system queues can still use their platform credential handling.
 * **IPP subscriptions** (`Create-Job-Subscription`, `Get-Notifications`): status is polled.
 * **Discovery** (mDNS, DNS-SD, SNMP): the app adds printers.
 * Compression of the document, `Send-Uri`, multi-document jobs, `Hold-Job` and the other operations.

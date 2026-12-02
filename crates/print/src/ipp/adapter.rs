@@ -19,7 +19,7 @@ pub type WireError = craft_wsd::Error;
 /// A transport the backend can hold and share between threads.
 pub type SharedTransport = Arc<dyn Transport + Send + Sync>;
 
-/// The blocking plain-HTTP transport: numeric local addresses only, no proxy, no redirects, capped
+/// The blocking HTTP/IPPS transport: numeric local addresses only, no proxy, no redirects, capped
 /// replies and a timeout. It connects only when a request is made.
 pub fn default_transport() -> SharedTransport {
     Arc::new(craft_wsd::http::HttpTransport::new())
@@ -45,7 +45,7 @@ fn wire_safety(error: WireError, idempotent: bool) -> RetrySafety {
     }
 }
 
-/// Parse and validate a device URL (`http://<numeric local address>[:port]/path`).
+/// Parse and validate a plain HTTP device URL.
 pub fn parse_device_url(text: &str, noun: &str) -> Result<DeviceUrl, WireError> {
     DeviceUrl::parse_as(text, noun)
 }

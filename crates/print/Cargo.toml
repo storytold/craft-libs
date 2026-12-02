@@ -21,10 +21,9 @@ default = ["wsd", "ipp"]
 # Without it the crate is CUPS and Windows printing only.
 wsd = ["dep:craft-wsd", "dep:roxmltree"]
 # An IPP print backend (`craft_print::ipp::IppBackend`) for the registry: RFC 8010/8011 over the
-# plain-HTTP transport and URL policy of `craft-wsd` (the only extra dependency, shared with `wsd`;
-# the IPP codec is this crate's own). No TLS (`ipps` is refused), no discovery; every job needs
-# consent. Not built on wasm32. Without it the crate is whole.
-ipp = ["dep:craft-wsd"]
+# bounded HTTP/HTTPS transport and local URL policy of `craft-wsd`. No discovery.
+# Every job needs consent. Not built on wasm32.
+ipp = ["dep:craft-wsd", "craft-wsd/tls"]
 # Test doubles for apps that print through this crate: `craft_print::testing` (registry-level fake
 # backends) and, with `wsd`, `craft_print::wsd::testing` (an in-memory WS-Print printer, built on
 # craft-wsd's `testing` feature). There is no in-memory IPP printer: the fake IPP printer is

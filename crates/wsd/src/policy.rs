@@ -4,8 +4,8 @@
 //!   IPv6 address that is loopback, link-local, private (RFC 1918) or unique-local (fc00::/7).
 //!   Host names are refused (no DNS lookup can redirect a job), as are public addresses,
 //!   multicast, unspecified, carrier-grade NAT (100.64/10), IPv4-mapped IPv6 addresses, user
-//!   information, queries and fragments. Only `http` is accepted: a numeric address has no
-//!   certificate to check, so TLS would add nothing.
+//!   information, queries and fragments. The WS-Print parser accepts `http`; consumers such
+//!   as IPPS can explicitly validate `https` with the same address rules.
 //! * Transports must not use proxies, must not follow redirects, must cap response sizes and
 //!   must time out; [`NetworkLimits`] carries the numbers.
 
@@ -23,6 +23,7 @@ pub struct DeviceUrl {
     host: IpAddr,
     port: u16,
     path: String,
+    tls: bool,
 }
 
 /// A [`Error::Policy`] refusal with the reason `why`.
@@ -62,14 +63,29 @@ impl DeviceUrl {
 
     /// Like [`Self::parse`], but error messages call the endpoint `noun` ("the printer URL ...").
     pub fn parse_as(text: &str, noun: &str) -> Result<Self> {
+        Self::parse_transport(text, noun, false)
+    }
+
+    /// Validate an explicitly secure endpoint. Its certificate must identify the numeric
+    /// address when the transport connects. The regular WS-Print parser still accepts HTTP.
+    pub fn parse_https_as(text: &str, noun: &str) -> Result<Self> {
+        Self::parse_transport(text, noun, true)
+    }
+
+    fn parse_transport(text: &str, noun: &str, tls: bool) -> Result<Self> {
         if text.len() > MAX_URL {
             return refuse(format!("the {noun} URL is too long"));
         }
         if text.chars().any(|c| c.is_control() || c.is_whitespace() || !c.is_ascii()) {
             return refuse(format!("the {noun} URL must be plain ASCII without spaces or control characters"));
         }
-        let Some(rest) = strip_prefix_ci(text, "http://") else {
-            return refuse(format!("the {noun} URL must start with http:// (https and other schemes are not used for local {noun}s)"));
+        let prefix = if tls { "https://" } else { "http://" };
+        let Some(rest) = strip_prefix_ci(text, prefix) else {
+            return if tls {
+                refuse(format!("the {noun} URL must start with https://"))
+            } else {
+                refuse(format!("the {noun} URL must start with http:// (https and other schemes are not used for local {noun}s)"))
+            };
         };
         let (authority, path) = match rest.find('/') {
             Some(i) => (rest.get(..i).unwrap_or(""), rest.get(i..).unwrap_or("/")),
@@ -92,13 +108,19 @@ impl DeviceUrl {
             return refuse(format!("{host} is not a loopback, link-local or private address"));
         }
         let port = match port_text {
-            None => 80,
+            None => {
+                if tls {
+                    443
+                } else {
+                    80
+                }
+            }
             Some(p) => match p.parse::<u16>() {
                 Ok(n) if n != 0 => n,
                 _ => return refuse(format!("{p:?} is not a valid port")),
             },
         };
-        Ok(Self { host, port, path: path.to_owned() })
+        Ok(Self { host, port, path: path.to_owned(), tls })
     }
 
     /// The numeric host address.
@@ -113,7 +135,7 @@ impl DeviceUrl {
         !self.host.is_loopback() || from.to_canonical().is_loopback()
     }
 
-    /// The port; 80 when the URL gave none.
+    /// The port; 80 for HTTP and 443 for HTTPS when the URL gave none.
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -123,11 +145,17 @@ impl DeviceUrl {
         &self.path
     }
 
+    /// Whether this endpoint requires TLS.
+    pub fn requires_tls(&self) -> bool {
+        self.tls
+    }
+
     /// The canonical URL text (also the `wsa:To` of requests).
     pub fn as_url(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
         match self.host {
-            IpAddr::V4(a) => format!("http://{a}:{}{}", self.port, self.path),
-            IpAddr::V6(a) => format!("http://[{a}]:{}{}", self.port, self.path),
+            IpAddr::V4(a) => format!("{scheme}://{a}:{}{}", self.port, self.path),
+            IpAddr::V6(a) => format!("{scheme}://[{a}]:{}{}", self.port, self.path),
         }
     }
 }
@@ -191,6 +219,16 @@ mod tests {
     /// Assert that `s` is refused by the policy.
     fn no(s: &str) {
         assert!(matches!(DeviceUrl::parse(s), Err(Error::Policy(_))), "{s} should be refused");
+    }
+
+    #[test]
+    fn only_the_explicit_secure_parser_admits_https() {
+        let address = "https://127.0.0.1:8631/queue";
+        assert!(DeviceUrl::parse(address).is_err());
+        let secure = DeviceUrl::parse_https_as(address, "printer").unwrap();
+        assert_eq!(secure.as_url(), address);
+        assert!(secure.requires_tls());
+        assert!(DeviceUrl::parse_https_as("http://127.0.0.1:8631/queue", "printer").is_err());
     }
 
     #[test]

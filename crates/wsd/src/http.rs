@@ -1,8 +1,8 @@
-//! The blocking HTTP transport (built on every target except `wasm32`), on `ureq` without TLS.
+//! The blocking HTTP transport (built on every target except `wasm32`), on `ureq`.
 //!
 //! Hardened to the network policy: proxies off (even from the environment), redirects not
-//! followed, a global timeout, plain `http` only (a [`DeviceUrl`] cannot be anything else), and
-//! the body read through a hard size cap.
+//! followed, a global timeout, and the body read through a hard size cap. Validated HTTPS
+//! endpoints use the platform's certificate verifier with the `tls` feature.
 //!
 //! Failures are typed ([`TransportKind`], [`Stage`]) as precisely as `ureq` allows, and the
 //! device's `Retry-After` is parsed and capped onto [`Response::retry_after`].
@@ -39,9 +39,10 @@ impl HttpTransport {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .https_only(false)
-            .user_agent("craft-wsd")
-            .build();
-        Self { agent: Agent::new_with_config(config) }
+            .user_agent("craft-wsd");
+        #[cfg(feature = "tls")]
+        let config = config.tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+        Self { agent: Agent::new_with_config(config.build()) }
     }
 }
 

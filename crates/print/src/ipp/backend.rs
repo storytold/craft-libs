@@ -133,7 +133,7 @@ pub struct IppJob {
 }
 
 impl IppBackend {
-    /// A backend with no printers and the plain-HTTP transport. Opens no connection.
+    /// A backend with no printers and the shared HTTP/IPPS transport. Opens no connection.
     pub fn new() -> Self {
         Self {
             printers: Arc::default(),
@@ -161,7 +161,7 @@ impl IppBackend {
 
     /// Add a printer by URI (`ipp://<numeric local address>[:port]/path`, or `http://`) and return its
     /// native id, the canonical URI (the registry id is `ipp:<that>`). Adding a printer twice keeps
-    /// one entry. Opens no connection. `ipps://` is refused: there is no TLS.
+    /// one entry. Opens no connection. `ipps://` requires trusted TLS.
     pub fn add(&self, uri: &str) -> Result<String, PrintError> {
         self.add_entry(uri, None)
     }
@@ -216,7 +216,7 @@ impl IppBackend {
     }
 
     /// Use another transport (a recorder, a wrapper that adds logging). The default is the
-    /// plain-HTTP transport of `craft-wsd`. The transport is only ever given validated URIs.
+    /// HTTP/IPPS transport of `craft-wsd`. The transport is only ever given validated URIs.
     #[must_use]
     pub fn with_transport(mut self, transport: impl Transport + Send + Sync + 'static) -> Self {
         self.transport = Arc::new(transport);

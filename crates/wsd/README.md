@@ -13,7 +13,7 @@ addressing endpoint references and reference parameters
 mtom       MTOM/XOP packaging, base64, a bounded multipart reader
 policy     DeviceUrl (numeric local-network addresses only), NetworkLimits
 transport  the Transport trait over one HTTP POST; Request and Response
-http       HttpTransport on ureq, no TLS (not built for wasm32, which has no native HTTP client)
+http       HttpTransport on ureq, optional verified TLS (not built for wasm32, which has no native HTTP client)
 soap       SoapClient<T: Transport> and Call: one exchange, ids, limits, deadline, cancel, faults
 service    ServiceKind (print, scan) and ServiceDescriptor: types, namespace, action table
 metadata   DeviceMetadata, WS-Transfer Get / GetMetadata, endpoint choice by service type
@@ -103,13 +103,15 @@ The message layer, the policy, `SoapClient` (generic over the `Transport` trait)
 discovery driver (generic over the `DiscoverySocket` trait) contain no sockets.
 
 * `http::HttpTransport` is a blocking `ureq` 3 client built with its default
-  features off (no TLS, no cookies, no compression): proxies are ignored even if the environment
+  default features off: proxies are ignored even if the environment
   sets one, redirects are refused, there is a timeout, the reply is read through a hard size cap,
   and a connection the device closes without replying fails at once as a retryable
   `TransportKind::ConnectionClosed`. It can only be pointed at an address a `DeviceUrl` admits, so it connects to
   local-network devices and nothing else. It adds `ureq`, `ureq-proto`, `http`, `httparse`,
   `bytes`, `base64`, `log`, `itoa`, `percent-encoding` and `utf8-zero` to the dependency graph.
-  It is not compiled for `wasm32`, where the crate stays message-level only.
+  An explicitly secure `DeviceUrl` uses the platform certificate verifier with the `tls`
+  feature. The standard WS-Print parser continues to take HTTP URLs. Native HTTP transport
+  is available on non-WASM targets.
 * There is no multicast code and no listener. `discovery::discover` takes a `DiscoverySocket`;
   the only implementation here is in memory. Event delivery is left to the application, which
   posts received bodies into `eventing::dispatch`.

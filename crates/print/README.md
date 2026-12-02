@@ -340,7 +340,7 @@ craft-print = { version = "0.1", features = ["testing"] }
 ## IPP backend (cargo feature `ipp`)
 
 `craft_print::ipp::IppBackend` prints to network printers over the Internet Printing Protocol
-(RFC 8010/8011, PWG 5100.x) on plain HTTP. It is a `BackendClass::Network` backend registered as `ipp`;
+(RFC 8010/8011, PWG 5100.x) over HTTP or verified TLS. It is a `BackendClass::Network` backend registered as `ipp`;
 its printers are `ipp:<printer uri>` and its jobs `ipp:<printer uri>#<job id>` (typed:
 `IppBackend::job_id(uri, n)` and `parse_job_id`).
 
@@ -357,13 +357,13 @@ let submitted = craft_print::submit_job(request)?; // returns when the printer h
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-* **Safety stance.** As for `wsd`: nothing discovers or connects until the app adds a printer and asks;
-  every job needs a `UserConfirmed`; a request can only reach an added printer. URIs are `ipp://` or
-  `http://` with a numeric loopback, link-local or private address (port 631 unless named); host names,
-  public addresses, redirects and proxies are refused (`craft-wsd`'s policy), and `ipps://` and
-  `https://` are refused with a clear error because there is no TLS. Replies are read by a strict,
-  bounded codec (size, group, attribute, value and nesting caps). `ipp/adapter.rs` is the only file that
-  names `craft-wsd`.
+* **Connection policy.** Adding and listing a printer opens no connection. Every job needs
+  `UserConfirmed` and an explicitly chosen printer. Enter `ipp://` or `http://` for HTTP and
+  `ipps://` or `https://` for verified TLS. A URI names a numeric loopback, link-local or private
+  address, explicit queue path and port (631 by default). The transport refuses host names, public
+  addresses, proxies and redirects. For IPPS, the certificate needs a trusted chain and an IP
+  subject alternative name matching the entered address. A TLS failure ends the request.
+  The reply codec caps size, groups, attributes, values and nesting.
 * **Operations.** `Get-Printer-Attributes`, `Validate-Job` (optional, `with_validate_first`), `Print-Job`,
   `Create-Job` + `Send-Document` (large documents, or printers without `Print-Job`; `JobFlow`),
   `Get-Job-Attributes`, `Get-Jobs` and `Cancel-Job`. `submit` returns once the printer has accepted the job;
@@ -389,10 +389,10 @@ let submitted = craft_print::submit_job(request)?; // returns when the printer h
   (`printer-state`) tells a forgotten job (the printer answers) from a printer at a wrong address or path (it
   answers not-found too: `ErrorKind::NotFound` saying the printer was not found) or "could not tell" (the extra
   read failed: `Failed`, `Idempotent`). Never repeated; see [docs/ipp.md](docs/ipp.md).
-* **Not implemented:** TLS, authentication, IPP subscriptions (events) and discovery. Documents and job requests
-  therefore travel unencrypted: another device on the same network segment can read them. The consent and
-  local-address checks limit where a document is sent, not who can read it on the way, so use these backends only on
-  a network you trust. `ipps://` and `https://` are refused rather than quietly sent in the clear.
+* **Authentication and discovery.** Direct IPP reports authentication challenges as refusals.
+  Use an authenticated system queue for a printer that requires credentials. Network discovery
+  and IPP subscriptions remain outside this backend. Choose IPPS when the printer provides a
+  certificate trusted by this machine.
 * **Tests.** Printer-free: the codec on static byte vectors (round trips, truncations, hostile input), request
   builders against expected bytes, canned replies through a small scripted transport (a mock transport,
   not a printer), the status and retry tables, and registry-level tests (routing, consent, format
@@ -425,8 +425,8 @@ let status = craft_print::job_status(&job)?;          // one GetJobElements; or 
 
 | Feature | Default | Adds | Notes |
 | --- | --- | --- | --- |
-| `ipp` | on | `craft-wsd` (the workspace crate `crates/wsd`, as for `wsd`; its plain-HTTP transport and URL policy) and nothing else: the IPP codec is this crate's own | Not built for `wasm32`. No TLS (`ipps://` is refused), no authentication, no discovery. See [docs/ipp.md](docs/ipp.md). |
-| `wsd` | on | `craft-wsd` (the workspace crate `crates/wsd`) and `roxmltree`; through `craft-wsd`: `thiserror` and `ureq` (plain HTTP, no TLS, no proxy, no redirects) | Not built for `wasm32`. `--no-default-features` is the CUPS/Windows crate with none of them. |
+| `ipp` | on | `craft-wsd` (the workspace crate `crates/wsd`, as for `wsd`; its HTTP/TLS transport and URL policy); the IPP codec stays in this crate | Not built for `wasm32`. Verified IPPS, no credential prompts or discovery. See [docs/ipp.md](docs/ipp.md). |
+| `wsd` | on | `craft-wsd` (the workspace crate `crates/wsd`) and `roxmltree`; through `craft-wsd`: `thiserror` and `ureq` (HTTP for WS-Print, no proxy or redirects) | Not built for `wasm32`. `--no-default-features` is the CUPS/Windows crate with none of them. |
 
 * **Safety stance.** Nothing in this feature discovers or connects until the app adds a printer.
   The backend lists only printers the app added (`add`, `add_named`, `with_printers`); it does no

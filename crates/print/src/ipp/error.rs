@@ -19,7 +19,7 @@ use crate::{ErrorKind, NativeCode, Phase, PrintError, RetrySafety};
 pub enum IppError {
     /// The network policy refused (the URL, a missing confirmation).
     Policy(String),
-    /// `ipps://` or `https://`: TLS is not implemented.
+    /// The selected transport cannot configure TLS for the endpoint.
     Tls(String),
     /// The transport failed before a usable HTTP reply arrived.
     Transport { kind: TransportKind, stage: Stage, message: String },

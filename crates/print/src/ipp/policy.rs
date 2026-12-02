@@ -5,8 +5,8 @@
 //!   address that is loopback, link-local, private (RFC 1918) or unique-local; host names, public
 //!   addresses, user information, queries and fragments are refused, and so are redirects and
 //!   proxies (the transport's rules, see `craft-wsd`).
-//! * `ipps://` and `https://` are refused with [`IppError::Tls`]: there is no TLS yet, and a numeric
-//!   address has no certificate to check anyway.
+//! * A printer URI with `ipps://` or `https://` requires TLS. The platform verifier must trust
+//!   the certificate and verify the exact IP address. An encrypted endpoint never uses plain HTTP.
 //! * Consent is the registry's business: a [`crate::BackendClass::Network`] backend only receives
 //!   requests that carry a [`crate::UserConfirmed`].
 
@@ -27,18 +27,13 @@ impl PrinterUri {
     /// Parse and validate. The error says what is allowed.
     pub fn parse(text: &str) -> Result<Self> {
         let trimmed = text.trim();
-        let Some((scheme, rest)) = trimmed.split_once("://") else {
-            return Err(IppError::Policy("the printer URI must start with ipp:// or http://".into()));
+        let invalid_scheme = || IppError::Policy("the printer URI must start with ipp://, ipps://, http:// or https://".into());
+        let (scheme, rest) = trimmed.split_once("://").ok_or_else(invalid_scheme)?;
+        let tls = match scheme.to_ascii_lowercase().as_str() {
+            "ipp" | "http" => false,
+            "ipps" | "https" => true,
+            _ => return Err(invalid_scheme()),
         };
-        match scheme.to_ascii_lowercase().as_str() {
-            "ipp" | "http" => {}
-            "ipps" | "https" => {
-                return Err(IppError::Tls(format!(
-                    "{scheme}:// needs TLS, which this backend does not implement yet; use ipp:// or http:// on the local network"
-                )));
-            }
-            _ => return Err(IppError::Policy("the printer URI must start with ipp:// or http://".into())),
-        }
         let (authority, path) = match rest.find('/') {
             Some(i) => (rest.get(..i).unwrap_or(""), rest.get(i..).unwrap_or("/")),
             None => (rest, "/"),
@@ -48,7 +43,12 @@ impl PrinterUri {
             None => authority.contains(':'),
         };
         let authority = if has_port || authority.contains('@') { authority.to_owned() } else { format!("{authority}:{DEFAULT_PORT}") };
-        Ok(Self(parse_device_url(&format!("http://{authority}{path}"), "printer")?))
+        let endpoint = if tls {
+            DeviceUrl::parse_https_as(&format!("https://{authority}{path}"), "printer")
+        } else {
+            parse_device_url(&format!("http://{authority}{path}"), "printer")
+        };
+        Ok(Self(endpoint?))
     }
 
     pub fn host(&self) -> IpAddr {
@@ -63,12 +63,13 @@ impl PrinterUri {
         self.0.path()
     }
 
-    /// The canonical URI (`ipp://host:port/path`, the port always written): the printer's native id
+    /// The canonical URI, including the selected security scheme and explicit port: the printer's native id
     /// and the `printer-uri` of requests.
     pub fn canonical(&self) -> String {
+        let scheme = if self.0.requires_tls() { "ipps" } else { "ipp" };
         match self.0.host() {
-            IpAddr::V4(a) => format!("ipp://{a}:{}{}", self.0.port(), self.0.path()),
-            IpAddr::V6(a) => format!("ipp://[{a}]:{}{}", self.0.port(), self.0.path()),
+            IpAddr::V4(a) => format!("{scheme}://{a}:{}{}", self.0.port(), self.0.path()),
+            IpAddr::V6(a) => format!("{scheme}://[{a}]:{}{}", self.0.port(), self.0.path()),
         }
     }
 
@@ -116,11 +117,25 @@ mod tests {
     }
 
     #[test]
-    fn tls_schemes_are_refused_with_their_own_error() {
-        for tls in ["ipps://127.0.0.1/ipp/print", "https://127.0.0.1:443/ipp/print", "IPPS://10.0.0.1/"] {
-            let e = PrinterUri::parse(tls).unwrap_err();
-            assert!(matches!(e, IppError::Tls(_)), "{tls}");
-            assert!(e.to_string().contains("TLS"));
+    fn secure_uris_preserve_tls_port_and_path() {
+        for (entered, canonical, transport) in [
+            ("ipps://127.0.0.1/ipp/print", "ipps://127.0.0.1:631/ipp/print", "https://127.0.0.1:631/ipp/print"),
+            ("https://[::1]:8631/queue/a", "ipps://[::1]:8631/queue/a", "https://[::1]:8631/queue/a"),
+        ] {
+            let uri = PrinterUri::parse(entered).unwrap();
+            assert_eq!(uri.canonical(), canonical);
+            assert_eq!(uri.as_device().as_url(), transport);
+        }
+        let plain = PrinterUri::parse("ipp://127.0.0.1/ipp/print").unwrap();
+        let secure = PrinterUri::parse("ipps://127.0.0.1/ipp/print").unwrap();
+        assert_ne!(plain, secure, "plain and secure destinations have distinct identities");
+        for invalid in [
+            "ipps://printer.local/ipp/print",
+            "ipps://8.8.8.8/ipp/print",
+            "ipps://user:password@127.0.0.1/ipp/print",
+            "ipps://127.0.0.1/ipp/print?forward=elsewhere",
+        ] {
+            assert!(PrinterUri::parse(invalid).is_err(), "{invalid}");
         }
     }
 }
