@@ -23,7 +23,7 @@ pub use fit::fit_columns;
 pub use grid::{ColumnRule, GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
 pub use layout::{Around, ArrangeSpacing, GridLayout, HeaderScroll, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
-pub use tile::{BadgeLook, GlyphLayout, PictureEdge, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
+pub use tile::{BadgeLook, CardMark, GlyphLayout, PictureEdge, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
 pub use words::TileWords;
 
 /// Where a tile's caption goes.

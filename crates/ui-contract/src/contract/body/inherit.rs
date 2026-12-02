@@ -156,6 +156,7 @@ impl BodyHooks<'_> {
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)
         });
+        scoped.shown_least = (content_column && self.least_width > 0.0).then(|| (self.least_width - beside - label_width).max(0.0));
         if scroll.is_some() || props.scroll_owner {
             scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
         }

@@ -133,6 +133,21 @@ fn preset_browser_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Framed cards marked as a whole when chosen (`CardMark::Card`): the chosen card is outlined round its picture and
+/// caption, with no ring round the picture, as a template library shows its choice.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never, title = "Cards marked whole")]
+fn preset_browser_cards_marked_whole(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Templates", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::Grid)
+        .tiles(PresetTiles::Cards)
+        .card_mark(crate::tile_grid::CardMark::Card)
+        .cell_shape(CellShape::ratio(16, 9))
+        .selection(Bind::given(Selection::single(1)))
+        .show(ui)
+        .into()
+}
+
 /// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own rows.
 // PLAN: the sheet's `DropAction` around the browser and `FooterBar` in a `Panel` footer are not shown: their builders are not in this set's bundle.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
