@@ -8,7 +8,7 @@ pub(crate) mod tab;
 
 pub use rules::{
     CloseSide, DialogTabLook, DocumentTabLook, FitMode, OverflowMenu, OverflowPlace, PanelTabLook, ShownWeight, TabAlign, TabCloseLook, TabKind,
-    TabSpacing, close_side,
+    TabSpacing, TabWidth, close_side,
 };
 pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabStyle};
 pub use words::TabWords;

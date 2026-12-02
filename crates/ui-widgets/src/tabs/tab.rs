@@ -88,6 +88,20 @@ pub(super) fn ribbon_pad(tokens: &UiTokens) -> f32 {
     tokens.space.gap.item + tokens.space.gap.tight
 }
 
+/// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
+/// text tab, and the control pad twice over for the others.
+fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
+    if ribbon {
+        ribbon_pad(tokens)
+    } else if even {
+        tokens.space.pad.segment
+    } else if text_only {
+        0.0
+    } else {
+        2.0 * tokens.space.pad.control
+    }
+}
+
 /// The sizes a tab takes from its kind and the tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sizes {
@@ -109,6 +123,9 @@ struct Sizes {
     underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
     middle: bool,
+    /// An even text tab ([`TabWidth::Even`](super::TabWidth::Even)): the label centred across the tab's width and
+    /// the shown tab's underline across the whole tab.
+    even: bool,
 }
 
 /// The look of a tab.
@@ -239,6 +256,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     spacing: super::TabSpacing,
+    /// The tab's width rule, in a strip of text tabs.
+    #[style_key]
+    #[prop]
+    width: super::TabWidth,
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
@@ -287,6 +308,7 @@ impl<'a> Tab<'a> {
             panel_look: PanelTabLook::Plain,
             shown_weight: super::ShownWeight::Regular,
             spacing: super::TabSpacing::Standard,
+            width: super::TabWidth::Natural,
             detail: None,
             icon: None,
             modified: false,
@@ -389,6 +411,9 @@ impl<'a> Tab<'a> {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
             Rect::from_x_y_ranges(rect.x_range(), top..=top + height)
         };
+        // An even tab centres its label in the room it was given.
+        let flow =
+            if sizes.even { flow.take_start(((band.width() - label_width - marks - detail_gap - detail_width) / 2.0).max(0.0)).1 } else { flow };
         let (label, rest) = flow.take_start(label_width);
         let (detail, after) = if detail_width > 0.0 {
             let (detail, after) = rest.take_start(detail_gap).1.take_start(detail_width);
@@ -470,13 +495,8 @@ impl Component for Tab<'_> {
         } else {
             size.bar.tab
         };
-        let pad_x = if ribbon {
-            ribbon_pad(tokens)
-        } else if text_only {
-            0.0
-        } else {
-            2.0 * space.pad.control
-        };
+        let even = text_only && !ribbon && key.width == super::TabWidth::Even;
+        let pad_x = side_pad(tokens, ribbon, even, text_only);
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
         // FilmCraft's panel and document tabs: bare labels, the shown one underlined.
@@ -530,7 +550,7 @@ impl Component for Tab<'_> {
             icon: size.icon.sm,
             close_box: size.icon.md,
             // Large text tabs stand further apart; a wide strip's further still.
-            tail: match (text_only && !ribbon, key.spacing) {
+            tail: match (text_only && !ribbon && !even, key.spacing) {
                 (false, _) => 0.0,
                 (true, super::TabSpacing::Wide) => space.gap.wide_tab,
                 (true, _) => space.gap.section + if key.large { space.gap.item } else { 0.0 },
@@ -544,6 +564,7 @@ impl Component for Tab<'_> {
             // A strip that slides its underline paints the one underline itself.
             underlined: (text_only && !key.kind.slides_underline()) || bare_underlined,
             middle: ribbon,
+            even,
         };
         let marker = MarkerStyle::of(cx);
         TabStyle {
@@ -554,7 +575,8 @@ impl Component for Tab<'_> {
             // On a filled tab's chosen fill the detail takes that fill's ink.
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(colors.text.normal),
+            // An even strip marks its shown tab in the accent, as production's Browse and Edit did.
+            underline: c(if even { colors.accent.solid } else { colors.text.normal }),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
@@ -704,8 +726,13 @@ impl Component for Tab<'_> {
             let y = placed.label.bottom() + sizes.underline_gap;
             // A wide strip's underline runs on past the label's end, at the reading end.
             let run = sizes.underline_run.min(sizes.tail);
-            let (left, right) =
-                if cx.flow.is_rtl() { (placed.label.left() - run, placed.label.right()) } else { (placed.label.left(), placed.label.right() + run) };
+            let (left, right) = if sizes.even {
+                (rect.left(), rect.right())
+            } else if cx.flow.is_rtl() {
+                (placed.label.left() - run, placed.label.right())
+            } else {
+                (placed.label.left(), placed.label.right() + run)
+            };
             let line = PaintShape::Path(vec![Pos2::new(left, y), Pos2::new(right, y)]);
             draw.stroke(&line, StrokeWidth::Thick, style.underline);
         }

@@ -424,6 +424,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     search_key: Option<Arc<str>>,
+    /// The search field's placeholder in place of "Search": what the browser searches ("Search templates").
+    #[prop(into)]
+    search_hint: Option<Label>,
     /// A footer under the presets, made from these options with the browser's zoom bound to its slider and the count
     /// of presets.
     #[prop]
@@ -485,6 +488,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             host_version: None,
             search_first: false,
             search_key: None,
+            search_hint: None,
             footer: None,
             max_rows: None,
             room_height: None,
@@ -838,6 +842,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             host_version,
             search_first,
             search_key,
+            search_hint,
             footer,
             max_rows,
             room_height,
@@ -880,7 +885,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
                 let mut controls = |ui: &mut Ui| {
                     if search {
-                        let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter)).placeholder(words.search.clone());
+                        let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
+                            .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
                         let field = field.drives(list_id);
                         let field = if search_first { field.default_stop() } else { field };
                         let field = match search_key.clone() {

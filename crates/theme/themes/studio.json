@@ -95,6 +95,7 @@
         "line.focus": "#5794ec",
         "overlay.guide": "#3da5ff",
         "state.hover": "#2c2c2c",
+        "state.match": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",
         "surface.background": "#000000",

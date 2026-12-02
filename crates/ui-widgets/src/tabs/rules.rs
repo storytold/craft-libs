@@ -182,6 +182,20 @@ pub enum TabSpacing {
     Wide,
 }
 
+/// The width of each tab in a strip of text tabs ([`TabKind::Text`]): a strip's choice
+/// ([`TabStrip::width`](super::TabStrip)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum TabWidth {
+    /// Each tab as wide as its label and the room after it.
+    #[default]
+    Natural,
+    /// Every tab as wide as the widest, its label centred with a segment's pad on each side and the shown tab's
+    /// accent underline across the whole tab; the tabs a roomy pad apart and the first set in by a regular pad from
+    /// the strip's start: FilmCraft's Essential Graphics Browse and Edit.
+    Even,
+}
+
 /// Which edge of the strip its shown tabs pack against when they leave room over. The fit and the overflow menu are the
 /// same either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
