@@ -794,11 +794,23 @@ fn fingerprint(inputs: &Inputs) -> u64 {
 /// Makes `contribution` now. A measuring run joins it to the transcript of the innermost body whose run is open; a
 /// real run inside a body a kept transcript serves keeps it to compare with the transcript's.
 pub(crate) fn contribute(ctx: &Context, contribution: Arc<dyn Contribution>) {
+    let shared = Arc::clone(&contribution);
+    contribute_by(ctx, &*contribution, || contribution.apply(ctx), move || shared);
+}
+
+/// Makes `contribution` now, as [`contribute`] does, with `apply` making it, and returns what `apply` returns. Only a
+/// measuring run's transcript keeps the contribution: `share` builds it there, and a real run builds none.
+pub(crate) fn contribute_by<R>(
+    ctx: &Context,
+    contribution: &dyn Contribution,
+    apply: impl FnOnce() -> R,
+    share: impl FnOnce() -> Arc<dyn Contribution>,
+) -> R {
     let moment = Moment::of(ctx);
     let measuring = crate::runtime::measure::active(ctx);
     let drafting = measuring && with(ctx, &moment, |memory| !memory.drafts.is_empty());
     let undo = drafting.then(|| guard::emitting(|| contribution.undo(ctx)));
-    guard::emitting(|| contribution.apply(ctx));
+    let out = guard::emitting(apply);
     #[cfg(feature = "testing")]
     if measuring {
         crate::runtime::measure::count_contribution(ctx, 1);
@@ -808,11 +820,14 @@ pub(crate) fn contribute(ctx: &Context, contribution: Arc<dyn Contribution>) {
             if let (Some(undo), Some(draft)) = (undo, memory.drafts.last_mut()) {
                 draft.undo.push(Undo::Contribution(undo));
             }
-            memory.push(Item::Contribute(contribution));
-        } else if let (Some(scope), Some(report)) = (memory.checking(), contribution.report()) {
+            memory.push(Item::Contribute(share()));
+        } else if let Some(scope) = memory.checking()
+            && let Some(report) = contribution.report()
+        {
             scope.reported.push(report);
         }
     });
+    out
 }
 
 /// Runs the measuring run `run` as a draft: everything it hands forward (records, kept transcripts, what it adds to the
