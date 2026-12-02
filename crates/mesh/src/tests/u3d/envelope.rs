@@ -60,18 +60,36 @@ fn bytes_after_the_declared_file_size_are_reported_and_not_read() {
     assert!(crate::u3d::read(&whole[..whole.len() - 4], &Limits::default()).is_err(), "a stream shorter than its file size is cut");
 }
 
-/// A New Object block at the head of a model resource chain, the form clause 11 gives free-form
-/// surfaces, with a model node that uses it or a separate triangle mesh that does not.
+/// The New Object Type §11.4 gives free-form objects, declaring block type 0x100 and one
+/// continuation block type, 0x101 (§9.4.5).
+fn free_form_type() -> Vec<u8> {
+    let mut b = Vec::new();
+    string(&mut b, "Free-Form Object");
+    u32s(&mut b, &[1, 0x0954_67df]); // model resource modifier chain; Extension ID A
+    b.extend(0xee24_u16.to_le_bytes());
+    b.extend(0x4c59_u16.to_le_bytes());
+    b.extend([0x9a, 0xa5, 0x76, 0x8e, 0x39, 0xe2, 0x68, 0xde]);
+    u32s(&mut b, &[0x0000_0100, 1, 0x0000_0101]);
+    string(&mut b, "Ecma International");
+    u32s(&mut b, &[1]);
+    string(&mut b, "http://www.ecma-international.org/publications/standards/Ecma-363.htm");
+    string(&mut b, "Free-form surfaces");
+    block(0xffff_ff16, &b)
+}
+
+/// A free-form object declared as clause 11 declares it, at the head of a model resource chain,
+/// with a model node that uses it or a separate triangle mesh that does not. The file uses the
+/// extensible, no-compression profile, as §9.4.5 requires of files with New Object Types.
 pub(super) fn extension_geometry(used: bool) -> Vec<u8> {
     let mut object = Vec::new();
     string(&mut object, "shape");
-    u32s(&mut object, &[0, 0]);
+    // Chain index 0, attributes, no surfaces, faces, edges or shadings, and no bones (§11.5).
+    u32s(&mut object, &[0, 0, 0, 0, 0, 0, 0]);
     let geometry = resources::chain("shape", 1, &[block(0x0000_0100, &object)]);
-    let declare = block(0xffff_ff16, &[0; 8]);
     if used {
-        file(&[declare, geometry, node("part", "", Some("shape"), 0.0)], &[])
+        file_profile(6, &[free_form_type(), geometry, node("part", "", Some("shape"), 0.0)], &[])
     } else {
-        file(&[declare, geometry, declaration("other", 1, 3, 3)], &[base("other")])
+        file_profile(6, &[free_form_type(), geometry, declaration("other", 1, 3, 3)], &[base("other")])
     }
 }
 
