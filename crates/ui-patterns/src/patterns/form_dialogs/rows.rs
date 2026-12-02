@@ -855,6 +855,20 @@ impl<'p> Pass<'p> {
                     self.body(ui, body);
                 });
             }
+            // A titled frame: the title is the section's own heading, inside the frame's top.
+            Head::Frame => {
+                Stack::new().id_salt(head.key.as_str()).fill_width().surface(SurfaceKind::Frame).pad(Pad::Control).show(ui, |ui, _| {
+                    if title.as_str().is_empty() {
+                        self.body(ui, body);
+                    } else {
+                        Section::fixed(title.clone())
+                            .id_salt("frame")
+                            .strength(heading(ui, HeaderStrength::Caption))
+                            .show(ui, |ui, _| self.body(ui, body));
+                    }
+                });
+            }
+            Head::End => self.body(ui, body),
             Head::Check => {
                 Stack::new().id_salt(head.key.as_str()).show(ui, |ui, _| {
                     self.row(ui, head, false);
@@ -1299,6 +1313,10 @@ impl<'p> Pass<'p> {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries);
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
+            }
+            // A compact row (in a pair or a shared line) takes the room its value needs, so the line stays one line.
+            if line.compact {
+                select = select.sizing(Sizing::Content);
             }
             if searchable {
                 select = select.searchable();

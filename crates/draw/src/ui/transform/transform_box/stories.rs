@@ -172,6 +172,12 @@ fn text_frame_overflow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(ui, data, |state| TransformBox::text_frame("Text frame", state, PICTURE).overflow(true))
 }
 
+/// The overflowing frame with the alert mark: the enlarged handle filled in the failure colour, the plus on it.
+#[story(TransformBox<'static>, covers = [], title = "Overflow marked as an alert")]
+fn text_frame_overflow_alert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| TransformBox::text_frame("Text frame", state, PICTURE).overflow(true).overflow_mark(super::OverflowMark::Alert))
+}
+
 /// The Move tool's controls with the Ellipse tool's centre mark at the middle of the box.
 #[story(TransformBox<'static>, covers = [Default])]
 fn ellipse_centre_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

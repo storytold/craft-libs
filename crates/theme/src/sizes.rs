@@ -110,6 +110,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.bar.column" Num 8.0..=48.0 => s.bar.column;
         "base.size.panel_header" Num 16.0..=64.0 => s.panel_header;
         "base.size.popup_min" Num 64.0..=640.0 => s.popup_min;
+        "base.size.popover_max" Num 64.0..=1280.0 => s.popover_max;
         "base.size.thumb.sm" Num 12.0..=96.0 => s.thumb.sm;
         "base.size.thumb.md" Num 12.0..=96.0 => s.thumb.md;
         "base.size.thumb.lg" Num 12.0..=96.0 => s.thumb.lg;
@@ -127,6 +128,8 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.plot.width" Num 48.0..=640.0 => s.plot.width;
         "base.size.plot.height" Num 32.0..=480.0 => s.plot.height;
         "base.size.plot.grown" Num 64.0..=1024.0 => s.plot.grown;
+        "base.size.plot.row" Num 32.0..=480.0 => s.plot.row;
+        "base.size.plot.row_short" Num 24.0..=480.0 => s.plot.row_short;
         "base.size.length.field.sm" Num 64.0..=1024.0 => s.length.field.sm;
         "base.size.length.field.md" Num 64.0..=1024.0 => s.length.field.md;
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;

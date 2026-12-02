@@ -289,6 +289,9 @@ pub struct SizeTokens {
     pub panel_header: f32,
     /// Least width of a popup surface: a menu or a popup list.
     pub popup_min: f32,
+    /// Most width of a popover that names it (`Popover::max_width`): its content elides or wraps to it instead of
+    /// widening the popover to its longest line.
+    pub popover_max: f32,
     /// Thumbnail sides.
     pub thumb: ThumbSizes,
     /// Canvas drag handles.
@@ -481,6 +484,10 @@ pub struct PlotSizes {
     pub height: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a plot under a property row: the row's value graph.
+    pub row: f32,
+    /// The height of a plot under a property row that reads one curve against zero: the row's speed graph.
+    pub row_short: f32,
 }
 
 /// Canvas drag handle sizes, in logical pixels.

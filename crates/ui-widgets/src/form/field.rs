@@ -12,7 +12,7 @@ use craft_behavior::{Metrics, Sense};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui, Vec2};
 
-/// The controls a field pins to its row's end (`Field::trailing`).
+/// The controls a field pins to its row's end (`Field::trailing`), or shows before its label (`Field::leading`).
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 /// The text under a field's control.
@@ -46,7 +46,8 @@ pub struct FieldRowStyle {
 /// One control with a side label: beside it, above it, as a caption or after it (`Field::layout`). The label step
 /// names the control by the label, runs the label's scrub and reset, and focuses the control when the label is
 /// clicked. The control is the body's one child and returns its own output. `Field::help` adds a help line under
-/// the control. `Field::trailing` pins controls to the row's end, so the fields of a group line them up in one column.
+/// the control. `Field::trailing` pins controls to the row's end, so the fields of a group line them up in one column;
+/// `Field::leading` puts one icon-only control before the label, in a slot the fields of a group share.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Field<'a> {
@@ -66,6 +67,8 @@ pub struct Field<'a> {
     readout: bool,
     /// The controls at the row's end edge (`Field::trailing`).
     trailing: Option<TrailingFn<'a>>,
+    /// The control in the lead slot before the label (`Field::leading`).
+    leading: Option<TrailingFn<'a>>,
 }
 
 impl<'a> Field<'a> {
@@ -77,7 +80,7 @@ impl<'a> Field<'a> {
             .content_in_bar()
             .footer(FooterRegion::new().gap(Gap::Tight).status())
             .label(SideLabel::new());
-        Field { common: Common::new(), props, help: None, layout: None, value: None, readout: false, trailing: None }.label(label)
+        Field { common: Common::new(), props, help: None, layout: None, value: None, readout: false, trailing: None, leading: None }.label(label)
     }
 
     /// Where the label sits relative to the control.
@@ -129,6 +132,18 @@ impl<'a> Field<'a> {
         self.props = self.props.end(EndRegion::new().gap(Gap::Item));
         self
     }
+
+    /// Shows `lead`, one icon-only control (an inspector's keyframe toggle), in a slot before a beside label, outside
+    /// the label's scope: the label names the field's control, not the lead. The slot is a glyph wide, inside the
+    /// field's start edge, and its control shows at its glyph's size (`GlyphRole::Lead`). Every field of a label group
+    /// in which one field has a lead reserves the slot, so the group's labels keep one column and its leads stand in
+    /// one column before them; a group with no lead is unchanged. The lead gets the field's body context.
+    #[must_use]
+    pub fn leading(mut self, lead: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(lead));
+        self.props = self.props.lead(true);
+        self
+    }
 }
 
 impl Component for Field<'_> {
@@ -159,6 +174,12 @@ impl Component for Field<'_> {
 }
 
 impl Container for Field<'_> {
+    fn lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(lead) = &mut self.leading {
+            lead(ui, cx);
+        }
+    }
+
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(group) = &mut self.trailing {
             group(ui, cx);

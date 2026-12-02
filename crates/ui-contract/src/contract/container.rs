@@ -259,6 +259,8 @@ pub enum LeastWidth {
     /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
     /// while its results change instead of following its widest row.
     Palette,
+    /// `size.popover_max`: the most width of a popover that names it, its content eliding or wrapping to it.
+    Popover,
 }
 
 impl LeastWidth {
@@ -275,6 +277,7 @@ impl LeastWidth {
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
             LeastWidth::Palette => tokens.size.dialog.wrap,
+            LeastWidth::Popover => tokens.size.popover_max,
         }
     }
 }
@@ -1032,6 +1035,10 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
+    /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
+    /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
+    pub lead: bool,
     /// The rank by which a body unit of a shrinking row leaves whole; unranked units never leave by rank.
     pub fit_rank: Option<u8>,
     /// How the labelled rows under the container show their labels; `None` keeps the scheme of the scope.
@@ -1127,6 +1134,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            lead: false,
             fit_rank: None,
             labels: None,
             bracket: None,
@@ -1212,6 +1220,13 @@ impl ContainerProps {
     /// group.
     pub const fn end(mut self, end: EndRegion) -> Self {
         self.end = Some(end);
+        self
+    }
+
+    /// A lead slot before the beside label, filled by `Container::lead` (`ContainerProps::lead`).
+    #[must_use]
+    pub const fn lead(mut self, on: bool) -> Self {
+        self.lead = on;
         self
     }
 

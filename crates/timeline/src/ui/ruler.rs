@@ -268,8 +268,10 @@ pub struct TimelineRulerStyle {
     band: f32,
     /// The render bar under the body.
     render: f32,
-    /// The playhead head's side.
-    head_side: f32,
+    /// The playhead head's width.
+    head_width: f32,
+    /// The playhead head's height, from its top edge to its point.
+    head_height: f32,
     /// The width of a work-area cap.
     cap_width: f32,
     /// The width of an end's grab zone.
@@ -543,7 +545,7 @@ impl<'a> TimelineRuler<'a> {
         }
         let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
         let x = axis.x_of(playhead, left);
-        let half = cx.style.head_side / 2.0;
+        let half = cx.style.head_width / 2.0;
         let head = column(x - half, x + half);
         if head.width() > 0.0 {
             cx.part(HEAD, head)
@@ -561,12 +563,12 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
-    /// How far below the top the ruler's own rows start. The timeline look's work-area band shares the bottom of the
-    /// marker row, as production's bar ran under its flags, so the markers make the ruler no taller than their row
-    /// less the band; the monitor's rows start under the marker row.
+    /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
+    /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
+    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
     fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
         let row = self.marker_row(style);
-        if self.look == RulerLook::Timeline { (row - style.band).max(0.0) } else { row }
+        if matches!(self.look, RulerLook::Timeline | RulerLook::Monitor) { (row - style.band).max(0.0) } else { row }
     }
 
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
@@ -581,7 +583,7 @@ impl TimelineRuler<'_> {
             let (a, b) = (axis.x_of(range.start, left), axis.x_of(range.end(), left));
             let span = Rect::from_min_max(Pos2::new(a, band.top()), Pos2::new(b.max(a), band.bottom())).intersect(rect);
             draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), style.shade);
-            let depth = style.head_side / 3.0;
+            let depth = style.head_width / 3.0;
             for (set, x, inward) in [(self.in_out.0.is_some(), a, 1.0), (self.in_out.1.is_some(), b, -1.0)] {
                 if set {
                     draw.stroke(&PaintShape::Path(brace(x, inward, band, depth)), StrokeWidth::Thin, style.head);
@@ -594,27 +596,20 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead: a line across the whole ruler under a head at the top of `rect`, the rows under any marker row. The
-/// timeline and monitor rulers' head is a pentagon, square above its point, so it reads as a grip; a lane header's,
-/// over an inspector's keyframe lanes, is a triangle.
-fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, look: RulerLook, axis: &TimeAxis, shown: Tick, rect: Rect) {
+/// The playhead: a line across the whole ruler under a pentagon head, square above its point, that stands on the
+/// bottom edge of `rect`, on the tick row, so it leaves the markers and the tick labels clear.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect) {
     let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
     draw.stroke(&PaintShape::Path(vec![Pos2::new(x, cx.rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
-    let (half, top, side) = (style.head_side / 2.0, rect.top(), style.head_side);
-    let head = if look != RulerLook::Lane {
-        let shoulder = top + side * 0.55;
-        vec![
-            Pos2::new(x - half, top),
-            Pos2::new(x + half, top),
-            Pos2::new(x + half, shoulder),
-            Pos2::new(x, top + side),
-            Pos2::new(x - half, shoulder),
-        ]
-    } else {
-        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x, top + side)]
-    };
+    let half = style.head_width / 2.0;
+    let tip = rect.bottom();
+    let top = (tip - style.head_height).max(rect.top());
+    // The point's sides run at 45 degrees, so the shoulders stand half the head's width above it.
+    let shoulder = (tip - half).max(top);
+    let head =
+        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x + half, shoulder), Pos2::new(x, tip), Pos2::new(x - half, shoulder)];
     draw.fill(&PaintShape::Polygon(head), style.head);
 }
 
@@ -626,7 +621,7 @@ fn brace(x: f32, inward: f32, band: Rect, depth: f32) -> Vec<Pos2> {
     vec![at(1.0, top), at(0.5, top + bend), at(0.5, mid - bend), at(0.0, mid), at(0.5, mid + bend), at(0.5, bottom - bend), at(1.0, bottom)]
 }
 
-/// A monitor ruler's In/Out band: under the playhead's head row, down to the ticks along the bottom edge.
+/// A monitor ruler's In/Out band: under a band-high top row, down to the ticks along the bottom edge.
 fn monitor_band(rect: Rect, style: &TimelineRulerStyle) -> Rect {
     Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + style.band).min(rect.bottom())), rect.max)
 }
@@ -684,7 +679,8 @@ impl Component for TimelineRuler<'_> {
             body: body_height(cx.tokens),
             band: handle,
             render: cx.tokens.stroke.heavy,
-            head_side: handle,
+            head_width: cx.tokens.size.icon.glyph_sm,
+            head_height: cx.tokens.size.icon.sm,
             cap_width: cx.tokens.stroke.thick,
             grab: cx.tokens.size.hit.target,
             pad: cx.tokens.space.gap.tight,
@@ -918,7 +914,7 @@ impl Component for TimelineRuler<'_> {
 
         if self.look == RulerLook::Monitor {
             self.paint_monitor(ui, cx, &axis, rect);
-            paint_head(ui, cx, self.look, &axis, shown, rect);
+            paint_head(ui, cx, &axis, shown, rect);
             return;
         }
         let color = cx.resolve(&style.label.color);
@@ -985,7 +981,7 @@ impl Component for TimelineRuler<'_> {
             draw.galley(at, &layout);
         }
 
-        paint_head(ui, cx, self.look, &axis, shown, rect);
+        paint_head(ui, cx, &axis, shown, rect);
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1096,7 +1092,9 @@ impl Component for TimelineRuler<'_> {
         let row = self.marker_row(cx.style);
         let markers = (row > 0.0).then(|| {
             let rect = cx.rect;
-            let reach = (self.rows_top(cx.style) + cx.style.marker_reach).max(row);
+            // The markers reach over the work-area bar's top edge and no further: under the timeline look the bar shares
+            // the bottom of their row, and the rest of it is the bar's.
+            let reach = self.rows_top(cx.style) + cx.style.marker_reach;
             Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + reach).min(rect.bottom())))
         });
         TimelineRulerResponse {

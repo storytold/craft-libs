@@ -18,6 +18,10 @@ pub(crate) const LABEL_CONTROL: ColumnKey = ColumnKey::new("label_control");
 /// The widest least field width that requires the group's labels to stack.
 pub(crate) const LABEL_STACK: ColumnKey = ColumnKey::new("label_stack");
 
+/// The lead slot before the beside labels of a group (`ContainerProps::lead`): the slot and its gap where one row of
+/// the group has a lead, zero where none has.
+pub(crate) const LEAD: ColumnKey = ColumnKey::new("lead");
+
 /// The column the label step puts glyph labels (an icon or a short text such as "W") in.
 pub(crate) const GLYPHS: ColumnKey = ColumnKey::new("glyphs");
 
@@ -143,9 +147,9 @@ enum Frame {
     Cell { group: Id, sized: bool },
 }
 
-/// Whether `column` is one the label step puts labels in.
+/// Whether `column` is one the label step puts labels in, or the lead slot before them.
 fn labels(column: &ColumnKey) -> bool {
-    *column == LABELS || *column == GLYPHS || *column == LABEL_CONTROL || *column == LABEL_STACK
+    *column == LABELS || *column == GLYPHS || *column == LABEL_CONTROL || *column == LABEL_STACK || *column == LEAD
 }
 
 impl Open {

@@ -423,10 +423,12 @@ impl<'a> Notice<'a> {
     }
 
     /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's actions are all
-    /// secondary buttons, alike, as a decision offers its choices side by side.
+    /// plain push buttons, alike, as a decision offers its choices side by side. A plain button asks for no variant,
+    /// so it takes the app's push button look (`PushButtonLook`) as the app's other buttons do.
     fn button(&self, at: usize, label: Label) -> Button<'static> {
         let primary = at == 0 && self.layout != NoticeLayout::Card;
-        Button::new(label).variant(if primary { Variant::PRIMARY } else { Variant::SECONDARY })
+        let button = Button::new(label);
+        if primary { button.variant(Variant::PRIMARY) } else { button }
     }
 
     /// The actions are links (an inline notice, a toast), not buttons.

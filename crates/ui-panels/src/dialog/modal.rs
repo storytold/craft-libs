@@ -582,10 +582,21 @@ impl Container for Dialog<'_> {
         let has_accept = self.buttons.iter().any(|button| button.role() == DialogRole::Accept);
         let close = cancel_at.filter(|_| self.close_unchanged && has_accept && cx.memory::<Reported>().unchanged);
         let closing;
+        let held;
+        // An Accept waits while a text draft in the dialog does not parse, replayed fields included, as a form dialog's
+        // OK does, so a half-typed value is never answered.
+        let parses = crate::runtime::focus::open_scope(ui.ctx()).is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope));
         let buttons = if close.is_some() {
             let label = Env::of(ui).words::<CommonWords>().close.clone();
             closing = [FooterButton::new(label, DialogRole::Cancel)];
             &closing[..]
+        } else if !parses {
+            held = self
+                .buttons
+                .iter()
+                .map(|button| if button.role() == DialogRole::Accept { button.clone().enabled(false) } else { button.clone() })
+                .collect::<Vec<_>>();
+            &held[..]
         } else {
             &self.buttons[..]
         };
