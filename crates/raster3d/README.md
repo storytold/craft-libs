@@ -4,9 +4,46 @@ A CPU renderer for a prepared 3D scene. A `Scene` holds world-space triangles, t
 textures, lights, an optional environment light and shadow maps, as plain arrays. The crate clips,
 rasterizes and shades the scene into premultiplied linear RGBA and camera depth, renders the shadow
 maps of its lights, box-filters a supersampled result to output size and converts linear pixels to
-the sRGB transfer curve. It has no UI, does no file or network I/O and has no `unsafe` code.
-Building a scene from an app's document (layers, cameras, models, text) stays in the app.
+the sRGB transfer curve. It also fits a camera to a box or to a scene's drawn vertices and writes
+the camera's transforms into the scene. It has no UI, does no file or network I/O and has no
+`unsafe` code. Building a scene from an app's document (layers, cameras, models, text) stays in the
+app.
 
+- **Cameras.** `Camera::fit(&bounds, direction, up, perspective, aspect)` frames the eight
+  corners of a `Bounds` box, and `Camera::fit_scene(&scene, ...)` frames every vertex of the
+  scene's drawn triangles, so an oblique view is not padded by empty box corners. Both look along
+  `direction` with a 30° vertical field of view (`FIT_FOV_Y`) or an orthographic projection, aim
+  at the middle of the points' projection, and keep 5% clear on each side of the tighter image
+  axis, where `aspect` is width over height as in `gluPerspective`
+  (<https://registry.khronos.org/OpenGL-Refpages/gl2.1/xhtml/gluPerspective.xml>). For a box of zero
+  size the fit takes a radius of 1 as the fallback for its calculations: the smallest distance
+  and image height are 0.001 and an orthographic eye stands 2 from the target. The corners still
+  coincide, so an orthographic image of a point is 0.001 high. `Camera::apply(&mut scene)` writes
+  `Scene::view` (rows right, up and forward, with right = forward × up), `Scene::clip`,
+  `Scene::eye`, `Scene::cam_fwd` and `Scene::ortho` for the scene's raster aspect ratio. A
+  perspective camera's near plane is 1/10,000 of the eye-to-target distance and it has no far
+  plane; an orthographic camera's depth range holds the scene's drawn vertices, so it is applied
+  again after the drawn set changes (a moved vertex, a changed index or a material made visible).
+  `apply` leaves the index order as it is, and the rasterizer blends the transparent range in that
+  order, so a caller that sorts transparent triangles by depth sorts them again for a new view.
+  A fit checks its points against the basis of the camera it returns, whose eye is rounded to
+  `f64`: an orthographic camera that the rounding leaves short of a point is widened around the
+  same target, and a perspective camera that leaves a point outside its view or short of its near
+  plane is an error. A fit whose `f32` transform, as `apply` writes it for an image of the given
+  aspect ratio, would clip a point is an error too; the check covers points and clip rows that fit
+  `f32`, and a scene fit is an error if its transforms fail `apply`'s checks at the given aspect
+  ratio, including an orthographic depth scale that is not normal in `f32`, or if the drawn points'
+  projected extent on either image axis collapses in `f32` but differs in `f64`. An orthographic camera's depth row
+  leaves out the eye's offset, so a distant eye keeps the depth order of nearby surfaces. Bounds that are not finite or whose minimum is above the maximum, an
+  aspect ratio that is not positive and finite, a view direction that is zero or not finite, an
+  up direction that is zero, not finite or parallel to the view
+  (<https://registry.khronos.org/OpenGL-Refpages/gl2.1/xhtml/gluLookAt.xml>), a field of view
+  outside 0 to 180 degrees, an orthographic height that is not positive and finite, a scene with
+  no drawn vertex, and an eye, extent, transform or near plane outside `f64` or `f32` (or an eye
+  that rounds onto its target in `f64`, an eye that leaves the target short of the near plane in
+  the `f32` transforms, or an image axis whose clip row rounds to zero in `f32`) are a
+  `RenderError::BadCamera`. `apply` leaves the scene as it was
+  on an error.
 - **Rendering.** `try_render(&scene, &limits)` returns a `Target` at the scene's raster size:
   premultiplied linear RGBA and the camera-space depth of the nearest opaque surface, infinity where
   no opaque surface is drawn. `Scene::clip` maps world to clip space with reversed depth (a larger
@@ -58,8 +95,8 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   `TexInfo` gives a texture's offset, size and wrap modes (repeat, clamp or mirror). `sample` is a
   bilinear lookup with texel centers at +0.5.
 - **Shadow maps.** `try_shadow_maps(&mut scene, draft, &limits)` renders the light-space depth of
-  every triangle whose material casts shadows into one map per parallel or spot light, six per
-  point light and one orthographic map for the environment light's dominant direction, for every
+  every triangle whose material casts shadows into one map per parallel light, one per spot light
+  (six for a wide spot light, below), six per point light and one orthographic map for the environment light's dominant direction, for every
   light whose `shadow` is 0 or more. The shader compares each receiver with the nearest depth in the map
   (<https://developer.nvidia.com/gpugems/gpugems/part-ii-lighting-and-shadows/chapter-11-shadow-map-antialiasing>)
   over a jittered grid of 5 × 5 to 10 × 10 taps, each a bilinear comparison against the receiver's
@@ -94,8 +131,38 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   value the same way. Pixels with alpha of 1e-6 or less are left as they are. `try_render_cpu` renders and
   resolves by `Scene::ssaa`, and rejects a factor that does not divide the raster size before it
   renders.
-- **Limits.** `Limits` caps the raster pixels (2^24), the triangles of a scene (2^22), its vertices, used or not (3 × 2^22), the lights
-  (1024) and the coverage tests of the visibility, transparent and fallback passes (2^31). Preparation
+- **Auxiliary outputs.** `try_render_with_aux`, `try_resolve_aux` and `try_render_cpu_with_aux`
+  return the same color as `try_render`, `try_resolve` and `try_render_cpu`, bit for bit, and
+  `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
+  surface per pixel. `depth` is the surface's camera depth (`f32`, the units of `Scene::view`),
+  infinity where empty. `normal` is its unit normal in view space, `[0, 0, 0]` where empty: the
+  vertex normal interpolated in `f64`, with exact expansion terms through the transform on cancellation
+  (one of length 1e-20 or less is read as `[0, 0, −1]`),
+  reversed on a back face, turned by the inverse transpose of the upper-left 3 × 3 of `Scene::view` and
+  normalized, so it stays perpendicular to the surface when the view scales axes unequally or
+  shears; normal textures are not applied. `part_id` is the `Scene::part_ids` entry of the
+  surface's triangle (`u32`), or `NO_PART` (`u32::MAX`) where empty; a triangle cut by clipping keeps its ID. Only a fragment that
+  adds alpha above 0 can be the surface: the nearest opaque surface drawn at the pixel, including
+  the one found under a discarded fragment, or a nearer transparent fragment; of several such
+  fragments the nearest is kept. Equal `f32` camera depths are compared in `f64` with a rounding
+  bound and an exact expansion fallback. Normalized depths are compared by cross-multiplying
+  their total original-vertex weights, without the view translation during rendering.
+  Equal normalized depths keep the earlier surface.
+  `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
+  resolve copies the depth, normal and part ID of one subsample of each block, the one with the
+  smallest depth (the first in row-major order on ties), so it does not average depths across
+  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it. The auxiliary
+  resolve does not allocate a mean-depth buffer.
+  `try_render_with_aux` and `try_render_cpu_with_aux` need one part ID per triangle, none of them
+  `NO_PART`, and, for a scene with a triangle, a view whose upper-left 3 × 3 is invertible.
+  `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
+  does, and planes that each hold width × height values. The other functions do not read
+  `Scene::part_ids` and do not allocate the planes.
+- **Limits.** `Limits` caps the raster pixels (`MAX_RENDER_PIXELS`, 2^24), the triangles of a
+  scene (`MAX_RENDER_TRIANGLES`, 2^24), its vertices, used or not (`MAX_RENDER_VERTICES`, 2^24), the lights
+  (1024) and the coverage tests of the visibility, transparent and fallback passes (`MAX_RENDER_WORK`, 2^31).
+  `Limits::check` and `Limits::check_geometry` give the error for a raster size or a triangle and
+  vertex count without allocating. A failed screen-triangle reservation returns `OutOfMemory`. Preparation
   counts every clipped triangle's bounding-box pixels plus one per triangle; fallback tests count
   during rendering. `try_render`, `try_render_cpu` and
   `try_shadow_maps` check the scene first and return a `RenderError` before they allocate a target
@@ -123,14 +190,54 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   division by alpha overflows, and changes no pixel then; the error names the first such pixel. The renderer holds 40 bytes per raster
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
   scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
-  (a discard flag and a candidate fragment) while its opaque pixels are shaded. Targets, images,
-  shadow maps and the working buffers that grow with the raster or the vertex or triangle count
-  are reserved fallibly: when a reservation fails, the `try_` function returns `OutOfMemory`. A
-  triangle's clipped polygon, at most nine corners, and the shadow pass's lists of lights and
-  maps, a few entries per light, are allocated as usual. The search for a
+  (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
+  outputs, each active band holds `size_of::<Option<AuxSurface>>()` bytes per pixel for depth
+  comparisons (currently 56) and another 16 bytes per pixel during fallback shading for triangle
+  indices and weights. The auxiliary planes hold
+  20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
+  for the resolve. The byte check reserves the 72 band bytes for every raster pixel, for a total
+  of 136 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
+  `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
+  returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
+  `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for
+  a plane of the wrong length. Targets, images, auxiliary planes, shadow maps and the working
+  buffers that grow with the raster or the vertex or triangle count are reserved fallibly: when a
+  reservation fails, the `try_` function returns `OutOfMemory`. A triangle's clipped polygon, at
+  most nine corners, and the shadow pass's lists of lights and maps, a few entries per light, are
+  allocated as usual. The search for a
   surviving fragment under discarded opaque pixels visits each opaque triangle's bounding box
   once more, so it runs no more coverage tests than the visibility pass. Its tests count toward
   `max_work`, and it can return `TooMuchWork` after the target is allocated.
+- **wasm32.** `tests/it/headless.rs` renders a scene lit by an environment from `craft-pbr`, with
+  shadow maps, an alpha-masked card and a blended card, natively and as a wasm32 module under
+  Node.js. The shadow texels, the depth and the encoded image at 8 bits per channel hash to the
+  same constants on x86_64 Linux and in the module; other targets run only its coverage and
+  behavior checks. Natively, Rust's `acos`, `atan2`, `exp2`, `log2`, `powf`, `sin` and `cos` call
+  the platform's math library, and on wasm32 they call Rust's own, so the encoded `f32` colors
+  can differ by a few units in the last place. With
+  `wasm-bindgen-test-runner` of the `wasm-bindgen` version in `Cargo.lock` on the path:
+
+  ```sh
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+    cargo test -p craft-raster3d --target wasm32-unknown-unknown --test it headless::
+  ```
+
+  The `headless_scene` example renders the same scene as a program. Built for wasm32, it is a
+  module with no imports that exports `main` and its memory. An ignored
+  test in `tests/it/headless.rs` checks its import list with `craft-wasm`, runs it in `wasmi`, and
+  requires both hashes to match and the memory to stay at or under 128 pages (8 MiB). The module
+  must be at least as new as every file in `src`, craft-pbr's sources in `../pbr/src` (except
+  `convert_materialx.rs` and `convert_mesh.rs`, which the example does not build), the example,
+  and `tests/it/headless/scene.rs`. Rebuild the example after changing any of those files. Run
+  these commands from the workspace root:
+
+  ```sh
+  cargo build -p craft-raster3d --release --target wasm32-unknown-unknown --example headless_scene
+  CRAFT_RASTER3D_HEADLESS_WASM="$PWD/target/wasm32-unknown-unknown/release/examples/headless_scene.wasm" \
+    cargo test -p craft-raster3d --test it headless:: -- --ignored
+  ```
+
+  This path assumes the default target directory; with `CARGO_TARGET_DIR` set, the module is under that directory instead.
 - **Features.** `parallel` rasterizes bands of rows, resolves and encodes rows and pixels, and
   renders shadow maps on several threads with rayon. The default build is serial and builds for
   `wasm32-unknown-unknown`. Every output is the same either way. When several bands of rows or
@@ -145,7 +252,11 @@ The renderer comes from EffectCraft's `crates/render/src/three_d/adv.rs` (`resol
 `2f16feb12f`. `tests/it/differential.rs` runs a copy of EffectCraft's code with the alpha-mask
 change of storytold/effectcraft#4075 applied on the scenes in that module, and for those scenes
 every shadow texel, raster pixel, depth, resolved pixel and encoded pixel matches EffectCraft's bit
-for bit. Each test prints the FNV-1a hashes of both sides' outputs. Other valid scenes can differ
+for bit, except colors lit by a spot light: the cone test normalizes the spot axis, so where its
+`f32` length is not exactly 1 a spot-lit channel can differ by about 1e-6. In that module's lit
+scenes, 17 to 155 raster pixels differ at 1× supersampling and 268 at 2×, by at most 1.32e-6,
+and the tests allow 2e-6. Each test prints the
+FNV-1a hashes of both sides' outputs. Other valid scenes can differ
 through the changes listed below, for example where triangles leave the guard band or reach the
 far plane, where depth-range crossings lie within 1/4096 of an edge from its inside corner, where
 texture coordinates times the texture's width or height reach 2^23 in magnitude, where normals'
@@ -206,7 +317,7 @@ Changes from those files:
   sign kept, as CSS Color 4's conversion code does. EffectCraft put every negative value on the
   linear segment, so red −0.25 encoded to −3.23 instead of about −0.537.
 - A normal whose squared length overflows `f32`, and the direction to a point or spot light whose
-  squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
+  coordinate difference or squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
   infinite length, so the surface took no direct light.
 - A caster corner or a receiver whose light-space coordinate times the map's focal length overflows
   `f32` is projected in `f64`. EffectCraft's map coordinates for it were infinite.
@@ -261,7 +372,8 @@ Changes from those files:
 - A parallel or spot light's direction, and the environment light's direction when it is not
   zero, must be unit length within 0.001. EffectCraft shaded with the direction as given and
   normalized it for the shadow map, so a direction of another length scaled the light and changed
-  a spot light's cone without changing its shadow.
+  a spot light's cone without changing its shadow. The cone test here uses the spot axis
+  normalized, as the shadow map does.
 - A triangle on the far end of the depth range (normalized device z of 0) is drawn. EffectCraft
   read a depth of 0 as an empty pixel and dropped it.
 - `try_render` returns an error for a shadow mark that names a map that does not exist.
@@ -281,11 +393,41 @@ Changes from those files:
   EffectCraft's `camera::basis_view`.
 - Bands, rows, pixels and shadow maps run on several threads only with the `parallel` feature.
 
+The camera fit comes from PdfCraft's `crates/prc-render/src/render.rs` (`Camera::fit`,
+`Camera::fit_meshes`, `Bounds`) and `src/vec3.rs`, at `4f23ee1c1`, and the render ceilings from
+its `MAX_RENDER_PIXELS` and `MAX_RENDER_WORK` and its 2^24 triangle and vertex ceilings. On
+the fixtures in `tests/it/camera.rs`, which runs a copy of PdfCraft's code on the same inputs, every
+fitted camera's eye, target, up direction and projection match PdfCraft's bit for bit. Other inputs
+can differ, for example an up direction small enough that PdfCraft's cross product rounds (see the
+list below). Changes from those files:
+
+- `Camera::fit_scene` frames the vertices of a `Scene`'s drawn triangles in place of PdfCraft's
+  meshes, and `Camera::apply` writes the camera into the scene's `f32` transforms. PdfCraft
+  projects in `f64` inside its own rasterizer and does not clip an orthographic view in depth.
+- `Bounds::radius` halves each side before taking the diagonal. PdfCraft took the whole diagonal,
+  which overflowed for a box wider than `f64`'s largest value, and then framed it as a box of
+  radius 1, with the eye inside the box. A box whose half-diagonal still overflows is an error.
+- Bounds that are not finite or whose minimum is above the maximum are errors, and so is an up
+  direction that is not finite. An up direction whose cross product with the view overflows is
+  normalized first; PdfCraft refused it. An up direction whose largest component is below 1e-150
+  is also normalized first, so the cross product's terms do not round in the subnormal range.
+- A fit checks its points against the basis of the camera it returns. PdfCraft checked only that
+  the camera has a basis, so far from the origin, where rounding the eye turns the view, its camera
+  could miss points it was fitted to: for a box from `[1e16, -1, 0]` to `[1e16, 1, 0]` seen
+  orthographically along `[1, 1, 0]` with +z up in a square image, its view leaves two corners
+  out. Here such an orthographic camera is widened around the same target and such a perspective
+  camera is an error; either is an error when its `f32` transform would clip a point.
+- `Camera::apply` refuses an image axis whose clip row rounds to zero in `f32`.
+- Each error is a `CameraError` variant inside `RenderError::BadCamera` in place of PdfCraft's
+  message string.
+
 ## Migration
 
 EffectCraft replaces `adv::raster::render` with `try_render`, `adv::resolve` with `try_resolve`,
 `adv::encode` with `try_encode`, `adv::render_cpu` with `try_render_cpu`, and
 `raster::shadow_maps` with `try_shadow_maps`, and maps a `RenderError` to a render failure. Its
-scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`.
+scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`
+plus `part_ids`. A struct literal for the baseline renderers sets `part_ids: Vec::new()`; a caller
+of the auxiliary renderers supplies one ID per triangle.
 The BRDF and the environment BRDF stay as they are here until a separate change moves them to
 `craft-pbr`, whose results differ (a roughness floor of 0.032 and a clamped environment BRDF).

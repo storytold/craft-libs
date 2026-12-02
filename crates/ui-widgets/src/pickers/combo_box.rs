@@ -38,6 +38,7 @@ fn text_key() -> TextKey<String> {
 /// list put in, and the option text the open list previews.
 #[derive(Clone, Default)]
 struct Typing {
+    edit_target: Option<egui::IdSalt>,
     draft: Option<String>,
     keyed: Option<Keyed>,
     /// The option text the preview shows; a pass reports a preview only when this changes.
@@ -92,6 +93,7 @@ pub struct ComboBox<'a> {
     /// Shown while the text is empty.
     #[prop(into)]
     placeholder: Option<Label>,
+    edit_target: Option<egui::IdSalt>,
     /// Adds the host's content to each option's row.
     #[prop(func = "Fn(&String, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, String>>,
@@ -113,12 +115,23 @@ impl<'a> ComboBox<'a> {
             value,
             options,
             placeholder: None,
+            edit_target: None,
             decorate: None,
             empty: String::new(),
             preview: Preview::Unchanged,
             compact: false,
         }
         .label(label)
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal, and closes the list with the option it previews, so a later Enter does not
+    /// commit either to the new target. The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// Previews `text`, led by the pointer or by the keys. The pass reports it only when the previewed text changes,
@@ -144,6 +157,7 @@ impl<'a> ComboBox<'a> {
     fn text_options(&self) -> TextOptions {
         let mut options = TextOptions::new();
         options.placeholder = self.placeholder.clone();
+        options.edit_target = self.edit_target;
         options
     }
 
@@ -237,13 +251,16 @@ impl Component for ComboBox<'_> {
         let list = cx.popup("options");
         let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
         let typing = cx.memory::<Typing>();
+        let target_changed = typing.edit_target != self.edit_target;
+        typing.edit_target = self.edit_target;
         let by_keys = typing.keyed.as_ref().is_some_and(|keyed| draft.as_ref() == Some(&keyed.shown));
-        let changed = !by_keys && typing.draft != draft;
-        if changed {
+        if target_changed || (!by_keys && typing.draft != draft) {
             typing.keyed = None;
             typing.draft.clone_from(&draft);
-        }
-        if changed {
+            if target_changed {
+                // A list opened directly can have an option preview without a typed filter.
+                self.end_preview(cx);
+            }
             match &draft {
                 Some(text) if self.matches_any(cx, text) => list.open(cx),
                 _ => list.close(cx),
