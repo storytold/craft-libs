@@ -45,7 +45,8 @@ fn main() {
         let details = registry.printer_details(id).unwrap();
         assert_eq!(details.id, *id);
         assert!(details.formats.contains(&DocumentFormat::Pdf));
-        let result = registry.submit_job(SubmitRequest::new(Document::pdf(PDF), job(Some(id))).with_consent(confirmed)).unwrap();
+        let result =
+            registry.submit_job_with_details(SubmitRequest::new(Document::pdf(PDF), job(Some(id))).with_consent(confirmed), Some(details)).unwrap();
         assert!(result.job.is_some());
         assert_eq!(result.backend, "ipp");
     }
