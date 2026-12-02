@@ -544,10 +544,12 @@ fn keep_attributes(stage: &File, stage_path: &Path, replaced: Option<(&Path, &st
 #[cfg(windows)]
 const MAX_ZONE_IDENTIFIER_BYTES: u64 = 64 * 1024;
 
-/// The alternate data stream `stream` of the file at `path` (`path:stream`).
+/// The alternate data stream `stream` of the file at `path` (`path:stream`). A bare name is named
+/// through the current folder (`.\c:stream`): `c:stream` would be a path on drive C.
 #[cfg(windows)]
 fn data_stream(path: &Path, stream: &str) -> PathBuf {
-    let mut named = path.as_os_str().to_owned();
+    let bare = path.parent().is_some_and(|dir| dir.as_os_str().is_empty());
+    let mut named = if bare { Path::new(".").join(path).into_os_string() } else { path.as_os_str().to_owned() };
     named.push(":");
     named.push(stream);
     PathBuf::from(named)
