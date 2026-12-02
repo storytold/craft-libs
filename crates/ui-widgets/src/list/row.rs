@@ -321,6 +321,18 @@ impl From<f32> for RowProgress {
     }
 }
 
+/// How a row with progress lays out its bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ProgressLayout {
+    /// The bar in a line of its own under the label and the detail, on the list's row.
+    #[default]
+    Line,
+    /// A job card: the row a lifted card with rounded corners, the bar between the label and the detail, as a job
+    /// list reads a job by its name, its bar, then its status.
+    Card,
+}
+
 /// One row of a list.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ListRow<'a> {
@@ -465,6 +477,10 @@ pub struct ListRow<'a> {
     /// (`ListRow::row_height` counts the detail only). A screen reader reads the percentage in the row's description.
     #[prop(into)]
     pub(super) progress: Option<RowProgress>,
+    /// Where the progress bar stands and whether the row is a card ([`ProgressLayout`]).
+    #[style_key]
+    #[prop]
+    pub(super) progress_layout: ProgressLayout,
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
     pub(super) accessible_name: Option<String>,
@@ -654,6 +670,7 @@ impl<'a> ListRow<'a> {
             hue: None,
             document: None,
             progress: None,
+            progress_layout: ProgressLayout::Line,
             accessible_name: None,
             spacer: false,
             separator: false,

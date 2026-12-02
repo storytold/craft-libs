@@ -141,7 +141,8 @@ pub enum DockMenuOrder {
     #[default]
     HostFirst,
     /// The dock's rows, closing first, then floating and maximizing, a separator, then the host's rows: FilmCraft's
-    /// panel menus.
+    /// panel menus. A host row keyed `close` or `closeOthers` ([`PanelRow::keyed`](crate::menu::PanelRow::keyed)) is
+    /// listed with the closing rows, so a panel that closes its document in place of itself keeps them first.
     DockFirst,
 }
 
