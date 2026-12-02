@@ -65,6 +65,26 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
     }
 }
 
+/// Scaling every control point preserves both step and linear interpolation. The
+/// product of two varying envelopes is not in general representable by one curve.
+fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+    let (gain, scale) = match (inner, outer) {
+        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
+        _ => return None,
+    };
+    let scaled = |value: f64| {
+        let product = value * scale;
+        product.is_finite().then_some(product)
+    };
+    match gain {
+        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
+        Gain::Varying { linear, points } => {
+            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
+            Some(Gain::Varying { linear: *linear, points })
+        }
+    }
+}
+
 struct R<'a> {
     report: &'a mut Report,
     options: super::ReadOptions,
@@ -315,8 +335,17 @@ impl R<'_> {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) {
-                    self.gain(c, len, rate)
+                // Older Craft writers used the MonoAudioPan ID for gain, with a single
+                // Amplitude parameter. Real pan automation must never change clip gain.
+                let parameters = c.objs(pid::PARAMETERS);
+                let legacy_gain =
+                    op == Some(def::MONO_AUDIO_PAN) && matches!(parameters, [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+                let gain = if op == Some(def::MONO_AUDIO_GAIN) || legacy_gain {
+                    let gain = self.gain(c, len, rate);
+                    if gain.is_none() {
+                        self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
+                    }
+                    gain
                 } else {
                     self.report.warn("effects other than audio gain are not imported (their first input is used)");
                     None
@@ -326,7 +355,15 @@ impl R<'_> {
                 fit(&mut items, len);
                 if let Some(g) = gain {
                     match items.as_mut_slice() {
-                        [CItem::Clip(cl)] => cl.gain = Some(g),
+                        [CItem::Clip(cl)] => match &cl.gain {
+                            None => cl.gain = Some(g),
+                            Some(inner) => match compose_gain(inner, &g) {
+                                Some(combined) => cl.gain = Some(combined),
+                                None => self
+                                    .report
+                                    .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
+                            },
+                        },
                         _ => self.report.warn("audio gain around several clips was not imported"),
                     }
                 }
@@ -366,11 +403,7 @@ impl R<'_> {
     }
 
     fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og
-            .objs(pid::PARAMETERS)
-            .iter()
-            .find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))
-            .or_else(|| og.objs(pid::PARAMETERS).first())?;
+        let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
         if p.class == cls::CONSTANT_VALUE {
             return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
         }
