@@ -240,11 +240,15 @@ const OWN_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// a window manager reads them as it takes the window on, to place the box over the app window, keep it over it and
 /// leave it off the taskbar and dock (GNOME's does all three for a dialog, and keeps zenity's own type, a normal
 /// window's, out on the screen's centre with an entry of its own). If the box maps without them, the crate sets them
-/// then, which keeps the box over the app window at least.
+/// then, which keeps the box over the app window at least. Before the box maps the crate also moves it over the app
+/// window, with no position hint: xfwm4 (Xfce) puts a new window still at the screen's origin at the screen's centre,
+/// and centres a dialog that comes with a position on its parent; the others place a dialog by its parent either way.
 mod owner {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, MapState, PropMode, Window};
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, EventMask, MapState, PropMode, Window,
+    };
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
@@ -314,6 +318,9 @@ mod owner {
             if self.value(window, self.atoms[0], AtomEnum::CARDINAL.into()) == Some(self.pid) && !self.windows.contains(&window) {
                 self.windows.push(window);
                 self.mark(window);
+                if !self.mapped(window) {
+                    self.centre(window);
+                }
             }
         }
 
@@ -326,6 +333,20 @@ mod owner {
             if self.value(window, type_atom, AtomEnum::ATOM.into()) != Some(dialog) {
                 let _ = self.connection.change_property32(PropMode::REPLACE, window, type_atom, AtomEnum::ATOM, &[dialog]);
             }
+            let _ = self.connection.flush();
+        }
+
+        /// Moves `window`, not yet mapped, to the middle of the parent, with no position hint, so it doesn't come at the
+        /// screen's origin (see the module).
+        fn centre(&self, window: Window) {
+            let geometry = |window: Window| self.connection.get_geometry(window).ok()?.reply().ok();
+            let (Some(own), Some(parent)) = (geometry(window), geometry(self.parent)) else { return };
+            let Some(at) = self.connection.translate_coordinates(self.parent, self.root, 0, 0).ok().and_then(|cookie| cookie.reply().ok()) else {
+                return;
+            };
+            let x = i32::from(at.dst_x) + (i32::from(parent.width) - i32::from(own.width)) / 2;
+            let y = i32::from(at.dst_y) + (i32::from(parent.height) - i32::from(own.height)) / 2;
+            let _ = self.connection.configure_window(window, &ConfigureWindowAux::new().x(x.max(1)).y(y.max(1)));
             let _ = self.connection.flush();
         }
 
