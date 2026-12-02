@@ -178,6 +178,34 @@ fn scope_areas_list_every_command_under_a_panel() {
     assert!(application.iter().all(|row| timeline.contains(row)), "the panel lists what Application lists: {application:?} {timeline:?}");
 }
 
+/// A panel scope registered with a label is shown and searched by that label, and a binding made in it keeps the
+/// scope's id, so saved shortcuts do not change when the panel is renamed for its users.
+#[trial]
+fn a_labelled_panel_scope_shows_and_searches_its_label_and_keeps_its_id() {
+    let script = Scope::new("Script").expect("a scope name");
+    let catalog = vec![
+        CommandDef::new("script.addLine", "Add Line", script.clone()).with_default(Binding::parse("Cmd+L").expect("a chord")),
+        CommandDef::new("file.save", "Save", Scope::app()),
+    ];
+    let keymap = Keymap::new(catalog, Scopes::new().with_labelled_panel("Script", "Lined Script"), Platform::Mac);
+    let mut options = fixture::options();
+    options.area_tabs = true;
+    let mut rig = Rig::new(keymap, options, None);
+    let tabs = rig.names_with(Role::TAB, "");
+    assert!(tabs.iter().any(|tab| tab == "Lined Script Panel"), "Show names the panel by its label: {tabs:?}");
+    assert!(!tabs.iter().any(|tab| tab == "Script Panel"), "and not by its id: {tabs:?}");
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("Lined");
+    rig.fixture.idle(2);
+    assert!(!rig.names_with(Role::ROW, "Add Line").is_empty(), "searching the label finds the panel's command");
+    assert!(rig.names_with(Role::ROW, "Save").is_empty(), "and not an application command");
+    let shared = rig.shared.borrow();
+    let bindings = shared.km.bindings(&CommandRef::from("script.addLine"));
+    assert!(!bindings.is_empty(), "the panel command keeps its binding");
+    assert!(shared.km.bindable(&CommandRef::from("script.addLine")).is_some_and(|b| b.scope.as_str() == "Script"), "its scope is still the id");
+}
+
 /// Show as tabs is a tab list named like the Show select it replaces.
 #[trial]
 fn area_tabs_are_named_show() {

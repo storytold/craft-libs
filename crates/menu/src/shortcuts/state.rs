@@ -55,7 +55,7 @@ impl Env<'_> {
         for h in holders {
             let label = self.label(&h.command);
             let s = match &h.binding.scope {
-                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.segment(scope.as_str()))),
+                Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.panel_name(self.keymap.scopes(), scope.as_str()))),
                 None => label,
             };
             if !out.contains(&s) {
@@ -764,7 +764,9 @@ impl DialogState {
             };
             let label = env.label(command);
             let target = match env.keymap.bindable(command) {
-                Some(entry) => fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(old.scope_or(&entry.scope)))),
+                Some(entry) => {
+                    fill!(env, label_scope, ("label", &label), ("scope", &env.text.scope_name(env.keymap.scopes(), old.scope_or(&entry.scope))))
+                }
                 None => label,
             };
             conflict.text = fill!(

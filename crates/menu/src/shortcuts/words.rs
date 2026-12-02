@@ -361,8 +361,14 @@ impl Say {
         keymap.bindable(command).map_or_else(|| command.id.clone(), |b| self.command(b))
     }
 
-    /// A scope's name: Application, else the Host's row for the scope.
-    pub(crate) fn scope_name(&self, scope: &craft_keymap::Scope) -> String {
-        if scope.is_app() { self.words.application.as_str().to_owned() } else { self.segment(scope.as_str()).into_owned() }
+    /// A scope's name: Application, else the Host's row for the scope's label ([`Say::panel_name`]).
+    pub(crate) fn scope_name(&self, scopes: &craft_keymap::Scopes, scope: &craft_keymap::Scope) -> String {
+        if scope.is_app() { self.words.application.as_str().to_owned() } else { self.panel_name(scopes, scope.as_str()) }
+    }
+
+    /// A panel scope as the editor shows it: the Host's row for the label the scopes give it, else for its name. The
+    /// name stays the scope's id in bindings.
+    pub(crate) fn panel_name(&self, scopes: &craft_keymap::Scopes, name: &str) -> String {
+        self.segment(scopes.label(name)).into_owned()
     }
 }
