@@ -95,6 +95,8 @@ impl Outcome for CropBarOutput {
 /// - Straighten is greyed while the document is [upright](CropDocument::upright).
 /// - With [`delete_forced`](Self::delete_forced) the Delete Cropped Pixels check box is greyed and checked, and
 ///   [`CropSettings::delete_pixels`] is left as it is (the document's mode decides, not the user's option).
+/// - With [`content_aware`](Self::content_aware) off the Fill select's Content-Aware Fill entry is greyed (the host
+///   decides by the active layer); [`CropSettings::fill`] is left as it is.
 /// - **Keyboard and AccessKit:** the list is a select named "Crop ratio" with the chosen entry as its value; the
 ///   fields are named Width, Height and Resolution; the Straighten toggle has its pressed state; the menus
 ///   open with Enter or Space.
@@ -128,6 +130,9 @@ pub struct CropBar<'a> {
     /// on.
     #[prop]
     no_background: bool,
+    /// Content-Aware Fill can be picked in the Fill select (on by default).
+    #[prop]
+    content_aware: bool,
 }
 
 impl<'a> CropBar<'a> {
@@ -144,13 +149,25 @@ impl<'a> CropBar<'a> {
             selection_chosen: false,
             delete_forced: false,
             no_background: false,
+            content_aware: true,
         }
     }
 
     /// Shows the bar's children.
     pub fn show(self, ui: &mut Ui) -> CropBarOutput {
-        let Self { settings, document, user_presets, straighten, help, can_reset, selection_entry, selection_chosen, delete_forced, no_background } =
-            self;
+        let Self {
+            settings,
+            document,
+            user_presets,
+            straighten,
+            help,
+            can_reset,
+            selection_entry,
+            selection_chosen,
+            delete_forced,
+            content_aware,
+            no_background,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<CropBarWords>();
         let units = env.units();
@@ -200,7 +217,10 @@ impl<'a> CropBar<'a> {
             Checkbox::new(delete).enabled(!delete_forced).label(words.delete_pixels.clone()).show(ui);
             let deletes = settings.delete_pixels || delete_forced;
             let background = if deletes && !no_background { words.fill_background.clone() } else { words.fill_transparent.clone() };
-            let fills = [Entry::new(CropFill::Background, background), Entry::new(CropFill::ContentAware, words.fill_content_aware.clone())];
+            let fills = [
+                Entry::new(CropFill::Background, background),
+                Entry::new(CropFill::ContentAware, words.fill_content_aware.clone()).enabled(content_aware),
+            ];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
                 let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
                 if let Some(fill) = pick.value().copied() {
