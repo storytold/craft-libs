@@ -715,13 +715,8 @@ impl Mesh {
     }
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count. Leaves this mesh unchanged when [`Mesh::try_append`] fails.
-    pub fn append(&mut self, other: &Mesh) {
-        let _ = self.try_append(other);
-    }
-
-    /// [`Mesh::append`], or an error when an index of `other` is out of range or a rebased
-    /// index or submesh range would not fit in `u32`. When only one side has normals, UVs or
+    /// this mesh's material count. Returns an error when an index of `other` is out of range or
+    /// a rebased index or submesh range would not fit in `u32`. When only one side has normals, UVs or
     /// tangents for every vertex, the other side gets them (computed normals and tangents, zero
     /// UVs), so the attribute arrays stay as long as the positions. A side with submeshes and no
     /// material list gets one unnamed material. The copies and the arrays that grow are reserved
@@ -733,7 +728,7 @@ impl Mesh {
     /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
     /// triangles, and each submesh range must lie inside its own mesh's indices. Diagonal
     /// entries of a mesh without triangles are dropped.
-    pub fn try_append(&mut self, other: &Mesh) -> Result<()> {
+    pub fn append(&mut self, other: &Mesh) -> Result<()> {
         if let Some(bad) = other.indices.iter().find(|&&i| i as usize >= other.positions.len()) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", other.positions.len())));
         }
@@ -2322,7 +2317,7 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-        /// A smaller triangle cap for [`Mesh::try_append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
+        /// A smaller triangle cap for [`Mesh::append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
         pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
 
@@ -2862,7 +2857,7 @@ mod tests {
         assert_eq!(seam.wire_edges()[0].len(), 6);
         // Appending keeps each side's diagonals on its own triangles.
         let mut a = Mesh::from_parts(m.positions.clone(), None, m.uvs.clone(), vec![0, 1, 2], "A").unwrap();
-        a.append(&m);
+        a.append(&m).unwrap();
         assert_eq!(a.diagonals, vec![0, 0b100, 0b001]);
         assert_eq!(crate::primitives::plane(1.0, 2).wire_edges()[0].len(), 12, "a 2×2 grid of quads has 12 edges");
         // Subdividing hides both halves of the diagonal and nothing else: 16 edges less 2.
@@ -3185,7 +3180,7 @@ mod tests {
     fn append_offsets_indices_and_materials() {
         let mut a = quad();
         let b = quad();
-        a.append(&b);
+        a.append(&b).unwrap();
         assert_eq!(a.indices[6], 4);
         assert_eq!(a.submeshes[1].material, 1);
         assert_eq!(a.submeshes[1].start, 6);
@@ -3193,10 +3188,10 @@ mod tests {
         // Colors on one side only: the other side's vertices become white.
         let mut red = quad();
         red.colors = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 4];
-        a.append(&red);
+        a.append(&red).unwrap();
         assert_eq!(a.colors.len(), 12);
         assert_eq!((a.colors[0], a.colors[8]), (Vec4::ONE, Vec4::new(1.0, 0.0, 0.0, 1.0)));
-        a.append(&quad());
+        a.append(&quad()).unwrap();
         assert_eq!(a.colors[15], Vec4::ONE);
         a.validate().unwrap();
         a.colors.pop();
@@ -3211,24 +3206,24 @@ mod tests {
         bare.uvs.clear();
         bare.tangents.clear();
         let mut a = quad();
-        a.append(&bare);
+        a.append(&bare).unwrap();
         a.validate().unwrap();
         assert_eq!((a.positions.len(), a.normals.len(), a.uvs.len(), a.tangents.len()), (8, 8, 8, 8));
         assert_eq!(a.uvs[4..], [Vec2::ZERO; 4]);
         let mut b = bare.clone();
-        b.append(&quad());
+        b.append(&quad()).unwrap();
         b.validate().unwrap();
         assert_eq!((b.positions.len(), b.normals.len(), b.uvs.len(), b.tangents.len()), (8, 8, 8, 8));
         // Neither side has any: the result has none either.
         let mut c = bare.clone();
-        c.append(&bare);
+        c.append(&bare).unwrap();
         assert_eq!((c.positions.len(), c.normals.len(), c.uvs.len(), c.tangents.len()), (8, 0, 0, 0));
         // An index past the other mesh's vertices would point into this one after rebasing.
         let mut broken = quad();
         broken.indices[0] = 4;
         let before = quad();
         let mut d = quad();
-        assert!(d.try_append(&broken).is_err());
+        assert!(d.append(&broken).is_err());
         assert_eq!(d, before);
     }
 
@@ -3237,10 +3232,10 @@ mod tests {
         let mut a = quad();
         a.tangents.clear();
         let before = a.clone();
-        a.append(&Mesh::default());
+        a.append(&Mesh::default()).unwrap();
         assert_eq!(a, before);
         let mut e = Mesh::default();
-        e.append(&before);
+        e.append(&before).unwrap();
         assert_eq!((e.positions.len(), e.normals.len(), e.uvs.len(), e.tangents.len()), (4, 4, 4, 0));
     }
 
@@ -3250,12 +3245,12 @@ mod tests {
         let mut unnamed = quad();
         unnamed.materials.clear();
         let mut a = unnamed.clone();
-        a.append(&quad());
+        a.append(&quad()).unwrap();
         a.validate().unwrap();
         assert_eq!(a.materials, vec![String::new(), "Default".to_string()]);
         assert_eq!((a.submeshes[0].material, a.submeshes[1].material), (0, 1));
         let mut b = quad();
-        b.append(&unnamed);
+        b.append(&unnamed).unwrap();
         b.validate().unwrap();
         assert_eq!(b.materials, vec!["Default".to_string(), String::new()]);
         assert_eq!((b.submeshes[0].material, b.submeshes[1].material), (0, 1));
@@ -3277,11 +3272,11 @@ mod tests {
         // The two submesh names are copied first, then the two material names.
         for copies in 0..4 {
             fail_name_copy_after(Some(copies));
-            assert_eq!(m.try_append(&other), Err(GeomError::OutOfMemory("names")), "after {copies} copies");
+            assert_eq!(m.append(&other), Err(GeomError::OutOfMemory("names")), "after {copies} copies");
             assert_eq!(m, before, "after {copies} copies");
         }
         fail_name_copy_after(None);
-        m.try_append(&other).unwrap();
+        m.append(&other).unwrap();
         assert_eq!(m.materials, ["Default", "a", "b"]);
     }
 
@@ -3294,11 +3289,11 @@ mod tests {
         partial.submeshes.clear();
         let before = partial.clone();
         let mut m = partial.clone();
-        assert!(m.try_append(&quad()).is_err());
+        assert!(m.append(&quad()).is_err());
         assert_eq!(m, before);
         let mut m = quad();
         let before = m.clone();
-        assert!(m.try_append(&partial).is_err());
+        assert!(m.append(&partial).is_err());
         assert_eq!(m, before);
     }
 
@@ -3309,9 +3304,9 @@ mod tests {
         let mut m = mesh(2);
         let before = m.clone();
         let cap = GeomError::Invalid("the appended mesh has more than 5 triangles".into());
-        assert_eq!(m.try_append(&mesh(4)), Err(cap));
+        assert_eq!(m.append(&mesh(4)), Err(cap));
         assert_eq!(m, before);
-        m.try_append(&mesh(3)).unwrap();
+        m.append(&mesh(3)).unwrap();
         assert_eq!(m.triangle_count(), 5);
         APPEND_TRIANGLE_CAP.with(|cap| cap.set(None));
     }
@@ -3323,11 +3318,11 @@ mod tests {
         long.submeshes[0].count = 9;
         let before = long.clone();
         let mut m = long.clone();
-        assert!(m.try_append(&quad()).is_err());
+        assert!(m.append(&quad()).is_err());
         assert_eq!(m, before);
         let mut m = quad();
         let before = m.clone();
-        assert!(m.try_append(&long).is_err());
+        assert!(m.append(&long).is_err());
         assert_eq!(m, before);
     }
 
@@ -3336,10 +3331,10 @@ mod tests {
         let empty = Mesh { diagonals: vec![7], ..Mesh::default() };
         let mut m = quad();
         let before = m.clone();
-        m.try_append(&empty).unwrap();
+        m.append(&empty).unwrap();
         assert_eq!(m, before);
         let mut e = empty.clone();
-        e.try_append(&quad()).unwrap();
+        e.append(&quad()).unwrap();
         assert!(e.diagonals.is_empty());
     }
 

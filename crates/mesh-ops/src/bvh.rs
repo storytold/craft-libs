@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn matches_brute_force() {
-        let m = primitives::material_ball();
+        let m = primitives::material_ball().unwrap();
         let bvh = Bvh::new(&m);
         for i in 0..200 {
             let a = i as f32 * 0.731;

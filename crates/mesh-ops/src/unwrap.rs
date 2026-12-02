@@ -787,7 +787,7 @@ mod tests {
     #[test]
     fn torus_and_material_ball_unwrap() {
         check(primitives::torus(1.0, 0.3, 48, 24), 0.2);
-        let mut ball = primitives::material_ball();
+        let mut ball = primitives::material_ball().unwrap();
         ball.uvs.clear();
         auto_unwrap(&mut ball, 2.0, 1024).unwrap();
         for m in 0..ball.materials.len() {
