@@ -125,7 +125,10 @@ impl<'a> NavigateBar<'a> {
                 if let Some(value) = all_windows.as_mut() {
                     Checkbox::new(value.reborrowed()).label(words.navigate_zoom_all.clone()).tooltip(words.navigate_zoom_all_tip.clone()).show(ui);
                 }
-                Checkbox::new(Bind::bound(&mut options.scrubby_zoom)).label(words.navigate_scrubby_zoom.clone()).show(ui);
+                Checkbox::new(Bind::bound(&mut options.scrubby_zoom))
+                    .label(words.navigate_scrubby_zoom.clone())
+                    .tooltip(words.navigate_scrubby_zoom_tip.clone())
+                    .show(ui);
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),

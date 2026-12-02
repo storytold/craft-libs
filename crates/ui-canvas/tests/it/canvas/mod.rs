@@ -8,6 +8,9 @@ pub(crate) mod modal_wheel;
 
 pub(crate) mod navigate;
 
+#[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
+pub(crate) mod bar_scrubby_tooltip_tests;
+
 pub(crate) mod navigator;
 
 pub(crate) mod opacity_keys;
