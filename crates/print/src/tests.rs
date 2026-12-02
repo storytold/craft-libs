@@ -288,7 +288,7 @@ fn canceling_the_drivers_dialog_leaves_the_job_unchanged() {
             Ok(None)
         },
     );
-    assert_eq!(changed, Ok(false));
+    assert_eq!(changed, Ok(None));
     assert_eq!(job, before, "Cancel changes nothing");
     assert_eq!(opened_on, Some(("Plotter".to_string(), dev_mode(1))), "the dialog opened on the settings the seed gave");
 }
@@ -299,11 +299,11 @@ fn settings_the_dialog_returns_unchanged_leave_the_job_unchanged() {
     let mut job = Job { printer: Some("Plotter".into()), driver_settings: Some(DriverSettings::new("Plotter", dev_mode(1))), ..Job::default() };
     let before = job.clone();
     let changed = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone())));
-    assert_eq!(changed, Ok(false));
+    assert_eq!(changed, Ok(None));
     assert_eq!(job, before, "the earlier settings stay");
 
     let mut fresh = Job::default();
-    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(false));
+    assert_eq!(spool::dialog_via(&mut fresh, Some("Office".into()), |_, _| Ok(seed(3)), |_, seed| Ok(Some(seed.clone()))), Ok(None));
     assert_eq!(fresh, Job::default());
 
     // Earlier settings the driver can no longer read are replaced, even by unchanged ones, so the
@@ -311,7 +311,7 @@ fn settings_the_dialog_returns_unchanged_leave_the_job_unchanged() {
     let mut unreadable = before.clone();
     let opened = spool::Seed { dev_mode: dev_mode(3), replaces_unreadable: true };
     let changed = spool::dialog_via(&mut unreadable, None, |_, _| Ok(opened.clone()), |_, seed| Ok(Some(seed.clone())));
-    assert_eq!(changed, Ok(true));
+    assert!(matches!(changed, Ok(Some(_))));
     assert_eq!(unreadable.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(3))));
 }
 
@@ -328,14 +328,14 @@ fn the_drivers_dialog_sets_the_jobs_settings_for_its_printer() {
             Ok(Some(dev_mode(2)))
         },
     );
-    assert_eq!(changed, Ok(true));
+    assert!(matches!(changed, Ok(Some(_))));
     assert_eq!(opened_on.as_deref(), Some("Office"));
     assert_eq!(job.driver_settings, Some(DriverSettings::new("Office", dev_mode(2))), "a job for the default printer names it");
     assert_eq!(job.printer, None, "the job still prints on the default printer");
     assert_eq!(job.copies, 2);
 
     let mut named = Job { printer: Some("Plotter".into()), ..Job::default() };
-    assert_eq!(spool::dialog_via(&mut named, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(true));
+    assert!(matches!(spool::dialog_via(&mut named, Some("Office".into()), |_, _| Ok(seed(1)), |_, _| Ok(Some(dev_mode(2)))), Ok(Some(_))));
     assert_eq!(named.driver_settings, Some(DriverSettings::new("Plotter", dev_mode(2))), "the job's own printer, not the default");
 }
 
@@ -451,4 +451,55 @@ fn driver_settings_reach_only_the_windows_job() {
     assert_eq!(moved[7], "driver-settings=Office (east) (another printer: not used)");
     let none = spool::windows_preview(&job, None);
     assert_eq!(none[7], "driver-settings=Office (east) (no default printer: not used)");
+}
+
+/// Driver settings whose public fields set `color` (`dmColor`) and `duplex` (`dmDuplex`) when
+/// given, with a private part of `0xAB`.
+fn dialog_settings(color: Option<i16>, duplex: Option<i16>) -> rgb::DevMode {
+    let mut bytes = dev_mode_bytes(220, 8, 228, 0);
+    let mut fields = 0u32;
+    if let Some(color) = color {
+        fields |= 0x800;
+        bytes[92..94].copy_from_slice(&color.to_le_bytes());
+    }
+    if let Some(duplex) = duplex {
+        fields |= 0x1000;
+        bytes[94..96].copy_from_slice(&duplex.to_le_bytes());
+    }
+    bytes[72..76].copy_from_slice(&fields.to_le_bytes());
+    bytes[220..].fill(0xAB);
+    rgb::DevMode::from_bytes(bytes).unwrap()
+}
+
+/// storytold/pdfcraft#8986: the app learns the colour and two-sided choice made in the driver's
+/// dialog, so its own Grayscale box and two-sided choice show what the job will print.
+#[trial]
+fn the_driver_dialog_returns_its_colour_and_two_sided_choice() {
+    let mut job = Job { printer: Some("Office".into()), ..Job::default() };
+    let chosen = spool::dialog_via(&mut job, None, |_, _| Ok(seed(3)), |_, _| Ok(Some(dialog_settings(Some(1), Some(2)))));
+    assert_eq!(chosen, Ok(Some(DriverChoices { grayscale: Some(true), duplex: Some(Duplex::LongEdge) })));
+    assert_eq!(
+        job.driver_settings.as_ref().map(DriverSettings::choices),
+        Some(DriverChoices { grayscale: Some(true), duplex: Some(Duplex::LongEdge) })
+    );
+    let choices = |color, duplex| DriverSettings::new("Office", dialog_settings(color, duplex)).choices();
+    assert_eq!(choices(Some(2), Some(3)), DriverChoices { grayscale: Some(false), duplex: Some(Duplex::ShortEdge) });
+    assert_eq!(choices(Some(2), Some(1)).duplex, Some(Duplex::Off));
+    assert_eq!(choices(None, None), DriverChoices::default(), "fields the settings don't set are left to the driver");
+    assert_eq!(choices(Some(7), Some(9)), DriverChoices::default(), "values Windows doesn't define say nothing");
+}
+
+/// storytold/pdfcraft#8986: a grayscale job's dialog settings reach the driver with their public
+/// colour set to monochrome, the driver's private part and other fields as they were.
+#[trial]
+fn a_grayscale_jobs_dialog_settings_are_made_monochrome_and_nothing_else() {
+    for color in [Some(2), None] {
+        let chosen = dialog_settings(color, Some(2));
+        let grey = crate::dev_mode::monochrome(&chosen);
+        assert_eq!(crate::dev_mode::grey(&grey), Some(true));
+        assert_eq!(crate::dev_mode::duplex(&grey), Some(Duplex::LongEdge));
+        assert_eq!(grey.as_bytes().len(), chosen.as_bytes().len());
+        let changed: Vec<usize> = (0..chosen.as_bytes().len()).filter(|&i| grey.as_bytes()[i] != chosen.as_bytes()[i]).collect();
+        assert!(changed.iter().all(|i| (72..76).contains(i) || (92..94).contains(i)), "only dmFields and dmColor change: {changed:?}");
+    }
 }
