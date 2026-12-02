@@ -7,6 +7,9 @@ use crate::{GeomError, Result};
 /// An edge by the bits of its two end positions, the lower one first
 type EdgePositions = ([u32; 3], [u32; 3]);
 
+/// UVs a remap computed before changing the mesh: (vertex, UV) pairs, and one UV per corner
+type StagedUvs = (Vec<(usize, Vec2)>, Vec<Vec2>);
+
 /// A contiguous index range drawn with one material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubMesh {
@@ -541,8 +544,8 @@ impl Mesh {
     ///
     /// Returns an error and leaves the mesh unchanged when [`Mesh::validate`] fails, the vertex
     /// count plus six per material triangle exceeds 2^32, `m` is not a material of the mesh, a
-    /// submesh starts or ends inside a triangle, or another material also lists one of the
-    /// material's triangles.
+    /// submesh starts or ends inside a triangle, another material also lists one of the
+    /// material's triangles, or `f` returns a non-finite UV.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
         self.remap_material_uvs(m, false, |_, uv| f(uv))
     }
@@ -608,6 +611,9 @@ impl Mesh {
             }
         }
 
+        // `f` runs here, before the mesh changes, and the results are applied below.
+        let (per_vertex, per_corner_uvs) = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
+
         let mut duplicates = std::collections::HashMap::new();
         for k in material_triangles.iter().flat_map(|t| t * 3..t * 3 + 3) {
             let Some(&v) = self.indices.get(k) else { continue };
@@ -625,17 +631,17 @@ impl Mesh {
         let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
             // Each vertex once; a map without the centroid cannot split a vertex.
-            let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
-            vertices.sort_unstable();
-            vertices.dedup();
+            let mut vertices = Vec::with_capacity(per_vertex.len());
             let mut changed = false;
-            for &v in &vertices {
+            for (v, new) in per_vertex {
+                let v = u32::try_from(v).ok().and_then(|v| duplicates.get(&v).copied()).map_or(v, |copy| copy as usize);
                 if let Some(uv) = self.uvs.get_mut(v) {
-                    let new = f(Vec2::ZERO, *uv);
                     changed |= key(new) != key(*uv);
                     *uv = new;
                 }
+                vertices.push(v);
             }
+            vertices.sort_unstable();
             // A map that leaves every UV as it was keeps the stored tangents.
             if changed {
                 self.recompute_tangents_of(&material_triangles, &vertices);
@@ -646,14 +652,14 @@ impl Mesh {
         // Each corner is mapped from the UVs before any is replaced: new UVs are written at the
         // end. A vertex whose corners map to different UVs (a tile border under a piecewise map)
         // gets one copy per distinct result.
+        let mut per_corner_uvs = per_corner_uvs.into_iter();
         let mut first_uvs = vec![None; self.positions.len()];
         let mut splits: std::collections::HashMap<(usize, [u32; 2]), u32> = std::collections::HashMap::new();
         let mut new_uvs = Vec::new();
         for t in &material_triangles {
             let Some(tri) = self.tri(*t) else { continue };
-            let centroid = tri.iter().map(|v| self.uvs.get(*v).copied().unwrap_or_default()).sum::<Vec2>() / 3.0;
             for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
-                let uv = f(centroid, self.uvs.get(v).copied().unwrap_or_default());
+                let Some(uv) = per_corner_uvs.next() else { break };
                 let uv_key = key(uv);
                 let target = match first_uvs.get(v).copied().flatten() {
                     Some((first_key, _)) if first_key == uv_key => v as u32,
@@ -695,6 +701,48 @@ impl Mesh {
         vertices.dedup();
         self.recompute_tangents_of(&material_triangles, &vertices);
         Ok(())
+    }
+
+    /// The UVs `f` gives material `m`'s triangles, before a remap changes the mesh. With
+    /// `per_corner`, one per corner in corner order (the second list). Otherwise one per vertex
+    /// (the first list), in the order of the indices the vertices have once the vertices in
+    /// `shared` are copied: vertices kept in place ascending, then the copies in the order they
+    /// are made. A non-finite result would leave a mesh that [`Mesh::validate`] rejects, so it is
+    /// an error.
+    fn staged_uvs(
+        &self,
+        m: usize,
+        material_triangles: &[usize],
+        shared: &[bool],
+        per_corner: bool,
+        f: &impl Fn(Vec2, Vec2) -> Vec2,
+    ) -> Result<StagedUvs> {
+        let finite = |uv: Vec2| {
+            if uv.is_finite() { Ok(uv) } else { Err(GeomError::Invalid(format!("UV remap of material {m} gives a non-finite UV"))) }
+        };
+        let uv_of = |v: usize| self.uvs.get(v).copied().unwrap_or_default();
+        let triangles = || material_triangles.iter().filter_map(|t| self.tri(*t));
+        if per_corner {
+            let mut uvs = Vec::with_capacity(material_triangles.len() * 3);
+            for tri in triangles() {
+                let centroid = tri.iter().map(|v| uv_of(*v)).sum::<Vec2>() / 3.0;
+                for v in tri {
+                    uvs.push(finite(f(centroid, uv_of(v)))?);
+                }
+            }
+            return Ok((Vec::new(), uvs));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut order: Vec<(usize, usize)> = Vec::new();
+        for v in triangles().flatten() {
+            if seen.insert(v) {
+                let rank = if shared.get(v).copied().unwrap_or(false) { self.positions.len() + order.len() } else { v };
+                order.push((rank, v));
+            }
+        }
+        order.sort_unstable();
+        let per_vertex = order.into_iter().map(|(_, v)| Ok((v, finite(f(Vec2::ZERO, uv_of(v)))?))).collect::<Result<Vec<_>>>()?;
+        Ok((per_vertex, Vec::new()))
     }
 
     /// Recompute the tangents of `vertices` (ascending) from `triangles`, the only triangles
@@ -2882,6 +2930,33 @@ mod tests {
         assert_eq!(m.uvs[1..], before.uvs[1..]);
         assert!(m.uvs[0].x.is_nan());
         assert_eq!(m.indices, before.indices);
+    }
+
+    #[test]
+    fn material_uv_remaps_that_give_a_non_finite_uv_leave_the_mesh_unchanged() {
+        let mirror = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) };
+        let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        // Every other result moves the UV, so a remap that wrote results before the failing one
+        // would change the mesh.
+        let before = m.clone();
+        assert!(m.map_material_uvs(0, |uv| if uv.x > 1.5 { Vec2::new(f32::INFINITY, uv.y) } else { uv + 0.25 }).is_err());
+        assert_eq!(m, before);
+        assert!(m.map_material_uvs_with(0, |c, uv| if c.x > 1.0 && uv.x > 1.5 { Vec2::NAN } else { mirror(c, uv) + 0.25 }).is_err());
+        assert_eq!(m, before);
+        m.validate().unwrap();
+
+        // Material 0's triangle shares vertices 0 and 2 with material 1's, which a remap copies.
+        let mut m = quad();
+        m.materials = vec!["a".into(), "b".into()];
+        m.submeshes =
+            vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 3 }, SubMesh { name: "b".into(), material: 1, start: 3, count: 3 }];
+        let before = m.clone();
+        assert!(m.map_material_uvs(0, |uv| if uv.x > 0.5 && uv.y > 0.5 { Vec2::NAN } else { uv + 0.25 }).is_err());
+        assert_eq!(m, before);
+        assert!(m.map_material_uvs_with(0, |c, uv| if c.x > 0.5 && uv == Vec2::new(1.0, 0.0) { Vec2::NAN } else { uv + 0.25 }).is_err());
+        assert_eq!(m, before);
     }
 
     #[test]
