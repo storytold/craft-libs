@@ -238,6 +238,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
+    #[prop]
+    numeric_only: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -357,6 +360,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            numeric_only: false,
             fixed_decimals: None,
             explicit_plus: false,
             name_number: None,
@@ -583,6 +587,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
     }
 
