@@ -330,20 +330,20 @@ linesweeper = { path = "vendor/linesweeper" }
 vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 kurbo = { path = "vendor/kurbo" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
-egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "843428f676795fc86a3e0825ad899b7dd2fe079d" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "3c47915ee388ae8f7e58128111aecabcda5536f0" }
 # egui-winit at the egui rev above calls `with_tool_window`, which this winit rev adds. Move the two
 # pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit = { git = "https://github.com/storytold/winit.git", rev = "db95f4fdf0049e6888722a3c7f10d1b36d502a99" }
