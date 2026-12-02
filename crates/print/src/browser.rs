@@ -41,9 +41,13 @@ pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
             }
         };
     iframe.set_id(PRINT_FRAME_ID);
-    let attached = iframe
-        .style()
-        .set_property("display", "none")
+    iframe.set_tab_index(-1);
+    // Keep the frame out of sight while leaving it in layout. Some browsers omit a frame
+    // with display:none when printing.
+    let style = iframe.style();
+    let attached = [("position", "fixed"), ("right", "0"), ("bottom", "0"), ("width", "0"), ("height", "0"), ("border", "0")]
+        .into_iter()
+        .try_for_each(|(property, value)| style.set_property(property, value))
         .map_err(js)
         .and_then(|()| document.body().ok_or_else(|| "no body".to_string()))
         .and_then(|body| body.append_child(&iframe).map_err(js));
@@ -57,10 +61,16 @@ pub fn print_pdf(pdf: &[u8]) -> Result<(), String> {
     // blank page. The handler is set before `src` so a fast or cached load can't fire unheard.
     let iframe_for_load = iframe.clone();
     let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-        if let Some(w) = iframe_for_load.content_window() {
+        if iframe_for_load.is_connected()
+            && let Some(w) = iframe_for_load.content_window()
+        {
+            let _ = w.focus();
             // Some browsers (Firefox with its built-in PDF viewer) print fine but report a
-            // benign cross-origin-style error back on this call.
-            let _ = w.print();
+            // cross-origin-style error back on this call, so log it without reporting failure
+            // to the caller, which has already handed the job to the browser.
+            if let Err(error) = w.print() {
+                log::error!("Browser print returned an error: {error:?}");
+            }
         }
     });
     iframe.set_onload(Some(on_load.unchecked_ref()));
