@@ -63,7 +63,8 @@ pub enum NamedPresetStyle {
     /// One "Manage presets" button with a menu: Save as New Preset…, Rename…, Delete, then the file entries
     /// (Illustrator's Image Trace).
     Menu,
-    /// After the picker, icon buttons Save and Delete (Delete disabled for a built-in preset or no row); the name prompt
+    /// After the picker, icon buttons Save and Delete (Delete disabled for a built-in preset or no row), then the file
+    /// entries as icon buttons, each named by its command (the tooltip says Load…, Save…); the name prompt
     /// sits inline under the row and Rename is on the context menu.
     Icons,
 }
@@ -356,7 +357,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
                     NamedPresetStyle::Buttons => {
-                        file_buttons(ui, files, held.as_ref(), &key);
+                        file_buttons(ui, files, held.as_ref(), &key, false);
                         let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -374,7 +375,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         let _ = keyed(save, key("save")).show(ui);
                         let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
                         let _ = keyed(delete, key("delete")).show(ui);
-                        file_buttons(ui, files, held.as_ref(), &key);
+                        file_buttons(ui, files, held.as_ref(), &key, true);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
@@ -466,12 +467,33 @@ fn keyed<C: crate::contract::Props>(component: C, key: Option<Arc<str>>) -> C {
 }
 
 /// The file entries as buttons after a row's own buttons, each bound to its command.
-fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, key: &dyn Fn(&str) -> Option<Arc<str>>) {
+fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, key: &dyn Fn(&str) -> Option<Arc<str>>, icons: bool) {
     let Some(files) = files else { return };
     for command in files.commands() {
         let enabled = files.enabled(command, held);
-        let button = Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled);
-        let _ = keyed(button, file_part(command).and_then(key)).show(ui);
+        let part = file_part(command).and_then(key);
+        // Under `Icons` each entry is an icon button named by its command, as Save and Delete beside it are.
+        match file_icon(command).filter(|_| icons) {
+            Some(icon) => {
+                let _ = keyed(IconButton::command(IconId::new(icon), command).keeps_name(true).enabled(enabled), part).show(ui);
+            }
+            None => {
+                let _ = keyed(Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled), part).show(ui);
+            }
+        }
+    }
+}
+
+/// The glyph of a file entry's icon button (`NamedPresetStyle::Icons`): Load… opens a file, Replace… refreshes the
+/// list from a file, Save… exports and Show Folder shows the folder. Load… is not the import tray, which reads as the
+/// row's Save as New beside it.
+fn file_icon(command: PresetCommands) -> Option<&'static str> {
+    match command {
+        PresetCommands::Load => Some("folder_open"),
+        PresetCommands::Replace => Some("refresh"),
+        PresetCommands::Save => Some("export"),
+        PresetCommands::RevealFolder => Some("folder"),
+        _ => None,
     }
 }
 

@@ -566,3 +566,57 @@ fn a_two_column_page_stacks_its_groups_in_order_in_a_narrow_room() {
     assert!((short.x - tall.x).abs() < 1.0 && (last.x - tall.x).abs() < 1.0, "one column: {tall:?} {short:?} {last:?}");
     assert!(tall.y < short.y && short.y < last.y, "the groups keep their order: {tall:?} {short:?} {last:?}");
 }
+
+/// A two-column page whose first group holds a line of buttons that does not wrap, so the group is wider than half the
+/// room but fits the whole of it.
+struct WideGroup;
+
+/// The buttons of [`WideGroup`]'s line, the last named so the trial can find it.
+const BUTTONS: [&str; 6] = ["First button", "Second button", "Third button", "Fourth button", "Fifth button", "Last button"];
+
+impl PreferencesModel for WideGroup {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let wide = RowSpec::new("wide.buttons", "Buttons", RowKind::CustomRows);
+        let mut page = PageSpec::new("general", "General", Vec::new()).arrangement(PageArrangement::Two);
+        page.groups = vec![
+            GroupSpec::new(Some("Wide group"), vec![wide]),
+            GroupSpec::new(Some("Next group"), vec![RowSpec::new("next.row", "Seven", RowKind::Bool(true))]),
+        ];
+        vec![page]
+    }
+
+    fn set(&mut self, _: &str, _: PrefValue) {}
+
+    fn custom_row(&mut self, ui: &mut Ui, _: &str) -> bool {
+        craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+            for label in BUTTONS {
+                let _ = Button::new(label).show(ui);
+            }
+        });
+        false
+    }
+
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+
+    fn reset_page(&mut self, _: &str) {}
+}
+
+/// Guards `PageArrangement::Two` with a group wider than half the room: its line neither runs into the second column
+/// nor past the room's end edge.
+#[trial]
+fn a_two_column_page_keeps_both_columns_in_the_room_when_a_group_is_wider_than_half() {
+    let width = 1100.0;
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Classic).show(ui, &mut WideGroup);
+    });
+    fixture.room(Vec2::new(width, 900.0)).settle();
+    let texts = fixture.texts();
+    let at = |text: &str| texts.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("no text {text}")).rect;
+    let (wide, next, last) = (at("Wide group"), at("Next group"), at("Last button"));
+    let stacked = (next.min.x - wide.min.x).abs() < 1.0 && next.min.y > last.max.y;
+    assert!(stacked || last.max.x <= next.min.x, "the line runs into the next column: {wide:?} {last:?} {next:?}");
+    assert!(last.max.x <= width, "the line's last button stays inside the room: {last:?}");
+}

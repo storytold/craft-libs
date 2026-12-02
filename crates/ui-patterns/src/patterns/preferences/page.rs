@@ -488,7 +488,8 @@ const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)
 
 /// Shows a page's `count` groups, each through `group`, as `arrangement` lays them out. In two columns each group is
 /// measured at a column's width and goes to the column shorter so far, so the columns end as level as the groups'
-/// order allows; a room narrower than `size.dialog.columns` (or a page of one group) stacks them in order.
+/// order allows; a room narrower than `size.dialog.columns`, or a page of one group, stacks them in order, and two
+/// columns that do not fit the room at their least widths stand one under the other.
 fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut group: impl FnMut(&mut Ui, usize)) {
     let room = ui.available_width();
     let two = arrangement == PageArrangement::Two && count > 1 && room.is_finite() && room >= Env::of(ui).tokens.size.dialog.columns;
@@ -508,7 +509,9 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
         heights[column] += height + gap;
         columns[column].push(at);
     }
-    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Fixed).show(ui, |ui, _| {
+    // Two columns wider at their least than the room (a line that neither wraps nor shrinks) go one under the other,
+    // so neither runs past the page (`GridFit::Stack`).
+    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Stack).show(ui, |ui, _| {
         for (side, groups) in columns.iter().enumerate() {
             Stack::new().fill_width().gap(Gap::Section).id_salt(side).show(ui, |ui, _| {
                 for &at in groups {
