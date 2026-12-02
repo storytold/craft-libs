@@ -805,6 +805,36 @@ fn a_host_view_that_follows_the_pointer_runs_apart_from_the_tree() {
     }
 }
 
+/// A press held and dragged inside a host view shown apart runs the view and replays the tree, as a brush stroke on a
+/// canvas should: the tree's record knows the rect it left to the view (`replay::hole`), so the held press is not its. A
+/// press held on a tab of the tree still runs the tree.
+#[trial]
+fn a_press_held_in_a_host_view_shown_apart_replays_the_tree() {
+    let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![1, 2], 0))), Vec::new());
+    let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let mut panels = Canvased { apart: true };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle().idle(SETTLE);
+    let over = fixture.by_label("Document").expect("the host view's button").center();
+    fixture.frame(vec![moved(over)]).idle(SETTLE);
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "at rest the tree replays: {:?}", memo_runs(&fixture));
+    // Press on the view, drag within it, hold still: the last pass has the press held and the pointer at rest.
+    fixture.drag_hold_at(over, Vec2::new(12.0, 6.0));
+    assert!(memo_of(&fixture, "CanvasProps").0 >= 1, "the view under the held press runs: {:?}", memo_runs(&fixture));
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "the tree replays while a press is held in the view shown apart: {:?}", memo_runs(&fixture));
+    assert_eq!(runs_of(&fixture, &CONTAINERS), 0, "no dock container runs: {:?}", last_pass_runs(fixture.ctx()));
+    fixture.release_at(over + Vec2::new(12.0, 6.0)).idle(SETTLE);
+    // A press held on a tab of the tree is the tree's: it runs.
+    let tab = fixture.by_label("Panel 2").expect("a tab of the tree").center();
+    fixture.frame(vec![moved(tab)]).idle(SETTLE);
+    fixture.drag_hold_at(tab, Vec2::new(2.0, 1.0));
+    assert!(memo_of(&fixture, "TreeView").0 >= 1, "a press held on a tab runs the tree: {:?}", memo_runs(&fixture));
+    fixture.release_at(tab + Vec2::new(2.0, 1.0));
+}
+
 /// The labels Tab visits, in order, from no focus, over `presses` presses: of the labelled controls `labels`, the one
 /// whose node holds the focus after each press (`None` when none of them does).
 fn tab_sequence(fixture: &mut Fixture, labels: &[&str], presses: usize) -> Vec<Option<String>> {

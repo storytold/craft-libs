@@ -1576,9 +1576,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                 // The view is a layout room of its own: a view that fills takes the whole group.
                 let taken = if apart {
-                    // The view's focus stops go here, where the view would have registered them (`group_apart`).
+                    // The view's focus stops go here, where the view would have registered them (`group_apart`), and
+                    // a press or tap in the view's rect is the view's, not the tree's record's.
                     if reports {
                         crate::runtime::focus::reserve_slot(ui.ctx(), slot);
+                        crate::runtime::shown_apart(ui.ctx(), view);
                     }
                     Some(view.height())
                 } else {

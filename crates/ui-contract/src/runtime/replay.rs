@@ -200,6 +200,11 @@ pub(crate) struct Facts {
     pub(crate) sensors: IdSet,
     /// The screen rects the run's content follows the pointer in (`pointer::follows_pointer`).
     pub(crate) follows: Vec<Rect>,
+    /// The rects inside the run, in its layer's space, that show content the run left to a run after it (`hole`): a dock's
+    /// host view shown apart from its tree. The run painted nothing and placed nothing there, so a press held, or a tap,
+    /// that lies in one is not the run's (`lazy::settled`). Not merged into the records open around the run: those are
+    /// open around the later run too, so the content is theirs.
+    pub(crate) holes: Vec<Rect>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
 }
@@ -336,6 +341,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.layers.extend(open.facts.layers.iter().copied());
             outer.facts.sensors.extend(open.facts.sensors.iter().copied());
             outer.facts.follows.extend(open.facts.follows.iter().copied());
+            // `holes` stay with this record: the content shown in them runs inside the outer records (`hole`).
             outer.facts.takers.extend(open.facts.takers.iter().copied());
         } else {
             recorder.journal.clear();
@@ -640,6 +646,15 @@ pub(crate) fn note_sensors(ctx: &Context, owners: impl IntoIterator<Item = egui:
 /// Notes that what the running code shows in the screen rect `rect` follows the pointer, by a run or a replay.
 pub(crate) fn note_follows(ctx: &Context, rect: Rect) {
     with_open(ctx, |facts| facts.follows.push(rect));
+}
+
+/// Notes that the running code leaves `rect` (its layer's space) to a run after its record closes, which shows content
+/// there in the same pass (a dock's host view shown apart from the docked tree, `DockPanels::group_view_apart`): the
+/// innermost open record paints and places nothing there, so a press held or a tap in `rect` runs the later content,
+/// not this record's view (`Facts::holes`). The records open around this one are open around the later run too, so
+/// the rect is no hole of theirs: it is noted in the innermost record only, and not journaled.
+pub fn hole(ctx: &Context, rect: Rect) {
+    with_open(ctx, |facts| facts.holes.push(rect));
 }
 
 /// Notes that the running code registered the wheel taker `owner`, by a run or a replay.
