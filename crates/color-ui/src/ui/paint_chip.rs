@@ -269,6 +269,9 @@ impl PaintChipStyle {
 #[derive(Clone, Copy, Default)]
 struct LastSolid(Option<Srgba>);
 
+#[derive(Clone, Default)]
+struct LastPickerColor(Option<PickedColor>);
+
 /// What the popover's body reported this pass.
 #[derive(Default)]
 struct Shown {
@@ -689,6 +692,7 @@ impl Component for PaintChip<'_> {
         let full_picker = self.full_picker;
         let cmyk = self.cmyk.unwrap_or_else(|| CmykConverter::coated());
         let solid_now = if let Paint::Solid(color) = &paint { Some(*color) } else { None };
+        let last_picker_color = cx.memory::<LastPickerColor>().0;
         let kinds = self.kinds();
         let entries: Vec<Entry<FillKind>> = kinds.iter().map(|kind| Entry::new(*kind, kind_label(&words, *kind))).collect();
         // Each tab's page shows the paint a switch to it would set, so a hidden page measures as it will show.
@@ -711,8 +715,10 @@ impl Component for PaintChip<'_> {
                 match paint {
                     Paint::None => {}
                     Paint::Solid(color) => {
-                        let picked =
-                            compact_picker(name.clone(), Bind::given(PickedColor::rgb(*color)), sampled).alpha(true).eyedropper(true).show(ui);
+                        // The host stores the sRGB paint. Keep the picker's model coordinates when the
+                        // host echoes that paint so a round trip through sRGB cannot interrupt a drag.
+                        let value = last_picker_color.filter(|last| last.color == *color).unwrap_or_else(|| PickedColor::rgb(*color));
+                        let picked = compact_picker(name.clone(), Bind::given(value), sampled).alpha(true).eyedropper(true).show(ui);
                         shown.edit = picked.events;
                         shown.screen_pick = picked.screen_pick;
                         if !recent.is_empty() {
@@ -760,14 +766,19 @@ impl Component for PaintChip<'_> {
             cx.popup("picker").close(cx);
         }
         if let Some(kind) = shown.kind {
+            cx.memory::<LastPickerColor>().0 = None;
             let next = self.switched(kind, solid);
             cx.set(next);
         } else if let (Some(rgb), Some(current)) = (shown.picked, solid_now) {
+            cx.memory::<LastPickerColor>().0 = None;
             self.swatch_color = shown.swatch_color;
             // A recent colour or a swatch keeps the paint's alpha.
             cx.set(Paint::Solid(Srgba { a: current.a, ..rgb }));
         } else {
             for event in &shown.edit {
+                if let Some(value) = event.value() {
+                    cx.memory::<LastPickerColor>().0 = Some(*value);
+                }
                 forward(cx, event);
             }
         }
