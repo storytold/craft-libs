@@ -176,6 +176,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.space.gap.section" Num 0.0..=32.0 => sp.gap.section;
         "base.space.gap.card_column" Num 0.0..=32.0 => sp.gap.card_column;
         "base.space.gap.card_row" Num 0.0..=32.0 => sp.gap.card_row;
+        "base.space.gap.wide_tab" Num 0.0..=64.0 => sp.gap.wide_tab;
         "base.space.pad.control" Num 0.0..=32.0 => sp.pad.control;
         "base.space.pad.regular" Num 0.0..=32.0 => sp.pad.regular;
         "base.space.pad.dialog" Num 0.0..=48.0 => sp.pad.dialog;

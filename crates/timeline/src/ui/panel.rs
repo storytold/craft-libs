@@ -1537,7 +1537,9 @@ fn placed_rows(
 ) -> Vec<PlacedRow> {
     let mut placed = Vec::new();
     for (side, indices) in panes {
-        let pane = pane_rects.iter().find(|(of, _)| of == side).map(|(_, rect)| *rect);
+        // A pane the pass did not lay out reports a zero-size rect (a point): it cuts nothing, or every row would
+        // collapse to that point and no drop or probe would find one.
+        let pane = pane_rects.iter().find(|(of, rect)| of == side && rect.area() > 0.0).map(|(_, rect)| *rect);
         // A row's edges within its pane: a row wholly out of it keeps a zero span at the edge it left by.
         let within = |y: f32| pane.map_or(y, |pane| y.clamp(pane.top(), pane.bottom()));
         for (at, &track) in indices.iter().enumerate() {

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::browser::{BrowserBand, BrowserTools, PresetBrowser, TipFn};
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::PresetFooterOptions;
-use super::model::{CellShape, PresetRow, PresetRowMenu};
+use super::model::{CellShape, PresetListLook, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -158,6 +158,9 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// How the browser shows the presets.
     #[prop]
     view: PresetView,
+    /// How the browser's list view shows its rows (`PresetBrowser::list_look`).
+    #[prop]
+    list_look: PresetListLook,
     /// Which groups of the browser are open before the user toggles any.
     #[prop]
     default_open: DefaultOpen,
@@ -263,6 +266,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field: self.field,
             cell_shape: self.cell_shape,
             view: self.view,
+            list_look: self.list_look,
             default_open: self.default_open,
             browser: self.browser,
             toolbar: self.toolbar,
@@ -314,6 +318,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field: PickerField::default(),
             cell_shape: CellShape::default(),
             view: PresetView::Grid,
+            list_look: PresetListLook::Thumbnails,
             default_open: DefaultOpen::All,
             browser: true,
             toolbar: false,
@@ -373,6 +378,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field,
             cell_shape,
             view,
+            list_look,
             default_open,
             browser: show_browser,
             toolbar,
@@ -461,6 +467,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)
+                    .list_look(list_look)
                     .default_open(default_open)
                     .toolbar(toolbar)
                     .search(search)

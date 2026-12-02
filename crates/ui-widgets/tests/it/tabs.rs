@@ -334,6 +334,34 @@ fn a_semibold_shown_text_tab_is_the_only_wider_label_and_moves_no_tab() {
     }
 }
 
+/// `TabSpacing::Wide` on a strip of text tabs: each label stands further from the next than in a standard strip, and
+/// the labels keep their widths.
+#[trial]
+fn a_wide_text_strip_stands_its_labels_further_apart() {
+    use craft_ui::tabs::TabSpacing;
+    let painted = |spacing: TabSpacing| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Views").kind(TabKind::Text).spacing(spacing).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        });
+        fixture.room(egui::vec2(600.0, 100.0)).settle();
+        let run = |title: &str| fixture.texts().iter().find(|run| run.text == title).map(|run| run.rect).expect("the label");
+        (run(TITLES[0]), run(TITLES[1]))
+    };
+    let (standard_first, standard_next) = painted(TabSpacing::Standard);
+    let (wide_first, wide_next) = painted(TabSpacing::Wide);
+    let gap = |first: egui::Rect, next: egui::Rect| next.left() - first.right();
+    assert!(
+        gap(wide_first, wide_next) > gap(standard_first, standard_next) + 1.0,
+        "a wide strip stands its labels further apart: {} vs {}",
+        gap(wide_first, wide_next),
+        gap(standard_first, standard_next)
+    );
+    assert!((wide_first.width() - standard_first.width()).abs() < 0.5, "the label keeps its width");
+}
+
 /// A focused strip whose lead tab the overflow menu holds rings the strip, so the focus still shows.
 #[trial]
 fn a_focused_strip_whose_lead_tab_is_hidden_rings_the_strip() {

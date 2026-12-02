@@ -42,3 +42,19 @@ fn a_floating_panel_docks_into_the_first_group_that_takes_tabs_and_shares_its_co
     assert_eq!(group_of(TOOLBAR), Some(vec![TOOLBAR]), "the toolbar keeps its group to itself");
     assert!(layout.floating.is_empty(), "the window closes with its only panel");
 }
+
+/// Docking a panel as a tab of the group it is already in, before no tab in particular, keeps its place there: the
+/// group's order does not change.
+#[trial]
+fn a_panel_docked_into_its_own_group_keeps_its_place() {
+    let group = Group::new(vec![5, LAYERS, FLOATED], 0);
+    let mut layout = Layout::new(Some(Node::dock(DockEdge::End, vec![Column::new(vec![group])])), Vec::new());
+    let space = FloatSpace::new(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)), &super::sizes(4.0, 60.0, 20.0));
+    let actions = {
+        let scene = DockScene::new(&layout, &space, false, &rights);
+        move_actions(&scene, &DragUnit::Panel(LAYERS), DockTo::tabs(5, None)).expect("the dock takes the panel")
+    };
+    layout.apply_all(actions, rights).expect("the model takes the move");
+    let order = layout.place(&LAYERS).and_then(|place| layout.group(&place)).map(|group| group.panels.clone());
+    assert_eq!(order, Some(vec![5, LAYERS, FLOATED]), "the group keeps its order");
+}

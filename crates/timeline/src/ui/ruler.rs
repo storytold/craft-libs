@@ -913,11 +913,14 @@ impl Component for TimelineRuler<'_> {
             paint_head(ui, cx, self.look, &axis, shown, rect);
             return;
         }
+        let color = cx.resolve(&style.label.color);
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
             let from = self.in_out.0.unwrap_or(Tick::ZERO);
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
-            let span =
-                Rect::from_min_max(Pos2::new(axis.x_of(from, left), body.top()), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
+            // The range shades the ticks under the labels' line, not the labels.
+            let line = draw.layout(&TextRun::new("0").role(style.label.role).color(color), f32::INFINITY).size().y;
+            let top = (body.top() + line).min(body.bottom());
+            let span = Rect::from_min_max(Pos2::new(axis.x_of(from, left), top), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
         }
         for span in self.render_bar.iter().filter(|span| !lane && !span.range.is_empty()) {
@@ -950,7 +953,6 @@ impl Component for TimelineRuler<'_> {
         let ticks = ruler_ticks(&axis, rect.width(), ruler_ladder(rate.timecode_base(), style.line));
         let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
         ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
-        let color = cx.resolve(&style.label.color);
         for (tick, text) in ticks.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
             let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());

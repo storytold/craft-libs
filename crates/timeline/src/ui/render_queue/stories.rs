@@ -21,8 +21,8 @@ fn render_queue(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         item(1, RenderStatus::Ready),
         item(2, RenderStatus::encoding(0.42, Some(Duration::from_secs(75)))),
         item(3, RenderStatus::Done),
-        item(4, RenderStatus::Failed("Disk full".to_owned())),
-        item(5, RenderStatus::Cancelled),
+        item(4, RenderStatus::failed("Disk full", Some(0.2))),
+        item(5, RenderStatus::cancelled(Some(0.35))),
     ];
     queue(ui, data, &items, true)
 }
@@ -56,8 +56,8 @@ fn render_queue_jobs_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             item(2, RenderStatus::working(Some(0.4), "Processing")),
             item(3, RenderStatus::encoding(0.6, None)),
             item(4, RenderStatus::Done),
-            item(5, RenderStatus::Failed("Disk full".to_owned())),
-            item(6, RenderStatus::Cancelled),
+            item(5, RenderStatus::failed("Disk full", Some(0.2))),
+            item(6, RenderStatus::cancelled(Some(0.35))),
         ],
     )
 }

@@ -55,7 +55,7 @@ fn click(fixture: &mut Fixture, key: &str) {
 #[trial]
 fn queue_row_buttons_report_their_item_in_order() {
     let (mut fixture, seen) = fixture(
-        vec![item(1, RenderStatus::Ready), item(2, RenderStatus::encoding(0.4, None)), item(3, RenderStatus::Failed("error".into()))],
+        vec![item(1, RenderStatus::Ready), item(2, RenderStatus::encoding(0.4, None)), item(3, RenderStatus::failed("error", None))],
         RenderQueueStyle::Queue,
     );
     for key in ["k.item.1.up", "k.item.2.up", "k.item.3.down", "k.item.2.remove"] {
@@ -94,8 +94,8 @@ fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
             item(2, RenderStatus::working(None, "Working")),
             item(3, RenderStatus::encoding(0.5, None)),
             item(4, RenderStatus::Done),
-            item(5, RenderStatus::Failed("error".into())),
-            item(6, RenderStatus::Cancelled),
+            item(5, RenderStatus::failed("error", None)),
+            item(6, RenderStatus::cancelled(None)),
         ],
         RenderQueueStyle::Jobs,
     );

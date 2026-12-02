@@ -5,8 +5,8 @@ use crate::choice::SwatchFace;
 use crate::contract::{Bind, DropAt, DropPlace, Entry, ListDrag, SelectMode};
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{
-    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles,
-    PresetView,
+    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetListLook, PresetMark, PresetRow, PresetRowMenu, PresetSource,
+    PresetState, PresetTiles, PresetView,
 };
 use crate::primitives::{FacePaint, IconSpec};
 use crate::runtime::env::{Env, Label};
@@ -116,6 +116,17 @@ fn preset_browser_rule_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .cell_shape(CellShape::ratio(64, 28))
         .group_heads(GroupHeads::Rule)
         .row_menu(PresetRowMenu::Off)
+        .show(ui)
+        .into()
+}
+
+/// The list of names alone, each group always open under a muted caption title: an export preset menu.
+#[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_browser_list_names(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(library_rows));
+    PresetBrowser::new("Export presets", data.bind("state", PresetState::<u32>::new()), &rows)
+        .view_lock(PresetView::List)
+        .list_look(PresetListLook::Names)
         .show(ui)
         .into()
 }
