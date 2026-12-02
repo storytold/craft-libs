@@ -726,13 +726,13 @@ impl Mesh {
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
     /// this mesh's material count. Returns an error when an index of either mesh is out of range or
-    /// a rebased index or submesh range would not fit in `u32`. When only one side has normals, UVs or
-    /// tangents for every vertex, the other side gets them (computed normals and tangents, zero
-    /// UVs), so the attribute arrays stay as long as the positions. A side whose normals are
-    /// computed also gets its tangents computed when the result has tangents. A side with
-    /// submeshes and no material list gets one unnamed material when the other side brings
-    /// materials or submeshes; otherwise it keeps its implicit material 0. The copies and the arrays that grow are reserved
-    /// before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
+    /// a rebased index or submesh range would not fit in `u32`. When both sides have vertices and
+    /// only one side has normals, UVs or tangents for every vertex, the other side gets them
+    /// (computed normals and tangents, zero UVs), so the attribute arrays stay as long as the
+    /// positions. A side whose normals are computed also gets its tangents computed when the
+    /// result has tangents. A side with submeshes and no material list gets one unnamed material
+    /// when the other side brings materials or submeshes; otherwise it keeps its implicit
+    /// material 0. The copies and the arrays that grow are reserved before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
     /// normals and tangents ([`Mesh::compute_normals`], [`Mesh::compute_tangents`]) allocates
     /// without reserving. Every error leaves this mesh's contents unchanged; the capacity of an
     /// array reserved before a later reservation failed can be larger.
@@ -816,6 +816,9 @@ impl Mesh {
         // its vertex arrays, so an error leaves both meshes unchanged; only the computed arrays
         // are kept. Missing UVs are zero and need no copy.
         let staged = |m: &Mesh, (has_normals, has_uvs, has_tangents): (bool, bool, bool)| -> Result<Staged> {
+            if self.positions.is_empty() || other.positions.is_empty() {
+                return Ok(Staged::default());
+            }
             let fill_normals = need_normals && !has_normals;
             // Tangents kept beside newly computed normals could be parallel to them.
             let fill_tangents = need_tangents && (!has_tangents || !has_normals);
@@ -867,11 +870,13 @@ impl Mesh {
         let total = base + o.positions.len();
         grow(&mut self.positions, o.positions.len(), exact, "positions")?;
         let normals = ss.normals.as_mut().unwrap_or(&mut self.normals);
-        grow(normals, wanted(need_normals, total.saturating_sub(normals.len())), exact, "normals")?;
+        grow(normals, os.normals.as_deref().unwrap_or(&o.normals).len(), exact, "normals")?;
         let tangents = ss.tangents.as_mut().unwrap_or(&mut self.tangents);
-        grow(tangents, wanted(need_tangents, total.saturating_sub(tangents.len())), exact, "tangents")?;
+        grow(tangents, os.tangents.as_deref().unwrap_or(&o.tangents).len(), exact, "tangents")?;
         let uvs = ss.uvs.as_mut().unwrap_or(&mut self.uvs);
-        grow(uvs, wanted(need_uvs, total.saturating_sub(uvs.len())), exact, "UVs")?;
+        let uv_count =
+            if ss.zero_uvs { base } else { uvs.len() } + if os.zero_uvs { o.positions.len() } else { os.uvs.as_deref().unwrap_or(&o.uvs).len() };
+        grow(uvs, uv_count.saturating_sub(uvs.len()), exact, "UVs")?;
         let colors = wanted(has_colors, total.saturating_sub(self.colors.len()));
         grow(&mut self.colors, colors, exact, "colors")?;
         grow(&mut self.indices, o.indices.len(), exact, "indices")?;
@@ -3290,6 +3295,21 @@ mod tests {
         let mut e = Mesh::default();
         e.append(&before).unwrap();
         assert_eq!((e.positions.len(), e.normals.len(), e.uvs.len(), e.tangents.len()), (4, 4, 4, 0));
+        for missing_normals in [true, false] {
+            let mut a = quad();
+            if missing_normals {
+                a.normals.clear();
+                a.tangents.fill(Vec4::new(0.0, 0.0, 1.0, -1.0));
+            } else {
+                a.uvs.clear();
+            }
+            let before = a.clone();
+            a.append(&Mesh::default()).unwrap();
+            assert_eq!(a, before);
+            let mut e = Mesh::default();
+            e.append(&before).unwrap();
+            assert_eq!(e, before);
+        }
     }
 
     #[test]
