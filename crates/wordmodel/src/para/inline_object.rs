@@ -155,11 +155,15 @@ pub enum InlineObject {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         editor: String,
         /// The zero-based first and last table columns the range covers (`w:colFirst`,
-        /// `w:colLast`, ECMA-376-1:2016 §17.13.7.2): in the table its start is in, from the row
-        /// of its start to the row of its end, the range covers only those columns. As the file
-        /// gives them, so a save writes them back: in a damaged file the first can come after
-        /// the last, or either can be past the table's last column, and the standard then has
-        /// the range apply to the entire table. `None`: an ordinary range.
+        /// `w:colLast`, ECMA-376-1:2016 §17.13.7.2), as the model's table numbers them: when its
+        /// start and end are in one table, the range covers only those columns, from the row of
+        /// its start to the row of its end; otherwise they don't apply. A save writes them as
+        /// they are. The DOCX reader keeps the file's numbers, so in a damaged file the first
+        /// can come after the last, or either can be past the table's last column, and the
+        /// standard then has the range apply to the entire table; but where it changes a table's
+        /// grid (it keeps 63 columns, and cuts spans and `w:gridBefore` with them), it gives a
+        /// range the columns that name the cells the file's name, or drops it. `None`: an
+        /// ordinary range.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cols: Option<[u32; 2]>,
     },

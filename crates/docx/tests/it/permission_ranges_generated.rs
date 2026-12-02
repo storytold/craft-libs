@@ -23,6 +23,7 @@
 //! outside that table, it covers no cell. A model range covers the words between its markers, and
 //! with columns, the cells the model's reading gives (`Document::perm_ranges`): in the table its
 //! start is in, from the row of its start to the row of its end, the cells wholly inside them.
+//! Each of those must be one the file's pair covers, by its words; one with no word fails.
 //!
 //! The fixed seed and the shared case count (`PROPTEST_CASES`, 64 in CI's gate) keep a run short;
 //! `PROPTEST_RNG_SEED` picks other cases.
@@ -571,10 +572,10 @@ impl Src {
         self.words[self.marks[start].at..self.marks[end].at].iter().cloned().collect()
     }
 
-    /// The words of the cells a pair with column attributes covers.
-    fn cells(&self, start: usize, end: usize) -> BTreeSet<String> {
+    /// The cells a pair with column attributes covers, each as its words.
+    fn cells(&self, start: usize, end: usize) -> Vec<BTreeSet<String>> {
         let (s, e) = (&self.marks[start], &self.marks[end]);
-        let mut out = BTreeSet::new();
+        let mut out = Vec::new();
         let (Some(Ok((first, last))), Some(&(t, from))) = (s.cols, s.tables.last()) else { return out };
         let Some(&(_, to)) = e.tables.iter().find(|(x, _)| *x == t) else { return out };
         let from = match from {
@@ -588,7 +589,7 @@ impl Src {
         };
         for row in self.tables[t].iter().take(to + 1).skip(from) {
             for c in row.cells.iter().filter(|c| first <= c.start && c.start + c.span <= last + 1) {
-                out.extend(c.words.iter().cloned());
+                out.push(c.words.clone());
             }
         }
         out
@@ -636,11 +637,11 @@ fn story_words(d: &Document, story: StoryRef) -> BTreeSet<String> {
     out
 }
 
-/// The words of the cells a model range limited to columns covers on the model's reading: in the
-/// table its start is in, from its start's row to its end's (none when its end isn't in that
-/// table), the cells wholly inside its columns.
-fn model_cells(d: &Document, r: &PermRange) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// The cells a model range limited to columns covers on the model's reading, each as its words:
+/// in the table its start is in, from its start's row to its end's (none when its end isn't in
+/// that table), the cells wholly inside its columns.
+fn model_cells(d: &Document, r: &PermRange) -> Vec<BTreeSet<String>> {
+    let mut out = Vec::new();
     let (Some([first, last]), Some((tp, from, _))) = (r.cols, r.start.path.cell()) else { return out };
     let n = tp.0.len();
     if r.end.story != r.start.story || r.end.path.0.len() < n + 3 || !r.end.path.0.starts_with(&tp.0) {
@@ -653,9 +654,11 @@ fn model_cells(d: &Document, r: &PermRange) -> BTreeSet<String> {
         for (c, cell) in t.rows[row].cells.iter().enumerate() {
             let g = t.grid_col(row, c) as u64;
             if first <= g && g + cell.span() as u64 <= last + 1 {
+                let mut words = BTreeSet::new();
                 for b in &cell.blocks {
-                    each_para(b, 0, &mut |p| out.extend(words_of(&p.text)));
+                    each_para(b, 0, &mut |p| words.extend(words_of(&p.text)));
                 }
+                out.push(words);
             }
         }
     }
@@ -718,13 +721,14 @@ fn wider(src: &[Src], docs: &[(&str, Document)]) -> Vec<String> {
                 if src.marks[start].cols.is_some() != r.cols.is_some() {
                     problems.push(format!("{place} has the columns {:?}, the file's start {:?}", r.cols, src.marks[start].cols));
                 }
-                let (cells, want) = (model_cells(doc, r), src.cells(start, end));
-                if !cells.is_subset(&want) {
-                    problems.push(format!(
-                        "{place} (columns {:?}) covers the cells of {:?}, beyond the file's {want:?}",
-                        r.cols,
-                        cells.difference(&want).collect::<Vec<_>>()
-                    ));
+                // Each cell by itself: every generated cell has a word of its own, so a covered
+                // cell with none, or with words of more than one of the file's, isn't one the
+                // file's range covers, whatever words the others have.
+                let want = src.cells(start, end);
+                for cell in model_cells(doc, r) {
+                    if cell.is_empty() || !want.iter().any(|w| cell.is_subset(w)) {
+                        problems.push(format!("{place} (columns {:?}) covers the cell of {cell:?}, not one of the file's {want:?}", r.cols));
+                    }
                 }
             }
         }
@@ -791,4 +795,31 @@ proptest! {
         problems.extend(changed(&src, &docs));
         prop_assert!(problems.is_empty(), "{}\nbody: {}\nheader: {}\nglossary: {:?}", problems.join("\n"), m.body, m.header, m.glossary);
     }
+}
+
+/// The cell check notices a range that covers a cell the file's pair doesn't, even with that
+/// cell's word gone: a one-cell range read from a file passes it, and fails it once widened by
+/// hand to the cell beside it, cleared of its word.
+#[test]
+fn a_range_widened_to_a_cell_whose_word_is_gone_is_noticed() {
+    let cell = CellItem::Cell(CellSpec { span: 1, merged: false, blocks: vec![Blk::Para(vec![None])] });
+    let first = CellItem::Cell(CellSpec { span: 1, merged: false, blocks: vec![Blk::Para(vec![None, Some(Mark::End(10))])] });
+    let row = Row { before: 0, after: 0, cells: vec![CellItem::Mark(Mark::Start(10, Cols::Pair(0, 0))), first, cell] };
+    let body = vec![Blk::Para(vec![None]), Blk::Table(Tbl { grid: 2, rows: vec![RowItem::Row(row)] }), Blk::Para(vec![None])];
+    let m = Markup::of(&Gen { body, header: vec![Blk::Para(vec![None])], glossary: Vec::new() });
+    let src: Vec<Src> = m.stories().into_iter().map(Src::read).collect();
+    let [(_, d), ..] = rounds(&m);
+    assert!(wider(&src, &[("as read", d.clone())]).is_empty(), "the range as read: {:?}", wider(&src, &[("as read", d)]));
+    let mut widened = d;
+    let t = widened.table_mut(StoryRef::Body, &craft_wordmodel::Path::top(1)).expect("the table");
+    let p = t.rows[0].cells[0].blocks[0].as_para().expect("the first cell's paragraph").clone();
+    let mut p = p;
+    for o in &mut p.objects {
+        if let craft_wordmodel::InlineObject::PermStart { cols, .. } = o {
+            *cols = Some([0, 1]);
+        }
+    }
+    t.rows[0].cells[0].blocks[0] = craft_wordmodel::para_block(p);
+    t.rows[0].cells[1].blocks = vec![craft_wordmodel::para_block(craft_wordmodel::Paragraph::new())];
+    assert!(!wider(&src, &[("widened", widened)]).is_empty(), "a range widened to a cell whose word is gone passed the check");
 }

@@ -907,10 +907,12 @@ impl Document {
     /// document, and in the file it saves, but make nothing editable, so a damaged file or an
     /// edit can't open the rest of a protected story.
     ///
-    /// The columns are the file's numbers, not checked against the table: a caller that enforces
-    /// ranges applies them, from the row of the start to the row of the end of the table the
-    /// start is in, and must not read a pair that names none of that table's columns (in the
-    /// wrong order, or past its last column) as one over the whole table, which would widen it.
+    /// The columns are the ones the start has in the model (see [`InlineObject::PermStart`]),
+    /// not checked here against the table: a caller that enforces ranges applies them to a range
+    /// whose start and end are in one table, from the row of the start to the row of the end, and
+    /// ignores them for one that isn't (ECMA-376-1:2016 §17.13.7.2). It must not read a pair that
+    /// names none of that table's columns (in the wrong order, or past its last column) as one
+    /// over the whole table, which would widen it.
     pub fn perm_ranges(&self) -> Vec<PermRange> {
         let mut out: Vec<PermRange> = Vec::new();
         let mut closed: Vec<bool> = Vec::new();

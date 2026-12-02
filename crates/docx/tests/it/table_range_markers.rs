@@ -876,35 +876,82 @@ fn a_column_ranges_end_between_rows_ends_the_row_before_it() {
 /// Markers of a range limited to columns that come after a story's last table, with no paragraph
 /// after it, stay out of that table, in the paragraph a save gives a story that ends with a table:
 /// the range doesn't become one over that table's cells, whether it starts after the table too
-/// (and covers nothing) or in it (and ends outside it).
+/// (and covers nothing) or in it (and ends outside it, so that its columns don't apply,
+/// §17.13.7.2). Each case keeps its one range, with the columns the file gives it, its end outside
+/// the table, and its start where the file has it; so does a range whose start is in a table whose
+/// grid the reader changes, where its columns name a cell the reader moves. As read and through
+/// two saves; a model that loses the columns fails the same check.
 #[test]
 fn a_column_ranges_markers_after_a_storys_last_table_stay_out_of_it() {
-    let start = format!(r#"<w:permStart w:id="5" w:ed="{COLUMNS}" w:colFirst="1" w:colLast="1"/>"#);
+    let start = |cols: &str| format!(r#"<w:permStart w:id="5" w:ed="{COLUMNS}"{cols}/>"#);
+    let one = r#" w:colFirst="1" w:colLast="1""#;
     let end = r#"<w:permEnd w:id="5"/>"#;
-    let widths = r#"<w:gridCol w:w="1600"/>"#.repeat(3);
+    let widths = |n: usize| r#"<w:gridCol w:w="400"/>"#.repeat(n);
     let cells = |r: char| (0..3).map(|c| cell(&format!("{r}{c}"))).collect::<String>();
-    let mut problems = Vec::new();
-    for (name, first, after) in
-        [("both after the table", String::new(), format!("{start}{end}")), ("only its end after it", start.clone(), end.to_string())]
-    {
-        let body = format!(
-            r#"<w:p><w:r><w:t xml:space="preserve">before </w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid>{widths}</w:tblGrid>{}{}</w:tbl>{after}"#,
-            row(&format!("{first}{}", cells('a'))),
-            row(&cells('b'))
-        );
-        let mut d = craft_docx::read(&package(&body)).unwrap();
-        for round in ["as read", "after one save", "after two saves"] {
-            let ranges = d.perm_ranges();
-            let cells: Vec<_> = ranges.iter().filter_map(|r| range_cells(&d, r)).collect();
-            if !cells.is_empty() {
-                problems.push(format!("{name}, {round}: ranges {ranges:?} cover the cells {cells:?}, want none"));
+    let before = r#"<w:p><w:r><w:t xml:space="preserve">before </w:t></w:r></w:p>"#;
+    let three = |first: &str| {
+        format!(r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{}{}</w:tbl>"#, widths(3), row(&format!("{first}{}", cells('a'))), row(&cells('b')))
+    };
+    // `w:gridBefore` moves the one cell from column 64 to 63, the last the reader keeps.
+    let moved = |first: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr><w:trPr><w:gridBefore w:val="64"/></w:trPr>{first}{}</w:tr></w:tbl>"#,
+            widths(65),
+            cell("moved")
+        )
+    };
+    // Each case: its body, the columns its range keeps, and whether its start is outside the table.
+    let cases: [(&str, String, [u32; 2], bool); 3] = [
+        ("both after the table", format!("{before}{}{}{end}", three(""), start(one)), [1, 1], true),
+        ("only its end after it", format!("{before}{}{end}", three(&start(one))), [1, 1], false),
+        (
+            "only its end after it, in a grid the reader changes",
+            format!("{before}{}{end}", moved(&start(r#" w:colFirst="64" w:colLast="64""#))),
+            [64, 64],
+            false,
+        ),
+    ];
+    let check = |d: &Document, place: &str, cols: [u32; 2], start_outside: bool| {
+        let ranges = d.perm_ranges();
+        let mut problems = Vec::new();
+        if ranges.len() != 1 {
+            problems.push(format!("{place}: ranges {ranges:?}, want the one"));
+        }
+        for r in &ranges {
+            let (start_in, end_in) = (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0));
+            let want_start = if start_outside { None } else { Some(Path::top(1)) };
+            if r.cols != Some(cols) || end_in.is_some() || start_in != want_start {
+                problems.push(format!(
+                    "{place}: the range has the columns {:?}, its start in the table {start_in:?} and its end in {end_in:?}; want {cols:?}, {want_start:?} and none",
+                    r.cols
+                ));
             }
+        }
+        problems
+    };
+    let mut problems = Vec::new();
+    for (name, body, cols, start_outside) in &cases {
+        let mut d = craft_docx::read(&package(body)).unwrap();
+        for round in ["as read", "after one save", "after two saves"] {
+            problems.extend(check(&d, &format!("{name}, {round}"), *cols, *start_outside));
             if round != "after two saves" {
                 d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
             }
         }
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+    // The check notices a range that loses its columns: it can't pass by not being looked at.
+    let (name, body, cols, start_outside) = &cases[1];
+    let mut d = craft_docx::read(&package(body)).unwrap();
+    let t = d.table_mut(StoryRef::Body, &Path::top(1)).unwrap();
+    let mut p = t.rows[0].cells[0].blocks[0].as_para().unwrap().clone();
+    for o in &mut p.objects {
+        if let InlineObject::PermStart { cols, .. } = o {
+            *cols = None;
+        }
+    }
+    t.rows[0].cells[0].blocks[0] = para_block(p);
+    assert!(!check(&d, name, *cols, *start_outside).is_empty(), "a range that lost its columns passed the check");
 }
 
 /// A range limited to columns whose start is in a table nested in a cell that has no rows is

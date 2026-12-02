@@ -701,6 +701,9 @@ mod tests {
             table(65, &(0..n).map(row).collect::<String>()) + "<w:p/>"
         };
         grows_linearly(shape, |n| n, &["cell blocks searched for starts"]);
+        let d = crate::read(&package(&shape(3))).unwrap();
+        let cols: Vec<_> = d.perm_ranges().iter().map(|r| r.cols).collect();
+        assert_eq!(cols, [Some([63, 63]); 3], "each range follows its cell to column 63");
     }
 
     /// A range limited to columns that starts before many tables that keep no row, each after a
