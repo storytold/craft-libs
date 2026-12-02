@@ -95,15 +95,20 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
         return MediaCatalog::default();
     }
     let server = selected_local_server();
-    let ppd = server.as_ref().filter(|server| system_ppd_directory(server)).and_then(|_| crate::local_ppd(printer));
-    let mut catalog = ppd.as_deref().map(ppd_media).unwrap_or_default();
+    let mut catalog = server
+        .as_ref()
+        .filter(|server| system_ppd_directory(server))
+        .and_then(|_| crate::local_ppd(printer))
+        .map(|ppd| ppd_media(&ppd))
+        .unwrap_or_default();
+    let needs_ipp = catalog.sizes.is_empty() && catalog.custom.is_none();
     let mut command = Command::new("lpoptions");
     command.args(["-p", printer, "-l"]);
     let options = crate::output_within(&mut command, crate::QUEUES_LIMIT, &crate::Clock::REAL).unwrap_or_default();
     let options = String::from_utf8_lossy(&options);
     let default = lpoptions_media(&options, &mut catalog);
     if let Some(server) = server
-        && ppd.is_none()
+        && needs_ipp
         && let Ok(ipp) = media_catalog_at(&[server], &destination)
     {
         if catalog.sizes.is_empty() {
@@ -112,7 +117,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
         catalog.set_default(ipp.default.as_deref());
         catalog.custom = ipp.custom;
     }
-    if default.is_some_and(|key| catalog.sizes.iter().any(|size| size.key.eq_ignore_ascii_case(key))) {
+    if default.is_some() {
         catalog.set_default(default);
     }
     catalog
