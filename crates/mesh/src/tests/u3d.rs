@@ -186,6 +186,39 @@ fn a_resolution_update_moves_old_faces_and_adds_a_new_face() {
     assert!(triangles[1].iter().any(|p| p[2] == 0.0) && triangles[1].iter().any(|p| p[2] > 0.0));
 }
 
+/// A base face that uses position 0 at two corners, and two updates that each split position 0
+/// and move that face. No new faces; the other base face stays.
+fn repeated_position_splits() -> Vec<u8> {
+    let mut b = Vec::new();
+    string(&mut b, "shape");
+    u32s(&mut b, &[0, 2, 3, 0, 0, 0, 0]);
+    floats(&mut b, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    u32s(&mut b, &[0, 0, 1, 2, 0, 0, 0, 1]); // faces [0, 1, 2] and [0, 0, 1], shading zero
+    let mut c = Vec::new();
+    string(&mut c, "shape");
+    u32s(&mut c, &[0, 3, 5]);
+    for z in [1, 2] {
+        u32s(&mut c, &[0]); // split position
+        c.extend([0; 6]); // no new attribute values
+        u32s(&mut c, &[0]); // no new faces
+        c.extend([1, 0]); // larger index first: [0, 0, 1] moves, [0, 1, 2] stays
+        c.push(0); // positive position differences
+        u32s(&mut c, &[0, 0, z]);
+    }
+    let declarations = [declaration_with("shape", [2, 5, 0, 0, 0, 0], 3, 1, 0, 0), node("part", "", Some("shape"), 0.0)];
+    file(&declarations, &[block(0xffff_ff3b, &b), block(0xffff_ff3c, &c)])
+}
+
+#[test]
+fn a_moved_face_that_still_uses_the_split_position_is_split_again() {
+    // §9.6.1.3.4.8 moves one corner of a move face, so [0, 0, 1] still uses position 0 after the
+    // first update, and the second update's stay-or-move list includes it (§9.6.1.3.4.7).
+    let scene = crate::u3d::read(&repeated_position_splits(), &Limits::default()).unwrap();
+    let mesh = &scene.meshes[0];
+    let corners: Vec<_> = mesh.parts[0].triangles().map(|t| t.map(|c| mesh.positions[c.position as usize])).collect();
+    assert!(corners.iter().any(|t| t.iter().any(|p| p[2] == 1.0) && t.iter().any(|p| p[2] == 2.0)), "{corners:?}");
+}
+
 #[test]
 fn a_base_mesh_retains_its_geometry_and_winding() {
     let s = crate::u3d::read(&triangle(), &Limits::default()).unwrap();

@@ -347,9 +347,13 @@ impl AuthorMesh {
         let p = difference(r, predicted, self.inverse_quant[0], "cPosDiffSign", ["cPosDiffX", "cPosDiffY", "cPosDiffZ"])?;
         self.position(p, r.budget)?;
         for (index, _, face) in moves {
-            let adjacent = self.adjacent.get_mut(split as usize).ok_or_else(|| malformed("split adjacency"))?;
-            r.budget.work(adjacent.len())?;
-            adjacent.retain(|i| *i != index);
+            // A move face changes one corner (§9.6.1.3.4.8). A face that used the split position
+            // at another corner too still uses it, and stays in its list (§9.6.1.3.4.7).
+            if face.corners.iter().all(|c| c.position != split) {
+                let adjacent = self.adjacent.get_mut(split as usize).ok_or_else(|| malformed("split adjacency"))?;
+                r.budget.work(adjacent.len())?;
+                adjacent.retain(|i| *i != index);
+            }
             let new_adjacent = self.adjacent.get_mut(current).ok_or_else(|| malformed("new position adjacency"))?;
             push(new_adjacent, index, r.budget)?;
             *self.faces.get_mut(index).ok_or_else(|| malformed("moved face index"))? = face;
