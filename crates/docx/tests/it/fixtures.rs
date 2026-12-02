@@ -4300,14 +4300,17 @@ fn a_list_without_a_level_takes_the_level_from_the_based_on_style() {
         <w:style w:type="paragraph" w:styleId="Child"><w:name w:val="Child"/><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Linked"><w:name w:val="Linked"/><w:basedOn w:val="Base"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Orphan"><w:name w:val="Orphan"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="LinkedBase"><w:name w:val="LinkedBase"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="11"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="LinkedChild"><w:name w:val="LinkedChild"/><w:basedOn w:val="LinkedBase"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
         </w:styles>"#
     );
     let lvl = |i: u8, style: &str| {
         format!(r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>{style}<w:lvlText w:val="%{}."/></w:lvl>"#, i + 1)
     };
     let levels: String = (0..9).map(|i| lvl(i, if i == 3 { r#"<w:pStyle w:val="Linked"/>"# } else { "" })).collect();
+    let base_levels: String = (0..9).map(|i| lvl(i, if i == 4 { r#"<w:pStyle w:val="LinkedBase"/>"# } else { "" })).collect();
     let numbering = format!(
-        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="1">{levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="9"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="1">{levels}</w:abstractNum><w:abstractNum w:abstractNumId="2">{base_levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="9"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="11"><w:abstractNumId w:val="2"/></w:num></w:numbering>"#
     );
     let body = r#"<w:p><w:pPr><w:pStyle w:val="Base"/><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr><w:r><w:t>direct list</w:t></w:r></w:p>
         <w:p><w:pPr><w:pStyle w:val="Linked"/></w:pPr><w:r><w:t>linked</w:t></w:r></w:p>"#;
@@ -4321,11 +4324,12 @@ fn a_list_without_a_level_takes_the_level_from_the_based_on_style() {
     assert_eq!(num(&d, "Child"), Some((9, 2)), "the based-on style's level");
     assert_eq!(num(&d, "Linked"), Some((9, 3)), "the level linked to the style wins over the based-on one");
     assert_eq!(num(&d, "Orphan"), Some((9, 0)), "no level anywhere: level 0");
+    assert_eq!(num(&d, "LinkedChild"), Some((9, 4)), "the level the based-on style's link gives it, on another list");
     let p = paras(&d);
     assert_eq!(p[0].props.numbering.map(|n| (n.num, n.level)), Some((9, 2)), "a paragraph's own list, its style's level");
     assert_eq!(d.styles.resolve_para(&p[1].props).numbering.map(|n| (n.num, n.level)), Some((9, 3)));
     let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
-    for id in ["Child", "Linked", "Orphan"] {
+    for id in ["Child", "Linked", "Orphan", "LinkedChild"] {
         assert_eq!(num(&again, id), num(&d, id), "{id} after save and reopen");
     }
 }

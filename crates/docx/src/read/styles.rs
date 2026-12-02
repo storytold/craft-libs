@@ -334,21 +334,30 @@ impl Reader<'_> {
     }
 
     /// Give styles whose list names no level theirs (`props::unset_level`), now that the lists are
-    /// read.
+    /// read. Based-on styles go first, so a style inherits the level its based-on style resolved to.
     pub(super) fn resolve_style_list_levels(&mut self) {
-        let numbering = &self.doc.numbering;
-        let sheet = &self.doc.styles;
-        let level = |n: Option<craft_wordmodel::props::NumRef>, style: &str| {
-            n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, style))
-        };
-        let own: Vec<Option<u8>> = sheet.styles.iter().map(|s| level(s.para.numbering, &s.id)).collect();
-        let old: Vec<Option<u8>> = sheet.styles.iter().map(|s| level(s.para_change.as_ref().and_then(|c| c.old.numbering), &s.id)).collect();
-        let default = level(sheet.default_para.numbering, "");
-        if own.iter().chain(&old).chain([&default]).all(Option::is_none) {
+        let is_unset = |n: Option<craft_wordmodel::props::NumRef>| n.is_some_and(|n| n.level == props::LEVEL_UNSET);
+        let styles = &self.doc.styles;
+        let mut pending: Vec<usize> = (0..styles.styles.len())
+            .filter(|&i| {
+                let s = &styles.styles[i];
+                is_unset(s.para.numbering) || is_unset(s.para_change.as_ref().and_then(|c| c.old.numbering))
+            })
+            .collect();
+        if pending.is_empty() && !is_unset(styles.default_para.numbering) {
             return;
         }
+        pending.sort_by_cached_key(|&i| styles.chain(&styles.styles[i].id).len());
+        let numbering = &self.doc.numbering;
         let sheet = Arc::make_mut(&mut self.doc.styles);
-        for ((s, own), old) in sheet.styles.iter_mut().zip(own).zip(old) {
+        for i in pending {
+            let s = &sheet.styles[i];
+            let level = |n: Option<craft_wordmodel::props::NumRef>| {
+                n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, &s.id))
+            };
+            let own = level(s.para.numbering);
+            let old = level(s.para_change.as_ref().and_then(|c| c.old.numbering));
+            let s = &mut sheet.styles[i];
             if let (Some(n), Some(level)) = (&mut s.para.numbering, own) {
                 n.level = level;
             }
@@ -356,8 +365,9 @@ impl Reader<'_> {
                 n.level = level;
             }
         }
-        if let (Some(n), Some(level)) = (&mut sheet.default_para.numbering, default) {
-            n.level = level;
+        if let Some(n) = sheet.default_para.numbering.filter(|n| n.level == props::LEVEL_UNSET) {
+            let level = props::unset_level(sheet, numbering, n.num, "");
+            sheet.default_para.numbering = Some(craft_wordmodel::props::NumRef { level, ..n });
         }
     }
 
