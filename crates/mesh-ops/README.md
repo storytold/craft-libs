@@ -51,8 +51,10 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   queries.
 - **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays.
 
-`GeomError::Invalid` is the one error type. `rayon` parallelizes the UV G-buffer, and `serde`
-serializes `OrbitCamera`; both are always on.
+`GeomError` is the error type: `OutOfMemory` for a failed reservation in an operation
+whose docs name it, and `Invalid` for every other failure. It is `#[non_exhaustive]`, so a
+`match` on it needs a `_` arm. `rayon` parallelizes the UV G-buffer, and `serde` serializes
+`OrbitCamera`; both are always on.
 
 ## Origin
 

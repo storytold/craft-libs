@@ -607,17 +607,26 @@ impl Mesh {
     }
 
     /// Each triangle split into four at its edge midpoints (shared edges share their midpoint);
-    /// attributes are interpolated and submesh ranges keep their triangles. Returns an unchanged
-    /// copy when [`Mesh::try_subdivided`] fails. Making that copy allocates again, so a caller
-    /// that must recover from an allocation failure calls [`Mesh::try_subdivided`] instead.
+    /// attributes are interpolated and submesh ranges keep their triangles.
+    ///
+    /// When [`Mesh::try_subdivided`] fails for any reason, this returns an unchanged copy of the
+    /// whole mesh; it does not skip the bad triangles, and the result does not show that
+    /// subdivision failed. The reasons include an index count that is not a multiple of three,
+    /// an index out of range, a submesh that is not whole triangles inside the index array or
+    /// does not use a listed material (material 0 is accepted when the list is empty), a result
+    /// too large for `u32` indices, and a failed allocation. Making the copy allocates again. A
+    /// caller that needs to know whether subdivision happened, or must recover from an
+    /// allocation failure, calls [`Mesh::try_subdivided`] instead.
     pub fn subdivided(&self) -> Mesh {
         self.try_subdivided().unwrap_or_else(|_| self.clone())
     }
 
     /// [`Mesh::subdivided`] for a mesh whose indices are in range and whose submeshes are whole
-    /// triangles of existing materials. Midpoints are the half-sums of their end points, and
-    /// normals and tangents are rescaled to unit length before the sum can overflow. Each copied
-    /// array is reserved first, and a failed allocation is an error instead of an abort.
+    /// triangles of existing materials. Midpoint positions, UVs and colors are the halves of
+    /// their end points' sums computed in `f64`, and midpoint normals and tangent directions
+    /// are the `f64` sums normalized to unit length (zero when the sum is zero or not finite).
+    /// Each copied array is reserved first, and a failed reservation is
+    /// [`GeomError::OutOfMemory`] instead of an abort.
     pub fn try_subdivided(&self) -> Result<Mesh> {
         let n = self.positions.len();
         if !self.indices.len().is_multiple_of(3) {
