@@ -861,7 +861,10 @@ impl<'p> Pass<'p> {
                     if title.as_str().is_empty() {
                         self.body(ui, body);
                     } else {
-                        Section::fixed(title.clone()).id_salt("frame").strength(heading(ui, HeaderStrength::Caption)).show(ui, |ui, _| self.body(ui, body));
+                        Section::fixed(title.clone())
+                            .id_salt("frame")
+                            .strength(heading(ui, HeaderStrength::Caption))
+                            .show(ui, |ui, _| self.body(ui, body));
                     }
                 });
             }
