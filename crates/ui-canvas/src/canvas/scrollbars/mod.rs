@@ -498,7 +498,7 @@ impl<'a> CanvasScrollbars<'a> {
             return false;
         }
         // A smaller document stays wholly visible. A viewport smaller than the usual margin
-        // can keep at most its own size, which also keeps the clamp's interval ordered.
+        // can keep at most its own size.
         let margin = ROTATED_KEPT_PIXELS / f64::from(pixels_per_point);
         // Bound before casting so even a tiny positive scale cannot overflow the logical margin.
         let kept = vec2(
@@ -506,7 +506,10 @@ impl<'a> CanvasScrollbars<'a> {
             margin.min(f64::from(image.height())).min(f64::from(size.y)) as f32,
         );
         let offset = view.rect.center() - image.min;
-        let wanted = offset.clamp(kept - size * 0.5, image.size() + size * 0.5 - kept) - offset;
+        let low = kept - size * 0.5;
+        // Binary32 rounding can invert equal-size bounds, including subnormal extents.
+        let high = (image.size() + size * 0.5 - kept).max(low);
+        let wanted = offset.clamp(low, high) - offset;
         let delta = view.unmap_vec(wanted);
         if !delta.is_finite() || wanted == Vec2::ZERO {
             return false;

@@ -5,12 +5,38 @@ use std::rc::Rc;
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
-use craft_ui::canvas::{Canvas, CanvasTool, HandTool, Momentary, NavigationOptions, ToolHost, ZoomTool, tool_pass};
+use craft_ui::canvas::{
+    Canvas, CanvasSpace, CanvasTool, HandTool, Momentary, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPointer, ZoomTool, tool_pass,
+};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
+
+#[trial]
+fn equal_rotated_bounds_smaller_than_the_device_margin_do_not_panic_during_a_hand_pan() {
+    // 44.8 has distinct binary32 rounding for (side * 0.5) and (side + side * 0.5 - side).
+    let side = 44.8_f32;
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(side));
+    let document = Size::new(f64::from(side), f64::from(side));
+    let view = CanvasView::new(rect, Point::new(document.width * 0.5, document.height * 0.5), 1.0).rotation(90.0);
+    let bounds = Rect::from_points(&view.quad(DocRect::from_origin_size(Point::ZERO, document)));
+    assert_eq!(bounds.size(), rect.size(), "the valid rotated image and viewport have equal extents");
+    for pixels_per_point in [1.0, 2.0] {
+        let space = CanvasSpace::new(view, pixels_per_point).with_document(Some(document));
+        let mut cx = ToolContext::new(rect, Some(space));
+        let mut options = NavigationOptions::default();
+        options.overscroll = true;
+        options.flick_panning = false;
+        let mut hand = HandTool::new(options);
+        let pointer = ToolPointer::new(rect.center(), craft_behavior::PointerButton::Primary, 0.0);
+        assert_eq!(hand.press(&pointer, &mut cx), ToolAction::Claimed);
+        hand.drag(&pointer, &mut cx);
+        hand.release(&pointer, &mut cx);
+        assert_eq!(cx.space().map(|space| space.view.center), Some(view.center), "an image already wholly visible needs no correction");
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Method {
