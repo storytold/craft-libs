@@ -6,7 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _};
 use crate::notices::Notice;
 use crate::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::runtime::env::Label;
-use crate::shell::{RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
+use crate::shell::{RecentFile, RecentList, RecentRemove, RecentRows, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::text::TextField;
 use craft_behavior::IconId;
@@ -275,6 +275,13 @@ fn recent_list_with_header_controls(ui: &mut Ui, data: &mut StoryData) -> StoryO
 fn recent_list_remove_always(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let files = plain_files();
     RecentList::new(&files).now(Some(NOW)).remove(RecentRemove::Always).show(ui).into()
+}
+
+/// `RecentRows::OneLine`: one row per file, the name in the accent ink and the folder after it on the same line.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_one_line(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).heading("Recent Files").rows(RecentRows::OneLine).icon(IconId::new("clock")).show(ui).into()
 }
 
 /// `RecentList::heading_sections`: the list as a page's own section, its heading in the heading strength with no
