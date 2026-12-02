@@ -312,10 +312,11 @@ fn labelled_radios_in_a_wrapping_row_break_onto_a_new_line() {
 }
 
 /// A wrapping `SpaceBetween` row that fills a stack its least width makes wider than its wrap width, and whose children
-/// fit one line, spreads them over the wrap width, the line length it wraps them at. Without a wrap width it spreads
-/// them over the whole stack.
+/// fit one line, spreads them over the width the stack settles on, as its paragraphs lay their lines across it: the
+/// wrap width bounds what the row adds to the stack's width, not the width it shows at. Without a wrap width it spreads
+/// them over the whole stack too.
 #[trial]
-fn a_spread_wrapping_row_keeps_to_the_stacks_wrap_width() {
+fn a_spread_wrapping_row_spans_the_width_its_stack_settles_on() {
     use craft_ui::runtime::env::Env;
     let shown = |wrap_width: bool| {
         let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, 0.0)));
@@ -342,8 +343,8 @@ fn a_spread_wrapping_row_keeps_to_the_stacks_wrap_width() {
     let dump = format!("stack {stack:?}, first {first:?}, last {last:?}, wrap width {wrap}");
     assert!(stack.width() > wrap + 1.0, "the least width makes the stack wider than its wrap width: {dump}");
     assert!((first.center().y - last.center().y).abs() < 1.0, "the children share one line: {dump}");
-    assert!(last.max.x <= first.min.x + wrap + 0.5, "the last child ends within the wrap width: {dump}");
-    assert!(last.max.x > first.min.x + wrap - 0.5, "the last child ends at the wrap width's end: {dump}");
+    assert!(last.max.x > first.min.x + wrap + 0.5, "the last child ends past the wrap width: {dump}");
+    assert!((last.max.x - stack.max.x).abs() < 0.5, "the last child ends at the stack's end: {dump}");
     let (stack, first, last, _) = shown(false);
     let dump = format!("stack {stack:?}, first {first:?}, last {last:?}");
     assert!((first.center().y - last.center().y).abs() < 1.0, "without a wrap width the children share one line: {dump}");
