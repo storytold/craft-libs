@@ -916,7 +916,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tiles
                 .into_iter()
                 .chain(end)
-                .filter_map(|at| layout.gap(at, offset, width).map(|gap| (at, Self::group_rect(gap.translate(view.min.to_vec2()), view, rtl))))
+                .filter_map(|at| {
+                    layout.gap(at, offset, width).map(|gap| (at, inside(Self::group_rect(gap.translate(view.min.to_vec2()), view, rtl), view)))
+                })
                 .filter(|(_, rect)| rect.intersects(clip))
                 .collect::<Vec<_>>()
         };
@@ -1548,4 +1550,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
+}
+
+/// `rect` moved across into `view`'s width: a gap on the outer card edge would reach past the grid's inset.
+fn inside(rect: Rect, view: Rect) -> Rect {
+    let dx = (view.left() - rect.left()).max(0.0) - (rect.right() - view.right()).max(0.0);
+    rect.translate(vec2(dx, 0.0))
 }
