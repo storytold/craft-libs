@@ -557,12 +557,11 @@ impl TextColumnsDialog {
     /// `None` when they match none (or differ between the selected sections). Spacing is not compared.
     fn current_preset(&self) -> Option<ColumnsPreset> {
         let count = self.edited.count?;
-        let equal = self.edited.equal_width != Some(false);
-        match (count, equal) {
+        match (count, self.edited.equal_width) {
             (1, _) => Some(ColumnsPreset::One),
-            (2, true) => Some(ColumnsPreset::Two),
-            (3, true) => Some(ColumnsPreset::Three),
-            (2, false) => {
+            (2, Some(true)) => Some(ColumnsPreset::Two),
+            (3, Some(true)) => Some(ColumnsPreset::Three),
+            (2, Some(false)) => {
                 let &[(first, _), (second, _)] = self.edited.widths.as_slice() else { return None };
                 let narrow = if first < second { first } else { second };
                 // Within a point of the share the presets use.

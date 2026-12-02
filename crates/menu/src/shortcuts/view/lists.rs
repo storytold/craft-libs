@@ -26,7 +26,7 @@ const LISTS_SHARE: f32 = 0.5;
 const DETAIL_SHARE: f32 = 0.5;
 /// The fewest Categories rows shown before the list scrolls, in a dialog with little room.
 const CATEGORY_ROWS: u16 = 6;
-/// The share of the room under the search field the Categories list may take; the Commands list keeps the rest.
+/// The share of the room under the Categories caption that list may take; the Commands list and its caption keep the rest.
 const CATEGORY_SHARE: f32 = 0.6;
 const PANES: [ColumnWidth; 2] = [ColumnWidth::fill(LISTS_SHARE), ColumnWidth::fill(DETAIL_SHARE)];
 
