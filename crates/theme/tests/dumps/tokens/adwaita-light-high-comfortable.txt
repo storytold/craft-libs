@@ -219,6 +219,7 @@ size.drop.ghost = 120
 size.fader.least = 30
 size.dialog.least = 380
 size.dialog.list = 380
+size.dialog.table = 380
 size.dialog.wrap = 440
 size.dialog.columns = 560
 size.dialog.wide = 820
