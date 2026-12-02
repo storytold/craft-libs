@@ -12,9 +12,10 @@ use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::env::{Env, EnvValue, Label, UnitKind};
 use crate::style::TypeRole;
 use crate::tabs::{Tab, TabKind, TabStrip};
-use crate::tile_grid::{CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CardText, ColumnRule, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange, keyed};
-use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, vec2};
+use egui::epaint::PathShape;
+use egui::{CornerRadius, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -99,10 +100,6 @@ const CARD_COLUMNS: usize = 3;
 /// The columns of Recent's cards with `recent_items`.
 const RECENT_COLUMNS: usize = 4;
 
-/// The picture size of Recent's cards with `recent_items`, against a preset card's: four of them take about the room
-/// three preset cards do.
-const RECENT_ZOOM: f64 = 0.75;
-
 /// What the cards of the open tab are built from.
 fn card_cx<'a, S: DocumentSettings>(session: &Session<S>, values: &'a S, read: &Read<'a, S>) -> CardCx<'a, S> {
     CardCx {
@@ -125,8 +122,12 @@ pub(super) fn clipboard_at<S: DocumentSettings>(session: &Session<S>, values: &S
 /// Shows the full-width category strip above the two columns.
 pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
-    let tabs: Vec<TabId> =
-        std::iter::once(TabId::Recent).chain((0..read.categories.len()).map(TabId::Category)).chain(std::iter::once(TabId::Saved)).collect();
+    let categories = (0..read.categories.len()).map(TabId::Category);
+    let tabs: Vec<TabId> = if read.saved_after_recent {
+        [TabId::Recent, TabId::Saved].into_iter().chain(categories).collect()
+    } else {
+        std::iter::once(TabId::Recent).chain(categories).chain(std::iter::once(TabId::Saved)).collect()
+    };
     let source = keyed(&tabs, |tab| *tab);
     let strip = TabStrip::new(words.tabs.clone())
         .kind(TabKind::Text)
@@ -186,13 +187,19 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
             .card()
             .card_text(match look {
                 PresetCardLook::Outline => CardText::Preset,
-                PresetCardLook::Page => CardText::Page,
+                PresetCardLook::OutlineStrong => CardText::PresetStrong,
+                PresetCardLook::Page | PresetCardLook::Glyph => CardText::Page,
+                PresetCardLook::PageTile => CardText::PageTile,
             })
-            .fill_row()
+            .column_rule(ColumnRule::FillRow)
             .aspect(2.0);
+        if look == PresetCardLook::Glyph {
+            // The glyphs need less room than pages: four cards to a row.
+            grid = grid.card_columns(RECENT_COLUMNS);
+        }
         if items {
-            // Four smaller cards to a row, about the room three preset cards take.
-            grid = grid.card_columns(RECENT_COLUMNS).zoom(GridZoom::Fixed(RECENT_ZOOM));
+            // Four cards to a row in the pane's room, as the preset cards fill it.
+            grid = grid.card_columns(RECENT_COLUMNS);
         }
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
@@ -381,9 +388,17 @@ pub enum PresetCardLook {
     /// A small page outline in content ink on a raised card, the name and size line centred under it.
     #[default]
     Outline,
+    /// `Outline`'s page and card, with the preset's name in the strong body type.
+    OutlineStrong,
     /// Blank paper on its shadow (`Tile::page`) on a flat card (`CardText::Page`): the name strong on up to two lines,
     /// the size line under it. VectorCraft's preset cards, as production drew them.
     Page,
+    /// `Page`'s paper, text, hover fill and selection edge on a card with a resting tile (`CardText::PageTile`): at
+    /// rest a light veil of the scrim darkens the dialog under the card.
+    PageTile,
+    /// A line-art glyph in content ink on `Page`'s flat card: a sheet with a folded corner in the preset's
+    /// orientation, a clipboard on the Clipboard card. PhotoCraft's preset cards.
+    Glyph,
 }
 
 /// The tile of a card: the page at the card's aspect in `look`, the title and the size line.
@@ -391,10 +406,16 @@ fn tile_of<S: DocumentSettings>(card: &DocumentCard<S>, look: PresetCardLook) ->
     let page = card.settings.page();
     let tile = Tile::new(card.title.clone()).detail(card.line.clone());
     let tile = match look {
-        PresetCardLook::Outline => {
+        PresetCardLook::Outline | PresetCardLook::OutlineStrong => {
             tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| paint_page(painter, rect, page))
         }
-        PresetCardLook::Page => tile.page(page.0, page.1),
+        PresetCardLook::Page | PresetCardLook::PageTile => tile.page(page.0, page.1),
+        PresetCardLook::Glyph => {
+            let clipboard = card.source == CardSource::Clipboard;
+            tile.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |painter: &ContentPainterCx<'_>, rect: Rect| {
+                if clipboard { paint_clipboard(painter, rect) } else { paint_sheet(painter, rect, page) }
+            })
+        }
     };
     match &card.tooltip {
         Some(tooltip) => tile.tooltip(tooltip.clone()),
@@ -415,4 +436,32 @@ fn page_rect(room: Rect, width: f64, height: f64) -> Rect {
     let (width, height) = (width.max(1.0) as f32, height.max(1.0) as f32);
     let scale = (room.width().min(PAGE_SIDE) / width).min(room.height().min(PAGE_SIDE) / height);
     Rect::from_center_size(room.center(), vec2(width * scale, height * scale))
+}
+
+/// The tallest side of a card's glyph, in points.
+const GLYPH_SIDE: f32 = 56.0;
+
+/// A sheet with its top end corner folded, in the page's orientation: landscape for a wide page, portrait otherwise.
+fn paint_sheet(painter: &ContentPainterCx<'_>, picture: Rect, (width, height): (f64, f64)) {
+    let side = picture.height().min(GLYPH_SIDE);
+    let size = if width > height { vec2(side, side * 0.75) } else { vec2(side * 0.75, side) };
+    let sheet = Rect::from_center_size(picture.center(), size);
+    let fold = side * 0.25;
+    let ink = Stroke::new(painter.stroke_width(StrokeWidth::Thin), painter.ink());
+    let (left, top, right, bottom) = (sheet.left(), sheet.top(), sheet.right(), sheet.bottom());
+    // Under right-to-left the fold stays at the top right: the glyph pictures a sheet, not a reading direction.
+    let outline = vec![pos2(left, top), pos2(right - fold, top), pos2(right, top + fold), pos2(right, bottom), pos2(left, bottom)];
+    painter.painter.add(PathShape::closed_line(outline, ink));
+    painter.painter.add(PathShape::line(vec![pos2(right - fold, top), pos2(right - fold, top + fold), pos2(right, top + fold)], ink));
+}
+
+/// A clipboard: a board with its clip at the top middle.
+fn paint_clipboard(painter: &ContentPainterCx<'_>, picture: Rect) {
+    let side = picture.height().min(GLYPH_SIDE);
+    let board = Rect::from_center_size(picture.center(), vec2(side * 0.72, side));
+    let ink = Stroke::new(painter.stroke_width(StrokeWidth::Thin), painter.ink());
+    let corner = CornerRadius::same((side * 0.05).round() as u8);
+    painter.painter.rect_stroke(board, corner, ink, StrokeKind::Inside);
+    let clip = Rect::from_center_size(pos2(board.center().x, board.top()), vec2(side * 0.36, side * 0.14));
+    painter.painter.rect_filled(clip, corner, painter.ink());
 }

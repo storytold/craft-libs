@@ -1,7 +1,9 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
 use craft_host::target::{Backend, WindowChrome};
-use egui::{Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel};
+use egui::{
+    Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
+};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -43,12 +45,17 @@ pub(crate) struct Spec<'a> {
     pub passes_pointer: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
+    pub x11_type: X11WindowType,
 }
 
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> T {
     let mut builder =
         ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
+    if spec.x11_type != X11WindowType::Normal {
+        builder = builder.with_window_type(spec.x11_type);
+    }
     if spec.hidden {
         builder = builder.with_visible(false);
     }
@@ -250,11 +257,15 @@ fn movable_id(viewport: ViewportId) -> egui::Id {
 
 /// Whether the OS may move the running viewport's window from where the pointer is in this pass: what the move bands
 /// of the pass wrote (the body step writes it for every move band of an OS window, `true` only where a press would go
-/// to the band), else what the app wrote with [`write_movable`], else true.
+/// to the band), else what the app wrote with [`write_movable`], else true. Read between passes (by an integration or
+/// a test after the frame), it answers for the viewport's last pass: egui counts a pass when it ends, so there the
+/// pass number has already moved past the pass that wrote the flag.
 #[doc(hidden)]
 pub fn movable(ctx: &Context) -> bool {
-    match movable_record(ctx) {
-        Some((pass, movable)) if pass == pass_number(ctx) => movable,
+    let number = pass_number(ctx);
+    let latest = if crate::runtime::frame::running(ctx).is_some() { Some(number) } else { number.checked_sub(1) };
+    match (movable_record(ctx), latest) {
+        (Some((pass, movable)), Some(latest)) if pass == latest => movable,
         _ => true,
     }
 }
