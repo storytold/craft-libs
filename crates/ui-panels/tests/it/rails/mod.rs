@@ -44,6 +44,10 @@ struct Rig {
 
 /// A button over the three tools that shows the tool last selected, with `click` as its click command.
 fn build(hold_selects: bool, click: Option<EditCommands>) -> Rig {
+    build_double(hold_selects, click, false)
+}
+
+fn build_double(hold_selects: bool, click: Option<EditCommands>, double_open: bool) -> Rig {
     let selected = Rc::new(RefCell::new(Vec::new()));
     let doubles = Rc::new(Cell::new(0_u32));
     let shown = Rc::new(Cell::new(UNDO));
@@ -51,7 +55,10 @@ fn build(hold_selects: bool, click: Option<EditCommands>) -> Rig {
     let mut fixture = Fixture::new(move |ui| {
         let all = tools(&[UNDO, REDO, CUT]);
         let at = current.get();
-        let mut button = FlyoutButton::new(&all, &at).hold_selects(hold_selects);
+        let mut button = FlyoutButton::new(&all, &at).hold_selects(hold_selects).double_click_opens(double_open);
+        if double_open {
+            button = button.selected(true);
+        }
         if let Some(command) = click {
             button = button.click(command);
         }
@@ -390,11 +397,18 @@ struct TearRig {
 }
 
 fn tear_rig(tear_off: bool) -> TearRig {
+    tear_rig_double(tear_off, false)
+}
+
+fn tear_rig_double(tear_off: bool, double_open: bool) -> TearRig {
     let (torn, selected) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
     let (tears, picks) = (Rc::clone(&torn), Rc::clone(&selected));
     let mut fixture = Fixture::new(move |ui| {
         let all = tools(&[UNDO, REDO, CUT]);
         let mut button = FlyoutButton::new(&all, &UNDO);
+        if double_open {
+            button = button.double_click_opens(true).selected(true).hold_selects(false);
+        }
         if tear_off {
             button = button.tear_off();
         }
@@ -592,4 +606,105 @@ fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_re
     fixture.frame(vec![moved(target.center() + Vec2::new(60.0, 40.0))]).idle(2);
     assert!(floated.changes.borrow().is_empty(), "with no press held the window reports no move");
     assert_eq!(floated.rect.get(), Some(put), "with no press held the window stays where it was put");
+}
+
+/// Opening a flyout on the second press must not turn that click into a hold activation.
+#[trial]
+fn double_click_open_keeps_click_command_and_no_hold_selection_semantics() {
+    for command in [None, Some(EditCommands::Paste)] {
+        let mut rig = build_double(false, command, true);
+        let target = button(&rig);
+        rig.fixture.click(&target).idle(2);
+        assert_eq!(fired(&rig), 1);
+        let expected_selected = if command.is_some() { Vec::new() } else { vec![UNDO] };
+        assert_eq!(*rig.selected.borrow(), expected_selected);
+        rig.fixture.press(&target).idle(2);
+        assert!(!rig.fixture.by_role(Role::MENU).is_empty(), "the second press opens the popup");
+        assert_eq!(fired(&rig), 0, "opening on Down never runs the click early");
+        rig.fixture.release(&target).idle(3);
+        assert_eq!(fired(&rig), 1, "the second click activates once on release");
+        let expected_selected = if command.is_some() { Vec::new() } else { vec![UNDO, UNDO] };
+        assert_eq!(*rig.selected.borrow(), expected_selected);
+    }
+}
+
+/// The press machine may owe Release after a Down/Up in one frame; delivery delay is not a dwell.
+#[trial]
+fn a_deferred_second_click_release_activates_once_without_becoming_a_hold() {
+    for command in [None, Some(EditCommands::Paste)] {
+        let mut rig = build_double(false, command, true);
+        let target = button(&rig);
+        rig.fixture.click(&target).idle(2);
+        assert_eq!(fired(&rig), 1);
+        let at = target.center();
+        rig.fixture.frame(vec![press(at), craft_ui::testing::pointer::release(at)]);
+        // Hold back the next component pass beyond the hold deadline with the physical button up.
+        rig.fixture.advance(HELD).idle(3);
+        assert_eq!(fired(&rig), 1, "the owed click activates once despite delivery delay");
+        assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
+        rig.fixture.idle(3);
+        assert_eq!(fired(&rig), 0, "no repeated activation after the owed release");
+    }
+}
+
+/// A genuine hold, including the second press of a pair, still suppresses the click command.
+#[trial]
+fn real_holds_after_single_or_double_press_keep_their_release_suppression() {
+    for command in [None, Some(EditCommands::Paste)] {
+        for second in [false, true] {
+            let mut rig = build_double(false, command, true);
+            let target = button(&rig);
+            if second {
+                rig.fixture.click(&target).idle(2);
+                assert_eq!(fired(&rig), 1);
+            }
+            let selected = rig.selected.borrow().clone();
+            rig.fixture.press(&target).advance(HELD).idle(3);
+            assert!(!rig.fixture.by_role(Role::MENU).is_empty());
+            rig.fixture.release(&target).idle(3);
+            assert_eq!(fired(&rig), 0, "a genuine held release never activates the face");
+            assert_eq!(*rig.selected.borrow(), selected);
+        }
+    }
+}
+
+#[trial]
+fn double_open_keeps_drag_context_row_and_tear_off_release_routing() {
+    // A second press dragged away and back cancels face activation even though it opened on Down.
+    let mut dragged = build_double(false, Some(EditCommands::Paste), true);
+    let target = button(&dragged);
+    dragged.fixture.click(&target).idle(2);
+    assert_eq!(fired(&dragged), 1);
+    dragged.fixture.press(&target).idle(2);
+    dragged.fixture.frame(vec![moved(target.center() + egui::vec2(0.0, target.rect.height() * 2.0))]);
+    dragged.fixture.frame(vec![moved(target.center())]);
+    dragged.fixture.release(&target).idle(3);
+    assert_eq!(fired(&dragged), 0, "a drag is not a second click");
+    assert!(dragged.selected.borrow().is_empty());
+
+    let mut context = build_double(false, Some(EditCommands::Paste), true);
+    let at = button(&context).center();
+    context.fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(3);
+    assert!(!context.fixture.by_role(Role::MENU).is_empty());
+    assert_eq!(fired(&context), 0, "context opening is never a face click");
+
+    let mut row = build_double(false, Some(EditCommands::Paste), true);
+    let target = button(&row);
+    row.fixture.click(&target).idle(2);
+    assert_eq!(fired(&row), 1);
+    row.fixture.press(&target).idle(2);
+    let redo = row.fixture.by_label("Redo").unwrap().center();
+    row.fixture.frame(vec![moved(redo)]).release_at(redo).idle(3);
+    assert_eq!(*row.selected.borrow(), [REDO], "release over a row still selects that row alone");
+    assert_eq!(fired(&row), 1);
+
+    let mut torn = tear_rig_double(true, true);
+    let target = first_button(&torn.fixture);
+    torn.fixture.click(&target).idle(2);
+    let selected = torn.selected.borrow().clone();
+    torn.fixture.press(&target).idle(2);
+    let at = bar(&torn.fixture).center();
+    torn.fixture.frame(vec![moved(at)]).release_at(at).idle(3);
+    assert_eq!(*torn.torn.borrow(), [at], "the same opening press can still tear off over its bar");
+    assert_eq!(*torn.selected.borrow(), selected);
 }
