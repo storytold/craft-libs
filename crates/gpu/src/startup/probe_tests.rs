@@ -212,8 +212,11 @@ fn the_childs_command_carries_the_apps_arguments_after_its_mode() {
     assert_eq!(plain.get_args().count(), 2, "an app that hands nothing gets the bare re-entry line");
 }
 
+/// The modes a fake test start was asked to test, shared with the start.
+type SeenModes = std::rc::Rc<std::cell::RefCell<Vec<Mode>>>;
+
 /// A counter of the modes a fake test start was asked to test.
-fn counting(outcome: impl Fn(Mode) -> Outcome) -> (std::rc::Rc<std::cell::RefCell<Vec<Mode>>>, impl Fn(&Path, Mode) -> Outcome) {
+fn counting(outcome: impl Fn(Mode) -> Outcome) -> (SeenModes, impl Fn(&Path, Mode) -> Outcome) {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = std::rc::Rc::clone(&seen);
     (seen, move |_: &Path, mode: Mode| {
