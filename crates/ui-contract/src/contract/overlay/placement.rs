@@ -149,6 +149,12 @@ impl Overlay {
         }
         overlay
     }
+
+    /// `room` within what the safe rect `bounds`, cut to the overlay's own bounds (`within_bounds`) as the layer is
+    /// placed in them, leaves a float placed by its top share ([`FloatPlace::room_in`](super::FloatPlace)).
+    pub(crate) fn room_in(&self, bounds: Rect, room: egui::Vec2) -> egui::Vec2 {
+        self.place.room_in(within_bounds(self, bounds), room)
+    }
 }
 
 pub(super) fn anchor_rect(ctx: &Context, layer: &Layer<'_>, bounds: Rect, memory: &mut LayerMemory) -> Rect {
@@ -240,14 +246,15 @@ fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
 }
 
 /// The most a layer's body may take: the fit's share of the safe rect `bounds`, at least as wide as the layer's
-/// least width, or the whole safe rect.
+/// least width, or the whole safe rect; for a float placed by its top share, no taller than the room below its top.
 fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
-    match overlay.fit {
+    let cap = match overlay.fit {
         OverlayFit::ContentCapped(share) => {
             egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), bounds.height() * share.y)
         }
         _ => bounds.size(),
-    }
+    };
+    overlay.room_in(bounds, cap)
 }
 
 /// The room a layer offers its content before it is placed: the cap (a share of the safe rect `bounds`), and for an
@@ -321,7 +328,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
             let size = size.unwrap_or(egui::Vec2::ZERO);
-            let min = float.top_left(size).unwrap_or_else(|| kept.center() - size / 2.0);
+            let min = float.top_left_in(kept, size);
             let rect = Rect::from_min_size(min, size);
             let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;

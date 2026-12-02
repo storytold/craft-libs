@@ -18,9 +18,11 @@ workspace = true
 suite = ["testing", "craft-ui-panels/suite"]
 default = []
 # `craft_ui::testing` with the canvas test helpers (`ToolFixture`, `tool_story`, `canvas_story`).
-testing = ["craft-ui-panels/testing"]
+# Story text shares the font outline engine without adding a production dependency.
+testing = ["craft-ui-panels/testing", "dep:craft-font-catalog"]
 
 [dependencies]
+craft-font-catalog = { workspace = true, optional = true }
 craft-ui-panels = { workspace = true }
 craft-behavior = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }

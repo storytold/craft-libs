@@ -287,14 +287,11 @@ fn truncated_metadata_never_panics_and_falls_back() {
         let _ = xmp_with_resolution(x, (1.0, 1.0));
     }
 
-    // Property-like text repeated inside the packet must not trigger a full-suffix rescan
-    // per occurrence (it used to be quadratic). With the cursor advancing past each located
-    // value, this completes well under a second even with many decoys; a timeout here would
-    // indicate the quadratic scan returned. A clean packet still extracts correctly.
-    let start = std::time::Instant::now();
+    // Property-like text repeated inside the packet has no value. craft-metadata's
+    // `repeated_property_text_is_searched_once_for_each_property` counts the bytes this search
+    // reads. A clean packet still extracts correctly.
     let decoys = " tiff:ResolutionUnit>".repeat(50_000);
-    let _ = xmp_resolution(&decoys);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "xmp scan took too long: {:?}", start.elapsed());
+    assert_eq!(xmp_resolution(&decoys), None);
     let clean = "<tiff:XResolution>300/1</tiff:XResolution><tiff:YResolution>300/1</tiff:YResolution><tiff:ResolutionUnit>2</tiff:ResolutionUnit>";
     near(xmp_resolution(clean), 300.0);
 }
@@ -409,7 +406,12 @@ fn jpeg_export_writes_one_resolution_everywhere() {
 fn other_formats_take_the_exif_resolution_when_they_have_none() {
     let mut img = Image::from_raw(4, 4, ChannelLayout::Rgb, SampleType::U8, vec![90; 48]).unwrap();
     img.meta.exif = Some(camera_exif(&LE));
-    for fmt in [Format::WebP, Format::Png] {
+    let formats = [
+        #[cfg(feature = "webp")]
+        Format::WebP,
+        Format::Png,
+    ];
+    for fmt in formats {
         // Written at 240 with the 300 ppi EXIF: the EXIF follows the image.
         img.meta.dpi = Some((240.0, 240.0));
         let out = encode(&img, fmt, &EncodeOptions::default()).unwrap();
@@ -533,7 +535,12 @@ fn exports_drop_the_source_exif_thumbnail() {
         img.meta.exif = Some(exif.clone());
         let jpeg = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
         assert_eq!(next_ifd(e, &exif_of(&jpeg)), 0, "JPEG");
-        for format in [Format::Png, Format::WebP] {
+        let formats = [
+            Format::Png,
+            #[cfg(feature = "webp")]
+            Format::WebP,
+        ];
+        for format in formats {
             let back = decode(&encode(&img, format, &EncodeOptions::default()).unwrap()).unwrap();
             let got = back.meta.exif.unwrap_or_else(|| panic!("{format:?} kept no EXIF"));
             let body = got.strip_prefix(b"Exif\0\0").unwrap_or(&got);
