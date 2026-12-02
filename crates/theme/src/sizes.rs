@@ -151,6 +151,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.dock.column" Num 120.0..=640.0 => s.dock.column;
         "base.size.drop.ghost" Num 24.0..=640.0 => s.drop.ghost;
         "base.size.dialog.least" Num 120.0..=1024.0 => s.dialog.least;
+        "base.size.dialog.list" Num 120.0..=1024.0 => s.dialog.list;
         "base.size.dialog.wrap" Num 120.0..=1024.0 => s.dialog.wrap;
         "base.size.dialog.columns" Num 240.0..=2048.0 => s.dialog.columns;
         "base.size.dialog.wide" Num 240.0..=2048.0 => s.dialog.wide;
