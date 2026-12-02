@@ -27,6 +27,7 @@ fn clip(id: u64, name: &'static str, start: f64, end: f64) -> ClipInfo<'static> 
         label: None,
         enabled: true,
         source: None,
+        ..Default::default()
     }
 }
 

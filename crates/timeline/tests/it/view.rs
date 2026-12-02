@@ -126,6 +126,7 @@ fn a_held_view_keeps_its_press_time_axis_until_the_release() {
                 label: None,
                 enabled: true,
                 source: None,
+                ..Default::default()
             };
             let clips = [clip(1, 0.5, 1.5, "Dragged"), clip(2, 2.0, 3.0, "Other")];
             let view = Bind::given(TimeView::new(Tick::ZERO, bound.get()));

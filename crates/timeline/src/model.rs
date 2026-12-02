@@ -252,7 +252,7 @@ impl ValueKey {
 }
 
 /// One clip on a track, within the visible time.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipInfo<'a> {
     /// The clip's identity.
     pub id: ClipId,
@@ -269,6 +269,9 @@ pub struct ClipInfo<'a> {
     /// The whole media under the clip, on the timeline: a slip shows it as a ghost, and a trim
     /// stops at it.
     pub source: Option<TimeRange>,
+    /// The ghost of the copy a copying drag will make of this clip: drawn outlined where the copy lands, over the
+    /// clips there, keyed `<timeline key>.clip.<id>.copy`, and taking no input; the clip itself stays at home.
+    pub copy: bool,
 }
 
 /// The sequence the timeline panel shows.

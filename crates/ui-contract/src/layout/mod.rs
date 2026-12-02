@@ -1,9 +1,10 @@
-//! The layout services: `LabelColumn`, `ColumnGroup`, the `Grid` cursor, `measure_slot` and `arrange`.
+//! The layout services: `LabelColumn`, `ColumnGroup`, `SectionGroup`, the `Grid` cursor, `measure_slot` and `arrange`.
 
 pub(crate) mod arrange;
 pub(crate) mod body;
 pub(crate) mod column_group;
 mod label;
+pub(crate) mod section_group;
 mod slot;
 
 pub use arrange::{Placed, arrange};
@@ -19,6 +20,7 @@ pub(crate) use column_group::{
     Columns, GLYPHS, LABEL_CONTROL, LABEL_STACK, LABELS, LEAD, Reached, ambient_existing_width, ambient_label_room, ambient_room, note_beside,
 };
 pub use label::{control_baseline, place_label, record_control_baseline};
+pub use section_group::SectionGroup;
 pub use slot::measure_slot;
 
 /// Whether a control of `role` shown in `ui` stands in the body of a beside label whose control fills the width the
