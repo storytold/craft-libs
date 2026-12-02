@@ -38,7 +38,8 @@ use craft_ui::display::Text;
 use craft_ui::docking::SplitArea;
 use craft_ui::docking::SplitFramesCx as _;
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{GridFit, RowAlign, empty_cell};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::part_key;
@@ -1464,7 +1465,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 pan = reports.pan;
                 scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
                 if let Some(volume) = &master {
-                    edits.extend(mix_row(ui, &words, volume, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
+                    edits.extend(mix_row(ui, &words, volume, &header, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
@@ -1890,20 +1891,27 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
 }
 
 /// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
-fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, key: Option<&str>) -> EditEvents<f32> {
+fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, header: &HeaderColumns, key: Option<&str>) -> EditEvents<f32> {
     let range = f64::from(*volume.range.start())..=f64::from(*volume.range.end());
-    // The row stands a panel's pad in from the headers' start, as the head block over them does.
-    let shown = Row::new().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
-        Text::new(words.mix.clone()).show(ui);
-        let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
-            .look(FieldLook::Inline)
-            .range(range.clone())
-            .step(f64::from(volume.step))
-            .unit("dB");
-        keyed(field, key, "mix.volume").show(ui).edit.events
+    // The Mix track's header: past the colour strip column, as a track's switches are, its name at the start and its
+    // level at the header column's end, over the lanes' start as a track header's last column is.
+    let columns = vec![ColumnWidth::Fixed(header.strip()), ColumnWidth::Fixed(header.extent() - header.strip())];
+    let shown = Grid::of_columns(columns).fit(GridFit::Fixed).gap(Gap::None).show(ui, |ui, _| {
+        empty_cell(ui);
+        let row = Row::new().fill_width().align(RowAlign::SpaceBetween).pad(Pad::Regular).pad_edges(PadEdges::Inline);
+        row.show(ui, |ui, _| {
+            Text::new(words.mix.clone()).show(ui);
+            let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
+                .look(FieldLook::Inline)
+                .range(range.clone())
+                .step(f64::from(volume.step))
+                .unit("dB");
+            keyed(field, key, "mix.volume").show(ui).edit.events
+        })
+        .inner
     });
     // An emptied field has no volume to report, so its events are dropped.
-    shown.inner.map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
+    shown.inner.flatten().map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
 }
 
 /// The top strip: the head block over the headers, then the marker strip and the ruler over the time area. Its head
