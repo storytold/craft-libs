@@ -1784,18 +1784,33 @@ fn label_ink(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
 fn a_muted_ink_button_reads_set_aside_and_still_activates() {
     use craft_theme::{Contrast, Mode};
     use craft_ui::style::TextInk;
-    for mode in [Mode::Dark, Mode::Light] {
+    use craft_ui::buttons::{ButtonFrame, PushButtonLook};
+    // A ghost face, and an effect slot's dropdown box in an app whose push buttons are filled (FilmCraft).
+    for (mode, slot) in [(Mode::Dark, false), (Mode::Light, false), (Mode::Dark, true), (Mode::Light, true)] {
         let at = Rc::new(Cell::new(Id::NULL));
         let clicks = Rc::new(Cell::new(0));
         let (seen, counted) = (Rc::clone(&at), Rc::clone(&clicks));
         let mut fixture = Fixture::new(move |ui| {
-            Button::new("Reverb").variant(Variant::GHOST).show(ui);
-            let muted = Button::new("Delay").variant(Variant::GHOST).ink(TextInk::Muted).show(ui);
-            Button::new("Chorus").variant(Variant::GHOST).enabled(false).show(ui);
-            seen.set(muted.response.id);
-            if muted.clicked() {
-                counted.set(counted.get() + 1);
-            }
+            let face = |label: &'static str| {
+                if slot { Button::new(label).frame(ButtonFrame::Dropdown) } else { Button::new(label).variant(Variant::GHOST) }
+            };
+            with_env(
+                ui,
+                |overrides| {
+                    if slot {
+                        overrides.values.set(PushButtonLook::Filled);
+                    }
+                },
+                |ui| {
+                    face("Reverb").show(ui);
+                    let muted = face("Delay").ink(TextInk::Muted).show(ui);
+                    face("Chorus").enabled(false).show(ui);
+                    seen.set(muted.response.id);
+                    if muted.clicked() {
+                        counted.set(counted.get() + 1);
+                    }
+                },
+            );
         });
         fixture.theme(mode, Contrast::Standard).settle();
         let shapes = fixture.frame_shapes();

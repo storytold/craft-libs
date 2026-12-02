@@ -388,7 +388,8 @@ impl Component for Button<'_> {
             super::PushButtonLook::Filled => super::FILLED,
             _ => Variant::SECONDARY,
         };
-        if key.frame == super::ButtonFrame::Dropdown && cx.variant == neutral {
+        let dropdown = key.frame == super::ButtonFrame::Dropdown && cx.variant == neutral;
+        if dropdown {
             let mut surface = cx.dropdown();
             if let Some(edge) = &mut surface.border {
                 edge.when.clear();
@@ -403,10 +404,15 @@ impl Component for Button<'_> {
         // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
         // disabled keeps the variant's disabled ink.
         // The muted ink is the variant's own (`VariantLook::muted`): muted on a neutral face without fill, the label's
-        // colour where muted ink would not read (a solid fill), so a set-aside label always reads. Dimmed is the faint
-        // text where the muted ink reads.
+        // colour where muted ink would not read (a solid fill), so a set-aside label always reads; in a dropdown's box
+        // it is the field's `text.muted`. Dimmed is the faint text where the muted ink reads.
         if key.ink != TextInk::Normal {
-            let muted = cx.variant_look().muted.off;
+            let muted = if dropdown {
+                let muted = cx.color(cx.tokens.color.text.muted);
+                craft_theme::States::new(muted, muted, muted, muted)
+            } else {
+                cx.variant_look().muted.off
+            };
             let label = style.text.color.off.rest;
             let reads = muted.rest != label;
             let faint = cx.color(cx.tokens.color.text.faint);
