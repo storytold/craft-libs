@@ -2082,7 +2082,9 @@ fn canvas_under_a_strip(view: &Rc<Cell<CanvasView>>, strip: &Rc<Cell<egui::Rect>
         strip.set(top);
         let mut given = view.get();
         given.rect = ui.available_rect_before_wrap();
-        let shown = Canvas::new("Canvas").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |_, _| {});
+        let shown = Canvas::new("Canvas").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+            ui.interact(body.rect, egui::Id::unique("app content"), egui::Sense::click_and_drag());
+        });
         view.set(shown.output.view.unwrap_or(given));
     })
 }

@@ -276,7 +276,8 @@ pub struct ToolContext<'a> {
     /// Whether Caps Lock is on now (a brush shows its precise cursor): the platform's toggle state, read once per
     /// pass, not a count of key presses.
     pub caps_lock: bool,
-    /// Whether the user inverts wheel zoom. A viewless tool applies this only to its zoom gesture, not to pan.
+    /// Whether the user inverts wheel zoom, provided only during [`CanvasTool::wheel`] callbacks.
+    /// Other callbacks receive false. A viewless tool applies this only to wheel zoom, not to pan or drag zoom.
     pub invert_wheel_zoom: bool,
     space: Option<CanvasSpace>,
     gesture: Option<GestureId>,
