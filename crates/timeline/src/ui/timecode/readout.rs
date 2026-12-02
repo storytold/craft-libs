@@ -75,8 +75,9 @@ pub(crate) struct TimecodeReadout<'a> {
     #[style_key]
     #[prop(vis = "pub(crate)")]
     scale: TimecodeScale,
-    /// The most height a filling row takes, its caption included: the panel keeps the room of the row under it.
-    #[prop(vis = "pub(crate)")]
+    /// The most height a filling row takes, its caption included, in points: the room the panel measured for it,
+    /// keeping the room of the row under it.
+    #[prop(vis = "pub(crate)", quantity = "points")]
     max_height: Option<f32>,
 }
 

@@ -66,7 +66,7 @@ pub use keyframes::{
 };
 pub use markers::{
     MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerPlacement,
-    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, show_ruler_with_markers,
+    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};

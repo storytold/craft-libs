@@ -96,6 +96,8 @@ pub struct TitleBar<'a> {
     #[prop(func = "FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>)")]
     trailing: Option<RegionBody<'a>>,
     title: Option<Title>,
+    /// Where [`show_titled`](Self::show_titled)'s title stands: [`TitleCentre::Window`] by default.
+    #[prop]
     title_centre: TitleCentre,
     clicked: Option<Caption>,
     close: bool,
@@ -226,12 +228,6 @@ impl<'a> TitleBar<'a> {
             clicked: None,
             close: false,
         }
-    }
-
-    /// Where [`show_titled`](Self::show_titled)'s title stands: [`TitleCentre::Window`] by default.
-    pub fn title_centre(mut self, centre: TitleCentre) -> Self {
-        self.title_centre = centre;
-        self
     }
 
     /// Shows the bar with `leading` content at its start, `title` in the gap and `trailing` content before the end's

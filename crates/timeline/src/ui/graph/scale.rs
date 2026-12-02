@@ -40,8 +40,10 @@ pub struct GraphScale {
     common: Common,
     /// The graph the scale stands beside: a value graph, or a speed graph, a short one.
     mode: GraphMode,
-    /// The range's high end and low end, formatted.
+    /// The range's high end, formatted.
     high: String,
+    /// The range's low end, formatted, shown at the bottom; a value graph's.
+    #[prop(into)]
     low: Option<String>,
     /// The names of the curves, in dimension order.
     legend: Vec<String>,
@@ -51,13 +53,6 @@ impl GraphScale {
     /// The scale of a graph named `name` (shown: "Value", "Velocity") in `mode`, whose range runs to `high`.
     pub fn new(name: impl Into<Label>, mode: GraphMode, high: impl Into<String>) -> Self {
         GraphScale { common: Common::new(), mode, high: high.into(), low: None, legend: Vec::new() }.label(name)
-    }
-
-    /// The range's low end, shown at the bottom; a value graph's.
-    #[must_use]
-    pub fn low(mut self, low: impl Into<String>) -> Self {
-        self.low = Some(low.into());
-        self
     }
 
     /// The names of the graph's curves in dimension order ("X", "Y"), shown under its name in their curves' inks.

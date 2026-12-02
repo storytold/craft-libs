@@ -659,5 +659,6 @@ fn the_solid_active_look_fills_the_current_tool_with_a_glyph_that_reads_on_it() 
     assert!(solid.0 != accent.0 && solid.1 != accent.1, "the solid look changes the fill and the glyph: {solid:?} against {accent:?}");
     let rgba = |c: egui::Color32| craft_theme::Rgba::rgb(c.r(), c.g(), c.b());
     let ratio = craft_theme::contrast_ratio(rgba(solid.0), rgba(solid.1));
-    assert!(ratio >= 3.0, "the glyph reads on the solid fill ({ratio:.2}:1)");
+    let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+    assert!(ratio >= least, "the glyph reads on the solid fill ({ratio:.2}:1, needs {least})");
 }

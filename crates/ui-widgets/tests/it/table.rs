@@ -633,7 +633,7 @@ fn an_empty_tables_content_column_shows_its_whole_header() {
     });
     fixture.in_room(Room::Dialog).settle();
     let header = column_rect(&fixture, HEADER);
-    let painted = fixture.texts().into_iter().find(|text| text.text == HEADER).expect("the header label is painted whole");
+    let painted = fixture.texts().iter().find(|text| text.text == HEADER).expect("the header label is painted whole");
     assert!(header.width() >= painted.rect.width(), "the column {header:?} holds its label {:?}", painted.rect);
 }
 

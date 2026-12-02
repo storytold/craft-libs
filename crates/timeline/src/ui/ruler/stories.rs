@@ -7,7 +7,7 @@ use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::DragEvent;
-use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, show_ruler_with_markers};
+use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, RulerWithMarkers};
 use crate::ui::view::TimelineView;
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
@@ -120,7 +120,7 @@ fn with_markers(ui: &mut Ui, demo: &mut Demo) -> StoryOutput {
 
 /// The flags in the ruler under [`MarkerPlacement::InRuler`], names in their tooltips: they stand in a row along the
 /// ruler's top, over the work-area bar, and a press where they overlap takes the marker.
-#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Markers in the ruler")]
+#[story(RulerWithMarkers<'static>, covers = [], title = "Markers in the ruler")]
 fn markers_in_the_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let Demo { view, playhead, work_area, render } = data.value("inRuler", Demo::at(Tick::ZERO, SECOND_ZOOM));
     let markers = markers();
@@ -135,7 +135,7 @@ fn markers_in_the_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 Stack::new()
                     .show(ui, |ui, _| {
                         let strip = MarkerStrip::new("Markers", &markers);
-                        show_ruler_with_markers(ui, strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).1
+                        RulerWithMarkers::new(strip, ruler(Bind::bound(&mut *playhead), *work_area, render)).show(ui).1
                     })
                     .inner
             })

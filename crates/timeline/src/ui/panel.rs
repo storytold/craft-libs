@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::clips::{ClipContent, ClipFill, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
 use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
-use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip, show_ruler_with_markers};
+use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip, RulerWithMarkers};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SOURCE_PATCH, SYNC_LOCK, Side, TARGET, TrackEvent,
@@ -1252,7 +1252,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             ruler = ruler.work_area_tooltip(tooltip);
                         }
                         // The app's marker placement puts the strip over the ruler or in its marker row.
-                        let (strip, ruler) = show_ruler_with_markers(ui, strip, keyed(ruler, shared.key, "ruler"));
+                        let (strip, ruler) = RulerWithMarkers::new(strip, keyed(ruler, shared.key, "ruler")).show(ui);
                         if let Some(marker) = strip.context {
                             let anchor = strip.response.rect;
                             let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), anchor);

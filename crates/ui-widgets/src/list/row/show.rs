@@ -24,7 +24,7 @@ use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook,
 use craft_behavior::{ColumnKey, Metrics, NavShape, PartKey, PartRef, PointerButton, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Stateful, TypeRole, Variant, over};
+use craft_theme::{Rgba, Stateful, States, TypeRole, Variant, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
@@ -119,7 +119,7 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
-            part_disabled: cx.color(text.disabled),
+            part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
