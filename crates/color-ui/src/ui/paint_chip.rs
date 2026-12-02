@@ -776,8 +776,15 @@ impl Component for PaintChip<'_> {
             cx.set(Paint::Solid(Srgba { a: current.a, ..rgb }));
         } else {
             for event in &shown.edit {
-                if let Some(value) = event.value() {
-                    cx.memory::<LastPickerColor>().0 = Some(*value);
+                match event {
+                    EditEvent::Cancel { reason, .. } => {
+                        cx.memory::<LastPickerColor>().0 = if reason.document_moved() { None } else { event.landed().copied() };
+                    }
+                    event => {
+                        if let Some(value) = event.value() {
+                            cx.memory::<LastPickerColor>().0 = Some(*value);
+                        }
+                    }
                 }
                 forward(cx, event);
             }
