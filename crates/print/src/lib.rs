@@ -861,17 +861,21 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
     }
 }
 
-/// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
-/// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
-/// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
-/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
-/// options of its PPD ([`printer_options`]).
+/// The paper names and physical sizes offered by this queue, in points. Query off the UI thread:
+/// reading a Windows driver's PrintCapabilities or querying CUPS may wait on the device.
+/// Returns an empty list if no media with known dimensions can be discovered.
+/// On CUPS, callers that submit a media choice by keyword or need custom-size bounds can use
+/// `cups::media_catalog` to retain the queue's option keys and default selection.
 pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     #[cfg(windows)]
     {
         windows::papers_named(printer)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        cups::media_catalog(printer).sizes.into_iter().map(|m| PrinterPaper { name: m.label, width: m.width, height: m.height }).collect()
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     {
         let _ = printer;
         Vec::new()
