@@ -996,8 +996,8 @@ impl Catalog {
     /// publishes added faces. These calls do that, among others: a lookup that searches the faces, a scan (including
     /// one already running, and the first scan on its own thread when [`Catalog::scan_in_background`] started it), a
     /// [`Catalog::rescan`], a successful [`Catalog::add_bytes`] or [`Catalog::add_file`] call, and
-    /// [`Catalog::generation`] or [`Catalog::changes_since`] once the first scan has finished. A catalog that is
-    /// never searched does not read them. Faces added later with [`Catalog::add_bytes`] or [`Catalog::add_file`] come
+    /// [`Catalog::generation`] or [`Catalog::changes_since`] once the first scan has finished. Until one of
+    /// these happens, the faces stay unread. Faces added later with [`Catalog::add_bytes`] or [`Catalog::add_file`] come
     /// after these. Returns
     /// [`FontFileError::NotAFont`] when `bytes` is neither a font nor a collection; [`Limits`] do not apply.
     pub fn add_static(&self, bytes: &'static [u8], source: Source) -> Result<(), FontFileError> {
