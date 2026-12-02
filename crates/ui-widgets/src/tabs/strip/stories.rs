@@ -122,6 +122,14 @@ fn tab_strip_text_semibold_shown(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     strip(ui, data, TabStrip::new("Views").shown(1).shown_weight(crate::tabs::ShownWeight::Semibold), &TITLES, 3, TabKind::Text)
 }
 
+/// Even text tabs (`TabWidth::Even`): every tab as wide as the widest, each label centred in its tab, the shown tab's
+/// accent underline across the whole tab, the strip set in from its start.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_even(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let strip_ = TabStrip::new("Views").shown(0).shown_weight(crate::tabs::ShownWeight::Semibold).width(crate::tabs::TabWidth::Even);
+    strip(ui, data, strip_, &TITLES, 2, TabKind::Text)
+}
+
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
 const NARROW_ROOM: f32 = 260.0;
 

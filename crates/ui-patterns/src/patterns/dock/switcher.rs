@@ -149,7 +149,8 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
             |command: &CommandRef| keys.as_ref().map(|(_, rows)| format!("{rows}.{}", command.id.rsplit('.').next().unwrap_or(command.id.as_str())));
         let env = Env::of(ui);
         let words = env.words::<DockWords>();
-        let named = set.builtin.iter().chain(&set.saved);
+        // The set's own order (`WorkspaceSet::order`), as every list of its workspaces takes it.
+        let named = set.listed().into_iter();
         // Both kinds show the one select over the same entries and header rows; `Caps` only changes the closed face: the
         // entry's closed label is its upper-cased name, while the list, type-ahead and the accessible value keep the name.
         let (entries, look): (Vec<Entry<String>>, SelectLook) = match kind {

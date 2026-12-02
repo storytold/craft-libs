@@ -30,6 +30,7 @@ use std::sync::Arc;
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
 use readout::TimecodeReadout;
+pub use readout::TimecodeScale;
 
 /// Frames the Up and Down keys step a field.
 const STEP_FRAMES: i64 = 1;
@@ -589,12 +590,21 @@ pub struct TimecodePanel<'a> {
     text: TimecodeText<'a>,
     /// The prefix of the panel's automation keys; none: nothing is keyed.
     key: Option<Arc<str>>,
+    /// How the panel sizes its times.
+    scale: TimecodeScale,
 }
 
 impl<'a> TimecodePanel<'a> {
     /// A panel named `label` over `settings`, with `text` giving each row's text.
     pub fn new(label: impl Into<Label>, settings: Bind<'a, TimecodePanelSettings>, text: TimecodeText<'a>) -> Self {
-        TimecodePanel { label: label.into(), settings, text, key: None }
+        TimecodePanel { label: label.into(), settings, text, key: None, scale: TimecodeScale::Grown }
+    }
+
+    /// How the panel sizes its times ([`TimecodeScale`]).
+    #[must_use]
+    pub fn scale(mut self, scale: TimecodeScale) -> Self {
+        self.scale = scale;
+        self
     }
 
     /// The prefix of the panel's automation keys: `k.row.<i>` for a readout, `k.row.<i>.mode.*`, `.source.*`,
@@ -606,7 +616,7 @@ impl<'a> TimecodePanel<'a> {
 
     /// Shows the panel and reports whether the settings changed.
     pub fn show(self, ui: &mut Ui) -> TimecodePanelOutput {
-        let TimecodePanel { label, settings, text, key } = self;
+        let TimecodePanel { label, settings, text, key, scale } = self;
         let words = Env::of(ui).words::<TimecodeWords>();
         let name = label.as_str().to_owned();
         let mut changed = false;
@@ -651,8 +661,20 @@ impl<'a> TimecodePanel<'a> {
             let add_height = Row::new().fill_width().align(RowAlign::End).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
             let height = ui.available_height();
             let mut used = add_height;
+            // A filling first row leaves the room of the row under it, as production's short panel kept two rows.
+            let second = texts.get(1).map_or(0.0, |shown| {
+                gap + TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
+                    .captions(before.captions)
+                    .scale(scale)
+                    .measure_in(ui, Proposal::Min)
+                    .y
+            });
             for (at, (row, shown)) in before.rows.iter().zip(&texts).enumerate() {
-                let mut readout = TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption).captions(before.captions).accent(at == 0);
+                let mut readout =
+                    TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption).captions(before.captions).accent(at == 0).scale(scale);
+                if at == 0 && scale == TimecodeScale::FillWidth {
+                    readout = readout.max_height((height - add_height - second).max(0.0));
+                }
                 // The first row takes the size it grows to across the panel's width; each later row shows only while
                 // its least height still fits under the rows before it.
                 let least = readout.measure_in(ui, if at == 0 { Proposal::Ideal } else { Proposal::Min }).y;
