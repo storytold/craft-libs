@@ -13,13 +13,18 @@ struct App {
 
 fn harness(tree: Value) -> Harness<'static, App> {
     let tree = WidgetTree::from_json(&tree.to_string()).expect("test tree validates");
-    let mut h = Harness::new_ui_state(
-        |ui, app: &mut App| {
-            let ev = show(ui, &mut app.tree);
-            app.events.extend(ev);
-        },
-        App { tree, events: Vec::new() },
-    );
+    // The pickers need the craft-ui runtime on the context.
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            craft_ui::install(ctx, craft_ui::testing::install_spec()).expect("the runtime installs once");
+        })
+        .build_ui_state(
+            |ui, app: &mut App| {
+                let ev = show(ui, &mut app.tree);
+                app.events.extend(ev);
+            },
+            App { tree, events: Vec::new() },
+        );
     h.run();
     h
 }

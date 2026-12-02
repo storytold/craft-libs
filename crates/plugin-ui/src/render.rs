@@ -7,7 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use craft_ui::ComboBox;
+use craft_ui::contract::{Bind, Entry, Show as _};
+use craft_ui::pickers::Select;
 use egui::{DragValue, ScrollArea, Slider, Ui};
 use serde_json::{Number, Value, json};
 
@@ -111,7 +112,7 @@ fn draw(ui: &mut Ui, w: &mut Widget, events: &mut Vec<UiEvent>) {
             }
         }
         Widget::Dropdown { options, value, .. } => {
-            if let Some(pick) = combo(ui, &id, options, value, |r| r.accessible_name(&id)) {
+            if let Some(pick) = combo(ui, &id, options, value) {
                 *value = pick.clone();
                 emit(events, &id, json!(pick));
             }
@@ -141,19 +142,11 @@ fn draw(ui: &mut Ui, w: &mut Widget, events: &mut Vec<UiEvent>) {
     });
 }
 
-/// A combo box over `options`. `name` gives the box its accessible name. Returns the newly
-/// picked option.
-fn combo(ui: &mut Ui, salt: &str, options: &[String], current: &str, name: impl FnOnce(egui::Response) -> egui::Response) -> Option<String> {
-    let mut pick = None;
-    let boxed = ComboBox::from_id_salt(salt).selected_text(current).show_ui(ui, |ui| {
-        for opt in options {
-            if ui.selectable_label(opt == current, opt.as_str()).clicked() && opt != current {
-                pick = Some(opt.clone());
-            }
-        }
-    });
-    name(boxed.response);
-    pick
+/// A select over `options`. `name` is the field's accessible name. Returns the newly picked option.
+fn combo(ui: &mut Ui, name: &str, options: &[String], current: &str) -> Option<String> {
+    let entries: Vec<Entry<String>> = options.iter().map(|opt| Entry::new(opt.clone(), opt.clone())).collect();
+    let shown = Select::new(name.to_owned(), Bind::given(current.to_owned()), &entries).show(ui);
+    shown.value().filter(|picked| picked.as_str() != current).cloned()
 }
 
 /// The value shown for a parameter: the current value, else the schema default, else a neutral one.
@@ -236,7 +229,7 @@ fn edit_param(ui: &mut Ui, name: &str, title: &str, title_id: Option<egui::Id>, 
         }
         ParamType::Choice => {
             let current = cur.as_str().unwrap_or("");
-            combo(ui, name, &def.options, current, tag).map(|p| json!(p))
+            combo(ui, name, &def.options, current).map(|p| json!(p))
         }
         ParamType::Text => {
             let mut s = cur.as_str().unwrap_or("").to_owned();
