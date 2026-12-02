@@ -413,6 +413,10 @@ impl<'a> CurvesPanel<'a> {
             if end_delete_deselects {
                 editor = editor.end_delete_deselects();
             }
+            // The dialog reads out the curve under the pointer; Properties keeps its fields.
+            if context.is_dialog() {
+                editor = editor.hover_readout();
+            }
             if let Some(data) = &data {
                 editor = editor.histogram(data);
             }

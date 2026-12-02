@@ -63,7 +63,8 @@ impl Outcome for SwatchPaletteOutput {
 /// A wrapping grid of colour cells from the host's list of named colours that chooses one colour.
 ///
 /// - The swatch equal to the colour (compared in 8 bits, the first when several are) is selected; the name is its
-///   tooltip. An [`optional`](Self::optional) palette bound to no colour, or to a mixed one, selects none.
+///   tooltip. An [`optional`](Self::optional) palette bound to no color, or to a mixed one, selects none, and so does
+///   a palette with [`select_by_color`](Self::select_by_color) off and no [`selected_swatch`](Self::selected_swatch).
 /// - A click, Space or Enter on a swatch, or a screen reader's click, sets its colour as one `Set`; a click on the
 ///   colour already bound sets nothing and still reports `picked`.
 /// - The palette is one Tab stop: Tab enters on the selected swatch (the first when none is) and the next Tab leaves.
@@ -81,6 +82,8 @@ pub struct SwatchPalette<'a> {
     color: PaletteColor<'a>,
     swatches: &'a [(Label, Srgba)],
     selected_swatch: Option<usize>,
+    /// Whether the bound color selects a swatch when `selected_swatch` selects none.
+    select_by_color: bool,
     spacing: SwatchSpacing,
     drag: Option<TableMap>,
     /// The Other… cell: the key of its colour request and its name.
@@ -152,6 +155,7 @@ impl<'a> SwatchPalette<'a> {
             color: PaletteColor::Color(Held::new(color)),
             swatches,
             selected_swatch: None,
+            select_by_color: true,
             spacing: SwatchSpacing::Touching,
             drag: None,
             other: None,
@@ -168,6 +172,7 @@ impl<'a> SwatchPalette<'a> {
             color: PaletteColor::Optional(color),
             swatches,
             selected_swatch: None,
+            select_by_color: true,
             spacing: SwatchSpacing::Touching,
             drag: None,
             other: None,
@@ -179,6 +184,15 @@ impl<'a> SwatchPalette<'a> {
     /// bound colour to find a selection when the index is absent or out of range.
     pub fn selected_swatch(mut self, index: Option<usize>) -> Self {
         self.selected_swatch = index;
+        self
+    }
+
+    /// Whether the bound color selects a swatch when no [`selected_swatch`](Self::selected_swatch) index selects one;
+    /// on by default. Turned off, the grid selects only the swatch at that index, and none without one, so a host
+    /// whose color is linked to no swatch shows no swatch selected while a swatch has the same color. The recent row
+    /// still selects the color it holds.
+    pub fn select_by_color(mut self, on: bool) -> Self {
+        self.select_by_color = on;
         self
     }
 
@@ -213,7 +227,7 @@ impl<'a> SwatchPalette<'a> {
 
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
-        let SwatchPalette { label, mut color, swatches, selected_swatch, spacing, drag, other, recent } = self;
+        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, drag, other, recent } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();
@@ -222,7 +236,8 @@ impl<'a> SwatchPalette<'a> {
             let before = color.read(cx)?;
             let bound = before.same().copied().flatten();
             let preferred = selected_swatch.filter(|&index| index < swatches.len());
-            let mut current = preferred.map_or_else(|| cell_of(swatches, bound), Selection::single);
+            let by_color = if select_by_color { bound } else { None };
+            let mut current = preferred.map_or_else(|| cell_of(swatches, by_color), Selection::single);
             // A palette of recent colours alone has no grid: an empty table would be an empty list box in the tree.
             let mut pick = None;
             if !swatches.is_empty() || other.is_some() {
