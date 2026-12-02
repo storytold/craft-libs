@@ -17,9 +17,10 @@ pub(crate) struct Alerts {
     /// Whether the service shows native alerts: on Linux and the BSDs with zenity installed, unless the panels are
     /// scripted.
     pub(crate) native: bool,
-    /// The app window can't own a box: a Wayland window, which no protocol lets another program's window name as its
-    /// parent. The prompts then stay in the window (set at each pump, from the parent).
-    pub(crate) in_window: bool,
+    /// The session is an X11 one ([`x11_session`]), read once when the service is made.
+    pub(crate) x11_session: bool,
+    /// The app window the panels last pumped with is a Wayland one.
+    pub(crate) parent_on_wayland: bool,
     next: u64,
     queued: VecDeque<(AlertId, NativeAlert)>,
     answers: HashMap<AlertId, AlertAnswer>,
@@ -31,15 +32,21 @@ pub(crate) struct Alerts {
 }
 
 impl Alerts {
-    /// No alerts yet; `native` says whether the service shows them.
-    pub(crate) fn new(native: bool) -> Self {
-        Alerts { native, ..Alerts::default() }
+    /// No alerts yet; `native` says whether the service shows them, `x11_session` whether the session is an X11 one.
+    pub(crate) fn new(native: bool, x11_session: bool) -> Self {
+        Alerts { native, x11_session, ..Alerts::default() }
+    }
+
+    /// Whether the prompts show as the platform's box now: on Linux and the BSDs, where [`route`] says so.
+    pub(crate) fn shows_box(&self) -> bool {
+        !cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
+            || route(self.x11_session, self.parent_on_wayland) == Route::X11Box
     }
 
     /// Queues `alert` and returns its ticket, or `None` where the service shows no native alerts, the app window can't
     /// own the box, or a message box cannot carry this one.
     pub(crate) fn ask(&mut self, alert: NativeAlert) -> Option<AlertId> {
-        if !self.native || self.in_window || message_for(&alert).is_none() {
+        if !self.native || !self.shows_box() || message_for(&alert).is_none() {
             return None;
         }
         let id = AlertId(self.next);
@@ -98,6 +105,31 @@ impl Alerts {
     }
 }
 
+/// The ways a prompt shows on Linux and the BSDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// zenity's box, made a dialog of the app's X11 window.
+    X11Box,
+    /// Drawn in the app window.
+    InWindow,
+}
+
+/// The Wayland rule, kept here alone: a prompt shows as zenity's box only in an X11 session with an app window that
+/// isn't a Wayland one, where the crate can make the box a dialog of the window. In a Wayland session the prompts stay
+/// in the window, XWayland windows included: zenity opens on Wayland there, and no Wayland protocol lets one program
+/// name another program's window as its parent (in a GNOME session the box opened at the screen's centre and fell
+/// behind the app window at a click). A route for Wayland changes this function.
+pub(crate) fn route(x11_session: bool, parent_on_wayland: bool) -> Route {
+    if x11_session && !parent_on_wayland { Route::X11Box } else { Route::InWindow }
+}
+
+/// Whether the session is an X11 one, from the environment `var` reads (the process's, in the app): `DISPLAY` set, and
+/// neither `WAYLAND_DISPLAY` nor `WAYLAND_SOCKET`. An empty value counts as unset, as the toolkits read it.
+pub(crate) fn x11_session(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    set("DISPLAY") && !set("WAYLAND_DISPLAY") && !set("WAYLAND_SOCKET")
+}
+
 /// The message box `alert` shows as: the default button on OK (or Yes), the Cancel button on Cancel, and one other
 /// button as the extra one. `None` when a message box cannot carry it: no Cancel button beside other buttons, more
 /// than one of a kind, more than three buttons, or labels a box cannot tell apart.
@@ -149,11 +181,34 @@ pub(crate) mod tests {
         NativeAlert::new("Save?", "", vec![AlertButton::new("Save", AlertRole::Default), AlertButton::new("Cancel", AlertRole::Cancel)])
     }
 
+    /// The Wayland rule: zenity's box only in an X11 session, with an app window that isn't a Wayland one. A Wayland
+    /// session keeps the prompts in the window, an XWayland window's included, since zenity opens on Wayland there.
+    #[trial]
+    fn the_box_shows_only_in_an_x11_session() {
+        let session = |vars: &[(&str, &str)]| x11_session(|name| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).into()));
+        assert!(session(&[("DISPLAY", ":1")]), "an X11 session");
+        assert!(session(&[("DISPLAY", ":1"), ("WAYLAND_DISPLAY", "")]), "an empty Wayland display is none");
+        let wayland: [&[(&str, &str)]; 5] = [
+            &[("DISPLAY", ":1"), ("WAYLAND_DISPLAY", "wayland-0")],
+            &[("DISPLAY", ":1"), ("WAYLAND_SOCKET", "5")],
+            &[("WAYLAND_DISPLAY", "wayland-0")],
+            &[("DISPLAY", "")],
+            &[],
+        ];
+        for vars in wayland {
+            assert!(!session(vars), "not an X11 session: {vars:?}");
+        }
+        assert_eq!(route(true, false), Route::X11Box);
+        assert_eq!(route(false, false), Route::InWindow, "an XWayland window in a Wayland session");
+        assert_eq!(route(true, true), Route::InWindow, "a Wayland window");
+        assert!(Alerts::new(true, false).ask(alert()).is_none(), "in a Wayland session an alert is refused when asked");
+    }
+
     /// An alert whose asker stops polling is closed a few pumps later, so a prompt answered from outside (by
     /// automation) does not leave its box on screen; one that is polled stays.
     #[trial]
     fn an_alert_nobody_polls_is_closed() {
-        let mut alerts = Alerts::new(true);
+        let mut alerts = Alerts::new(true, true);
         let (polled, left) = (alerts.ask(alert()).expect("native"), alerts.ask(alert()).expect("native"));
         for _ in 0..=UNASKED_PUMPS + 1 {
             alerts.pump();
@@ -167,7 +222,7 @@ pub(crate) mod tests {
     /// once.
     #[trial]
     fn an_answer_reaches_its_asker_and_a_forgotten_alert_never_shows() {
-        let mut alerts = Alerts::new(true);
+        let mut alerts = Alerts::new(true, true);
         let (forgotten, asked) = (alerts.ask(alert()).expect("native"), alerts.ask(alert()).expect("native"));
         alerts.forget(forgotten);
         assert_eq!(alerts.next_to_show().map(|(id, _)| id), Some(asked), "a forgotten alert never shows");

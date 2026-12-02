@@ -20,8 +20,8 @@
 //! desktop portal's, owned by the parent window, and a message box is zenity's: with an X11
 //! parent the crate makes it a dialog of the parent window, and with a Wayland one it is a window
 //! of its own, marked modal (zenity 4 cannot be attached to another program's window). The
-//! framework's prompts show as one only with an X11 parent; with a Wayland one they stay in the
-//! window.
+//! framework's prompts show as one only in an X11 session with an X11 parent; in a Wayland session,
+//! XWayland windows included, they stay in the window.
 #![warn(missing_docs)]
 
 mod alerts;

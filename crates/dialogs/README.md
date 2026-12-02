@@ -141,11 +141,12 @@ With a Wayland parent no protocol names another program's window as the parent, 
 window of its own, marked modal.
 
 The framework's prompts ask through `Files::alert`: the service shows each as a message box, one at
-a time behind any dialog asked before it, where zenity is installed, the parent is an X11 window
-and the box can carry it, and the prompt draws itself otherwise. While the box waits, the prompt
-holds the window's input with a layer that draws nothing. With a Wayland parent the prompts stay in
-the window: in a GNOME session the box opened at the screen's centre wherever the app window was,
-and fell behind the app window at a click on it.
+a time behind any dialog asked before it, where zenity is installed, the session is an X11 one with
+an X11 parent, and the box can carry it, and the prompt draws itself otherwise. While the box waits,
+the prompt holds the window's input with a layer that draws nothing. In a Wayland session the
+prompts stay in the window, XWayland windows included (zenity opens on Wayland there): in a GNOME
+session the box opened at the screen's centre wherever the app window was, and fell behind the app
+window at a click on it.
 
 A Save that offers two or more file types is a sheet the crate makes itself, with a Format menu
 that lists each type by name, the suggested name's type chosen. Choosing a type changes the

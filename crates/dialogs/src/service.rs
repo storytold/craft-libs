@@ -317,13 +317,10 @@ fn on_wayland<W: HasWindowHandle>(parent: Option<&W>) -> bool {
         .is_some_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
 }
 
-/// Whether the framework's prompts show as the platform's own alert: on Linux and the BSDs, zenity's message box, when
-/// zenity is installed and a display is there to show it on. Elsewhere, without zenity and without a display (a test
-/// run), a prompt draws itself.
+/// Whether the framework's prompts can show as the platform's own alert: on Linux and the BSDs with zenity installed.
+/// Where they then show is [`crate::alerts::route`]'s: in an X11 session, with an app window that isn't a Wayland one.
 fn native_alerts() -> bool {
-    let display = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
     cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
-        && display
         && std::env::var_os("PATH").is_some_and(|path| probe::on_path("zenity", &path))
 }
 
@@ -345,7 +342,7 @@ impl FileService {
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
-            alerts: crate::alerts::Alerts::new(native_alerts()),
+            alerts: crate::alerts::Alerts::new(native_alerts(), crate::alerts::x11_session(|name| std::env::var_os(name))),
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
         let panels = FilePanels {
@@ -487,8 +484,8 @@ impl FilePanels {
     fn queue_alert(&mut self, on_wayland: bool) {
         let mut inner = lock(&self.inner);
         inner.alerts.pump();
-        inner.alerts.in_window = on_wayland;
-        if on_wayland {
+        inner.alerts.parent_on_wayland = on_wayland;
+        if !inner.alerts.shows_box() {
             while let Some((id, _)) = inner.alerts.next_to_show() {
                 inner.alerts.answered(id, AlertAnswer::Unavailable);
             }
@@ -1079,6 +1076,7 @@ pub(crate) mod service_tests {
         let (service, mut panels, log) =
             service_with(vec![Answer::Paths(picked.clone()), Answer::Message(MessageResult::Custom("Don't Save".into()))]);
         lock(&panels.inner).alerts.native = true;
+        lock(&panels.inner).alerts.x11_session = true;
         let pick = service.pick(PickRequest::open("a"));
         let buttons = vec![
             AlertButton::new("Don't Save", AlertRole::Other),
@@ -1094,6 +1092,25 @@ pub(crate) mod service_tests {
         let asked = log.borrow();
         let save_question = MessageButtons::YesNoCancelCustom("Save".into(), "Don't Save".into(), "Cancel".into());
         assert!(matches!(asked.as_slice(), [Request::File(_), Request::Message(m)] if m.buttons == save_question && m.title == "Unsaved changes"));
+    }
+
+    /// With a Wayland parent the prompts stay in the window: an alert asked before the pump that sees the parent
+    /// answers `Unavailable` (the prompt then draws itself), later ones are refused, and no box is asked of the queue.
+    #[trial]
+    fn a_wayland_parent_keeps_the_prompts_in_the_window() {
+        use craft_host::{AlertAnswer, AlertButton, AlertRole};
+        let (service, mut panels, log) = service_with(vec![]);
+        lock(&panels.inner).alerts.native = true;
+        lock(&panels.inner).alerts.x11_session = true;
+        let save =
+            || NativeAlert::new("Save?", "", vec![AlertButton::new("Save", AlertRole::Default), AlertButton::new("Cancel", AlertRole::Cancel)]);
+        let early = service.alert(save()).expect("asked before the pump");
+        panels.queue_alert(true);
+        panels.pump(NONE);
+        assert_eq!(service.take_alert(early), Some(AlertAnswer::Unavailable), "an alert asked before the pump draws");
+        panels.queue_alert(true);
+        assert!(service.alert(save()).is_none(), "later alerts are refused");
+        assert!(log.borrow().is_empty(), "no box was asked of the queue: {:?}", log.borrow().len());
     }
 
     /// Picks `answer` as a Save suggesting `png`, pumps, and returns the settled answer.
