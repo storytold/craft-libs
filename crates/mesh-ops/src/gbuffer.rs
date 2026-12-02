@@ -403,7 +403,10 @@ fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
     let (a, b) = (angle(q - v), angle(r - v));
     let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
     let pick_a = if from_a == from_b { orientation(v, q, r) >= 0.0 } else { from_a < from_b };
-    if pick_a { (a, from_a) } else { (b, from_b) }
+    let (start, sweep) = if pick_a { (a, from_a) } else { (b, from_b) };
+    // Edge directions of a corner with a nonzero area can round to one angle. Its wedge keeps
+    // the smallest positive sweep, so stacked copies of it still compare as equal wedges.
+    if sweep == 0.0 && orientation(v, q, r) != 0.0 { (start, f64::MIN_POSITIVE) } else { (start, sweep) }
 }
 
 /// Returns whether wedges are equal with a sweep, share more than the tolerance, or one lies
@@ -565,8 +568,6 @@ impl UvGBuffer {
                     if area.abs() < 1e-12 {
                         continue;
                     }
-                    // The exact area is never zero here, so its sign is the triangle's winding.
-                    let sign = area.signum();
                     // Each edge function is taken in full at the first texel center of the box and
                     // stepped from there along its gradient, so its rounding at the other centers
                     // is a few `f64` steps of the box's size rather than of the corners'
@@ -718,11 +719,12 @@ impl UvGBuffer {
                             // overlap, including stacked copies that touch only boundary centers
                             // and edges that merely cross. A texel counts once however many
                             // triangles write it. The inside test above takes centers within its
-                            // tolerance. Exact orientation classifies a center strictly inside the
+                            // tolerance. The exact edge signs classify a center strictly inside the
                             // triangle as an interior hit. A center outside it writes the texel only
                             // when no geometric hit has written it, and never counts as an overlap.
-                            // The half-integer center and scaled UVs are exact texel coordinates.
-                            let side = [orientation(qb, qc, center), orientation(qc, qa, center), orientation(qa, qb, center)].map(|v| v * sign);
+                            // A stepped value whose error bound reaches zero was taken exactly
+                            // above, so the sign of each stepped value is the exact sign.
+                            let side = stepped.map(|(v, _)| v);
                             if side.iter().any(|v| *v < 0.0) {
                                 if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i))
                                     && (*slot == NO_TRI || *seen == Contact::Outside)
@@ -1155,6 +1157,16 @@ mod tests {
             let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
             assert_eq!((g.covered_count(), g.overlaps), (1, 1));
         }
+    }
+
+    #[test]
+    fn stacked_corners_whose_edge_angles_round_together_overlap() {
+        // The corner at the only center has a nonzero exact area, but its two edge directions
+        // round to the same angle.
+        let uv = vec![Vec2::splat(0.5), Vec2::new(2f32.powi(60), 2f32.powi(61)), Vec2::new(2f32.powi(61), 2f32.powi(62))];
+        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 1));
     }
 
     #[test]
