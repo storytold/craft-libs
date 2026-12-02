@@ -47,6 +47,10 @@ const LEAF: usize = 4;
 /// `f64` result instead.
 pub const MAX_NEAREST_CONTENDERS: usize = 64;
 
+/// A [`Bvh::nearest`] fallback candidate: the `f64` squared distance, the visiting ordinal, the
+/// storage index, the certified upper bound and the `f32` hit.
+type NearestCandidate = (f64, usize, usize, f64, Hit);
+
 #[cfg(test)]
 thread_local! {
     /// How many `nearest` queries on this thread returned the `f64` result past the cap.
@@ -475,8 +479,10 @@ impl Bvh {
         // fallback starts unbounded and is checked against the cutoff exactly at the end.
         let (mut fallback_d2, mut fallback) = (f64::INFINITY, None);
         // `spare` holds the candidates seen from the first contender overflow on.
-        let mut spare: Option<Vec<(f64, usize, f64, Hit)>> = None;
+        let mut spare: Option<Vec<NearestCandidate>> = None;
         let mut contenders = [(0_usize, 0_u32, 0.0_f64, 0.0_f64); MAX_NEAREST_CONTENDERS];
+        // The visiting ordinal of each contender, and the count of triangles visited so far.
+        let (mut contender_ords, mut visited) = ([0_usize; MAX_NEAREST_CONTENDERS], 0_usize);
         // `dropped` is the smallest lower bound of a contender left out for lack of room.
         let (mut count, mut dropped) = (0, f64::INFINITY);
         let mut stack = Stack::<f64>::default();
@@ -500,32 +506,38 @@ impl Bvh {
                     if lo >= cutoff || lo > bound {
                         continue;
                     }
-                    if let Some((q, u, v)) = estimate {
+                    let ord = visited;
+                    visited += 1;
+                    let candidate = estimate.map(|(q, u, v)| {
                         let dd = (q - pd).length_squared();
-                        let hit = Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 };
-                        if dd < fallback_d2 {
-                            fallback_d2 = dd;
-                            fallback = Some((dd, i, hi, hit));
+                        (dd, ord, i, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 })
+                    });
+                    if let Some(c) = candidate {
+                        if c.0 < fallback_d2 {
+                            fallback_d2 = c.0;
+                            fallback = Some(c);
                         }
                         if let Some(spare) = &mut spare {
-                            spare.push((dd, i, hi, hit));
+                            spare.push(c);
                         }
                     }
                     bound = bound.min(hi);
                     if count == MAX_NEAREST_CONTENDERS {
                         if spare.is_none() {
                             // From the first overflow on, every candidate is kept for the
-                            // fallback, starting with the contenders, without calling `filter`
-                            // on them again.
-                            let estimate = |&(k, orig, _, hi): &(usize, u32, f64, f64)| {
+                            // fallback, starting with the contenders and the current triangle,
+                            // without calling `filter` on them again.
+                            let estimate = |(&(k, orig, _, hi), &ord): (&(usize, u32, f64, f64), &usize)| {
                                 let (q, u, v) = closest_on_triangle(pd, self.tris.get(k)?)?;
                                 if !(q.is_finite() && u.is_finite() && v.is_finite()) {
                                     return None;
                                 }
                                 let dd = (q - pd).length_squared();
-                                Some((dd, k, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }))
+                                Some((dd, ord, k, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }))
                             };
-                            spare = Some(contenders.iter().filter_map(estimate).collect());
+                            let mut kept: Vec<_> = contenders.iter().zip(&contender_ords).filter_map(estimate).collect();
+                            kept.extend(candidate);
+                            spare = Some(kept);
                         }
                         count = retain_contenders(&mut contenders, bound);
                     }
@@ -544,6 +556,13 @@ impl Bvh {
                     }
                     if let Some(slot) = contenders.get_mut(count) {
                         *slot = (i, orig, lo, hi);
+                        // Only read when the first overflow copies the contenders into `spare`,
+                        // before any contender is removed or moved.
+                        if spare.is_none()
+                            && let Some(o) = contender_ords.get_mut(count)
+                        {
+                            *o = ord;
+                        }
                         count += 1;
                     }
                 }
@@ -560,13 +579,15 @@ impl Bvh {
             #[cfg(test)]
             NEAREST_FALLBACKS.with(|n| n.set(n.get() + 1));
             // The f64 estimate can lie off the triangle, so an uncertain cutoff is checked exactly.
-            // Candidates are tried in order of f64 squared distance, then of their place in the
-            // tree. At most MAX_NEAREST_CONTENDERS distinct triangles are checked exactly; a
-            // copy of a triangle already checked reuses its result.
+            // Candidates are tried in order of f64 squared distance, then of visiting order. At
+            // most MAX_NEAREST_CONTENDERS distinct triangles are checked exactly; a copy of a
+            // triangle already checked reuses its result.
             let mut candidates = spare.unwrap_or_default();
             candidates.extend(fallback);
             candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            candidates.dedup_by_key(|c| c.1);
+            // Two entries for one stored triangle carry the same distance and ordinal, so they
+            // sit side by side.
+            candidates.dedup_by_key(|c| c.2);
             // The returned hit carries the exact distance and barycentrics rounded once to f32.
             let exact_hit = |orig: u32, exact: &ExactNearest| {
                 let t = rounded_f32(&exact.n, &exact.d, true);
@@ -574,7 +595,7 @@ impl Bvh {
                 Some(Hit { t, tri: orig, u, v }).filter(|hit| hit.t.is_finite())
             };
             let mut checked: Vec<[Vec3; 3]> = Vec::new();
-            for (_, i, hi, hit) in candidates {
+            for (_, _, i, hi, hit) in candidates {
                 let tri = *self.tris.get(i)?;
                 if hi < cutoff {
                     return exact_hit(hit.tri, &closest_on_triangle_exact(pd, tri.map(|v| v.as_dvec3())));
@@ -2338,6 +2359,52 @@ mod tests {
             let hit = bvh.nearest(p, 1.0, &|_| true);
             assert_eq!(hit.map(|hit| hit.tri), Some(count as u32), "count = {count}");
         }
+    }
+
+    #[test]
+    fn nearest_point_past_the_cap_keeps_the_triangle_that_overflows_the_contenders() {
+        // The last triangle overflows the contenders and lies within the cutoff, while its f64
+        // estimate is no nearer than the copies' estimates, none of which is within it.
+        let s = 2.0_f32.powi(65);
+        let positions = vec![
+            Vec3::new(0.0, 0.0, 0.25),
+            Vec3::new(s, 0.0, 0.0),
+            Vec3::new(s, 0.25, 0.0),
+            Vec3::ZERO,
+            Vec3::new(s, 0.0, 0.0),
+            Vec3::new(s, 1.0, 0.0),
+        ];
+        let mut indices = [0, 1, 2].repeat(MAX_NEAREST_CONTENDERS);
+        indices.extend([3, 4, 5]);
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let hit = bvh.nearest(Vec3::new(s / 2.0, 0.25, 0.0), 0.125, &|_| true);
+        assert_eq!(hit.map(|hit| hit.tri), Some(MAX_NEAREST_CONTENDERS as u32));
+    }
+
+    #[test]
+    fn nearest_point_past_the_cap_breaks_ties_by_visiting_order() {
+        // The last triangle is stored after the copies but visited before them, and its nearest
+        // point ties with theirs.
+        let positions = vec![
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(1.0, 3.0, 0.0),
+            Vec3::new(0.0, 5.0, 0.0),
+            Vec3::new(4.0, -3.0, 0.0),
+            Vec3::new(0.0, 5.0, 1.0),
+        ];
+        let mut indices = [0, 1, 2].repeat(MAX_NEAREST_CONTENDERS);
+        indices.extend([3, 4, 5]);
+        let bvh = Bvh::new(&Mesh { positions, indices, ..Mesh::default() });
+        let first = std::cell::Cell::new(None);
+        let hit = bvh.nearest(Vec3::ZERO, 10.0, &|orig| {
+            if first.get().is_none() {
+                first.set(Some(orig));
+            }
+            true
+        });
+        assert_eq!(first.get(), Some(MAX_NEAREST_CONTENDERS as u32));
+        assert_eq!(hit.map(|hit| hit.tri), Some(MAX_NEAREST_CONTENDERS as u32));
     }
 
     #[test]
