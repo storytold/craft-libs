@@ -74,6 +74,18 @@ impl MediaCatalog {
     fn set_default(&mut self, key: Option<&str>) {
         self.default = key.and_then(|key| self.sizes.iter().find(|size| size.key.eq_ignore_ascii_case(key))).map(|size| size.key.clone());
     }
+
+    /// Keep client-visible choices first and include additional forms reported by the same queue.
+    #[cfg(any(unix, test))]
+    fn include_ipp(&mut self, ipp: Self) {
+        for size in ipp.sizes {
+            self.add(&size.key, &size.label, (size.width, size.height));
+        }
+        if self.default.is_none() {
+            self.set_default(ipp.default.as_deref());
+        }
+        self.custom = self.custom.or(ipp.custom);
+    }
 }
 
 fn media_keyword(key: &str) -> bool {
@@ -111,11 +123,7 @@ pub fn media_catalog(printer: &str) -> MediaCatalog {
         && needs_ipp
         && let Ok(ipp) = media_catalog_at(&[server], &destination)
     {
-        if catalog.sizes.is_empty() {
-            catalog.sizes = ipp.sizes;
-        }
-        catalog.set_default(ipp.default.as_deref());
-        catalog.custom = ipp.custom;
+        catalog.include_ipp(ipp);
     }
     if default.is_some() {
         catalog.set_default(default);
@@ -209,7 +217,6 @@ fn ppd_media(ppd: &str) -> MediaCatalog {
 
 #[cfg(any(test, unix))]
 fn lpoptions_media<'a>(output: &'a str, catalog: &mut MediaCatalog) -> Option<&'a str> {
-    let has_ppd_sizes = !catalog.sizes.is_empty();
     let mut default = None;
     for line in output.lines() {
         let Some((head, choices)) = line.split_once(':') else { continue };
@@ -222,7 +229,7 @@ fn lpoptions_media<'a>(output: &'a str, catalog: &mut MediaCatalog) -> Option<&'
             if choice.starts_with('*') && default.is_none() {
                 default = Some(key);
             }
-            if !has_ppd_sizes && let Some(size) = choice_size(key) {
+            if let Some(size) = choice_size(key) {
                 catalog.add(key, key, size);
             }
         }
