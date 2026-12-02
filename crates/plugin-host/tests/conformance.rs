@@ -493,7 +493,7 @@ fn compile_refuses_a_package_the_gate_rejected() {
     let out = on_all(|e| {
         let bytes = package("kernel-posterize", &[], "effect");
         // Gate with a memory policy below the plugin's declared maximum (1024 pages = 64 MiB).
-        let report = check_package(&bytes, &HostPolicy { memory_cap_mb: 1, simd128: false });
+        let report = check_package(&bytes, &HostPolicy { memory_cap_mb: 1, simd128: false, legacy: &[] });
         assert!(!report.is_accepted());
         block_on(e.compile(&bytes, &report, opts())).map(|_| ()).map_err(|err| matches!(err, LoadError::Gate(_)))
     });

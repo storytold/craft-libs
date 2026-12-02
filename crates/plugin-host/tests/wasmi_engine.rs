@@ -424,7 +424,12 @@ fn the_engine_refuses_a_rejected_report_even_when_called_directly() {
 fn a_legacy_package_is_sent_to_its_shim() {
     let engine = WasmiEngine::system();
     let bytes = fixture("legacy_pc");
+    // Legacy is opt-in: the default policy refuses the module at the gate.
     let err = block_on(load_package(&engine, &bytes, &HostPolicy::native(), OPTS)).err().unwrap();
+    assert_eq!(err, LoadError::Gate(vec![Violation::LegacyNotAllowed(craft_plugin_abi::LegacyAbi::Photocraft)]));
+    // A host that accepts the ABI gets the shim answer.
+    let policy = HostPolicy::native().with_legacy(&[craft_plugin_abi::LegacyAbi::Photocraft]);
+    let err = block_on(load_package(&engine, &bytes, &policy, OPTS)).err().unwrap();
     assert_eq!(err, LoadError::LegacyNeedsShim(craft_plugin_abi::LegacyAbi::Photocraft));
 }
 
