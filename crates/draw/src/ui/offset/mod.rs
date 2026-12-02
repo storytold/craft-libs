@@ -172,12 +172,17 @@ impl Component for OffsetHandles<'_> {
 
     fn style(cx: &StyleCx<'_>, key: OffsetHandlesStyleKey) -> OffsetHandlesStyle {
         let _ = key;
+        let handle = &cx.tokens.size.handle;
+        let (radius, stem) = match cx.env::<crate::ui::PathHandles>() {
+            crate::ui::PathHandles::Fine => (handle.md / 2.0, handle.md + handle.sm),
+            _ => (handle.sm / 2.0, handle.md * 3.0),
+        };
         OffsetHandlesStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             line: cx.color(cx.tokens.color.overlay.line),
-            radius: cx.tokens.size.handle.sm / 2.0,
-            stem: cx.tokens.size.handle.md * 3.0,
+            radius,
+            stem,
             hit: cx.tokens.size.hit.target,
             dash: cx.tokens.stroke.dash_gap,
         }

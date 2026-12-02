@@ -128,8 +128,6 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.plot.width" Num 48.0..=640.0 => s.plot.width;
         "base.size.plot.height" Num 32.0..=480.0 => s.plot.height;
         "base.size.plot.grown" Num 64.0..=1024.0 => s.plot.grown;
-        "base.size.plot.row" Num 32.0..=480.0 => s.plot.row;
-        "base.size.plot.row_short" Num 24.0..=480.0 => s.plot.row_short;
         "base.size.length.field.sm" Num 64.0..=1024.0 => s.length.field.sm;
         "base.size.length.field.md" Num 64.0..=1024.0 => s.length.field.md;
         "base.size.length.track" Num 48.0..=1024.0 => s.length.track;

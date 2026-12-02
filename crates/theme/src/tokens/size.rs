@@ -484,10 +484,32 @@ pub struct PlotSizes {
     pub height: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
-    /// The height of a plot under a property row: the row's value graph.
-    pub row: f32,
-    /// The height of a plot under a property row that reads one curve against zero: the row's speed graph.
-    pub row_short: f32,
+}
+
+/// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph
+/// scale with the control height together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlotHeight {
+    /// Four control heights: a plot that stands alone, and a property row's value graph.
+    #[default]
+    Standard,
+    /// Two control heights: the plots of an arrangement of several, such as All Channels, and a property row's speed
+    /// graph, which reads one curve against zero.
+    Short,
+    /// The room the parent gives, at least a short plot: Levels and Threshold.
+    Fill,
+}
+
+impl PlotHeight {
+    /// The plot's height (the least, for [`PlotHeight::Fill`]) in control heights.
+    #[must_use]
+    pub const fn controls(self) -> f32 {
+        match self {
+            Self::Standard => 4.0,
+            Self::Short | Self::Fill => 2.0,
+        }
+    }
 }
 
 /// Canvas drag handle sizes, in logical pixels.
