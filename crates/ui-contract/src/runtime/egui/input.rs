@@ -528,7 +528,8 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     touched = true;
                     touches.push(Finger { id: *id, phase: *phase, pos: *pos });
                     if *phase != TouchPhase::End {
-                        touch_sample = force.map(PointerSample::new);
+                        // Touch force carries pressure, not a tablet rotation reading.
+                        touch_sample = force.map(|pressure| PointerSample::new(pressure).with_rotation(None));
                     }
                 }
                 Event::ModifiersChanged(_) => stirred = true,
