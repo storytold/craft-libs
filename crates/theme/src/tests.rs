@@ -89,3 +89,24 @@ fn materialcraft_modern_medium_light_accent_meets_panel_contrast() {
     let tokens = resolve(theme, appearance, Some(app)).tokens;
     assert!(contrast_ratio(tokens.color(ColorToken::AccentText), tokens.color(ColorToken::SurfacePanel)) >= 4.5);
 }
+
+/// MaterialCraft's hover and pressed accents follow its teal accent, not the theme's orange seed they would derive
+/// from, and text on them stays readable.
+#[test]
+fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
+    for id in ["craft.vectorcraft-modern", "craft.vectorcraft-modern-medium"] {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let app = theme.apps.keys().find(|app| app.as_str() == "materialcraft").unwrap();
+        for mode in [Mode::Light, Mode::Dark] {
+            let appearance =
+                Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+            let tokens = resolve(theme, appearance, Some(app)).tokens;
+            for token in [ColorToken::AccentHover, ColorToken::AccentPressed] {
+                let [r, g, b, _] = tokens.color(token).0;
+                assert!(b > r && g > r, "{id} {mode:?} {token:?} is teal, not the orange seed: {r},{g},{b}");
+                let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccent), tokens.color(token));
+                assert!(ratio >= 4.5, "{id} {mode:?} text on {token:?}: {ratio:.2}");
+            }
+        }
+    }
+}
