@@ -64,6 +64,11 @@ fn name_table(family: &str, postscript: &str) -> Vec<u8> {
 /// A page showing CID `cid` (an `Identity-H` code) in an ArialMT that the PDF doesn't embed, a
 /// `CIDFontType2` of `registry`-`ordering`, whose `ToUnicode` map gives the code as "A".
 fn pdf(registry: &str, ordering: &str, cid: u16) -> Vec<u8> {
+    pdf_named("ArialMT", registry, ordering, cid)
+}
+
+/// [`pdf`], with the descendant font named `name`.
+fn pdf_named(name: &str, registry: &str, ordering: &str, cid: u16) -> Vec<u8> {
     let content = format!("BT /F1 40 Tf 20 60 Td <{cid:04X}> Tj ET");
     let to_unicode = format!(
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Adobe-Identity-UCS def /CMapType 2 def
@@ -79,10 +84,10 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
 4 0 obj << /Length {} >> stream
 {content}
 endstream endobj
-5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /ArialMT-Identity-H /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 8 0 R >> endobj
-6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >>
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /{name}-Identity-H /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 8 0 R >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >>
   /FontDescriptor 7 0 R /DW 1000 >> endobj
-7 0 obj << /Type /FontDescriptor /FontName /ArialMT /Flags 32 /FontBBox [-665 -325 2000 1040] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >> endobj
+7 0 obj << /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [-665 -325 2000 1040] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >> endobj
 8 0 obj << /Length {} >> stream
 {to_unicode}
 endstream endobj
@@ -123,6 +128,26 @@ fn arial() -> Vec<u8> {
     with_table(TINY_GLYF, b"name", Some(&name_table("Arial", "ArialMT")))
 }
 
+/// The fixture, named Arial and made bold: `OS/2` weight class 700 and the bold selection bit.
+fn arial_bold() -> Vec<u8> {
+    arial_styled("Arial-BoldMT", 700, 0x0020)
+}
+
+/// The fixture, named Arial and made italic: the italic selection bit.
+fn arial_italic() -> Vec<u8> {
+    arial_styled("Arial-ItalicMT", 400, 0x0001)
+}
+
+/// The fixture with PostScript name `postscript` (family Arial), `OS/2` weight class `weight` and
+/// `fsSelection` `selection`.
+fn arial_styled(postscript: &str, weight: u16, selection: u16) -> Vec<u8> {
+    let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
+    let mut os2 = face.raw_face().table(ttf_parser::Tag::from_bytes(b"OS/2")).unwrap().to_vec();
+    os2[4..6].copy_from_slice(&weight.to_be_bytes());
+    os2[62..64].copy_from_slice(&selection.to_be_bytes());
+    with_table(&with_table(TINY_GLYF, b"name", Some(&name_table("Arial", postscript))), b"OS/2", Some(&os2))
+}
+
 /// With the named font, the CID is its glyph index, whether the CIDs are `Identity` or a
 /// producer's own collection, and even where the `ToUnicode` map tells another character.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -156,5 +181,28 @@ fn without_the_named_font_a_standard_font_stands_in() {
 fn an_adobe_collection_keeps_the_standard_stand_in() {
     let arial = arial();
     let drawn = drawn_in(&pdf("Adobe", "Japan1", glyph('A')), Some(&arial), &arial);
-    assert!(drawn.iter().all(|(_, from_face)| !from_face), "the named font is not used: {drawn:?}");
+    assert!(!drawn.is_empty() && drawn.iter().all(|(_, from_face)| !from_face), "the standard font draws it: {drawn:?}");
+}
+
+/// A name asking for a bold or an italic face (`Arial,Bold`, `Arial,Italic`) takes only a face of
+/// that name in that style, whose glyph ids are the ones its CIDs number; a face of another style
+/// leaves the standard stand-in, and so does a bold face for a regular name.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_styled_name_takes_only_a_face_of_that_style() {
+    let (regular, bold, italic) = (arial(), arial_bold(), arial_italic());
+    let cid = glyph('A');
+    let cases = [
+        ("Arial,Bold", "bold", &bold, true),
+        ("Arial,Bold", "regular", &regular, false),
+        ("Arial", "bold", &bold, false),
+        ("Arial,Italic", "italic", &italic, true),
+        ("Arial,Italic", "regular", &regular, false),
+    ];
+    for (name, style, face, named_face) in cases {
+        let drawn = drawn_in(&pdf_named(name, "Adobe", "Identity", cid), Some(face), face);
+        let ok = !drawn.is_empty() && drawn.iter().all(|(_, from_face)| *from_face == named_face);
+        let expected = if named_face { "the named face" } else { "the standard font" };
+        assert!(ok, "{name} with a {style} face: {expected} draws it: {drawn:?}");
+    }
 }

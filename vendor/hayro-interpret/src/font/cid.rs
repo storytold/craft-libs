@@ -1073,7 +1073,8 @@ fn without_mt(name: &str) -> &str {
 /// selection for a non-embedded TrueType CIDFont to the reader), so only that font draws them
 /// all. Only fonts a standard font would stand in for are asked about (other names already reach
 /// the resolver). The resolver is asked for it by the descendant's name, and its answer is kept
-/// only when one of the face's names is that name; otherwise, as before, a standard font stands
+/// only when one of the face's names is that name and its style is the one the name asks for (a
+/// bold face's glyph ids aren't the regular face's); otherwise, as before, a standard font stands
 /// in.
 fn named_true_type(
     dict: &Dict<'_>,
@@ -1093,13 +1094,36 @@ fn named_true_type(
     }
     let mut query = FallbackFontQuery::with_descriptor(descendant, Some(descriptor.clone()));
     query.character_collection = collection.cloned();
-    let wanted = face_key(query.post_script_name.as_deref()?);
+    let name = query.post_script_name.clone()?;
+    let wanted = face_key(&name);
     if wanted.is_empty() {
         return None;
     }
     let (data, index) = font_resolver(&FontQuery::Fallback(query))?;
     let blob = OpenTypeFontBlob::new(data, index)?;
-    names_face(blob.font_ref(), &wanted).then_some(FontType::OpenType(blob))
+    let font = blob.font_ref();
+    (names_face(font, &wanted) && face_style(font) == asked_style(&name))
+        .then_some(FontType::OpenType(blob))
+}
+
+/// Craft patch (named CID face): whether a font name asks for a bold and an italic face
+/// (`Arial,Bold`, `Arial-BoldItalicMT`).
+fn asked_style(name: &str) -> (bool, bool) {
+    let name = name.to_ascii_lowercase();
+    (
+        name.contains("bold"),
+        name.contains("italic") || name.contains("oblique"),
+    )
+}
+
+/// Craft patch (named CID face): whether the face is bold (weight 600 or more) and italic, in the
+/// same terms as [`asked_style`].
+fn face_style(font: &FontRef<'_>) -> (bool, bool) {
+    let attributes = font.attributes();
+    (
+        attributes.weight.value() >= 600.0,
+        attributes.style != Style::Normal,
+    )
 }
 
 /// Whether the face's PostScript, full, family or typographic family name is `wanted`, a
