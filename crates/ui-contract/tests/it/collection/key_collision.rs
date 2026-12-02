@@ -328,24 +328,107 @@ impl Hash for Crafted {
     }
 }
 
+struct CraftedKeys(Vec<Crafted>);
+
+impl DisplayOrder<Crafted> for CraftedKeys {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> Crafted {
+        self.0[at].clone()
+    }
+
+    fn index_of(&self, key: &Crafted) -> Option<usize> {
+        self.0.iter().position(|held| held == key)
+    }
+}
+
+impl ItemSource<Crafted> for CraftedKeys {}
+
+#[derive(craft_ui::contract::Component)]
+#[component(collection)]
+struct CraftedList {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl Component for CraftedList {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<Crafted, Dismissed>;
+
+    fn style(_: &StyleCx<'_>, _: CraftedListStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for CraftedList {
+    type Key = Crafted;
+    type ItemLayout = SpanLayout;
+    type Selection = craft_behavior::Selection<Crafted>;
+    type Item<'r> = ProbeRow;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, source: &dyn ItemSource<Crafted>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, ROW_H)
+    }
+
+    fn empty_height(&self, _: f32, _: &Ui, _: &StyleCx<'_>) -> f32 {
+        ROW_H
+    }
+}
+
 /// The second key of a shared hash and a key whose own hash is that of the shared hash and place 1 get separate
 /// access nodes.
 #[trial]
 fn a_key_that_hashes_as_another_keys_place_keeps_its_own_node() {
     let mut frames = Frames::new();
     let nodes = RefCell::new(Vec::new());
-    frames.idle(1, |ui: &mut Ui| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        Crafted::Shared(0).hash(&mut hasher);
-        let shared = hasher.finish();
-        let id = Id::unique("crafted");
-        let keys = [Crafted::Shared(1), Crafted::Shared(2), Crafted::Raw(shared, 1)];
-        *nodes.borrow_mut() = keys.iter().map(|key| craft_ui::contract::item_node(ui.ctx(), id, key)).collect::<Vec<_>>();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    Crafted::Shared(0).hash(&mut hasher);
+    let shared = hasher.finish();
+    let keys = CraftedKeys(vec![Crafted::Shared(1), Crafted::Shared(2), Crafted::Raw(shared, 1)]);
+    frames.idle(2, |ui: &mut Ui| {
+        let list = CraftedList { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() };
+        let response = in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+            list.id_salt("crafted").show_items(ui, &keys, &mut |_, _| ProbeRow { common: Common::new(), key: 0 })
+        });
+        let id = response.response.id;
+        *nodes.borrow_mut() = keys.0.iter().map(|key| craft_ui::contract::item_node_in(ui.ctx(), id, key)).collect::<Vec<_>>();
     });
+    BUILT.with(|built| built.borrow_mut().clear());
     let nodes = nodes.into_inner();
     assert_eq!(nodes.len(), 3, "every key has a node: {nodes:?}");
     assert_ne!(nodes[0], nodes[1], "the shared keys have their own nodes: {nodes:?}");
     assert_ne!(nodes[1], nodes[2], "the second shared key and the crafted key have their own nodes: {nodes:?}");
+}
+
+/// Asking for the access node of a key the collection does not show leaves the places of the keys it shows later
+/// alone: a colliding key shown after the read takes the place it takes without the read.
+#[trial]
+fn reading_the_node_of_an_unshown_key_does_not_record_it() {
+    let mut read = Frames::new();
+    let mut control = Frames::new();
+    frame(&mut read, &[1]);
+    frame(&mut control, &[1]);
+    read.idle(1, |ui: &mut Ui| {
+        let id = show_list(ui, &colliding(&[1]), false, None).response.id;
+        craft_ui::contract::item_node_in(ui.ctx(), id, &Colliding(3, Arc::default()));
+    });
+    frame(&mut control, &[1]);
+    assert_eq!(frame(&mut read, &[1, 2]), frame(&mut control, &[1, 2]), "key 2 takes the same place with and without the read");
 }
 
 /// Collision assignments survive an empty collection, then release their keys when the collection is evicted.

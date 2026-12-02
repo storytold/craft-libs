@@ -86,7 +86,7 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
-pub use members::item_node;
+pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;

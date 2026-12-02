@@ -125,19 +125,23 @@ pub(super) fn item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>
 }
 
 /// Runs `f` with a reader of [`item_hash`] for keys of the collection `id` that does not record the keys it reads, for
-/// the rows a pass places but does not build. The reader works on a copy of the keys the collection holds (those of the
-/// rows it built), so `f` may read the collection's memory and hashes only the keys it asks for.
+/// the rows a pass places but does not build. Each read looks the key up in the collection's held keys in place
+/// ([`read_item_hash`]), so `f` may read the collection's memory between reads and hashes only the keys it asks for.
 pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static, R>(
     ctx: &Context,
     id: Id,
     f: impl FnOnce(&dyn Fn(&K) -> u64) -> R,
 ) -> R {
+    f(&|key| read_item_hash(ctx, id, key))
+}
+
+/// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the
+/// collection's held keys without copying them. A key the collection did not ask for in its recent passes reads the
+/// place it would take if asked for next.
+fn read_item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> u64 {
+    let hash = key_hash(key);
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
-    let slots = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| slots.clone());
-    f(&|key| {
-        let hash = key_hash(key);
-        slotted(hash, slots.place(hash, key))
-    })
+    slotted(hash, crate::runtime::memory::MemoryStage::peek_with::<KeySlots, _>(ctx, stored, |slots| slots.place(hash, key)))
 }
 
 fn slotted(hash: u64, slot: usize) -> u64 {
@@ -252,7 +256,21 @@ impl KeySlots {
 
 /// The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its
 /// item part, which [`focused_node`](crate::runtime::access::focused_node) reports while the item is the lead of the
-/// focused collection. Keys that are not equal but hash the same get separate nodes, as they get separate item ids.
-pub fn item_node<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+/// focused collection. This is the node of a key that no other key of the collection hashes the same as (place 0 of its
+/// hash); [`item_node_in`] also tells apart keys that are not equal but hash the same.
+pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id {
+    access::sub_node_id(id, ITEM_NODE.at(slotted(key_hash(key), 0)))
+}
+
+/// The access node of the item `key` of the members collection `id`, as [`item_node`]. Keys that are not equal but hash
+/// the same get separate nodes, as they get separate item ids. Reading it does not record `key` in the collection, so a
+/// key the collection did not show does not take a place among the keys of its hash.
+pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    access::sub_node_id(id, ITEM_NODE.at(read_item_hash(ctx, id, key)))
+}
+
+/// The access node of the item `key` of the collection `id` for the collection's own pass, recording `key` as
+/// [`item_hash`] does.
+pub(super) fn shown_item_node<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
     access::sub_node_id(id, ITEM_NODE.at(item_hash(ctx, id, key)))
 }

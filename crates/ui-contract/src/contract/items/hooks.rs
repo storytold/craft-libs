@@ -657,7 +657,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
                 let leaf = leaf_height.map_or(row, |height| Rect::from_min_size(row.min, Vec2::new(row.width(), height)));
                 // A member has no node of its own: it reports as a sub-node of the collection's.
-                let row_node = if C::MEMBERS { super::members::item_node(&ctx, id, &key) } else { item_id };
+                let row_node = if C::MEMBERS { super::members::shown_item_node(&ctx, id, &key) } else { item_id };
                 shown_rows.push(ShownRow::new(key.clone(), row_node, leaf, shown_cells.clone()).with_hover(state.hovered));
                 let Some((mut row_ui, installed)) = row_ui else {
                     debug_assert!(tip.is_none() && detail.is_none(), "a member of a collection's run takes no rich tooltip and no detail body");
@@ -759,7 +759,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 access::set_focus(&ctx, crate::runtime::access::sub_node_id(id, section_part(&key)));
             } else {
                 if C::MEMBERS {
-                    access::set_focus(&ctx, super::members::item_node(&ctx, id, &key));
+                    access::set_focus(&ctx, super::members::shown_item_node(&ctx, id, &key));
                 } else {
                     let item_id = super::members::item_id(&ctx, id, &key);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
