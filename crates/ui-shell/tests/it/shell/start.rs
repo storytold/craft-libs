@@ -353,8 +353,6 @@ fn a_recent_file_is_removed_from_its_card_or_row_and_the_menu_clears_them_all() 
     assert_eq!(*log.borrow(), vec![StartAction::ClearRecent], "the menu's Clear asks to clear the list");
 }
 
-/// In the list, a long name and a long folder path are cut short and end before the row's trailing detail, which shows
-/// whole.
 #[trial]
 fn an_unavailable_recent_file_says_why_and_can_be_removed_but_not_opened() {
     for view in [RecentView::Grid, RecentView::List] {
@@ -399,6 +397,8 @@ fn a_recent_row_shows_the_apps_location_in_place_of_the_folder() {
     target(&fixture, "Flyer.psd, Shared with me");
 }
 
+/// In the list, a long name and a long folder path are cut short and end before the row's trailing detail, which shows
+/// whole.
 #[trial]
 fn a_long_recent_name_and_folder_are_cut_before_the_detail() {
     let name = format!("{}.pdf", "Quarterly report final version ".repeat(10));
