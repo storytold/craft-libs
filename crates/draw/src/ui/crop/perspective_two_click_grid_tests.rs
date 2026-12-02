@@ -1,3 +1,4 @@
+use craft_ui::testing::trial;
 use egui::{Rect, pos2};
 
 use super::*;
@@ -6,7 +7,7 @@ fn view() -> CanvasView {
     CanvasView::new(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0)), Point::new(400.0, 300.0), 1.0)
 }
 
-#[test]
+#[trial]
 fn the_two_click_grid_converges_on_the_moving_pointer() {
     let view = view();
     let a = Point::new(100.0, 50.0);
@@ -30,7 +31,7 @@ fn the_two_click_grid_converges_on_the_moving_pointer() {
     }
 }
 
-#[test]
+#[trial]
 fn a_flat_triangle_has_no_grid_and_the_four_sided_grid_is_unchanged() {
     let view = view();
     let a = Point::new(100.0, 50.0);
