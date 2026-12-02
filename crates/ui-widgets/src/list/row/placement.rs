@@ -411,8 +411,8 @@ impl ListRow<'_> {
             })
             .collect();
         let lead = self.lead.as_ref().map(|column| {
-            column.lines.iter().fold(text_width(&lead_run(&column.widest, self.lead_role)), |width, line| match line {
-                super::LeadLine::Text(_) => width,
+            column.lines.iter().fold(text_width(&lead_run(&column.widest, column.widest_role(self.lead_role))), |width, line| match line {
+                super::LeadLine::Text(_) | super::LeadLine::Time(_) => width,
                 super::LeadLine::Field(field) => width.max(field.size.map_or(0.0, |size| size.least)),
             })
         });

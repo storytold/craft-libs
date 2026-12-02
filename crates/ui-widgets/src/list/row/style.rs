@@ -48,6 +48,9 @@ pub struct ListRowStyle {
     #[style(text)]
     pub(super) cell_muted: TextLook,
 
+    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
+    /// time value reads.
+    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.

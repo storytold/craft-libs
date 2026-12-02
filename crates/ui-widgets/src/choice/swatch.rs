@@ -44,12 +44,31 @@ pub enum SwatchCorners {
     Square,
 }
 
+/// How wide a lone square colour well stands beside its height. Cells of a table, palette wells and round or hexagon
+/// wells keep their own shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwatchWidth {
+    /// As wide as it is high: a square a control high.
+    #[default]
+    Square,
+    /// Wider than it is high, [`WIDE_WELL`] times its height: a desktop colour button, whose colour reads as a bar beside
+    /// a row's fields rather than a dot.
+    Wide,
+}
+
+/// The width of a [`SwatchWidth::Wide`] well over its height.
+pub const WIDE_WELL: f32 = 5.0 / 3.0;
+
 /// The sizes of a swatch at a control size: what a composition that lays out wells reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SwatchMetrics {
     /// The side of a square well: the control height.
     pub side: f32,
+    /// The width of a lone square well: `side`, or wider under [`SwatchWidth::Wide`].
+    pub width: f32,
     /// The side of a cell of a table of touching swatches.
     pub cell: f32,
     /// The corners of a well: `shape.radius.sm`.
@@ -64,7 +83,12 @@ impl SwatchMetrics {
             SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
-        SwatchMetrics { side: cx.control().height, cell: tokens.size.icon.md, radius }
+        let side = cx.control().height;
+        let width = match cx.env::<SwatchWidth>() {
+            SwatchWidth::Square => side,
+            SwatchWidth::Wide => (side * WIDE_WELL).round(),
+        };
+        SwatchMetrics { side, width, cell: tokens.size.icon.md, radius }
     }
 }
 
@@ -78,6 +102,8 @@ pub struct SwatchStyle {
     focus: FocusLook,
     /// The side of the square well, or of the cell.
     side: f32,
+    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
+    width: f32,
     /// The well's corners; square in a cell.
     radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
@@ -499,6 +525,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             side: if key.cell && !key.well { metrics.cell } else { metrics.side },
+            width: if key.cell { if key.well { metrics.side } else { metrics.cell } } else { metrics.width },
             radius: if key.cell && !key.well { CornerRadius::ZERO } else { metrics.radius },
             edge: Stateful::new(rest),
             ring: Stateful::new(clear).on(States::new(accent, accent, accent, accent)).when(Flags::LEAD, cx.color(colors.line.focus)),
@@ -512,10 +539,12 @@ impl<T: Value + 'static> Component for Swatch<T> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let side = cx.style.side;
+        // Only a lone square well widens; a round or hexagon well keeps its shape.
+        let least = if self.shape == SwatchShape::Square { cx.style.width } else { side };
         let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(side, |room| room.max(side))
+            cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
         } else {
-            side
+            least
         };
         Vec2::new(width, side)
     }
