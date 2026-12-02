@@ -227,6 +227,12 @@ impl ValueDrag {
     /// [`ValueDrag::value`] for a pointer that warped by `shift` in total ([`DragWarp::shift`]): the pointer
     /// counts as where it would be without the warps, so the value stays continuous across them.
     pub fn value_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
+        Some(self.fit(self.raw_shifted(start, press, rtl, shift)?))
+    }
+
+    /// [`ValueDrag::value_shifted`] before the value is kept in the range: an accelerating drag adds its bonus to
+    /// this, so the one `fit` at the end can still reach either bound.
+    fn raw_shifted(&self, start: f64, press: &PressState, rtl: bool, shift: Vec2) -> Option<f64> {
         let (origin, pos) = match press.phase {
             PressPhase::DragStart { start, pos } | PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, .. } => {
                 (start.origin, pos)
@@ -257,7 +263,7 @@ impl ValueDrag {
                 start + travel * rate * fine
             }
         };
-        Some(self.fit(raw))
+        Some(raw)
     }
 
     /// [`ValueDrag::value_shifted`] for a drag that accelerates: `accel` follows the pointer's speed from pass to pass
@@ -269,6 +275,9 @@ impl ValueDrag {
         if !self.accelerates {
             return Some(base);
         }
+        // The bonus goes on the unclamped value and `fit` runs once, on the total: adding it to the clamped base
+        // would lose any travel past a bound, so the scrub could never reach that bound while a bonus stood.
+        let raw = self.raw_shifted(start, press, rtl, shift)?;
         let pos = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos - shift,
             _ => return None,
@@ -286,7 +295,7 @@ impl ValueDrag {
             }
             Some(_) => {}
         }
-        Some(self.fit(base + accel.bonus))
+        Some(self.fit(raw + accel.bonus))
     }
 
     /// The factor the held modifiers apply to travel.
@@ -499,6 +508,24 @@ mod tests {
         assert!(value > 0.0, "the way out was fast and the way back slow, so the drag ends past where it began");
         let left = accelerated(&on, Mods::NONE, &[(0.0, 0.0), (-100.0, 0.05)]);
         assert!(left < -100.0, "leftward travel is accelerated too");
+    }
+
+    #[test]
+    fn acceleration_can_still_reach_either_bound() {
+        let on = ValueDrag::relative(1.0, 0.0..=100.0).accelerate(true);
+        let from = |scrub: &ValueDrag, samples: &[(f32, f64)]| {
+            let mut accel = DragAccel::default();
+            let mut value = 0.0;
+            for &(x, time) in samples {
+                let press = drag(pos2(0.0, 0.0), pos2(x, 0.0), Mods::NONE);
+                value = scrub.value_accelerated(50.0, &press, false, Vec2::ZERO, &mut accel, time).expect("a drag gives a value");
+            }
+            value
+        };
+        // A fast pass right earns a +60 bonus; a long slow pass left must still reach 0, not stop at the bonus.
+        assert_eq!(from(&on, &[(0.0, 0.0), (20.0, 0.01), (-200.0, 2.01)]), 0.0);
+        // And the mirror image: a -60 bonus must not keep a long slow pass right from reaching 100.
+        assert_eq!(from(&on, &[(0.0, 0.0), (-20.0, 0.01), (200.0, 2.01)]), 100.0);
     }
 
     #[test]
