@@ -462,7 +462,8 @@ fn long_sound_only_push_stays_linear() {
     let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("long", "Long Sound"));
     cfg.sound = vec![SoundDesc { sample_rate: 48_000, channels: 1, bits: 16 }];
     let frames = 600 * 48_000;
-    let pcm = (0..frames).flat_map(|k| ((k % 30_000) as i16).to_le_bytes()).collect::<Vec<u8>>();
+    let period = (0..30_000_i16).flat_map(i16::to_le_bytes).collect::<Vec<u8>>();
+    let pcm = period.repeat(frames / 30_000);
     let mut w = MxfWriter::new(Cursor::new(Vec::new()), cfg).unwrap();
     let t = std::time::Instant::now();
     w.push_sound(0, &pcm).unwrap();
