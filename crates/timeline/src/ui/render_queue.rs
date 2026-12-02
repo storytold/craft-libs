@@ -257,9 +257,14 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
-        RenderStatus::Encoding { progress, .. } => {
+        RenderStatus::Encoding { progress, remaining } => {
             let percent = (f64::from(progress.clamp(0.0, 1.0)) * 100.0).round() as u64;
-            words.encoding.fill(&[("n", &format.integer(percent))])
+            let encoding = words.encoding.fill(&[("n", &format.integer(percent))]);
+            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left".
+            match remaining {
+                Some(time) => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
+                None => encoding,
+            }
         }
         RenderStatus::Done => words.done.as_str().to_owned(),
         RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
@@ -338,14 +343,9 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         row = row.trailing_field(glyph, on_click(RenderQueueEvent::Cancel(id)));
     }
     match &item.status {
-        RenderStatus::Encoding { progress, remaining } => {
-            row = row.progress(*progress);
-            if style == RenderQueueStyle::Jobs {
-                row = row.detail_tabular();
-            }
-            if let Some(time) = remaining {
-                row = row.optional(words.time_left.fill(&[("time", &format_eta(env, *time))]));
-            }
+        RenderStatus::Encoding { progress, .. } => {
+            // The status's time left counts down once a second: its digits keep one width.
+            row = row.progress(*progress).detail_tabular();
         }
         RenderStatus::Working { progress, .. } => {
             row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)).detail_tabular();

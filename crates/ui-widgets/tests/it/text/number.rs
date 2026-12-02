@@ -868,6 +868,53 @@ fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_ente
     assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
 }
 
+/// An inline field in a window in the background that a host drives (a control channel) has the focus only on the
+/// frames that carry the input: Left moves the caret from the end of the clicked value instead of stepping it, Backspace
+/// takes the digit before the caret, nothing applies before Enter, and a click still selects the whole value.
+#[trial]
+fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_between_inputs() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(125.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).fixed_decimals(0).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let background = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::window_blurred()]);
+        fixture.idle(4);
+        fixture.frame(vec![Event::WindowFocused(true)]);
+    };
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.click(&field);
+    background(&mut fixture);
+    for key in [Key::ArrowLeft, Key::ArrowLeft, Key::Backspace] {
+        fixture.key(key, Modifiers::NONE);
+        background(&mut fixture);
+        assert_eq!(value.get(), Some(125.0), "nothing applies before Enter ({key:?})");
+    }
+    fixture.type_text("7");
+    background(&mut fixture);
+    assert_eq!(value.get(), Some(125.0), "the typed digit waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
+
+    // The field keeps the focus after Enter (q830 A); a click away ends the edit, and the next click starts one.
+    let field = fixture.by_label("Size").expect("the edited field");
+    let away = Pos2::new(field.rect.right() + 200.0, field.rect.bottom() + 120.0);
+    fixture.advance(1.0).click_at(away).settle();
+    assert!(fixture.focused_stop().is_none(), "the click away ended the edit");
+    fixture.advance(1.0).click(&field);
+    background(&mut fixture);
+    fixture.type_text("7");
+    background(&mut fixture);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(7.0), "the click selected the whole value, so typing replaced it");
+}
+
 /// A drag on the popup slider of a field whose app applies each update, as the Layers panel's Opacity does, runs each
 /// drag frame once: an edit of a given value reruns the frame only when something read it earlier in the frame.
 #[trial]

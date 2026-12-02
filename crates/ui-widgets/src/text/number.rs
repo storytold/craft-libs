@@ -1117,7 +1117,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
-        while let Some((mv, mods)) = cx.intents().take_move() {
+        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
                 continue;
             }
@@ -1126,9 +1126,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NavMove::Down => (-1, key_scale(mods, fine_shows)),
                 NavMove::PageUp => (1, LARGE_STEPS),
                 NavMove::PageDown => (-1, LARGE_STEPS),
-                // AccessKit Increment and Decrement: the text keeps the horizontal arrows, so only those arrive.
-                NavMove::Forward => (1, 1.0),
-                NavMove::Back => (-1, 1.0),
+                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
+                // AccessKit Increment and Decrement step here.
+                NavMove::Forward if !keyed => (1, 1.0),
+                NavMove::Back if !keyed => (-1, 1.0),
                 _ => continue,
             };
             self.step_by(cx, notches, scale);
