@@ -129,15 +129,13 @@ Native Windows PDF submission checks the driver's validated copy count and expli
 simplex/duplex and grayscale requests before sending. Collation must be retained when both
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
-page content. A driver without the feature, per its PrintCapabilities, is accepted when it can
-only do what was asked: one-sided on a queue with no two-sided feature, grayscale on one with no
-colour option, uncollated copies on one that can't collate. Two-sided on such a queue is
-refused. Windows doesn't document collating for a driver that can't collate, so collated copies
-on one are a single job of one copy that holds the document's pages once per copy; on two-sided
-paper an odd page count gets a blank page after each copy but the last, so every copy starts on
-a sheet of its own. Where one job would print the copies wrongly or can't hold them (pages with
-annotations, an encrypted PDF, a very large job, a queue set to several pages per sheet, binding,
-stapling or a two-sided option outside the Print Schema's), each copy is a job of its own.
+page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
+accepts grayscale. When the driver exposes no collation control, craft-print sets the ticket to
+one copy and orders the pages itself. Collated copies repeat the document. Uncollated copies
+repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
+blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
+(for example, due to annotations, encryption, or finishing settings), craft-print sends collated
+copies as separate jobs. It reports an error for uncollated copies before sending anything.
 Without an explicit duplex request, the queue default applies. Without a grayscale request the
 ticket names no colour, so the colour in the user's printing preferences (Properties…, or
 Windows Settings) applies, black and white included. Single-page or single-copy jobs have no
