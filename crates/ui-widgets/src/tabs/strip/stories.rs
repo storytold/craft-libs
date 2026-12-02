@@ -128,6 +128,19 @@ fn tab_strip_text_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// Text tabs in the strong look (`TextTabLook::Strong`, set around the strip): the shown label semibold over an
+/// underline in the text colour, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Strong);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
 /// Even text tabs (`TabWidth::Even`) in the accent look: every tab as wide as the widest, each label centred in its
 /// tab, the shown tab's underline across the whole tab, the strip set in from its start.
 #[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]

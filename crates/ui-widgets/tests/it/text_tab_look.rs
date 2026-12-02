@@ -1,5 +1,5 @@
-//! Text tabs under `TextTabLook::Accent`: the underline takes another colour than the plain look's, and selecting a
-//! tab leaves every tab where it was, though the selected label is heavier.
+//! Text tabs under `TextTabLook::Accent`: the underline takes another colour than the plain look's (and the strong
+//! look's keeps the plain one), and selecting a tab leaves every tab where it was, though the selected label is heavier.
 
 use craft_behavior::keyed;
 use craft_ui::contract::ShowCollection as _;
@@ -46,6 +46,8 @@ fn accent_text_tabs_underline_in_another_colour_than_plain_ones() {
     let plain = underline_color(&mut strip(TextTabLook::Plain, Rc::new(Cell::new(0)))).expect("plain underline");
     let accent = underline_color(&mut strip(TextTabLook::Accent, Rc::new(Cell::new(0)))).expect("accent underline");
     assert_ne!(plain, accent, "the accent look's underline is not the text colour");
+    let strong = underline_color(&mut strip(TextTabLook::Strong, Rc::new(Cell::new(0)))).expect("strong underline");
+    assert_eq!(strong, plain, "the strong look's underline stays in the text colour, as the plain look's");
 }
 
 #[trial]

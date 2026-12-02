@@ -57,11 +57,23 @@ pub enum TextTabLook {
     /// The selected tab's label in the text colour, over an underline in the same colour.
     #[default]
     Plain,
-    /// PdfCraft's mode bar, and FilmCraft's Text panel and Essential Graphics strips: the selected tab's label semibold in the text colour, over an underline in the accent
-    /// colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection, so
-    /// colour is never the only signal. Every tab measures at the semibold weight, so selecting one does not move its
-    /// neighbours. A tab with its own `text_role` keeps that role.
+    /// PdfCraft's mode bar, and FilmCraft's Essential Graphics strip: the selected tab's label semibold in the text
+    /// colour, over an underline in the accent colour; the other labels regular and muted. Weight, brightness and the
+    /// underline each mark the selection, so colour is never the only signal. Every tab measures at the semibold
+    /// weight, so selecting one does not move its neighbours. A tab with its own `text_role` keeps that role.
     Accent,
+    /// FilmCraft's Text panel strip: the selected tab's label semibold in the text colour, over an underline in the
+    /// same colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection.
+    /// Every tab measures at the semibold weight, as under [`Accent`](Self::Accent). A tab with its own `text_role`
+    /// keeps that role.
+    Strong,
+}
+
+impl TextTabLook {
+    /// Whether the selected label is semibold, every tab measured at that weight.
+    pub fn semibold_shown(self) -> bool {
+        matches!(self, Self::Accent | Self::Strong)
+    }
 }
 
 /// The look of a tab's close button app-wide. An app sets it once at its root (`RootEnv::values`); the default is
