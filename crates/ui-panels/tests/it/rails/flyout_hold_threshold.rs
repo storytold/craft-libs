@@ -1,0 +1,111 @@
+//! Tool slots use their measured hold deadline; other popup holds retain the shared deadline.
+
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::rails::FlyoutButton;
+use craft_ui::runtime::commands::EditCommands;
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::{Frames, trial};
+use egui::{Event, Rect};
+
+use super::{REDO, UNDO, tools};
+
+fn rail_frame(frames: &mut Frames, events: Vec<Event>, click: bool, selected: &mut Vec<u8>) -> Rect {
+    let mut rect = Rect::NOTHING;
+    frames.frame(events, |ui| {
+        let tools = tools(&[UNDO, REDO]);
+        let button = FlyoutButton::new(&tools, &UNDO).hold_selects(!click);
+        let button = if click { button.click(EditCommands::Cut) } else { button };
+        let out = button.show(ui);
+        rect = out.response.rect;
+        selected.extend(out.select);
+    });
+    rect
+}
+
+#[trial]
+fn a_tool_slot_released_at_140_ms_is_a_click_without_a_flyout() {
+    for click in [false, true] {
+        let mut frames = Frames::new();
+        frames.still_clock();
+        let mut selected = Vec::new();
+        let mut rect = Rect::NOTHING;
+        for _ in 0..3 {
+            rect = rail_frame(&mut frames, vec![], click, &mut selected);
+        }
+        let at = rect.center();
+        rail_frame(&mut frames, vec![moved(at)], click, &mut selected);
+        rail_frame(&mut frames, vec![press(at)], click, &mut selected);
+        let _ = take_output(&frames.ctx);
+        frames.advance(0.140);
+        rail_frame(&mut frames, vec![], click, &mut selected);
+        assert!(frames.tree().with_role(Role::MENU).is_empty(), "140 ms opens no flyout");
+        rail_frame(&mut frames, vec![release(at)], click, &mut selected);
+        rail_frame(&mut frames, vec![], click, &mut selected);
+        assert!(frames.tree().with_role(Role::MENU).is_empty(), "a quick release opens nothing");
+        assert_eq!(selected, if click { vec![] } else { vec![UNDO] }, "a tool slot selects its shown tool");
+        assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the shown tool or click command fires once");
+    }
+}
+
+#[trial]
+fn a_tool_slot_held_to_155_ms_opens_and_its_release_fires_nothing_extra() {
+    for click in [false, true] {
+        let mut frames = Frames::new();
+        frames.still_clock();
+        let mut selected = Vec::new();
+        let mut rect = Rect::NOTHING;
+        for _ in 0..3 {
+            rect = rail_frame(&mut frames, vec![], click, &mut selected);
+        }
+        let at = rect.center();
+        rail_frame(&mut frames, vec![moved(at)], click, &mut selected);
+        rail_frame(&mut frames, vec![press(at)], click, &mut selected);
+        frames.advance(0.155);
+        rail_frame(&mut frames, vec![], click, &mut selected);
+        rail_frame(&mut frames, vec![], click, &mut selected);
+        assert!(!frames.tree().with_role(Role::MENU).is_empty(), "155 ms reveals the slot flyout");
+        assert_eq!(selected, if click { vec![] } else { vec![UNDO] }, "a deferred click slot does not run its click command on hold");
+        let _ = take_output(&frames.ctx);
+        rail_frame(&mut frames, vec![release(at)], click, &mut selected);
+        rail_frame(&mut frames, vec![], click, &mut selected);
+        assert_eq!(selected, if click { vec![] } else { vec![UNDO] });
+        assert!(take_output(&frames.ctx).fired.is_empty(), "release after a hold fires no second command");
+    }
+}
+
+#[trial]
+fn another_popup_hold_stays_closed_at_155_and_490_ms_and_opens_at_505_ms() {
+    let mut frames = Frames::new();
+    frames.still_clock();
+    let mut rect = Rect::NOTHING;
+    {
+        let mut show = |ui: &mut egui::Ui| {
+            let opener = Button::new("Other popup").show(ui);
+            rect = opener.response.rect;
+            Menu::new("Other menu").opened_by(&opener.response, Trigger::Hold).show(ui, |ui, _| {
+                MenuItem::new("Other action").show(ui);
+            });
+        };
+        frames.idle(3, &mut show);
+    }
+    let at = rect.center();
+    let mut show = |ui: &mut egui::Ui| {
+        let opener = Button::new("Other popup").show(ui);
+        Menu::new("Other menu").opened_by(&opener.response, Trigger::Hold).show(ui, |ui, _| {
+            MenuItem::new("Other action").show(ui);
+        });
+    };
+    frames.frame(vec![moved(at)], &mut show);
+    frames.frame(vec![press(at)], &mut show);
+    for elapsed in [0.155, 0.335] {
+        frames.advance(elapsed);
+        frames.idle(2, &mut show);
+        assert!(frames.tree().with_role(Role::MENU).is_empty(), "other holds still wait for 500 ms");
+    }
+    frames.advance(0.015);
+    frames.idle(2, &mut show);
+    assert!(!frames.tree().with_role(Role::MENU).is_empty(), "the other popup opens after 500 ms");
+}

@@ -219,6 +219,17 @@ impl<C: Component> Overlays for Cx<'_, C> {
 impl PopupHandle {
     /// Toggles or opens the popup from `trigger` at step 9, as the pass's pending open change.
     pub fn trigger<C: Component>(self, trigger: Trigger, cx: &mut Cx<'_, C>) {
+        self.trigger_with_hold(trigger, HOLD, cx);
+    }
+
+    /// Opens after a primary press has lasted `seconds`. Other triggers and ordinary `Trigger::Hold` callers
+    /// retain their default timing. A negative or non-finite duration uses the default hold delay.
+    pub fn trigger_hold<C: Component>(self, seconds: f64, cx: &mut Cx<'_, C>) {
+        let seconds = if seconds.is_finite() && seconds >= 0.0 { seconds } else { HOLD };
+        self.trigger_with_hold(Trigger::Hold, seconds, cx);
+    }
+
+    fn trigger_with_hold<C: Component>(self, trigger: Trigger, hold: f64, cx: &mut Cx<'_, C>) {
         debug_assert!(C::OVERLAYS, "`{}` hosts a popup but sets `OVERLAYS = false`", std::any::type_name::<C>());
         self.registered(cx.core);
         let core = &mut cx.core;
@@ -235,7 +246,7 @@ impl PopupHandle {
             }
             Trigger::Context => core.intents.take(Intent::ContextMenu) || (core.response.enabled() && crate::contract::steps::secondary_click(core)),
             Trigger::Hover => self.dwell(&ctx, core.memory, "dwell", resting, crate::contract::tooltip::DELAY),
-            Trigger::Hold => self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), HOLD),
+            Trigger::Hold => self.dwell(&ctx, core.memory, "dwell", core.press.phase.is_press(), hold),
             Trigger::Manual => false,
         };
         if toggled {
