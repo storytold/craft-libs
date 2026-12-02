@@ -157,7 +157,12 @@ impl PagedAudio {
         }
         hit
     }
+    /// The whole recording, built once. After a failed read it is unavailable, even if it was
+    /// built before the failure, so a cached copy is never served or saved as current audio.
     fn materialize(&self) -> Option<&Arc<SourceAudio>> {
+        if self.error.get().is_some() {
+            return None;
+        }
         if let Some(full) = self.whole.get() {
             return Some(full);
         }
@@ -213,7 +218,7 @@ impl PoolAudio {
     pub fn ready_full(&self) -> Option<&Arc<SourceAudio>> {
         match self {
             Self::Resident(a) => Some(a),
-            Self::Paged(a) => a.whole.get(),
+            Self::Paged(a) => a.whole.get().filter(|_| a.error().is_none()),
         }
     }
     pub(super) fn full(&self) -> Option<&Arc<SourceAudio>> {

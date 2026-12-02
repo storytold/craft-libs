@@ -31,4 +31,5 @@ pages of `AUDIO_PAGE_FRAMES`, so playback and waveforms do not keep the whole re
 `media` inspects a source without reading it. `get` returns the full PCM and materializes a paged
 source once. Realtime callers use `PagedAudio::with_ready`, which only borrows pages a control
 thread has already prefetched. The first failed read is kept, and the source then stops counting
-as available. Nothing about paging is serialized.
+as available: its full PCM, even a copy built before the failure, is no longer
+served, and saving a bundle that needs it fails. Nothing about paging is serialized.

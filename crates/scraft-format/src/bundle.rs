@@ -258,6 +258,49 @@ mod tests {
     }
 
     #[test]
+    fn a_read_failure_after_materializing_makes_the_cached_copy_unavailable_and_fails_the_save() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct Shuttle(Arc<AtomicBool>);
+        impl MonoReader for Shuttle {
+            fn read(&self, start: usize, frames: usize) -> std::io::Result<Vec<f32>> {
+                if self.0.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::other("drive disconnected"));
+                }
+                Ok((start..start + frames).map(|n| n as f32 / 1e6).collect())
+            }
+        }
+        let ejected = Arc::new(AtomicBool::new(false));
+        let paged = Arc::new(PagedAudio::new(48_000, 1000, Box::new(Shuttle(ejected.clone()))).unwrap());
+        let id = SourceId(8);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Lav".into(),
+            path: "/Volumes/Shuttle/lav.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(paged.clone()));
+        assert!(session.pool.get(id).is_some(), "the full recording materializes while the drive is there");
+        assert!(write_bundle(&session, DEFAULT_BUNDLE_LIMITS).is_ok());
+        // the drive goes away and playback reads a page the transport cache does not hold yet
+        ejected.store(true, Ordering::Relaxed);
+        assert!(paged.prefetch(0).is_err());
+        assert!(!session.pool.contains(id));
+        assert!(session.pool.get(id).is_none() && session.pool.media(id).unwrap().ready_full().is_none(), "the cached copy is not served");
+        let error = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap_err();
+        assert!(error.to_string().contains("Lav: audio cannot be read"), "{error}");
+    }
+
+    #[test]
     fn session_size_is_checked_in_both_directions() {
         let too_big = check_session_size("a session", 11, 10, true).unwrap_err();
         assert_eq!(too_big.to_string(), "a session is too large to save: over 10 bytes, more than SoundCraft opens");
