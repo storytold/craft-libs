@@ -119,6 +119,7 @@ pub struct Slider<'a> {
     key_policy: Option<ScalarKeyPolicy>,
     /// A SliderField declares the full real row; its child must not register a competing track-only row.
     scalar_delegate: bool,
+    pointer_release: Option<&'a mut bool>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -189,6 +190,7 @@ impl<'a> Slider<'a> {
             track_press: TrackPress::OnRelease,
             key_policy: None,
             scalar_delegate: false,
+            pointer_release: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -196,6 +198,12 @@ impl<'a> Slider<'a> {
             trim: None,
             short: false,
         }
+    }
+
+    /// Reports a completed primary pointer interaction to the composite that owns this slider.
+    pub(crate) fn report_pointer_release(mut self, release: Option<&'a mut bool>) -> Self {
+        self.pointer_release = release;
+        self
     }
 
     /// The composite owns interest and consumes scalar moves; this child still paints its own real slider/AX node.
@@ -349,6 +357,12 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(released) = &mut self.pointer_release {
+            **released = [Self::THUMB, TRACK].into_iter().any(|part| {
+                matches!(cx.part(part).press.phase, PressPhase::Release { start, .. }
+                    if start.button == craft_behavior::PointerButton::Primary)
+            });
+        }
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);

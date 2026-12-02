@@ -8,6 +8,7 @@ use crate::contract::{
     SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
+use crate::runtime::focus::FocusRequest;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert};
@@ -170,6 +171,9 @@ pub struct SliderField<'a> {
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
     #[prop(flag)]
     select_on_focus: bool,
+    /// Give the number field keyboard focus when a primary click or drag on the slider ends. Useful in dialogs.
+    #[prop(flag)]
+    focus_after_slider: bool,
     /// The number field writes a positive value with its sign ([`NumberField::explicit_plus`]), and a value that
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
@@ -246,6 +250,7 @@ impl<'a> SliderField<'a> {
             marks: None,
             short: false,
             select_on_focus: false,
+            focus_after_slider: false,
             explicit_plus: false,
             truncate_typed: false,
             field_width: 0.0,
@@ -591,9 +596,17 @@ impl Component for SliderField<'_> {
         let face = self.track_face.take();
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
+        let handoff = cx.id.with("slider-field-pointer-focus");
+        let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
+        let requested = cx.core.ctx.data_mut(|data| data.remove_temp::<bool>(handoff)).unwrap_or(false);
+        let field_view = if can_focus && requested { field_view.request_focus(FocusRequest::Take) } else { field_view };
+        let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, shown, Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let slider = look
+            .slider(&name, shown, Some(bind.check_of()), face)
+            .read_only(cx.resolved.read_only)
+            .report_pointer_release(can_focus.then_some(&mut pointer_released));
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -621,6 +634,12 @@ impl Component for SliderField<'_> {
                 (ui.child("field", place(field), field_view), dragged)
             }
         };
+        // The stacked field paints before the slider. Request focus the next time both parts have
+        // the value committed on release, so the editor selects the current value rather than the old one.
+        if pointer_released {
+            cx.core.ctx.data_mut(|data| data.insert_temp(handoff, true));
+            cx.core.ctx.request_repaint();
+        }
         self.out_of_range = typed.out_of_range.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
