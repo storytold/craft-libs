@@ -1,0 +1,17 @@
+name: Verify mixed-sheet raster printing
+on:
+  push:
+    branches: [verify/print-mixed-raster-sheets-4859]
+permissions:
+  contents: read
+jobs:
+  raster-pdf:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      timeout-minutes: 30
+      command: |
+        set -euo pipefail
+        cargo fmt -p craft-pdf --check
+        cargo test --locked -p craft-pdf --features write-raster --lib write_raster::print::tests
+        cargo clippy --locked -p craft-pdf --features write-raster --lib -- -D warnings
