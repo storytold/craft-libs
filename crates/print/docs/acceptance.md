@@ -106,13 +106,14 @@ bash crates/print/examples/print_acceptance/cups_capture.sh \
   "${CARGO_TARGET_DIR:-target}/debug/examples/print_acceptance" cups-capture-results
 ```
 
-The script uses sudo for a disposable CUPS scheduler and its capture files. The harness
-and PDF verifier run as the invoking account. The scheduler listens on a private Unix
-socket and writes to one local PDF file. The file is retrieved after the matching job
-leaves the active queue. The desktop example goes through the installed `lpstat` and
-`lp` programs. The queue's default is A4, with `--media Letter` requested per job so the
-verifier can check Letter geometry. The virtual driver is set to generate copies in its
-filters.
+The script uses noninteractive sudo to run a disposable scheduler and read its capture
+files. It creates unique temporary subdirectories under Ubuntu's standard CUPS paths,
+where the installed AppArmor profile permits scheduler access. It starts its own Unix
+socket and removes its scheduler state on exit. The harness and PDF verifier run as the
+invoking account. The virtual queue writes to a local PDF file, which is retrieved after
+the matching job leaves the active queue. The desktop example uses the installed `lpstat`
+and `lp` programs. The queue's default is A4, with `--media Letter` requested per job so
+the verifier can check Letter geometry. The virtual driver generates copies in its filters.
 
 The result directory retains spooler IDs, logs, captured PDFs, verifier results, and
 SHA-256 hashes. The script checks baseline colour, a prepared range, 104 pages, both copy
