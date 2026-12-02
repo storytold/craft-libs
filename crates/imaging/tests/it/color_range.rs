@@ -239,3 +239,30 @@ fn color_range_15558_hosted_controls_respond_to_pointer() {
     assert!(dialog.shows_image());
     assert_eq!(dialog.preview_mode(), PreviewMode::BlackMatte);
 }
+
+/// Steps can carry fixed colours without any sample points. Adding or subtracting changes the
+/// points, while a plain eyedropper or Clear Samples replaces the recorded sample set.
+#[trial]
+fn recorded_colours_survive_add_and_subtract_but_not_replace_or_clear() {
+    let mut value = ColorRangeValue::default();
+    value.samples.set_recorded_color_count(2);
+    let state = Rc::new(RefCell::new(State { value, tool: SampleTool::Add }));
+    let twice = Rc::new(Cell::new(false));
+    let mut fixture = fixture(&state, &twice);
+    assert!(fixture.by_label("Clear Samples").is_some(), "recorded colours alone can be cleared");
+    let well = fixture.by_label("Color Range preview").expect("the preview pane").rect;
+    fixture.click_at(cell(well, 2.0, 3.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 2);
+    state.borrow_mut().tool = SampleTool::Subtract;
+    fixture.click_at(cell(well, 3.0, 4.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 2);
+    state.borrow_mut().tool = SampleTool::Sample;
+    fixture.click_at(cell(well, 4.0, 5.0)).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 0);
+    state.borrow_mut().value.samples.set_recorded_color_count(2);
+    fixture.settle();
+    let clear = fixture.by_label("Clear Samples").expect("Clear Samples");
+    fixture.click(&clear).settle();
+    assert_eq!(state.borrow().value.samples.recorded_color_count(), 0);
+    assert!(state.borrow().value.samples.add.is_empty());
+}

@@ -201,7 +201,12 @@ impl StackDialog for HostedColorRange {
                 }
             }
             "selectionPreview" => self.preview = serde_json::from_value(value.clone()).map_err(|_| rejected(&value))?,
-            _ => return set_serde_field(&mut self.value, field, value),
+            _ => {
+                // Rebuilding the serializable fields must keep the host's non-serializable recorded samples.
+                let recorded = self.value.samples.recorded_color_count();
+                set_serde_field(&mut self.value, field, value)?;
+                self.value.samples.set_recorded_color_count(recorded);
+            }
         }
         Ok(())
     }
