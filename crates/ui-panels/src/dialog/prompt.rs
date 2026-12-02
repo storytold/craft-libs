@@ -10,7 +10,7 @@ use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::focus::Initial;
+use crate::runtime::focus::{FocusTarget, Initial};
 use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
 use craft_behavior::{CursorIcon, IconId, Mixed};
@@ -161,6 +161,9 @@ struct NativeState {
     asked: Option<AlertId>,
     drawn: bool,
     pass: u64,
+    /// What had the focus when the alert was asked, before the hold layer took it: the focus goes back there when the
+    /// answer comes, as a drawn dialog gives it back when it closes.
+    opener: Option<FocusTarget>,
 }
 
 /// The pass's outcome of the platform's own alert, where the app's file service shows one (`Files::alert`; on Linux
@@ -237,7 +240,14 @@ fn native_alert(
             let alert = NativeAlert::new(question, informative.join("\n\n"), buttons).title(view.resolve(title).as_str());
             match host.files().alert(alert) {
                 Some(id) => {
-                    set(&|state| state.asked = Some(id));
+                    let opener = crate::runtime::focus::focused_rec(&ctx).map(|rec| match rec.stop.part {
+                        Some(part) => FocusTarget::Part(rec.stop.id, part),
+                        None => FocusTarget::Id(rec.stop.id),
+                    });
+                    set(&|state| {
+                        state.asked = Some(id);
+                        state.opener = opener;
+                    });
                     id
                 }
                 None => {
@@ -248,7 +258,15 @@ fn native_alert(
         }
     };
     let waiting = |ui: &mut Ui| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
-    match host.files().take_alert(id) {
+    let answer = host.files().take_alert(id);
+    // The hold layer goes without a close of its own, so the focus it took goes back here, for every answer: a button
+    // closes the prompt, and `Unavailable` draws it, whose dialog then gives the focus back to the same place.
+    if answer.is_some()
+        && let Some(opener) = state.opener
+    {
+        crate::runtime::focus::request(&ctx, opener);
+    }
+    match answer {
         None => {
             let shown = BlockingOverlay::new(title.clone()).cursor(CursorIcon::Default).show(ui, |_, _| {});
             Some(PromptOutput { response: shown.output.response, closed: None, picked: None })

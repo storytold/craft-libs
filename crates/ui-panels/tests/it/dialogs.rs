@@ -1576,3 +1576,38 @@ fn the_window_takes_no_input_while_the_platforms_alert_waits() {
     fixture.click(&name).type_text("z").idle(2).click(&count).idle(2);
     assert_eq!((typed.borrow().as_str(), pressed.get()), ("z", 1), "after the answer the window takes its keys and clicks again");
 }
+
+/// After the question is answered, the keys go back to the field that had them: with the platform's alert answered
+/// Cancel, with the alert unable to show (the prompt then draws itself, answered Escape), and with the drawn prompt.
+#[trial]
+fn the_keys_go_back_to_the_field_after_the_question() {
+    for (native, answer) in
+        [(true, craft_host::AlertAnswer::Button(1)), (true, craft_host::AlertAnswer::Unavailable), (false, craft_host::AlertAnswer::Unavailable)]
+    {
+        let service = Arc::new(NativeAlerts::new(native, answer, usize::MAX));
+        let app = craft_host::AppInfo { id: "trial", name: "Trial", version: "0" };
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let typed = Rc::new(RefCell::new(String::new()));
+        let (shown, field) = (Rc::clone(&dialogs), Rc::clone(&typed));
+        let mut fixture = Fixture::new(move |ui| {
+            TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.host(Arc::new(craft_host::Host::builder(app).files(service.clone()).build())).os(Os::Linux);
+        fixture.settle();
+        let name = fixture.by_label("Layer name").expect("the field shows");
+        fixture.click(&name).settle();
+        fixture.type_text("a").idle(2);
+        dialogs.borrow_mut().open(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd"));
+        fixture.idle(3);
+        service.after.store(0, Ordering::Relaxed);
+        fixture.idle(4);
+        if dialogs.borrow().is_open::<UnsavedChangesDialog>() {
+            // Drawn: from the start, or after the alert couldn't show.
+            fixture.key(egui::Key::Escape, Modifiers::NONE).idle(4);
+        }
+        assert!(!dialogs.borrow().is_open::<UnsavedChangesDialog>(), "native {native}, {answer:?}: the question was answered");
+        fixture.type_text("b").idle(2);
+        assert_eq!(typed.borrow().as_str(), "ab", "native {native}, {answer:?}: the keys came back to the field");
+    }
+}
