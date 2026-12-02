@@ -154,7 +154,9 @@ fn channels_reach_their_speakers() {
 /// MP3, AC-3 and E-AC-3 are raw streams: the audio comes back behind the codec's delay.
 #[test]
 fn raw_streams_decode_behind_the_codec_delay() {
-    let buf = tones(48_000, 2, 48_000);
+    // Keep MP3's two-frame flush and AC-3's partial final packet without a full second of audio.
+    let frames = 12_000;
+    let buf = tones(48_000, 2, frames);
     for (format, codec, container, delay, floor) in [
         (EncodeFormat::Mp3, CodecId::Mp3, Container::MpegAudio, craft_audio::mp3::DELAY as usize, 25.0),
         (EncodeFormat::Ac3, CodecId::Ac3, Container::Ac3, 256, 15.0),
@@ -164,14 +166,14 @@ fn raw_streams_decode_behind_the_codec_delay() {
         let (info, out) = decode(&file, Some(format.extension())).unwrap();
         assert_eq!((info.codec, info.container, info.sample_rate, info.layout, info.damaged), (codec, container, 48_000, ChannelLayout::STEREO, 0));
         assert_eq!((format.codec(), format.container()), (codec, container));
-        assert!(out.frames() >= 48_000 + delay, "{format:?}: {} frames", out.frames());
+        assert!(out.frames() >= frames + delay, "{format:?}: {} frames", out.frames());
         for (want, got) in buf.channels.iter().zip(&out.channels) {
             let db = snr(want, &got[delay..]);
             assert!(db > floor, "{format:?}: {db} dB");
         }
     }
     // 5.1 with back surrounds is AC-3's 3/2 mode with an LFE, channel for channel.
-    let buf = tones(48_000, 6, 48_000);
+    let buf = tones(48_000, 6, frames);
     let (info, out) = decode(&encode(&buf, &EncodeOptions::new(EncodeFormat::Ac3)).unwrap(), Some("ac3")).unwrap();
     assert_eq!(info.layout, ChannelLayout::SURROUND_5_1_SIDE);
     for (c, (want, got)) in buf.channels.iter().zip(&out.channels).enumerate() {
