@@ -90,6 +90,32 @@ pub(super) fn ribbon_pad(tokens: &UiTokens) -> f32 {
 
 /// The padding on each side of a tab's contents: a ribbon tab's, an even text tab's segment pad, none for another
 /// text tab, and the control pad twice over for the others.
+/// The type roles a tab's label measures and rests in: `(role, idle_role)`. `strong` is a semibold document tab and
+/// `accent_text` a text tab under `TextTabLook::Accent`.
+fn label_roles(key: &TabStyleKey, strong: bool, accent_text: bool) -> (TypeRole, TypeRole) {
+    let (text_only, ribbon, filled) = (key.kind.text_only(), key.kind == TabKind::Ribbon, key.kind == TabKind::Filled);
+    // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
+    // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
+    let role = if ribbon {
+        TypeRole::BodyStrong
+    } else if text_only || filled {
+        key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
+    } else if key.large {
+        TypeRole::Body
+    } else if strong {
+        TypeRole::TabTitle
+    } else {
+        TypeRole::Label
+    };
+    // A strip whose shown tab is semibold measures every tab at that type, as a ribbon does.
+    let semibold_shown = text_only && role == TypeRole::Body && key.shown_weight == super::ShownWeight::Semibold;
+    let role = if semibold_shown { TypeRole::BodyStrong } else { role };
+    // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
+    // semibold one, so showing a tab does not move its neighbours.
+    let idle_role = if ribbon || semibold_shown || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
+    (role, idle_role)
+}
+
 fn side_pad(tokens: &UiTokens, ribbon: bool, even: bool, text_only: bool) -> f32 {
     if ribbon {
         ribbon_pad(tokens)
@@ -464,25 +490,7 @@ impl Component for Tab<'_> {
         let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
         // Text tabs under `TextTabLook::Accent`: a semibold selected label over an accent underline.
         let accent_text = key.kind == TabKind::Text && cx.env::<super::TextTabLook>() == super::TextTabLook::Accent;
-        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
-        // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
-        let role = if ribbon {
-            TypeRole::BodyStrong
-        } else if text_only || filled {
-            key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
-        } else if key.large {
-            TypeRole::Body
-        } else if strong {
-            TypeRole::TabTitle
-        } else {
-            TypeRole::Label
-        };
-        // A strip whose shown tab is semibold measures every tab at that type, as a ribbon does.
-        let semibold_shown = text_only && role == TypeRole::Body && key.shown_weight == super::ShownWeight::Semibold;
-        let role = if semibold_shown { TypeRole::BodyStrong } else { role };
-        // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
-        // semibold one, so showing a tab does not move its neighbours.
-        let idle_role = if ribbon || semibold_shown || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
+        let (role, idle_role) = label_roles(&key, strong, accent_text);
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
