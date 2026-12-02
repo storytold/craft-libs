@@ -172,6 +172,7 @@ pub struct NumberCodec {
     /// A lone percentage is that share of the start value ([`NumberCodec::share_of_start`]).
     share: bool,
     signed_zoom: bool,
+    round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
 }
@@ -185,6 +186,7 @@ impl fmt::Debug for NumberCodec {
             .field("zoom", &self.zoom)
             .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
+            .field("round_trip_f32", &self.round_trip_f32)
             .field("plus", &self.plus)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
@@ -210,6 +212,7 @@ impl PartialEq for NumberCodec {
             && self.zoom == other.zoom
             && self.share == other.share
             && self.signed_zoom == other.signed_zoom
+            && self.round_trip_f32 == other.round_trip_f32
             && self.plus == other.plus
             && same_custom
             && same_primary
@@ -246,7 +249,25 @@ const NUMBER_SAMPLE: &str = "0000.00";
 impl NumberCodec {
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
-        NumberCodec { reader, decimals, fixed: false, custom: None, primary: None, zoom: false, share: false, signed_zoom: false, plus: false }
+        NumberCodec {
+            reader,
+            decimals,
+            fixed: false,
+            custom: None,
+            primary: None,
+            zoom: false,
+            share: false,
+            signed_zoom: false,
+            round_trip_f32: false,
+            plus: false,
+        }
+    }
+
+    /// Writes the shortest plain decimal that round trips a finite f32. Parsing rejects values
+    /// outside finite f32 and returns their f32 value, without decimal-place rounding.
+    pub fn round_trip_f32(mut self, on: bool) -> Self {
+        self.round_trip_f32 = on;
+        self
     }
 
     /// The same codec writing a positive value with its sign ("+2.50"), as an angle or an offset from a neutral value
@@ -398,6 +419,14 @@ impl Codec for NumberCodec {
 
     fn format(&self, v: &Option<f64>) -> String {
         let Some(number) = v else { return String::new() };
+        if self.round_trip_f32 {
+            let number = *number as f32;
+            if !number.is_finite() {
+                return String::new();
+            }
+            let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
+            return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
+        }
         let written = format!("{number:.*}", self.decimals);
         // A value that rounds to zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
@@ -427,10 +456,19 @@ impl Codec for NumberCodec {
         if trimmed.is_empty() {
             return Ok((None, ParseNote::default()));
         }
-        if let Some(parse) = &self.primary {
-            return parse(trimmed).filter(|number| number.is_finite()).map(|number| (Some(number), ParseNote::default())).ok_or(NotAValue);
+        let (value, note) = if let Some(parse) = &self.primary {
+            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
+            (Some(number), ParseNote::default())
+        } else {
+            self.parse_builtin(trimmed, *start)?
+        };
+        if self.round_trip_f32
+            && let Some(number) = value
+        {
+            let number = number as f32;
+            return number.is_finite().then_some((Some(f64::from(number)), note)).ok_or(NotAValue);
         }
-        self.parse_builtin(trimmed, *start)
+        Ok((value, note))
     }
 
     /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
@@ -533,5 +571,43 @@ mod review_tests {
         let long = "+ ".repeat(32_768);
         assert_eq!(codec.parse(&format!("{long}--(2+3)"), &Some(10.0)), Ok(Some(5.0)));
         assert_eq!(codec.parse(&long, &Some(10.0)), Err(NotAValue));
+    }
+}
+
+#[cfg(test)]
+mod float_number_tests {
+    use super::*;
+
+    #[test]
+    fn exact_float_text_writes_and_reads_a_localized_explicit_plus() {
+        let codec = NumberCodec::new(Reader::new().decimal(','), 0).round_trip_f32(true).explicit_plus();
+        let value = Some(f64::from(0.1234567_f32));
+        let text = codec.format(&value);
+        assert_eq!(text, "+0,1234567");
+        assert_eq!(codec.parse(&text, &Some(10.0)), Ok(value));
+        assert_eq!(codec.format(&Some(0.0)), "0");
+    }
+
+    #[test]
+    fn exact_float_text_round_trips_finite_components_in_each_decimal_locale() {
+        for decimal in ['.', ','] {
+            let codec = NumberCodec::new(Reader::new().decimal(decimal), 0).fixed().round_trip_f32(true);
+            for value in [1e-8_f32, 0.1234567, 2.5, -0.25, f32::MIN, f32::MAX, f32::from_bits(1)] {
+                let text = codec.format(&Some(f64::from(value)));
+                assert!(!text.contains(['e', 'E']));
+                let parsed = codec.parse(&text, &None).expect("the field reads its own text").expect("a number");
+                assert_eq!((parsed as f32).to_bits(), value.to_bits(), "{decimal}: {text}");
+            }
+            assert!(codec.parse(&"9".repeat(100), &None).is_err(), "finite f64 overflow into f32 is rejected");
+            assert!(codec.parse("1/0", &None).is_err());
+            assert!(codec.parse("NaN", &None).is_err());
+            assert_eq!(codec.parse("", &Some(1.0)), Ok(None));
+        }
+        // Main's authoritative grammar still runs first, and its result also obeys exact f32 validity.
+        let primary = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok()).round_trip_f32(true);
+        assert_eq!(primary.parse("raw:0.1234567", &None), Ok(Some(f64::from(0.1234567_f32))));
+        assert!(primary.parse("0.1234567", &None).is_err(), "the primary grammar cannot fall through to the default reader");
+        assert!(primary.parse("raw:1e100", &None).is_err(), "a finite primary result cannot overflow f32");
+        assert_eq!(NumberCodec::new(Reader::new(), 0).format(&Some(0.1234567)), "0", "the default remains decimal");
     }
 }

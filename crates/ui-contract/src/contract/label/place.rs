@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme};
+use super::props::{CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -233,10 +233,16 @@ fn widened(flow: Flow, need: f32, grows: Grows) -> Flow {
     Flow::new(wide, flow.is_rtl())
 }
 
-/// The gap between a label and its control: `space.gap.inline`, `space.gap.item` inside a bar.
+/// The gap between a label and its control: `space.gap.item` inside a bar, else the scope's [`LabelGap`].
 pub(crate) fn label_gap(env: &Env) -> f32 {
     let gaps = &env.tokens.space.gap;
-    if env.values.get::<crate::contract::container::InBar>().0 { gaps.item } else { gaps.inline }
+    if env.values.get::<crate::contract::container::InBar>().0 {
+        return gaps.item;
+    }
+    match env.values.get::<LabelGap>() {
+        LabelGap::Inline => gaps.inline,
+        LabelGap::Section => gaps.section,
+    }
 }
 
 /// Where the control sits once `input.control_min` is known: the decision `run` takes, without showing the label. A

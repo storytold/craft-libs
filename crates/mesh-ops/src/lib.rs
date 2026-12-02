@@ -20,11 +20,13 @@ pub use glam;
 pub use mesh::{BaseColor, MAX_TRIANGLES, Mesh, SubMesh};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum GeomError {
     #[error("invalid mesh: {0}")]
     Invalid(String),
-    /// Memory for the result could not be reserved.
-    #[error("out of memory for {0}")]
+    /// An allocation failed; the label names what was being allocated. Building this error
+    /// allocates nothing.
+    #[error("out of memory allocating {0}")]
     OutOfMemory(&'static str),
 }
 

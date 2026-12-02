@@ -52,6 +52,8 @@ pub(crate) use shell::{set_chrome, set_os};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
+#[cfg(feature = "suite")]
+pub(crate) use viewport::{dialog_position, restored_size, x11_window_type};
 
 /// Seconds between writes of a changed placement store.
 const FLUSH_SECONDS: f64 = 1.0;
@@ -60,6 +62,11 @@ const FLUSH_SECONDS: f64 = 1.0;
 /// the app opens with the modal (a file dialog) takes the focus a little later, and a focus request sent before then
 /// could bring the modal's window over it.
 const MODAL_FOCUS_WAIT: f64 = 0.2;
+
+/// How long, in seconds, the app is not away after a popup window that had the OS focus closed and handed it back to
+/// the window it was opened from: the OS takes the focus from the closed window at once and gives it to the opener
+/// only once it ran the request, a frame or more later.
+const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
@@ -111,6 +118,9 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
     presses: Vec<(ViewportId, u64)>,
+    /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
+    /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
+    focus_handoff: Option<f64>,
 }
 
 /// One viewport's window record.
@@ -465,17 +475,28 @@ pub(crate) fn blocking_modal(ctx: &Context) -> Option<ViewportId> {
     overlay::modal_viewport(ctx, pass::current_viewport(ctx))
 }
 
-/// Whether container `id`'s viewport mount shows in an OS window of its own this pass: OS viewports are available,
-/// and the window it opens from is neither full screen nor, on Wayland, maximized. A window opened over such a
-/// window covers it; the compositor then sends the covered window no frames, and the immediate viewport, drawn inside
-/// them, freezes. Otherwise the mount shows its fallback layer in the opener.
+/// Whether container `id`'s viewport mount, opening as `spec` says, shows in an OS window of its own this pass: OS
+/// viewports are available, and the window it opens from is neither full screen nor, on Wayland, maximized. A window
+/// opened over such a window covers it; the compositor then sends the covered window no frames, and the immediate
+/// viewport, drawn inside them, freezes. Otherwise the mount shows its fallback layer in the opener. A spec that opens
+/// over a full-screen window ([`WindowSpec::over_full_screen`]) needs only the viewports: it stands beside its opener,
+/// usually on another display.
 ///
 /// It reads only this pass's facts, so the mount, the body (which runs inside the child's pass) and the window steps
 /// agree within a pass.
-pub(crate) fn mount_window(ctx: &Context, id: Id) -> bool {
+pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    if spec.is_some_and(|spec| spec.over_full_screen) {
+        return WindowHost::of(ctx).viewports_available();
+    }
     let current = pass::current_viewport(ctx);
     let opener = if current == viewports::viewport_id(id) { viewports::parent(ctx) } else { current };
     opens_over(ctx, opener)
+}
+
+/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
+/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
 }
 
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of
@@ -697,11 +718,23 @@ fn follow_activity(ctx: &Context) {
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
-    let away = focus.iter().all(|focus| *focus == Some(false));
+    let unfocused = focus.iter().all(|focus| *focus == Some(false));
     let focused: Vec<ViewportId> = windows.iter().zip(&focus).filter(|(_, focus)| **focus == Some(true)).map(|(viewport, _)| *viewport).collect();
     let modal = overlay::app_modal_viewport(ctx);
     let minimized = viewports::current(ctx).minimized;
     let now = pass::now(ctx);
+    // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
+    // its other popups stay open and its palettes keep their level.
+    let handoff = shared(ctx, |shared| {
+        if !focused.is_empty() {
+            shared.focus_handoff = None;
+        }
+        shared.focus_handoff.filter(|due| now < *due)
+    });
+    if let Some(due) = handoff.filter(|_| unfocused) {
+        repaint::request_after(ctx, ViewportId::ROOT, due - now);
+    }
+    let away = unfocused && handoff.is_none();
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);
@@ -757,9 +790,10 @@ fn focus_modal(ctx: &Context, modal: ViewportId, windows: &[ViewportId]) {
 /// Records whether the root window shows an app-modal or popup layer: palette windows hide meanwhile, so a click on a
 /// palette cannot bring it over the layer, and the palettes' mounts hide and show them as they do for the app's state
 /// ([`show_viewport`]), asked for by a repaint when it changes. Runs at the end of the root pass, where the
-/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it.
+/// layers of the running viewport are the root's. Focus moving between the app's windows does not touch it. A floating
+/// layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let shows = overlay::any_open(ctx, overlay::OpenFilter::Keys);
+    let shows = overlay::popup_or_modal_open(ctx);
     if shared(ctx, |shared| std::mem::replace(&mut shared.palettes_yield, shows) != shows) {
         ctx.request_repaint();
     }
