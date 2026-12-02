@@ -25,6 +25,16 @@ impl PanelSpecs<usize> for Specs {
     }
 }
 
+/// The rail of [`Specs`] as the app's own egui code (`PanelSpec::host_body`).
+#[derive(craft_ui::contract::PlainData)]
+struct HostSpecs;
+
+impl PanelSpecs<usize> for HostSpecs {
+    fn spec(&self, panel: &usize) -> PanelSpec {
+        Specs.spec(panel).host_body()
+    }
+}
+
 struct Panels {
     slots: Tracked<Vec<ToolSlot<u8>>>,
     last: Tracked<LastUsed<u8>>,
@@ -64,6 +74,8 @@ struct RailState {
     measures: Rc<Cell<usize>>,
     /// The rect the rail last showed in.
     shown: Rc<Cell<Rect>>,
+    /// The `interact_size.y` of the `Ui` the dock is shown in; the rail's measure adds it to the rail's height.
+    interact: Rc<Cell<f32>>,
 }
 
 impl RailState {
@@ -95,7 +107,7 @@ impl DockPanels<usize> for Counted {
         match at {
             GroupAt::Measure(width) => {
                 self.state.measures.set(self.state.measures.get() + 1);
-                Some(rail.measure_rail(ui, width, |_, _| {}).y)
+                Some(rail.measure_rail(ui, width, |_, _| {}).y + ui.spacing().interact_size.y)
             }
             GroupAt::Show(rect) => {
                 rail.show_rail(ui, |_, _| {});
@@ -108,17 +120,25 @@ impl DockPanels<usize> for Counted {
 
 /// A settled dock whose one floating window holds a [`Counted`] rail of four tools at `version`.
 fn counted(version: Option<u64>) -> (Fixture, RailState) {
+    counted_with(version, Specs)
+}
+
+/// [`counted`] with the rail's spec from `specs`.
+fn counted_with<S: PanelSpecs<usize> + 'static>(version: Option<u64>, specs: S) -> (Fixture, RailState) {
     let state = RailState {
         version: Rc::new(Cell::new(version)),
         tools: Rc::new(Cell::new(4)),
         measures: Rc::new(Cell::new(0)),
         shown: Rc::new(Cell::new(Rect::NOTHING)),
+        interact: Rc::new(Cell::new(18.0)),
     };
     let layout = Layout::new(None, vec![Floating::new(1, Column::new(vec![Group::new(vec![RAIL], 0)]).with_steps(1), WINDOW_AT)]);
     let workspace = std::cell::RefCell::new(Arc::new(Workspace::new(layout)));
-    let specs = Tracked::new(Specs);
+    let specs = Tracked::new(specs);
     let mut panels = Counted { slots: Tracked::new(slots(4)), last: Tracked::new(LastUsed::default()), state: state.clone() };
+    let interact = state.interact.clone();
     let mut fixture = Fixture::new(move |ui| {
+        ui.spacing_mut().interact_size.y = interact.get();
         let mut shown = workspace.borrow().clone();
         let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, DockConfig::default().native_windows(false)).show(ui);
         *workspace.borrow_mut() = shown;
@@ -180,6 +200,21 @@ fn a_floating_rail_without_a_version_is_measured_every_pass() {
     state.tools.set(12);
     fixture.idle(3);
     assert!(state.height() > before, "the window grows to the taller rail: {before} to {}", state.height());
+}
+
+/// A rail that is the app's own egui code (`PanelSpec::host_body`) is measured with the style of the `Ui` the dock is
+/// shown in. A change to that style measures the rail again while its version holds, and the window takes the new
+/// height.
+#[trial]
+fn a_floating_host_rail_is_measured_again_when_the_outer_style_changes() {
+    let (mut fixture, state) = counted_with(Some(0), HostSpecs);
+    let before = state.height();
+    fixture.idle(3);
+    state.interact.set(60.0);
+    state.measures.set(0);
+    fixture.idle(3);
+    assert!(state.measures.get() > 0, "a new outer style measures the rail again");
+    assert!(state.height() > before, "the window grows with the taller measure: {before} to {}", state.height());
 }
 
 /// The window's own surface: the rect painted at its place with an opaque fill and round corners.

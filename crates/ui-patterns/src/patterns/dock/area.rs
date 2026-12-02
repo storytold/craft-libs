@@ -1944,7 +1944,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// Where every panel the column shows has a version ([`DockPanels::content`]), the height is kept per column and
     /// measured again only when its key ([`Pass::stepped_key`]) changes: a version, the arrangement, the width, the
     /// scope, or a memoized column that ran in an earlier pass. A floating stepped window at rest then does not lay out
-    /// its groups to size itself each pass. A column with a panel without a version is measured every pass.
+    /// its groups to size itself each pass. A column that shows a panel without a version, or a panel that is the app's own
+    /// egui code (`PanelSpec::host_body`), is measured every pass.
     fn stepped_height(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> Option<f32> {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
@@ -1981,10 +1982,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
     /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
     /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and the
-    /// versions of the panels it shows. `None` where one of those panels has no version ([`DockPanels::content`]) or the
-    /// scope holds an input a key cannot follow.
+    /// versions of the panels it shows. `None` where one of those panels has no version ([`DockPanels::content`]), where
+    /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
+    /// area was shown in, which no key follows), or where the scope holds an input a key cannot follow.
     fn stepped_key(&self, ui: &Ui, column: &Column<P>, width: f32, in_window: bool) -> Option<u128> {
         let scene = self.scene;
+        if column.groups.iter().filter_map(Group::active_panel).any(|panel| scene.host_body(panel)) {
+            return None;
+        }
         let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
         key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
