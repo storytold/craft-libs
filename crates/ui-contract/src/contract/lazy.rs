@@ -3,7 +3,7 @@
 
 use crate::layout::{flow_region, take_cell, take_in_flow};
 use crate::runtime::egui::alloc;
-use crate::runtime::env::{Env, Shrink};
+use crate::runtime::env::{Env, Flow, Shrink};
 use crate::runtime::focus;
 use crate::runtime::layout_memory;
 use crate::runtime::lazy::{self, Call, Decision, Key, Place};
@@ -39,6 +39,9 @@ pub struct Lazy {
     key: u64,
     estimate: f32,
     reveal: bool,
+    /// Out of view in a scroll area it takes its remembered extent in place of running; a memoized view shown out of
+    /// view ([`MemoView::shown_out_of_view`](super::MemoView::shown_out_of_view)) does not.
+    pub(super) culls: bool,
 }
 
 impl Lazy {
@@ -48,7 +51,7 @@ impl Lazy {
         use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
-        Lazy { key: hasher.finish(), estimate, reveal: false }
+        Lazy { key: hasher.finish(), estimate, reveal: false, culls: true }
     }
 
     /// When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the
@@ -115,7 +118,7 @@ impl Lazy {
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
-        if let Some(view) = view {
+        if let Some(view) = view.filter(|_| self.culls) {
             // A run around this child decides it by the scroll view: it replays only while the view is the same.
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let at = |size: Vec2| Rect::from_min_size(at_start(available, rtl, size), size);
@@ -146,7 +149,7 @@ impl Lazy {
             access: crate::runtime::egui::access::builds_nodes(&ctx),
             opacity: ui.opacity(),
             env: env.key,
-            flow: env.flow(),
+            flow: flow_around(&ctx, &env, memo),
         };
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
@@ -309,6 +312,12 @@ fn open_record(ctx: &egui::Context, audited: bool) {
     }
     let _ = audited;
     replay::open(ctx);
+}
+
+/// The flow facts of the body around a child shown under `env` (`Place::flow`). A memoized view's also hold where it
+/// stands in that body's flow, which its content goes on with (`layout::open_view_flow`).
+fn flow_around(ctx: &egui::Context, env: &Env, memo: bool) -> Flow {
+    if memo { env.flow().in_flow(crate::layout::flow_start(ctx, env), env.flow_gap()) } else { env.flow() }
 }
 
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.

@@ -8,7 +8,7 @@ pub(crate) mod guides;
 pub(crate) mod smart_guides;
 pub(crate) use smart_guides::paint_lines;
 
-pub use guides::{GuideCommands, GuideStyle, Guides, GuidesOutput, reading};
+pub use guides::{GuideCommands, GuideReadout, GuideStyle, Guides, GuidesOutput, reading};
 pub use smart_guides::{Measure, SmartGuides, SmartGuidesStyle, SmartLine};
 pub use words::CanvasControlWords;
 
@@ -32,3 +32,6 @@ pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang,
 
 // Brush overlays.
 pub mod brush;
+
+pub(crate) mod spelling_marks;
+pub use spelling_marks::{SpellingMarks, SpellingMarksStyle};

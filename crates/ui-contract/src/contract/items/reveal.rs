@@ -4,6 +4,7 @@ use super::measure::{Known, RowMeasure};
 use super::{ItemsHooks, key_hash, rows};
 use crate::contract::Collection;
 use crate::runtime::env::{Env, EnvView};
+use crate::runtime::lazy;
 use crate::runtime::memory::MemoryStage;
 use craft_behavior::{ItemLayout, Proposal, ScrollPos};
 use egui::{Id, Rect, Ui, Vec2};
@@ -69,6 +70,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     .collect()
             });
             if unmeasured.is_empty() {
+                // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
+                // back above the view) do not move it out of view again. The anchor's place is at the offset the pass
+                // read, as the anchor rule takes the reveal's own move off it.
+                let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
+                let child = super::members::item_id(&ctx, id, &self.source.key(at));
+                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);

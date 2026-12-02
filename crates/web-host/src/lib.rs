@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
 //! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs) |
-//! | `open` | host → app | `name`, and `bytes` or `file` + `size` |
+//! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` |
 //! | `saved` | host → app | `id` |
@@ -25,7 +25,9 @@
 //! The app is hosted when its URL has `?host=parent` (framed by a same-origin page: messages go
 //! through `postMessage`) or its canvas has `data-host="page"` (the page runs it directly:
 //! messages are `CustomEvent`s on the canvas, the fields in `detail`). This module is the contract
-//! itself and builds everywhere; `web` (wasm32 only) is the bridge an app's web shell calls, and
+//! itself and builds everywhere; `link` carries bounded app text between windows on every target,
+//! and `popup` (wasm32 only) connects windows over same-origin `postMessage`.
+//! `web` (wasm32 only) is the bridge an app's web shell calls, and
 //! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose writes go to the
 //! page through that bridge when one hosts the app and download otherwise.
 
@@ -36,6 +38,9 @@ use std::collections::VecDeque;
 
 #[cfg(target_arch = "wasm32")]
 pub mod files;
+pub mod link;
+#[cfg(target_arch = "wasm32")]
+pub mod popup;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -146,13 +151,18 @@ pub fn message_type(app: &str, kind: &str) -> String {
 /// characters dropped, surrounding space trimmed, at most [`MAX_NAME_CHARS`] characters, and
 /// `fallback` when nothing is left.
 pub fn file_name(raw: Option<&str>, fallback: &str) -> String {
+    cleaned_name(raw).unwrap_or_else(|| fallback.to_string())
+}
+
+/// A file name from a host, cleaned as [`file_name`] cleans it, or `None` when nothing is left.
+pub fn cleaned_name(raw: Option<&str>) -> Option<String> {
     let base = raw.unwrap_or_default().rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return fallback.to_string();
+        return None;
     }
-    trimmed.chars().take(MAX_NAME_CHARS).collect()
+    Some(trimmed.chars().take(MAX_NAME_CHARS).collect())
 }
 
 /// Remember `next` before the send. A page host can, while that send is still

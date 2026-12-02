@@ -1,11 +1,17 @@
 //! The Word Paragraph dialog's pages: a check box whose paragraphs differ stays mixed across page switches until clicked;
 //! the contextual spacing box.
 
-use craft_behavior::Mixed;
-use craft_text::ui::character::{AsianTypography, LineBreakOptions, ParagraphDialog, ParagraphFormat, ParagraphTab};
+use craft_behavior::{Mixed, Proposal};
+use craft_text::ui::character::{
+    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
+};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
-use std::cell::RefCell;
+use egui::{Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn toggled(fixture: &Fixture, label: &str) -> Option<Mixed<bool>> {
@@ -65,4 +71,73 @@ fn a_mixed_contextual_spacing_box_clicked_is_on_in_the_answer() {
     fixture.click(&ok).idle(4);
     let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
     assert_eq!(answer.format.contextual_spacing, Some(Some(true)), "the answer carries the box");
+}
+
+/// The command key follows the host's result path even on cancellation, which has no typed answer to carry it.
+#[trial]
+fn text_dialog_results_keep_the_opt_in_command_key_on_cancel_and_accept() {
+    use craft_text::ui::hyperlink::{CurrentLink, HyperlinkDialog};
+    use craft_text::ui::spelling::CheckSpellingDialog;
+    use craft_text::ui::tabs_dialog::TabStopsDialog;
+    use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+
+    fn canceled<D: StackDialog>(plain: D, keyed: D, ctx: &egui::Context, expected: &str) {
+        let mut host = DialogHost::new();
+        host.open(plain);
+        assert!(host.cancel::<D>(ctx));
+        let (result, key) = host.take_keyed::<D>().expect("the cancellation is retained");
+        assert!(matches!(result, DialogResult::Cancel));
+        assert!(key.is_none(), "existing callers stay unkeyed");
+        host.open(keyed);
+        assert!(host.cancel::<D>(ctx));
+        let (result, key) = host.take_keyed::<D>().expect("the keyed cancellation is retained");
+        assert!(matches!(result, DialogResult::Cancel));
+        assert_eq!(key.as_deref(), Some(expected));
+    }
+
+    let ctx = egui::Context::default();
+    let key = String::from("text-command");
+    canceled(ParagraphDialog::new(ParagraphFormat::default()), ParagraphDialog::new(ParagraphFormat::default()).key(key.clone()), &ctx, &key);
+    canceled(TabStopsDialog::new(Vec::new(), 36.0), TabStopsDialog::new(Vec::new(), 36.0).key(key.clone()), &ctx, &key);
+    canceled(HyperlinkDialog::new(CurrentLink::None, None), HyperlinkDialog::new(CurrentLink::None, None).key(key.clone()), &ctx, &key);
+    canceled(CheckSpellingDialog::new(Vec::new()), CheckSpellingDialog::new(Vec::new()).key(key.clone()), &ctx, &key);
+    #[cfg(feature = "find")]
+    {
+        use craft_text::ui::find::{FindReplaceDialog, FindTab};
+        canceled(FindReplaceDialog::new("", FindTab::Find), FindReplaceDialog::new("", FindTab::Find).key(key.clone()), &ctx, &key);
+    }
+    let mut host = DialogHost::new();
+    host.open(ParagraphDialog::new(ParagraphFormat::default()).key(key.clone()));
+    assert!(host.confirm::<ParagraphDialog>(&ctx));
+    let (result, accepted_key) = host.take_keyed::<ParagraphDialog>().expect("the acceptance is retained");
+    assert!(matches!(result, DialogResult::Ok(_)));
+    assert_eq!(accepted_key.as_deref(), Some(key.as_str()));
+}
+
+/// The host's rows between the alignment rows and the indents count in the controls' measured height: a container
+/// measured around the controls is as tall as it shows, so a flyout sized by that measure reaches Hyphenate.
+#[trial]
+fn the_rows_between_count_in_the_measured_height_of_the_paragraph_controls() {
+    const WIDTH: f32 = 290.0;
+    let values = ParagraphValues::default();
+    let seen = Rc::new(Cell::new((Vec2::ZERO, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let controls = |ui: &mut Ui| {
+            ParagraphControls::new("Paragraph", &values).show_with(ui, |ui| {
+                Button::new("Host row").show(ui);
+            });
+        };
+        let measured = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        let shown = Stack::new().id_salt("measured").show_at(ui, room, |ui, _| controls(ui));
+        out.set((measured, shown.output.rect));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let (measured, shown) = seen.get();
+    let host = fixture.by_label("Host row").expect("the host's row is shown");
+    let hyphenate = fixture.by_label("Hyphenate").expect("Hyphenate is shown");
+    assert!(host.rect.bottom() < hyphenate.rect.top(), "the host's row is above Hyphenate: {host:?}, {hyphenate:?}");
+    let reach = hyphenate.rect.bottom() - shown.top();
+    assert!(measured.y >= reach - 0.5, "the measure ({}) reaches Hyphenate's foot ({reach}) in {shown:?}", measured.y);
 }
