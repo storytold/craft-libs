@@ -42,7 +42,8 @@ pub enum GlyphRole {
     /// a ribbon's small icon side does not widen it.
     Compact,
     /// The control in a field's lead slot before its label (`ContainerProps::lead`, an inspector's keyframe toggle):
-    /// `size.icon.glyph_sm`, and the button is that glyph's square, so the slot stays a glyph wide.
+    /// `size.icon.glyph_sm`, and the button is that glyph's square, so the slot stays a glyph wide; a toggle there
+    /// shows on by lighting its glyph in the accent ink.
     Lead,
 }
 

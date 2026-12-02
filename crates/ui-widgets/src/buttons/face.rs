@@ -427,7 +427,9 @@ pub(crate) struct IconFace {
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
 pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
-    icon_face_on(cx, &active_parts(cx, cx.env::<ActiveLook>()))
+    // A lead slot's button is only its glyph, with no room for a plate: it shows on by lighting the glyph.
+    let look = if cx.glyph_role() == GlyphRole::Lead { ActiveLook::Ink } else { cx.env::<ActiveLook>() };
+    icon_face_on(cx, &active_parts(cx, look))
 }
 
 /// The on plate, edge and ink of `look`.
