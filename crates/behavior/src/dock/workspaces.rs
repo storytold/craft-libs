@@ -33,8 +33,14 @@ impl Default for WorkspaceChrome {
 pub struct NamedWorkspace<P> {
     /// Stable id (`"essentials"`, or a slug of a saved name).
     pub id: String,
-    /// What the menus and the switcher show.
+    /// The workspace's name: a saved one's as the user typed it, a built-in's in the app's source language. Saved
+    /// files and name lookups use it, whatever the interface language.
     pub name: String,
+    /// What the menus, the switcher and every list show, where it differs from [`name`](Self::name): a built-in's name
+    /// in the interface language, which the app supplies again whenever the language changes, so it is not stored.
+    /// See [`title`](Self::title).
+    #[serde(skip)]
+    pub shown: Option<String>,
     /// The panel layout.
     pub layout: Workspace<P>,
     /// Which bars show.
@@ -149,7 +155,7 @@ impl<P> WorkspaceSet<P> {
     pub fn listed(&self) -> Vec<&NamedWorkspace<P>> {
         let mut all: Vec<&NamedWorkspace<P>> = self.builtin.iter().chain(&self.saved).collect();
         if self.order == WorkspaceOrder::ByName {
-            all.sort_by_cached_key(|w| w.name.to_lowercase());
+            all.sort_by_cached_key(|w| w.title().to_lowercase());
         }
         all
     }
@@ -158,7 +164,28 @@ impl<P> WorkspaceSet<P> {
 impl<P> NamedWorkspace<P> {
     /// A workspace named `name` with the stable id `id`, showing every bar and capturing nothing beside the layout.
     pub fn new(id: impl Into<String>, name: impl Into<String>, layout: Workspace<P>) -> Self {
-        Self { id: id.into(), name: name.into(), layout, chrome: WorkspaceChrome::default(), keeps: WorkspaceKeeps::NONE }
+        Self { id: id.into(), name: name.into(), shown: None, layout, chrome: WorkspaceChrome::default(), keeps: WorkspaceKeeps::NONE }
+    }
+
+    /// The workspace shown as `title` (a built-in's translated name); `name` and `id` stay as they are.
+    #[must_use]
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.set_title(title);
+        self
+    }
+
+    /// Shows the workspace as `title`; a title equal to [`name`](Self::name) clears it. Reports whether it changed.
+    pub fn set_title(&mut self, title: impl Into<String>) -> bool {
+        let title = title.into();
+        let shown = (title != self.name).then_some(title);
+        let changed = shown != self.shown;
+        self.shown = shown;
+        changed
+    }
+
+    /// What the menus, the switcher and every list show: its title, else its name. A user's workspace shows its name.
+    pub fn title(&self) -> &str {
+        self.shown.as_deref().unwrap_or(&self.name)
     }
 }
 
@@ -296,14 +323,14 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     }
 
     /// Whether `name` can be saved: the trimmed name, and the id of the saved workspace it would replace (any case),
-    /// if any. An empty name and a built-in's name or id are refused.
+    /// if any. An empty name and a built-in's name, title or id are refused.
     pub fn check_name<'n>(&self, name: &'n str) -> Result<(&'n str, Option<&str>), WorkspaceError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(WorkspaceError::EmptyName);
         }
         let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-        if self.builtin.iter().any(|w| same(&w.name) || same(&w.id)) {
+        if self.builtin.iter().any(|w| same(&w.name) || same(w.title()) || same(&w.id)) {
             return Err(WorkspaceError::NameTaken);
         }
         Ok((name, self.saved.iter().find(|w| same(&w.name)).map(|w| w.id.as_str())))
@@ -315,7 +342,7 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         let (name, existing) = self.check_name(name)?;
         let existing = existing.map(str::to_owned);
         let id = existing.clone().unwrap_or_else(|| self.free_id(&slug(name)));
-        let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), layout: live, chrome, keeps };
+        let workspace = NamedWorkspace { id: id.clone(), name: name.to_string(), shown: None, layout: live, chrome, keeps };
         match self.saved.iter().position(|w| Some(&w.id) == existing.as_ref()) {
             Some(i) => self.saved[i] = workspace,
             None => self.saved.push(workspace),
@@ -430,7 +457,7 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
                 if let Some(layout) = saved {
                     workspace = workspace.with_layout(layout);
                 }
-                NamedWorkspace { id: named.id, name: named.name, layout: workspace, chrome: named.chrome, keeps: named.keeps }
+                NamedWorkspace { id: named.id, name: named.name, shown: None, layout: workspace, chrome: named.chrome, keeps: named.keeps }
             })
             .collect();
         let mut edited = BTreeMap::new();
