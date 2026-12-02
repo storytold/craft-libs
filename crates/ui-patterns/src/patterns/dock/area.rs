@@ -1883,8 +1883,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
         // column leaves a group shown apart to the area.
         let inline = at.bar == ColumnBar::Window || column.iconic;
-        let apart = |group: &Group<P>| !inline && self.apart(group);
-        self.feed_versions(&mut key, column_shows(column, [at.open.as_ref(), self.scene.rail_footer], apart))?;
+        self.feed_column(&mut key, column, [at.open.as_ref(), self.scene.rail_footer], inline)?;
         Some(key.finish())
     }
 
@@ -1903,30 +1902,55 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// Feeds the versions of the panels `node` shows: each group's shown panel, each section and each dock column's
-    /// ([`column_shows`]). `None` where one has none. A group whose host view shows apart from the tree
-    /// (`DockPanels::group_view_apart`) feeds nothing: the tree shows nothing of it but the rect it reserves, which the
-    /// arrangement and the room in the key hold.
+    /// ([`Pass::feed_column`]). `None` where one has none. A group whose host view shows apart from the tree
+    /// (`DockPanels::group_view_apart`) feeds only that it does: the tree shows nothing of it but the rect it reserves,
+    /// which the arrangement and the room in the key hold.
     fn feed_node(&self, key: &mut MemoKey, node: &Node<P>, open: Option<&P>) -> Option<()> {
         match node {
             Node::Split { first, second, .. } => {
                 self.feed_node(key, first, open)?;
                 self.feed_node(key, second, open)
             }
-            Node::Tabs { panels, active, .. } if self.panels.group_view_apart(panels, (*active).min(panels.len().saturating_sub(1))) => Some(()),
-            Node::Tabs { panels, active, .. } => self.feed_versions(key, panels.get((*active).min(panels.len().saturating_sub(1))).into_iter()),
-            Node::Stack { entries, .. } => self.feed_versions(
-                key,
-                entries.iter().map(|entry| &entry.panel).filter(|panel| !self.panels.group_view_apart(std::slice::from_ref(*panel), 0)),
-            ),
+            Node::Tabs { panels, active, .. } => {
+                let active = (*active).min(panels.len().saturating_sub(1));
+                let apart = self.panels.group_view_apart(panels, active);
+                // The placement is in the key, so a group that turns apart or back runs the tree that places it.
+                key.feed_hash(&apart);
+                if apart { Some(()) } else { self.feed_versions(key, panels.get(active).into_iter()) }
+            }
+            Node::Stack { entries, .. } => {
+                for panel in entries.iter().map(|entry| &entry.panel) {
+                    let apart = self.panels.group_view_apart(std::slice::from_ref(panel), 0);
+                    key.feed_hash(&apart);
+                    if !apart {
+                        self.feed_versions(key, std::iter::once(panel))?;
+                    }
+                }
+                Some(())
+            }
             Node::Dock { columns, .. } => {
                 for column in columns {
-                    let apart = |group: &Group<P>| !column.iconic && self.apart(group);
-                    self.feed_versions(key, column_shows(column, [open, self.scene.rail_footer], apart))?;
+                    self.feed_column(key, column, [open, self.scene.rail_footer], column.iconic)?;
                 }
                 Some(())
             }
             _ => None,
         }
+    }
+
+    /// Feeds what `column` shows: for each group whether it shows apart from the tree (never in a column that shows
+    /// every group `inline`: a window's, or an iconic one's flyout), then its shown panel's version unless it does,
+    /// and the version of each of `extra` (the open flyout's, the rail footer's) that the column holds. `None` where
+    /// one of those panels has no version.
+    fn feed_column(&self, key: &mut MemoKey, column: &Column<P>, extra: [Option<&P>; 2], inline: bool) -> Option<()> {
+        for group in &column.groups {
+            let apart = !inline && self.apart(group);
+            key.feed_hash(&apart);
+            if !apart {
+                self.feed_versions(key, group.active_panel().into_iter())?;
+            }
+        }
+        self.feed_versions(key, extra.into_iter().flatten().filter(|panel| column.panels().any(|held| held == *panel)))
     }
 
     /// Whether the docked group `group` shows its host view apart from the tree (`DockPanels::group_view_apart`), asked
@@ -2549,18 +2573,6 @@ fn window_edit<P: Clone + Eq + Hash>(
         },
         _ => moving.take().map(|held| EditEvent::cancel(held.id, CancelReason::Dismissed, Some(Mixed::Same(held.before)))),
     }
-}
-
-/// The panels whose host views `column` shows: each group's shown panel but a group's that `apart` says shows apart from
-/// the tree (`DockPanels::group_view_apart`), and each of `extra` (the open flyout's, the rail footer's) that the column
-/// holds, which show inline.
-fn column_shows<'c, P: PartialEq>(
-    column: &'c Column<P>,
-    extra: [Option<&'c P>; 2],
-    apart: impl Fn(&Group<P>) -> bool + 'c,
-) -> impl Iterator<Item = &'c P> {
-    let shown = column.groups.iter().filter(move |group| !apart(group)).filter_map(Group::active_panel);
-    shown.chain(extra.into_iter().flatten().filter(move |panel| column.panels().any(|held| held == *panel)))
 }
 
 /// Shows `panel`'s body in a group's body, in the host's style and once per pass where the body is the app's own egui

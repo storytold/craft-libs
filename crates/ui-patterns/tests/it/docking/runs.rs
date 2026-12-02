@@ -727,6 +727,8 @@ struct Canvased {
     apart: bool,
     /// [`CANVAS`] has no version ([`DockPanels::content`] is `None`), as a host view the tree shows nothing of may.
     unversioned_canvas: bool,
+    /// When set, only the group holding this panel shows apart (`apart` still has to allow it), as the cell holds it now.
+    only: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
 /// A second panel whose group is a host view in [`Canvased`], showing "Second document".
@@ -770,7 +772,8 @@ impl DockPanels<usize> for Canvased {
     }
 
     fn group_view_apart(&self, panels: &[usize], _active: usize) -> bool {
-        self.apart && (panels.contains(&CANVAS) || panels.contains(&SECOND_CANVAS))
+        let chosen = self.only.as_ref().is_none_or(|only| panels.contains(&only.get()));
+        self.apart && chosen && (panels.contains(&CANVAS) || panels.contains(&SECOND_CANVAS))
     }
 }
 
@@ -785,7 +788,7 @@ fn a_host_view_that_follows_the_pointer_runs_apart_from_the_tree() {
             Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![1, 2], 0))), Vec::new());
         let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
         let mut workspace = Arc::new(Workspace::new(layout));
-        let mut panels = Canvased { apart, unversioned_canvas: false };
+        let mut panels = Canvased { apart, unversioned_canvas: false, only: None };
         let mut fixture = Fixture::new(move |ui| {
             DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
         });
@@ -824,7 +827,7 @@ fn a_press_held_in_a_host_view_shown_apart_replays_the_tree() {
     let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![1, 2], 0))), Vec::new());
     let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
     let mut workspace = Arc::new(Workspace::new(layout));
-    let mut panels = Canvased { apart: true, unversioned_canvas: false };
+    let mut panels = Canvased { apart: true, unversioned_canvas: false, only: None };
     let mut fixture = Fixture::new(move |ui| {
         DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
     });
@@ -870,7 +873,7 @@ fn a_host_view_shown_apart_keeps_its_place_in_tab_order() {
         let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.3), Node::tabs(vec![1], 0), groups)), Vec::new());
         let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
         let mut workspace = Arc::new(Workspace::new(layout));
-        let mut panels = Canvased { apart, unversioned_canvas: false };
+        let mut panels = Canvased { apart, unversioned_canvas: false, only: None };
         let mut fixture = Fixture::new(move |ui| {
             DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
         });
@@ -895,7 +898,7 @@ fn a_host_view_shown_apart_in_a_dock_column_replays_the_column_and_the_tree() {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
     let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
-    let mut panels = Canvased { apart: true, unversioned_canvas: true };
+    let mut panels = Canvased { apart: true, unversioned_canvas: true, only: None };
     let mut fixture = Fixture::new(move |ui| {
         DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
     });
@@ -918,7 +921,7 @@ fn a_host_view_in_an_open_flyout_draws_in_the_flyout() {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
     let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
-    let mut panels = Canvased { apart: true, unversioned_canvas: false };
+    let mut panels = Canvased { apart: true, unversioned_canvas: false, only: None };
     let mut open = Some(CANVAS);
     let mut fixture = Fixture::new(move |ui| {
         DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).flyout(Bind::bound(&mut open)).show(ui);
@@ -928,6 +931,28 @@ fn a_host_view_in_an_open_flyout_draws_in_the_flyout() {
     let (_, click, _) = fixture.ctx().widgets_at(egui::ViewportId::ROOT, button.center()).expect("a finished pass");
     let reached = click.and_then(|id| fixture.ctx().read_response(id)).map(|response| response.rect);
     assert_eq!(reached, Some(button), "a click on the view's button reaches it, above the flyout's surface");
+}
+
+/// Which group shows apart is in the tree's key: two host views with equal versions that swap which of them shows apart
+/// run the tree once, which places the newly apart one, though no panel's version changed.
+#[trial]
+fn swapping_which_view_shows_apart_runs_the_tree() {
+    let only = std::rc::Rc::new(std::cell::Cell::new(CANVAS));
+    let views = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![CANVAS], 0), Node::tabs(vec![SECOND_CANVAS], 0));
+    let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.7), views, Node::tabs(vec![2], 0))), Vec::new());
+    let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let mut panels = Canvased { apart: true, unversioned_canvas: false, only: Some(std::rc::Rc::clone(&only)) };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 600.0)).settle().idle(SETTLE);
+    assert_eq!(memo_of(&fixture, "TreeView"), (0, 1), "at rest the tree replays: {:?}", memo_runs(&fixture));
+    only.set(SECOND_CANVAS);
+    fixture.frame(Vec::new());
+    // The frame's first pass runs the tree at its new key; the last pass may replay that run.
+    let tree_ran = frame_memo_runs(&fixture).iter().filter(|(name, _, _)| *name == "TreeView").map(|(_, ran, _)| *ran).sum::<u32>();
+    assert!(tree_ran >= 1, "the other view turning apart runs the tree: {:?}", frame_memo_runs(&fixture));
 }
 
 /// Two host views shown apart side by side, with no stop of the tree between them, reserve their places at the same
@@ -942,7 +967,7 @@ fn two_host_views_shown_apart_side_by_side_keep_their_tab_order() {
         let layout = Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.2), Node::tabs(vec![1], 0), groups)), Vec::new());
         let labels = Tracked::new(Labels((0..4).map(|panel| format!("Panel {panel}")).collect()));
         let mut workspace = Arc::new(Workspace::new(layout));
-        let mut panels = Canvased { apart, unversioned_canvas: false };
+        let mut panels = Canvased { apart, unversioned_canvas: false, only: None };
         let mut fixture = Fixture::new(move |ui| {
             DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut panels, DockConfig::default()).show(ui);
         });
