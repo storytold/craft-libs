@@ -83,13 +83,17 @@
       },
       "light": {
         "accent.soft": "#e8e5fa",
-        "overlay.guide": "#3da5ff"
+        "data.clip_neutral": "#becbe0",
+        "overlay.guide": "#3da5ff",
+        "state.text_selection": "#2f6bdf",
+        "state.text_selection_ink": "#ffffff"
       },
       "dark": {
         "accent.soft": "#202b40",
         "accent.solid": "#2f6bdf",
         "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
+        "data.clip_neutral": "#3a3a46",
         "line.border": "#303030",
         "line.control_edge": "#505050",
         "line.divider": "#303030",
@@ -99,6 +103,8 @@
         "state.match": "#2c2c2c",
         "state.pressed": "#4b4b4b",
         "state.selected": "#333333",
+        "state.text_selection": "#2f6bdf",
+        "state.text_selection_ink": "#ffffff",
         "surface.background": "#000000",
         "surface.canvas": "#1d1d1d",
         "surface.chrome": "#1d1d1d",

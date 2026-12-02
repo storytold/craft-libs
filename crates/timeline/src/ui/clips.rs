@@ -420,7 +420,7 @@ impl ClipLook {
                 let disabled = cx.color(tokens.color.text.disabled);
                 Stateful::new(on_strong).off(States::new(on_strong, on_strong, on_strong, disabled))
             },
-            neutral: cx.color(tokens.color.surface.raised),
+            neutral: cx.color(tokens.color.data.clip_neutral),
             neutral_name: {
                 let normal = cx.color(tokens.color.text.normal);
                 let disabled = cx.color(tokens.color.text.disabled);
@@ -594,8 +594,9 @@ pub enum ClipFill {
     /// Each clip in its colour label, as a track row shows it.
     #[default]
     Label,
-    /// Every clip on the raised surface with its name in the normal text colour: a lane that stands for where a clip
-    /// sits rather than which clip it is (an inspector's lane header, a transition's mini timeline).
+    /// Every clip in the neutral clip colour (`data.clip_neutral`) with its name in the normal text colour: a lane that
+    /// stands for where a clip sits rather than which clip it is (an inspector's lane header, a transition's mini
+    /// timeline).
     Neutral,
     /// Each labelled clip in its colour label, a clip with no label in the caption clip colour (`data.clip_caption`,
     /// `data.clip_caption_selected` while selected): a caption track's row.
