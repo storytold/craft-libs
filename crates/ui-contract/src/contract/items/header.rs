@@ -345,29 +345,16 @@ impl Header {
     }
 
     /// The width the columns take side by side at their content's width, for a container that sizes to its content: a
-    /// fixed column its width, a `Content` or `Fill` column its widest cell, every other column its least width. A
-    /// `Fill` column still fills when the container then gives it more.
+    /// fixed column its width, an uncapped `Content` column or a `Fill` column its widest cell, every other column its
+    /// least width. A `Fill` column still fills when the container then gives it more.
     pub(super) fn natural_width(&self) -> f32 {
         self.specs
             .iter()
             .zip(&self.content)
             .map(|(spec, wide)| match self.width_of(spec) {
                 ColumnWidth::Fixed(width) => width,
-                ColumnWidth::Content | ColumnWidth::Fill { .. } => wide.max(self.min),
-                _ => self.min,
-            })
-            .sum()
-    }
-
-    /// The least width the columns take together: a fixed column its width, an uncapped `Content` column its widest
-    /// cell, every other column its least width.
-    pub(super) fn least_width(&self) -> f32 {
-        self.specs
-            .iter()
-            .zip(&self.content)
-            .map(|(spec, wide)| match self.width_of(spec) {
-                ColumnWidth::Fixed(width) => width,
                 ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
+                ColumnWidth::Fill { .. } => wide.max(self.min),
                 _ => self.min,
             })
             .sum()

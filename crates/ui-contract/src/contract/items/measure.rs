@@ -37,9 +37,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The width a collection that fills the width takes where it is not given one, in a measuring run under a body
-    /// sized from its content: its columns' at their content's width (`Header::natural_width`), else its largest row's, with no rows its empty text's, at
-    /// least the width it asks for (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that
-    /// width and shows it across the width the column settles on.
+    /// sized from its content: its columns' at their content's width (`Header::natural_width`), else its largest
+    /// row's, with no rows its empty text's, at least the width it asks for (`Collection::ideal_width`), up to `room`.
+    /// The column it sits in holds it at that width and shows it across the width the column settles on.
     pub(super) fn width_from_content(&mut self, comp: &C, at: (&Ui, &Env), id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
         let rows = if self.header.has_columns() { self.header.natural_width() } else { self.largest_in(comp, at, id, room).x };
         let empty = match comp.items().empty.as_ref() {
