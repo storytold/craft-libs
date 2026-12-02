@@ -20,6 +20,7 @@ pub use glam;
 pub use mesh::{BaseColor, MAX_TRIANGLES, Mesh, SubMesh};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum GeomError {
     #[error("invalid mesh: {0}")]
     Invalid(String),
