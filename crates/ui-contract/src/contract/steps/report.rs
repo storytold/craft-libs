@@ -205,9 +205,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         [toggle] if !popups_by_part => Some(toggle.part),
         _ => None,
     };
-    let live_state = flags
-        .contains(Flags::RECORDING)
-        .then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
+    let live_state = flags.contains(Flags::RECORDING).then(|| core.env.words::<crate::runtime::words::CommonWords>().recording.clone());
     let own = Own {
         id,
         component: facts.name,
