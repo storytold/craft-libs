@@ -54,6 +54,8 @@ struct Host {
     /// The host's own keys: Tab at a paragraph start, stops at spaces and line breaks, a word delete to the text's
     /// end, and bold HTML for Copy.
     own_keys: bool,
+    /// The host leaves plain paging at the current caret rather than the text boundaries.
+    keep_plain_pages: bool,
     /// The Tabs the host took, `true` for Shift+Tab.
     tabs: Vec<bool>,
 }
@@ -102,6 +104,9 @@ impl Host {
 }
 
 impl TextEditorHost for Host {
+    fn plain_page_keys_move_caret(&self) -> bool {
+        !self.keep_plain_pages
+    }
     fn composition(&self) -> Option<EditorComposition> {
         self.composition.clone()
     }
@@ -333,6 +338,37 @@ fn command_enter_commits_one_session_and_a_session_without_edits_commits_nothing
     editor.fixture.type_text("d").key(Key::Enter, Modifiers::COMMAND).settle();
     assert_eq!(editor.commits.get(), 1);
     assert_eq!(editor.text(), "abcd");
+}
+
+#[trial]
+fn hosts_may_keep_plain_page_keys_without_changing_modified_navigation() {
+    let text = "ABCDEFGH\nIJKLMNOP";
+    for key in [Key::PageUp, Key::PageDown] {
+        for selection in [TextSelection::caret_at(4), TextSelection::new(2, 6), TextSelection::new(6, 2)] {
+            let mut editor =
+                session_on(Host { text: text.into(), keep_plain_pages: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+            editor.focus();
+            *editor.selection.borrow_mut() = selection;
+            editor.fixture.key(key, Modifiers::NONE).settle();
+            assert_eq!(*editor.selection.borrow(), selection, "{key:?} keeps both selection ends");
+            assert_eq!(editor.text(), text);
+        }
+        for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND, Modifiers::ALT] {
+            let mut normal = session(text, None);
+            let mut kept = session_on(Host { text: text.into(), keep_plain_pages: true, ..Host::default() }, None, false, EditorMode::Canvas, false);
+            for editor in [&mut normal, &mut kept] {
+                editor.fixture.os(craft_host::target::Os::Linux);
+                editor.focus();
+                *editor.selection.borrow_mut() = TextSelection::caret_at(4);
+                editor.fixture.key(key, mods).settle();
+            }
+            if mods == Modifiers::NONE {
+                assert_ne!(*normal.selection.borrow(), *kept.selection.borrow(), "default hosts still page to text boundaries");
+            } else {
+                assert_eq!(*normal.selection.borrow(), *kept.selection.borrow(), "{key:?} {mods:?} retains its existing move");
+            }
+        }
+    }
 }
 
 /// Typing that comes after Cmd+Enter in the same frame is not the committed session's.
