@@ -218,6 +218,7 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 }
                 let mut probe = chars.clone();
                 let mut closed = false;
+                let mut nested = false;
                 while let Some(q) = probe.next() {
                     match q {
                         '\\' => {
@@ -227,11 +228,21 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                             closed = true;
                             break;
                         }
+                        // A nested `[` cannot occur inside a valid literal: this candidate
+                        // does not close here, so a later `]` belongs to a later literal.
+                        '[' => {
+                            nested = true;
+                            break;
+                        }
                         _ => {}
                     }
                 }
                 parts.text.push('[');
                 parts.raw.push('[');
+                if nested {
+                    // Not a suffix-wide failure: a later literal may still close.
+                    continue;
+                }
                 if !closed {
                     unclosed_literal = true;
                     continue;
@@ -425,6 +436,13 @@ mod tests {
         assert_eq!(parse_address_list("<@[a\\]:b]:ada@example.org>"), [a("", "ada@example.org")]);
         // A parenthesis inside a route literal is literal content, not a comment.
         assert_eq!(parse_address_list("<@[relay(foo]:ada@example.org>"), [a("", "ada@example.org")]);
+        // A nested opening bracket rejects the first candidate, so the later
+        // literal's closing bracket is not borrowed and its owner stays separate.
+        assert_eq!(parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1]"), [a("", "ada@[192.0.2.1"), a("", "bob@[10.0.0.1]")]);
+        assert_eq!(
+            parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1], cy@example.org"),
+            [a("", "ada@[192.0.2.1"), a("", "bob@[10.0.0.1]"), a("", "cy@example.org")]
+        );
         // A second unterminated literal after the first still separates its recipients.
         assert_eq!(
             parse_address_list("ada@[192.0.2.1, bob@[10.0.0.1, cy@example.org"),
