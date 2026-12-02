@@ -401,6 +401,9 @@ pub struct DialogSizes {
     pub least: f32,
     /// The line length a dialog's paragraphs wrap at; content wider than it widens the dialog.
     pub wrap: f32,
+    /// The least width of a wide dialog (an About dialog whose tabs hold credit tables). Its own size, not one made
+    /// from the paragraph line: an app that shortens its paragraphs keeps its wide dialogs wide.
+    pub wide: f32,
     /// The least width of a footer button.
     pub button: f32,
     /// The height of a footer button. An app that sets `size.button` and not this keeps its footer buttons a push

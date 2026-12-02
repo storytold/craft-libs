@@ -34,6 +34,7 @@
         "button_height": 30.0,
         "least": 380.0,
         "side_button": 96.0,
+        "wide": 820.0,
         "wrap": 440.0
       },
       "dock": {
