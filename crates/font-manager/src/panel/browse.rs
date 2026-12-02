@@ -28,6 +28,7 @@ use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::focus::{self, FocusRequest};
 use craft_ui::sections::Section;
 use craft_ui::style::{ComponentStyle, Ink, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
 use craft_ui::tabs::{Tab as TabItem, TabKind, TabStrip};
@@ -134,7 +135,7 @@ craft_ui::words! {
         card_sample: "fontsBrowse.cardSample" = "Sample";
         batch_install: "fontsBrowse.batchInstall" = "Install all shown";
         batch_stop: "fontsBrowse.batchStop" = "Stop installing";
-        batch_status: template "fontsBrowse.batchStatus" = "{done} of {total} families done.";
+        batch_status: template "fontsBrowse.batchStatus" = "{done} of {families} done.";
         batch_installed: count "fontsBrowse.batchInstalled" = "{n} family installed." | "{n} families installed.";
         batch_failed: count "fontsBrowse.batchFailed" = "{n} family couldn't be installed." | "{n} families couldn't be installed.";
         batch_left_out: count "fontsBrowse.batchLeftOut" = "{n} family left out." | "{n} families left out.";
@@ -430,15 +431,24 @@ impl FontsPanel {
         self.source_problems(ui, texts, &index, host);
         self.batch_bar(ui, texts, &index);
         if self.results.is_empty() {
+            self.focus_cards = false;
             self.empty(ui, browse, &browse.no_match, &browse.no_match_hint, true);
             return None;
         }
         let results = self.results.clone();
+        let mut cards = FamilyCards::new(browse.cards.clone());
+        if self.focus_cards {
+            cards = cards.request_focus(FocusRequest::Take);
+        }
         let shown = {
             let me = &*self;
             let keys = CardKeys::new(&results, |i| index.families().get(i).map(|f| f.family.as_str()));
-            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.catalogue_card(&index, *key, texts)))
+            cards.show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.catalogue_card(&index, *key, texts)))
         };
+        // A measuring run of the pass moves no focus, so the request stands until they have it.
+        if focus::has(ui.ctx(), shown.response.id) {
+            self.focus_cards = false;
+        }
         for event in shown.events {
             match event {
                 CollectionEvent::Activate(i) => self.detail = Some(Detail::Family(i)),

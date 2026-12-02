@@ -7,12 +7,13 @@ use craft_host::Host;
 use craft_i18n::Count;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Politeness, Props as _, Show as _, ShowContainer as _, announce, clicked};
+use craft_ui::contract::{Outcome as _, Politeness, Props as _, Show as _, ShowContainer as _, announce, clicked};
 use craft_ui::dialog::Prompt;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::notices::Notice;
 use craft_ui::runtime::env::{Env, Label, Units};
+use craft_ui::runtime::focus;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{TypeRole, Variant};
@@ -22,6 +23,9 @@ use crate::index::{Index, source_label};
 use crate::panel::app::{FontsPanel, FontsPanelWords, Pending, url_host};
 use crate::panel::browse::Texts;
 use crate::panel::jobs::Kind;
+
+/// The passes in which the focus may still be on the closing question, before it counts as moved elsewhere.
+const FOCUS_PASSES: u64 = 2;
 
 /// The families to install, waiting for the user's answer.
 #[derive(Clone, Debug)]
@@ -85,8 +89,9 @@ impl Batch {
     }
 
     fn status(&self, texts: &Texts<'_>) -> String {
-        let count = |n: usize| texts.format.integer(n as u64);
-        let mut text = texts.browse.batch_status.fill(&[("done", count(self.done).as_str()), ("total", count(self.total).as_str())]);
+        let done = texts.format.integer(self.done as u64);
+        let families = texts.families(self.total - self.left_out);
+        let mut text = texts.browse.batch_status.fill(&[("done", done.as_str()), ("families", families.as_str())]);
         if self.failed > 0 {
             text.push(' ');
             text.push_str(&counted(texts, &texts.browse.batch_failed, self.failed));
@@ -125,9 +130,12 @@ impl FontsPanel {
         let label = if stop { &browse.batch_stop } else { &browse.batch_install };
         let pressed = Row::new().fill_width().show(ui, |ui, _| {
             Text::new(Label::from(texts.families(self.results.len()))).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-            clicked(&Button::new(label.clone()).variant(Variant::SECONDARY).id_salt("batch").enabled(enabled).show(ui))
+            let button = Button::new(label.clone()).variant(Variant::SECONDARY).id_salt("batch").enabled(enabled).show(ui);
+            (clicked(&button), button.response().has_focus())
         });
-        if pressed.inner == Some(true) {
+        let (pressed, focused) = pressed.inner.unwrap_or_default();
+        self.hold_batch_focus(ui, enabled, pressed || focused);
+        if pressed {
             if stop {
                 self.stop_batch();
             } else {
@@ -143,7 +151,30 @@ impl FontsPanel {
         let notice = Notice::new(tone, Label::from(batch.result(texts))).id_salt("batch-result").announce(Politeness::Polite).dismiss();
         if notice.show(ui).dismissed {
             self.batch = None;
+            self.focus_cards = true;
         }
+    }
+
+    /// Hands the focus on to the cards when the button that had it turned off, and nothing else has it.
+    fn hold_batch_focus(&mut self, ui: &Ui, enabled: bool, held: bool) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if held || (self.batch_focus.is_some() && self.asking_batch.is_some()) {
+            self.batch_focus = Some(pass);
+        }
+        let Some(last) = self.batch_focus else { return };
+        if enabled {
+            if !held && self.asking_batch.is_none() && focus::has_any(ui.ctx()) && pass > last + FOCUS_PASSES {
+                self.batch_focus = None;
+            }
+            return;
+        }
+        if !focus::has_any(ui.ctx()) {
+            self.batch_focus = None;
+            self.focus_cards = true;
+        } else if pass > last + FOCUS_PASSES {
+            self.batch_focus = None;
+        }
+        ui.ctx().request_repaint();
     }
 
     /// Leaves out the families whose job hasn't begun; the one under way finishes.

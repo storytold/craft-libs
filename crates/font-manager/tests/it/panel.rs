@@ -344,6 +344,24 @@ fn stopping_install_all_shown_leaves_out_the_waiting_families() {
     assert!(rig.present("Install all shown"));
 }
 
+/// When the button a key pressed turns off, the focus goes to the cards, not back to the top of the window.
+#[trial]
+fn install_all_shown_hands_the_focus_to_the_cards() {
+    let mut rig = setup("batch-focus");
+    rig.type_into("Search", "Hack");
+    let button = rig.named(Role::BUTTON, "Install all shown");
+    rig.fx.access(AccessActionKind::Focus, &button);
+    rig.fx.settle();
+    let before = rig.fx.focused();
+    rig.key(Key::Enter);
+    rig.key(Key::Enter);
+    assert!(rig.has_installed("Hack"));
+    assert!(rig.fx.focused().is_some_and(|id| Some(id) != before));
+    rig.key(Key::ArrowDown);
+    rig.key(Key::Enter);
+    assert!(rig.present("Remove all"), "the cards have the keys");
+}
+
 impl Rig {
     /// The names of the family cards on screen.
     fn cards(&self) -> Vec<String> {

@@ -314,6 +314,10 @@ pub struct FontsPanel {
     pub(crate) asking_batch: Option<BatchPlan>,
     /// Families being installed together, or what came of them until that is dismissed.
     pub(crate) batch: Option<Batch>,
+    /// The last pass the focus was on the button that installs or stops them, or on its question.
+    pub(crate) batch_focus: Option<u64>,
+    /// The cards take the focus when they next show.
+    pub(crate) focus_cards: bool,
     /// By lower-case family name.
     pub(crate) failed: HashMap<String, Failure>,
     /// The last problem that belongs to no family.
@@ -426,6 +430,8 @@ impl FontsPanel {
             asking: None,
             asking_batch: None,
             batch: None,
+            batch_focus: None,
+            focus_cards: false,
             failed: HashMap::new(),
             notice: None,
             not_copied: HashMap::new(),
