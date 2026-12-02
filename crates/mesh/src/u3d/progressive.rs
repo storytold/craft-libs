@@ -460,6 +460,10 @@ fn closeness(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// closest later partner, so a merge rescans only the normals whose partner it changed; for a
 /// position used by n faces that is usually about n² work in all, where rescanning every pair
 /// after each merge costs n³.
+///
+/// The charge bounds the work for every input: a partner scan is charged for each slot it passes,
+/// dead or alive, and each merge charges n for its two passes over the n slots, so the steps
+/// taken here are at most twice the work charged.
 fn merge_closest(mut normals: Vec<([f64; 3], usize)>, count: usize, budget: &mut Budget) -> Result<Vec<([f64; 3], usize)>> {
     let n = normals.len();
     let mut alive = Vec::new();
@@ -472,9 +476,10 @@ fn merge_closest(mut normals: Vec<([f64; 3], usize)>, count: usize, budget: &mut
     let partner = |i: usize, normals: &[([f64; 3], usize)], alive: &[bool], budget: &mut Budget| -> Result<Option<(usize, f64)>> {
         let mut found: Option<(usize, f64)> = None;
         let Some(&(a, _)) = normals.get(i) else { return Ok(None) };
+        // Dead slots are passed too, so the whole scan is charged, not only its dot products.
+        budget.work(normals.len() - i - 1)?;
         for (j, (b, _)) in normals.iter().enumerate().skip(i + 1) {
             if alive.get(j) == Some(&true) {
-                budget.work(1)?;
                 let c = closeness(a, *b);
                 if found.is_none_or(|(_, d)| c > d) {
                     found = Some((j, c));
