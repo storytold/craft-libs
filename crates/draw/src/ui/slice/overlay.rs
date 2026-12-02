@@ -73,8 +73,17 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
                     .collect::<Vec<_>>();
                 draw.data_fill_tiled(&dots, color);
             } else {
-                let phase = (traversed + a.distance(start)).rem_euclid(period) as f32;
-                draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(phase), StrokeWidth::Hairline, color);
+                let phase = (traversed + a.distance(start)).rem_euclid(period);
+                let dash = f64::from(pixel);
+                if phase > 0.0 && phase < dash && start != end {
+                    // The clip starts inside a dash. Paint its visible remainder up to the next gap.
+                    let fraction = ((dash - phase) / start.distance(end)).min(1.0);
+                    let fragment = start.lerp(end, fraction);
+                    draw.dashed(&[screen(start), screen(fragment)], Dashes::even(pixel), StrokeWidth::Hairline, color);
+                }
+                // The dash API takes the distance to the next start, measured from the clipped point.
+                let offset = (-phase).rem_euclid(period) as f32;
+                draw.dashed(&[screen(start), screen(end)], Dashes::even(pixel).phase(offset), StrokeWidth::Hairline, color);
             }
         }
         traversed += a.distance(b);
@@ -581,12 +590,16 @@ fn number_text(format: &craft_i18n::Format, number: usize) -> String {
 }
 
 #[cfg(all(test, feature = "screen-testing"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_behavior::CanvasView;
+    use craft_theme::{Contrast, Mode};
     use craft_ui::canvas::with_canvas_space;
     use craft_ui::contract::Show as _;
-    use craft_ui::testing::trial;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::style::{paint_frame, tokens};
+    use craft_ui::testing::{Frames, trial};
     use egui::{RawInput, Shape};
 
     // An original fixture: a single user slice on an unrotated synthetic 2× canvas.
@@ -626,6 +639,43 @@ mod tests {
             for (index, dot) in dots.into_iter().enumerate() {
                 assert_eq!(dot.left(), top.x + index as f32);
                 assert_eq!(dot.size(), Vec2::splat(0.5));
+            }
+        }
+    }
+
+    #[trial]
+    fn clipping_a_diagonal_slice_preserves_its_first_fragment_and_dash_phase() {
+        // An original 6–8–10 edge, offset by half a device pixel from the grid at 2×.
+        let (a, b) = (Pos2::new(-1.25, 8.0), Pos2::new(4.75, 16.0));
+        let down = Vec2::new(0.0, 10.0);
+        let quad = [a, b, b + down, a + down];
+        let axis = (b - a) / 10.0;
+        let on_edge = |p: Pos2| ((p.x - a.x) * axis.y - (p.y - a.y) * axis.x).abs() < 1e-4;
+        let along = |p: Pos2| (p - a).dot(axis);
+        let mut frames = Frames::new();
+        frames.pixels_per_point(2.0);
+        let tokens = tokens(Mode::Light, Contrast::Standard);
+        let color = DataColor::new(Color32::from(Srgba::rgb(0.2, 0.4, 0.6)));
+        let cases = [(0.0, &[(1.25, 1.5), (2.0, 2.5), (3.0, 3.5)][..]), (0.375, &[(2.0, 2.5), (3.0, 3.5)][..])];
+        for (left, expected) in cases {
+            let clip = Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(8.0, 32.0));
+            let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::OnPanel, |draw| dotted_outline(draw, &quad, clip, 2.0, color));
+            let mut pending: Vec<_> = shapes.iter().collect();
+            let mut segments = Vec::new();
+            while let Some(shape) = pending.pop() {
+                match shape {
+                    Shape::Vec(children) => pending.extend(children),
+                    Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+                    Shape::LineSegment { points: [start, end], .. } if on_edge(*start) && on_edge(*end) => {
+                        segments.push((along(*start), along(*end)));
+                    }
+                    _ => {}
+                }
+            }
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(segments.len() >= expected.len());
+            for (&(start, end), &(expected_start, expected_end)) in segments.iter().zip(expected) {
+                assert!((start - expected_start).abs() < 1e-4 && (end - expected_end).abs() < 1e-4, "{segments:?}");
             }
         }
     }
