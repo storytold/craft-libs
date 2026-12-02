@@ -89,7 +89,6 @@ pub(crate) fn answer(buttons: &MessageButtons, status: Option<i32>, output: &str
 /// Shows `m` with zenity and waits for the answer; `closed` set from outside closes the box (its answer is then
 /// `Unavailable`, which nobody reads). With an X11 parent the box becomes a dialog of the parent if it maps within
 /// [`OWN_WITHIN`]; after that it stays a window of its own.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &std::sync::atomic::AtomicBool) -> Answer {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
@@ -139,7 +138,6 @@ pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &s
 }
 
 /// How long after zenity starts the crate looks for its box to make it the parent's own.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 const OWN_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The box made the app window's own on X11, through a connection of the crate's own to the app's X server
@@ -150,7 +148,6 @@ const OWN_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// leave it off the taskbar and dock (GNOME's does all three for a dialog, and keeps zenity's own type, a normal
 /// window's, out on the screen's centre with an entry of its own). If the box maps without them, the crate sets them
 /// then, which keeps the box over the app window at least.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 mod owner {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;

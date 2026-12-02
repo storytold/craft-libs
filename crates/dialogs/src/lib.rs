@@ -38,7 +38,7 @@ pub(crate) mod save_tests;
 pub mod service;
 #[cfg(feature = "ui")]
 pub mod ui;
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 mod zenity;
 
 /// The registrations of this crate's UI types, for its integration binary.
