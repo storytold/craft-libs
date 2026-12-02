@@ -6,12 +6,50 @@ use std::path::PathBuf;
 use super::convert::{trim_cr, uri_list};
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 use super::offer;
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-use super::types::{BITMAP, HTML, RGBA8, RTF, TEXT, URI_LIST};
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+use super::types::{BITMAP, RGBA8};
 use super::types::{ClipboardError, ClipboardImage, Flavor};
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+use super::types::{HTML, RTF, TEXT, URI_LIST};
 
 /// The slow part of a read, run off the UI thread ([`ClipboardBackend::read_later`]); `None` when it reads nothing.
 pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
+
+/// The slow part of a read, run off the UI thread ([`ClipboardBackend::try_read_later`]); `Ok(None)` when it reads
+/// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails.
+pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
+
+/// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy).
+///
+/// The formats before the first bitmap in `mimes` are read now. When `holds_bitmap` says the clipboard has that
+/// bitmap, the returned closure opens a backend with `fresh` and reads `mimes` from that bitmap on, so the decode
+/// runs on the thread that calls the closure, and returns that read's error. Otherwise `mimes` from the bitmap on
+/// are read now, the bitmap included, as [`ClipboardBackend::read`] does. An error from `holds_bitmap` (no clipboard
+/// backend opens) is the read's error.
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
+    backend: &mut B,
+    mimes: &[&str],
+    limit: u64,
+    holds_bitmap: impl FnOnce(&mut B, &str) -> Result<bool, ClipboardError>,
+    fresh: impl FnOnce() -> B + Send + 'static,
+) -> Result<Option<TryLaterRead>, ClipboardError> {
+    let read_now = |flavor: Option<Flavor>| flavor.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead);
+    let Some(at) = mimes.iter().position(|&mime| matches!(mime, BITMAP | RGBA8)) else {
+        return Ok(read_now(backend.read(mimes, limit)?));
+    };
+    if let Some(flavor) = backend.read(&mimes[..at], limit)? {
+        return Ok(read_now(Some(flavor)));
+    }
+    if !holds_bitmap(backend, mimes[at])? {
+        return Ok(read_now(backend.read(&mimes[at..], limit)?));
+    }
+    let rest: Vec<String> = mimes[at..].iter().map(|&mime| mime.to_owned()).collect();
+    Ok(Some(Box::new(move || {
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        fresh().read(&rest, limit)
+    })))
+}
 
 /// What a write did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +86,11 @@ pub trait ClipboardBackend: Send {
     /// closure, which runs off the UI thread. Reads now and wraps the result by default.
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Some(flavor)) as LaterRead))
+    }
+    /// As [`read_later`](Self::read_later), but the closure returns the read's error (an image over `limit`, a busy
+    /// clipboard) instead of `None`, so a paste can report it. Reads now and wraps the result by default.
+    fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+        Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
     /// web).
@@ -91,6 +134,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     }
     fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
         (**self).read_later(mimes, limit)
+    }
+    fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+        (**self).try_read_later(mimes, limit)
     }
     fn readable_any_time(&self) -> bool {
         (**self).readable_any_time()
@@ -272,6 +318,34 @@ impl ClipboardBackend for SystemClipboard {
     // vectorcraft: crates/ui-egui/src/sysclip.rs:29 SystemClipboard::has
     fn has(&mut self, mimes: &[&str]) -> bool {
         offer::has(&mut self.offer, mimes)
+    }
+
+    // arboard's get_image decodes the whole bitmap and copies it, so a bitmap is read in the closure. The bitmap
+    // check opens the handle first, as `read_image` does, so a missing backend answers Unavailable and sets
+    // `unreadable`. When the offer lists no bitmap, the bitmap is still tried now, as `read` does, so a bitmap that
+    // arboard decodes but the offer misses still pastes, and an empty clipboard gives no closure.
+    fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
+        read_later_deferring_bitmaps(
+            self,
+            mimes,
+            limit,
+            |clipboard, mime| {
+                clipboard.open()?;
+                Ok(offer::has(&mut clipboard.offer, &[mime]))
+            },
+            SystemClipboard::new,
+        )
+    }
+
+    // The same deferred read for callers of the Option closure; its error is logged, and try_read_later returns it.
+    fn read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<LaterRead>, ClipboardError> {
+        let Some(make) = self.try_read_later(mimes, limit)? else { return Ok(None) };
+        Ok(Some(Box::new(move || {
+            make().unwrap_or_else(|error| {
+                log::warn!("clipboard read failed: {error}");
+                None
+            })
+        })))
     }
 
     fn formats(&mut self) -> Vec<String> {
