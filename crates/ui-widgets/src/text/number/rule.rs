@@ -148,6 +148,7 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    pub(super) reject_fractional_typing: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -170,6 +171,7 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            reject_fractional_typing: self.reject_fractional_typing,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -285,6 +287,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 let fraction = self.whole_only && number.fract() != 0.0;
                 note.held = (fraction || number < self.rule.low || number > self.rule.high).then_some(number);
+                // Reject before the text step changes the shown value: a scrub may begin in this same pass.
+                if fraction && self.reject_fractional_typing {
+                    return Ok((start.clone(), note));
+                }
                 let stored = self.held(number) / self.scale;
                 let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
                 Ok((V::of_number(stored), note))
@@ -301,7 +307,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() => rest,
             _ => text,
         };
-        !self.snap && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+        !(self.whole_only && self.reject_fractional_typing)
+            && !self.snap
+            && !self.mixed
+            && is_plain(plain)
+            && matches!(self.inner.parse(text, &None), Ok(Some(_)))
     }
 
     fn filter(&self, c: char) -> bool {

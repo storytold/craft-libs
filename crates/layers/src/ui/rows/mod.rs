@@ -207,19 +207,19 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
             .range(0.0..=100.0)
             .whole_only(whole)
             .snap_typed(whole)
+            .reject_fractional_typing(whole)
             .unit_kind(UnitKind::Percent)
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
             .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
             .show(ui);
+        edit = field.edit.events.map(|typed| typed.unwrap_or(value));
         alert = field.out_of_range;
         if whole && alert.as_ref().is_some_and(|alert| alert.typed.fract() != 0.0) {
             if let Some(alert) = alert.as_mut() {
                 alert.kept = value;
             }
-        } else {
-            edit = field.edit.events.map(|typed| typed.unwrap_or(value));
         }
     });
     (edit, alert)

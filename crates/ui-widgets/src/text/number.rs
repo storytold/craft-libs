@@ -220,6 +220,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// In a whole-only field, report a fractional draft but retain the value typing began with.
+    /// Typed drafts apply on commit only, so a following scrub starts from an accepted value.
+    #[prop]
+    reject_fractional_typing: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
@@ -350,6 +354,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            reject_fractional_typing: false,
             round_trip_f32: false,
             truncate_typed: false,
             automatic: false,
@@ -645,6 +650,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            reject_fractional_typing: self.reject_fractional_typing,
             mixed,
             positive_only: self.positive_only,
             names,

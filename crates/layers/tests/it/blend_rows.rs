@@ -173,3 +173,104 @@ fn whole_percentages_refuse_fractional_typing_and_keep_scrub_updates() {
         assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
     }
 }
+
+/// Leaving a draft through the slider chevron must start its gesture at a value the host accepted.
+#[trial]
+fn a_popup_scrub_after_a_draft_keeps_the_accepted_start_through_commit_or_cancel() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Env;
+    use egui::{Key, Modifiers, vec2};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        for fraction in [true, false] {
+            for cancel in [false, true] {
+                let modes = FakeLayers::sample().blend_modes(false, "normal");
+                let mut initial = LayerProperties::new("normal");
+                initial.opacity = 50.0;
+                initial.fill = 50.0;
+                initial.whole_percentages = true;
+                let properties = Rc::new(RefCell::new(initial));
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let draft = Rc::new(RefCell::new(String::new()));
+                let (held, seen, typed) = (Rc::clone(&properties), Rc::clone(&events), Rc::clone(&draft));
+                let mut fixture = Fixture::new(move |ui| {
+                    *typed.borrow_mut() = Env::of(ui).format().number_ungrouped(if fraction { 33.6 } else { 25.0 }, 1);
+                    let mut props = held.borrow_mut();
+                    let out = BlendRows::new(Some(&props), &modes).show(ui);
+                    for event in out.events {
+                        match event {
+                            LayerPropertyEdit::Opacity(edit) if caption == "Opacity" => {
+                                edit.apply(&mut props.opacity);
+                                seen.borrow_mut().push(edit);
+                            }
+                            LayerPropertyEdit::Fill(edit) if caption == "Fill" => {
+                                edit.apply(&mut props.fill);
+                                seen.borrow_mut().push(edit);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+                fixture.settle();
+                let field = fixture.by_label(caption).expect("the percent field");
+                let typed = draft.borrow().clone();
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed).settle();
+                assert!(events.borrow().is_empty(), "the draft has no provisional application edit");
+                let chevron = fixture
+                    .by_role(Role::BUTTON)
+                    .into_iter()
+                    .find(|target| fixture.tree().name_of(target.node) == Some("Slider") && field.rect.y_range().contains(target.center().y))
+                    .expect("this field's popup slider chevron")
+                    .center();
+                let delta = vec2(20.0, 0.0);
+                fixture.drag_hold_at(chevron, delta);
+                let accepted = if fraction { 50.0 } else { 25.0 };
+                assert!(
+                    events.borrow().iter().any(|edit| matches!(edit,
+                        EditEvent::Begin { before: Mixed::Same(before), .. } if *before == accepted
+                    )),
+                    "the popup scrub begins at the accepted application value: {:?}",
+                    events.borrow()
+                );
+                assert!(
+                    events.borrow().iter().any(|edit| matches!(edit, EditEvent::Update { value, .. } if *value > accepted)),
+                    "the scrub remains live: {:?}",
+                    events.borrow()
+                );
+                if cancel {
+                    fixture.key(Key::Escape, Modifiers::NONE).settle();
+                }
+                fixture.release_at(chevron + delta).settle();
+                let edits = events.borrow();
+                if cancel {
+                    assert!(
+                        edits.iter().any(|edit| matches!(edit,
+                            EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } if *before == accepted
+                        )),
+                        "cancel retains the accepted start: {edits:?}"
+                    );
+                    let props = properties.borrow();
+                    assert_eq!(if caption == "Opacity" { props.opacity } else { props.fill }, accepted);
+                } else {
+                    assert!(
+                        edits.iter().any(|edit| matches!(edit,
+                            EditEvent::Commit { before: Mixed::Same(before), after, .. } if *before == accepted && *after > accepted
+                        )),
+                        "commit retains the accepted start: {edits:?}"
+                    );
+                }
+                if fraction {
+                    assert!(
+                        !edits.iter().any(|edit| matches!(edit, EditEvent::Set { .. })
+                            || matches!(edit, EditEvent::Commit { before: Mixed::Same(before), .. } if *before == 34.0)),
+                        "a rejected fraction creates no typed history or rounded gesture start: {edits:?}"
+                    );
+                }
+            }
+        }
+    }
+}
