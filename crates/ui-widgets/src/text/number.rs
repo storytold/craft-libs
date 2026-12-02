@@ -34,7 +34,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-use rule::{Rule, Ruled, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -235,6 +235,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
+    /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
+    #[prop]
+    round_trip_f32: bool,
     /// A typed value is cut toward zero to the commit decimals instead of rounded: with `commit_decimals(0)`, 2.5 is 2
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
@@ -361,6 +365,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            round_trip_f32: false,
             truncate_typed: false,
             automatic: false,
             mixed_word: false,
@@ -450,7 +455,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The range and step in the shown unit.
     fn rule(&self) -> Rule {
         let range = self.range.as_ref().map(|range| range.start() * self.scale..=range.end() * self.scale);
-        Rule::new(range.as_ref(), self.step)
+        let mut rule = Rule::new(range.as_ref(), self.step);
+        if self.round_trip_f32 {
+            rule.low = rule.low.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+            rule.high = rule.high.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+        }
+        rule
     }
 
     /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
@@ -549,6 +559,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.to_stored(self.rule().settle(self.to_shown(stored)))
     }
 
+    /// The stored number to write, with exact mode's f32 cast kept inside the stored range.
+    fn write_number(&self, stored: f64) -> Option<f64> {
+        if self.round_trip_f32 { in_f32_range(stored, self.range.as_ref()) } else { Some(stored) }
+    }
+
     /// The number the field holds, in the shown unit.
     fn shown_number(&self, value: Option<&V>) -> Option<f64> {
         value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
@@ -582,7 +597,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The field's codec: the one set, else the env's locale and the spellings of the unit kind (a length field
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
-        let codec = self.own_codec(units);
+        let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         if self.explicit_plus { codec.explicit_plus() } else { codec }
     }
 
@@ -639,9 +654,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         Ruled {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
-            snap: self.snap_typed,
+            snap: self.snap_typed && !self.round_trip_f32,
+            round_trip_f32: self.round_trip_f32,
+            stored_range: self.range.clone(),
             truncate: self.truncate_typed,
-            decimals: self.commit_places(),
+            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             mixed,
             positive_only: self.positive_only,
@@ -734,9 +751,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
+            None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None => rule.stepped(from, notches, scale),
         };
-        cx.set(V::of_number(self.to_stored(next)));
+        if let Some(next) = self.write_number(self.to_stored(next)) {
+            cx.set(V::of_number(next));
+        }
     }
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
@@ -839,7 +859,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // label and the chevrons take their own room beside it, each as `place` gives it. The field is never narrower
         // than a cell, so a column of short fields ends at one edge. A content-sized field takes its whole value and
         // has no floor; in a column group its value area is the group's widest.
-        let content = content_sized(cx);
+        // Exact f32 endpoints and subnormals have long plain-decimal spellings. Keep the normal number cell,
+        // including in content-sized color rows, and let the existing text editor scroll the complete value.
+        let content = content_sized(cx) && !self.round_trip_f32;
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let shown = cx.value();
@@ -952,6 +974,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     /// A write-back equal to the proposal at the field's decimals is the gesture's own write.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
+        if self.round_trip_f32 {
+            return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
+        }
         let decimals = self.decimals();
         let at_precision = |value: &V| value.number().map(|number| round_to(number * self.scale, decimals));
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
@@ -974,11 +999,21 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
-        // The rounded value is kept in the range after the rounding: a drag that runs into a range end finer than the
-        // decimals it rounds to carries the value past it (0.005 to 0.01), and the range holds the write at its end,
-        // as a typed value does.
-        let kept = move |number: f64| V::of_number(rule.settle(round_to(number, decimals)) / scale);
-        let mut scrub = Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, kept).on_field();
+        let exact = self.round_trip_f32;
+        let range = self.range.clone();
+        let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        let mut scrub = Scrub::new(
+            drag,
+            move |value: &V| value.number().unwrap_or(0.0) * scale,
+            move |number| {
+                V::of_number(if exact {
+                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+                } else {
+                    rule.settle(round_to(number, decimals)) / scale
+                })
+            },
+        )
+        .on_field();
         if self.scrub {
             scrub = scrub.by_label();
         }
@@ -1014,7 +1049,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
         }
         let rule = self.rule();
-        let fine_shows = self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS);
+        let fine_shows =
+            if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -1051,27 +1087,34 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
-            let steps = ValueSteps::new(from, rule.low, rule.high, rule.step, rule.step * LARGE_STEPS).fine(rule.step / LARGE_STEPS);
+            let origin = if self.round_trip_f32 { from } else { 0.0 };
+            let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
+                .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
             let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
                 StepResult::Set(next) => {
+                    let next = next + origin;
                     let next = match &self.stepper {
                         Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),
+                        _ if self.round_trip_f32 => next,
                         _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
                     };
                     let next = rule.settle(next);
-                    (next != from).then(|| V::of_number(self.to_stored(next)))
+                    self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
                 }
                 _ => None,
             };
             cx.wheel_run(wheel.phase, next);
         }
-        if let Some(next) = cx.intents().take_set_value() {
+        if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
             if cx.in_wheel_run() {
                 cx.commit();
             }
-            cx.set(V::of_number(self.to_stored(rule.settle(next))));
+            let next = self.to_stored(rule.settle(next));
+            if let Some(next) = self.write_number(next) {
+                cx.set(V::of_number(next));
+            }
         }
         // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
         // its default button.

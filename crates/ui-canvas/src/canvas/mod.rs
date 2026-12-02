@@ -37,7 +37,9 @@ pub use words::CanvasWords;
 pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
-pub use tool_host::{ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, tool_pass};
+pub use tool_host::{
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+};
 
 mod raster_source;
 pub use raster_source::{PixelRect, RasterSource};
@@ -346,8 +348,8 @@ struct Settled {
     mark: Option<Pos2>,
     /// A press that stopped an autoscroll is down: it reaches no tool.
     swallowing: bool,
-    /// The screen point a wheel or pinch zoom of this pass kept still ([`CanvasSpace::zoom_anchor`]).
-    zoom_anchor: Option<Pos2>,
+    /// The screen point a wheel or pinch zoom of this pass kept still and its accompanying pan.
+    zoom_anchor: Option<ZoomAnchor>,
     /// The user moved the view this pass ([`CanvasOutput::navigated`]).
     navigated: bool,
 }
@@ -729,8 +731,21 @@ impl<'a> Canvas<'a> {
                     let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
-                        read.zoom_anchor = anchor;
+                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
                     }
+                }
+            }
+            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
+            // Apply the translation after the zoom. A pure touch pan already moved the view above.
+            if matches!(action, WheelAction::Zoom(_))
+                && self.navigation.touch_gestures
+                && wheel.touch_pan != Vec2::ZERO
+                && wheel.touch_pan.is_finite()
+            {
+                pan(view, wheel.touch_pan);
+                read.jumped = true;
+                if let Some(anchor) = &mut read.zoom_anchor {
+                    anchor.pinch_pan = wheel.touch_pan;
                 }
             }
         }
@@ -845,7 +860,10 @@ impl<'a> Canvas<'a> {
             Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
             None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
         };
-        let mut space = CanvasSpace::new(target, pixels_per_point).with_follows_pointer(self.follows_pointer).with_zoom_anchor(zoom_anchor);
+        let mut space = CanvasSpace::new(target, pixels_per_point)
+            .with_follows_pointer(self.follows_pointer)
+            .with_zoom_anchor(zoom_anchor.map(|anchor| anchor.at))
+            .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
             space.ease_through(shown);
@@ -1427,7 +1445,8 @@ fn pay_wheel_zoom(
         let action = WheelAction::Zoom(factor);
         let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
         let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
-        WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
+        let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
+        WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
     paid.unwrap_or_default()
 }
@@ -1456,7 +1475,14 @@ struct WheelRead {
     /// Whether the view moved at once.
     jumped: bool,
     /// The screen point a zoom kept still.
-    zoom_anchor: Option<Pos2>,
+    zoom_anchor: Option<ZoomAnchor>,
     /// Whether the wheel zoomed or turned the view.
     zoomed: bool,
+}
+
+/// The anchor selected before clamping and the accepted translation from the same sample.
+#[derive(Clone, Copy, Debug)]
+struct ZoomAnchor {
+    at: Pos2,
+    pinch_pan: Vec2,
 }
