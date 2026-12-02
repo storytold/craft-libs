@@ -5,8 +5,8 @@ use crate::choice::SwatchFace;
 use crate::contract::{Bind, DropAt, DropPlace, Entry, ListDrag, SelectMode};
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{
-    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetListLook, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles,
-    PresetView,
+    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetListLook, PresetMark, PresetRow, PresetRowMenu, PresetSource,
+    PresetState, PresetTiles, PresetView,
 };
 use crate::primitives::{FacePaint, IconSpec};
 use crate::runtime::env::{Env, Label};

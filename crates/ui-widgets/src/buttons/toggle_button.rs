@@ -168,10 +168,14 @@ impl Component for ToggleButton<'_> {
         let lit_glyph = tone.filter(|_| !key.icon_only && key.active_look == Some(super::ActiveLook::Ink));
         let tile = tone.is_some() && !key.icon_only && lit_glyph.is_none();
         let ghost = cx.variant == Variant::GHOST;
+        // A labelled secondary toggle in an app whose labelled toggles are flat while off draws as the ghost.
+        let flat = !key.icon_only && cx.variant == Variant::SECONDARY && cx.env::<super::TextToggleLook>().flat;
         let cx = &if key.icon_only {
             super::over_picture(&cx.with_variant(Variant::GHOST))
         } else if tile {
             cx.with_variant(super::FILLED)
+        } else if flat {
+            super::over_picture(&cx.with_variant(Variant::GHOST))
         } else {
             super::placed(cx)
         };

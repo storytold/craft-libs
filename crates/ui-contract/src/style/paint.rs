@@ -212,6 +212,10 @@ impl ScrollBarLook {
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
         self.grips = (ends == super::ZoomEnds::Grips)
             .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        // Each grip is as wide as the bar is thick, so a thumb with grips is at least two grips long: both ends show.
+        if self.grips.is_some() {
+            self.min_thumb = self.min_thumb.max(2.0 * self.thickness);
+        }
         self
     }
 }
@@ -221,8 +225,27 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-pub(crate) fn scroll_bar_look(tokens: &UiTokens) -> ScrollBarLook {
-    scroll_bar_look_of(tokens, ScrollBarKind::Floating)
+/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
+    scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
+}
+
+/// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
+pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, ScrollBarKind::Floating);
+    match rest {
+        super::ScrollBarRest::Thin => look,
+        super::ScrollBarRest::Solid => {
+            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
+            let (tint, hover) = (style_color(tokens.color.state.hover), style_color(tokens.color.state.pressed));
+            ScrollBarLook {
+                track: Stateful::new(tint).off(craft_theme::States::new(tint, hover, hover, tint)),
+                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
+                thumb_width: Stateful::new(look.thickness),
+                ..look
+            }
+        }
+    }
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {

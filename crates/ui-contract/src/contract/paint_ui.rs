@@ -100,11 +100,12 @@ impl PaintUi<'_> {
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared
-    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill.
+    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill. A run it cuts is the
+    /// part's, so the cut text is not the component's tooltip.
     pub fn draw_part(&self, part: impl Into<PartRef>) -> Draw<'_> {
         let part = part.into();
         let inactive = self.results.get(&(part.key, part.index)).is_some_and(|result| result.inactive);
-        let draw = self.draw();
+        let draw = self.draw().for_part();
         if inactive { draw.data(DataMode::Inactive) } else { draw }
     }
 

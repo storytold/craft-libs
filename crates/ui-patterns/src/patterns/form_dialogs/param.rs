@@ -597,6 +597,8 @@ impl NumberUnit {
 /// Options a row may carry beyond its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RowOptions {
+    /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
+    action: Option<(String, Label)>,
     range_decimals: Option<u32>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
@@ -1332,6 +1334,21 @@ impl Param {
     pub fn browse(mut self, kind: PathKind) -> Self {
         self.browse = Some(kind);
         self
+    }
+
+    /// A button labelled `label` after the text of a [`ParamKind::ReadOnlyText`] row, which asks the host to run the
+    /// action `id` (`ParamRowsOutput::action`, `HostedParamDialog::take_action`), as a custom row's
+    /// `request_action` does: the button that computes the text the row shows (a Calculate beside a size). Other
+    /// kinds are unchanged.
+    #[must_use]
+    pub fn action(mut self, id: impl Into<String>, label: impl Into<Label>) -> Self {
+        self.options.get_or_insert_default().action = Some((id.into(), label.into()));
+        self
+    }
+
+    /// The action button after a read-only row's text ([`Param::action`]).
+    pub(crate) fn row_action(&self) -> Option<&(String, Label)> {
+        self.options.as_deref().and_then(|options| options.action.as_ref())
     }
 
     /// The text shown while a [`ParamKind::Text`] field is empty; other kinds are unchanged.

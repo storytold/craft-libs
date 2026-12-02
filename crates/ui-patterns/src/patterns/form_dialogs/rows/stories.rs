@@ -74,6 +74,7 @@ fn params() -> Vec<Param> {
     params.push(Param::section("Camera Data"));
     params.push(Param::read_only_text("make", "Make", "Canon"));
     params.push(Param::read_only_text("exposure", "Exposure", "1/250 s at f/8"));
+    params.push(Param::read_only_text("size", "File size", "—").action("measure", "Calculate"));
     params
 }
 

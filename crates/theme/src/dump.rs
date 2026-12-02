@@ -95,7 +95,7 @@ fn stroke_lines(out: &mut Lines, stroke: &StrokeTokens) {
 
 fn space_lines(out: &mut Lines, space: &SpaceTokens) {
     let SpaceTokens { gap, pad, inset } = space;
-    let Gaps { tight, inline, row, stack, item, section, card_column, card_row } = gap;
+    let Gaps { tight, inline, row, stack, item, section, card_column, card_row, wide_tab } = gap;
     for (k, v) in [
         ("tight", tight),
         ("inline", inline),
@@ -105,6 +105,7 @@ fn space_lines(out: &mut Lines, space: &SpaceTokens) {
         ("section", section),
         ("card_column", card_column),
         ("card_row", card_row),
+        ("wide_tab", wide_tab),
     ] {
         out.line(&format!("space.gap.{k}"), len(*v));
     }

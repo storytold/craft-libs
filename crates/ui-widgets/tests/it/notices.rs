@@ -420,3 +420,26 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     assert!(!fixture.texts().iter().any(|text| text.text == delivered || text.text == suppressed));
     assert_eq!(actions.get(), 1);
 }
+
+/// The size of a status card saying `text`, keeping room for a recording's phase words when `reserve` is set.
+fn status_card_size(text: &'static str, reserve: bool) -> Vec2 {
+    let shown = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let card = craft_ui::display::StatusCard::new(text);
+        let card = if reserve { card.reserve(["● Recording", "Post-roll"]) } else { card };
+        seen.set(card.show(ui).rect.size());
+    });
+    fixture.settle();
+    shown.get()
+}
+
+/// A status card that keeps room for the texts it says in turn holds one size as its text changes (a countdown's digit,
+/// then its post-roll), at least as wide as the widest of them alone; with no reserve it hugs its text.
+#[trial]
+fn a_status_card_with_reserved_texts_holds_one_size() {
+    let digit = status_card_size("3", true);
+    assert_eq!(digit, status_card_size("Post-roll", true), "the card keeps one size from the countdown to the post-roll");
+    assert!(digit.x >= status_card_size("● Recording", false).x, "it is as wide as its widest phase alone: {digit:?}");
+    assert!(status_card_size("3", false).x < digit.x, "a card with no reserve hugs its digit");
+}

@@ -561,6 +561,14 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
+    /// How far below the top the ruler's own rows start. The timeline look's work-area band shares the bottom of the
+    /// marker row, as production's bar ran under its flags, so the markers make the ruler no taller than their row
+    /// less the band; the monitor's rows start under the marker row.
+    fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
+        let row = self.marker_row(style);
+        if self.look == RulerLook::Timeline { (row - style.band).max(0.0) } else { row }
+    }
+
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
     /// and the ticks along the bottom edge without labels.
     fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) {
@@ -586,16 +594,16 @@ impl TimelineRuler<'_> {
     }
 }
 
-/// The playhead: a line across the whole ruler under a head at the top of `rect`, the rows under any marker row. A
-/// [`RulerLook::Monitor`] ruler's head is a pentagon, square above its point, so it reads on the short strip; the other
-/// looks' is a triangle.
+/// The playhead: a line across the whole ruler under a head at the top of `rect`, the rows under any marker row. The
+/// timeline and monitor rulers' head is a pentagon, square above its point, so it reads as a grip; a lane header's,
+/// over an inspector's keyframe lanes, is a triangle.
 fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, look: RulerLook, axis: &TimeAxis, shown: Tick, rect: Rect) {
     let style = cx.style;
     let draw = ui.draw();
     let x = axis.x_of(shown, rect.left());
     draw.stroke(&PaintShape::Path(vec![Pos2::new(x, cx.rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
     let (half, top, side) = (style.head_side / 2.0, rect.top(), style.head_side);
-    let head = if look == RulerLook::Monitor {
+    let head = if look != RulerLook::Lane {
         let shoulder = top + side * 0.55;
         vec![
             Pos2::new(x - half, top),
@@ -702,7 +710,7 @@ impl Component for TimelineRuler<'_> {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
             RulerLook::Lane => cx.style.line + cx.style.band,
-        } + self.marker_row(cx.style);
+        } + self.rows_top(cx.style);
         Vec2::new(0.0, height)
     }
 
@@ -719,7 +727,7 @@ impl Component for TimelineRuler<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         // The whole ruler scrubs, the marker row too; the other parts stand in the rows under it.
-        let (whole, rect) = (rect, under_markers(rect, self.marker_row(cx.style)));
+        let (whole, rect) = (rect, under_markers(rect, self.rows_top(cx.style)));
         let (band, _, strip) = rows(rect, cx.style);
         let handle = HitPriority::new(HitLevel::Handle, 0);
         let (left, grab) = (rect.left(), cx.style.grab);
@@ -893,7 +901,7 @@ impl Component for TimelineRuler<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let whole = cx.rect;
-        let rect = under_markers(whole, self.marker_row(style));
+        let rect = under_markers(whole, self.rows_top(style));
         let (band, body, strip) = rows(rect, style);
         // A lane header is all tick body: it has no work band or render bar.
         let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
@@ -913,11 +921,14 @@ impl Component for TimelineRuler<'_> {
             paint_head(ui, cx, self.look, &axis, shown, rect);
             return;
         }
+        let color = cx.resolve(&style.label.color);
         if self.in_out.0.is_some() || self.in_out.1.is_some() {
             let from = self.in_out.0.unwrap_or(Tick::ZERO);
             let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
-            let span =
-                Rect::from_min_max(Pos2::new(axis.x_of(from, left), body.top()), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
+            // The range shades the ticks under the labels' line, not the labels.
+            let line = draw.layout(&TextRun::new("0").role(style.label.role).color(color), f32::INFINITY).size().y;
+            let top = (body.top() + line).min(body.bottom());
+            let span = Rect::from_min_max(Pos2::new(axis.x_of(from, left), top), Pos2::new(axis.x_of(to, left), body.bottom())).intersect(rect);
             draw.fill(&shape(span), style.shade);
         }
         for span in self.render_bar.iter().filter(|span| !lane && !span.range.is_empty()) {
@@ -950,7 +961,6 @@ impl Component for TimelineRuler<'_> {
         let ticks = ruler_ticks(&axis, rect.width(), ruler_ladder(rate.timecode_base(), style.line));
         let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
         ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
-        let color = cx.resolve(&style.label.color);
         for (tick, text) in ticks.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
             let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
@@ -1086,7 +1096,8 @@ impl Component for TimelineRuler<'_> {
         let row = self.marker_row(cx.style);
         let markers = (row > 0.0).then(|| {
             let rect = cx.rect;
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + row + cx.style.marker_reach).min(rect.bottom())))
+            let reach = (self.rows_top(cx.style) + cx.style.marker_reach).max(row);
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + reach).min(rect.bottom())))
         });
         TimelineRulerResponse {
             markers,

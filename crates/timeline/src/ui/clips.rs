@@ -1283,7 +1283,9 @@ impl<'a> ClipLane<'a> {
                 let band = face.name_band;
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
                 if room.width() > 0.0 {
-                    draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
+                    // The clip's name is its part's: cut, it is not the lane's or the row's tooltip.
+                    let name = TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide();
+                    ui.draw_part(CLIP.at(clip.id.0)).text(room, &name);
                 }
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);

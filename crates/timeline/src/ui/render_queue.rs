@@ -64,10 +64,20 @@ pub enum RenderStatus {
     },
     /// Finished.
     Done,
-    /// The encoder's message, in the app's words.
-    Failed(String),
+    /// Stopped by an error.
+    #[non_exhaustive]
+    Failed {
+        /// The encoder's message, in the app's words.
+        error: String,
+        /// The share done when it stopped, from 0 to 1; `None` when it is not known.
+        reached: Option<f32>,
+    },
     /// Cancelled by the user.
-    Cancelled,
+    #[non_exhaustive]
+    Cancelled {
+        /// The share done when it stopped, from 0 to 1; `None` when it is not known.
+        reached: Option<f32>,
+    },
     /// A running job that is not an encode: unknown extent when `progress` is `None`.
     #[non_exhaustive]
     Working {
@@ -87,6 +97,16 @@ impl RenderStatus {
     /// A running job that is not an encode, `progress` of the way done when it is known, with the host's `detail` text.
     pub fn working(progress: Option<f32>, detail: impl Into<String>) -> Self {
         RenderStatus::Working { progress, detail: detail.into() }
+    }
+
+    /// A job stopped by `error`, `reached` of the way done when that is known.
+    pub fn failed(error: impl Into<String>, reached: Option<f32>) -> Self {
+        RenderStatus::Failed { error: error.into(), reached }
+    }
+
+    /// A job the user cancelled, `reached` of the way done when that is known.
+    pub fn cancelled(reached: Option<f32>) -> Self {
+        RenderStatus::Cancelled { reached }
     }
 
     /// Whether the job is running: encoding, or working.
@@ -242,8 +262,8 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
             words.encoding.fill(&[("n", &format.integer(percent))])
         }
         RenderStatus::Done => words.done.as_str().to_owned(),
-        RenderStatus::Failed(error) => words.failed.fill(&[("e", error)]),
-        RenderStatus::Cancelled => words.cancelled.as_str().to_owned(),
+        RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
+        RenderStatus::Cancelled { .. } => words.cancelled.as_str().to_owned(),
         RenderStatus::Working { detail, .. } => detail.clone(),
     };
     let id = item.id;
@@ -272,7 +292,9 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } | RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
         RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
         RenderStatus::Done => Tone::Good,
-        RenderStatus::Failed(_) => Tone::Bad,
+        RenderStatus::Failed { .. } => Tone::Bad,
+        // A job list marks a job that stopped short as it marks a failed one.
+        RenderStatus::Cancelled { .. } if style == RenderQueueStyle::Jobs => Tone::Bad,
         _ => Tone::Neutral,
     };
     // A job is a card: its name, its bar, then its status.
@@ -327,6 +349,12 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         }
         // A finished job keeps its bar, full.
         RenderStatus::Done if style == RenderQueueStyle::Jobs => row = row.progress(1.0),
+        // A job that stopped short keeps its bar at the share it reached, in the failure tone.
+        RenderStatus::Failed { reached: Some(reached), .. } | RenderStatus::Cancelled { reached: Some(reached) }
+            if style == RenderQueueStyle::Jobs =>
+        {
+            row = row.progress(RowProgress::new(*reached).tone(Tone::Bad));
+        }
         _ => {}
     }
     row
@@ -374,7 +402,8 @@ impl<'a> RenderQueueList<'a> {
         let name = label.as_str().to_owned();
         let events: RefCell<Vec<RenderQueueEvent>> = RefCell::new(Vec::new());
         let ready = items.iter().any(|item| item.status == RenderStatus::Ready);
-        let finished = items.iter().any(|item| matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled));
+        let finished =
+            items.iter().any(|item| matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. }));
         let mut held = Held::new(selection);
         let mut held_finished = show_finished.map(Held::new);
 
@@ -399,7 +428,7 @@ impl<'a> RenderQueueList<'a> {
                 .filter(|item| {
                     style != RenderQueueStyle::Jobs
                         || show_all
-                        || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled)
+                        || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. })
                 })
                 .cloned()
                 .collect();

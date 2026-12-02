@@ -38,7 +38,8 @@ use craft_ui::display::Text;
 use craft_ui::docking::SplitArea;
 use craft_ui::docking::SplitFramesCx as _;
 use craft_ui::docking::tree::FrameRules;
-use craft_ui::layout_components::{Row, Stack};
+use craft_ui::layout::{GridFit, RowAlign, empty_cell};
+use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::part_key;
@@ -282,7 +283,7 @@ pub struct TimelineToolbar {
 /// `Splitter`.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
-#[pattern(probe(Timeline<'static, EmptySequence>))]
+#[pattern(probe(Timeline<'static, stories::Sequence>))]
 pub struct Timeline<'a, M: TimelineModel> {
     label: Label,
     model: &'a mut M,
@@ -1464,7 +1465,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 pan = reports.pan;
                 scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
                 if let Some(volume) = &master {
-                    edits.extend(mix_row(ui, &words, volume, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
+                    edits.extend(mix_row(ui, &words, volume, &header, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
@@ -1537,7 +1538,9 @@ fn placed_rows(
 ) -> Vec<PlacedRow> {
     let mut placed = Vec::new();
     for (side, indices) in panes {
-        let pane = pane_rects.iter().find(|(of, _)| of == side).map(|(_, rect)| *rect);
+        // A pane the pass did not lay out reports a zero-size rect (a point): it cuts nothing, or every row would
+        // collapse to that point and no drop or probe would find one.
+        let pane = pane_rects.iter().find(|(of, rect)| of == side && rect.area() > 0.0).map(|(_, rect)| *rect);
         // A row's edges within its pane: a row wholly out of it keeps a zero span at the edge it left by.
         let within = |y: f32| pane.map_or(y, |pane| y.clamp(pane.top(), pane.bottom()));
         for (at, &track) in indices.iter().enumerate() {
@@ -1888,20 +1891,27 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
 }
 
 /// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
-fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, key: Option<&str>) -> EditEvents<f32> {
+fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, header: &HeaderColumns, key: Option<&str>) -> EditEvents<f32> {
     let range = f64::from(*volume.range.start())..=f64::from(*volume.range.end());
-    // The row stands a panel's pad in from the headers' start, as the head block over them does.
-    let shown = Row::new().pad(Pad::Regular).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
-        Text::new(words.mix.clone()).show(ui);
-        let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
-            .look(FieldLook::Inline)
-            .range(range.clone())
-            .step(f64::from(volume.step))
-            .unit("dB");
-        keyed(field, key, "mix.volume").show(ui).edit.events
+    // The Mix track's header: past the colour strip column, as a track's switches are, its name at the start and its
+    // level at the header column's end, over the lanes' start as a track header's last column is.
+    let columns = vec![ColumnWidth::Fixed(header.strip()), ColumnWidth::Fixed(header.extent() - header.strip())];
+    let shown = Grid::of_columns(columns).fit(GridFit::Fixed).gap(Gap::None).show(ui, |ui, _| {
+        empty_cell(ui);
+        let row = Row::new().fill_width().align(RowAlign::SpaceBetween).pad(Pad::Regular).pad_edges(PadEdges::Inline);
+        row.show(ui, |ui, _| {
+            Text::new(words.mix.clone()).show(ui);
+            let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
+                .look(FieldLook::Inline)
+                .range(range.clone())
+                .step(f64::from(volume.step))
+                .unit("dB");
+            keyed(field, key, "mix.volume").show(ui).edit.events
+        })
+        .inner
     });
     // An emptied field has no volume to report, so its events are dropped.
-    shown.inner.map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
+    shown.inner.flatten().map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
 }
 
 /// The top strip: the head block over the headers, then the marker strip and the ruler over the time area. Its head
@@ -1953,38 +1963,3 @@ pub struct TopStripStyle {
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-
-/// The model of the pattern's registration probe: no tracks. Only the suite registers patterns.
-#[cfg(feature = "suite")]
-struct EmptySequence(crate::time::TimeView);
-
-#[cfg(feature = "suite")]
-impl TimelineModel for EmptySequence {
-    fn duration(&self) -> Tick {
-        Tick::ZERO
-    }
-
-    fn format(&self) -> crate::timecode::TimeFormat {
-        crate::timecode::TimeFormat::timecode(crate::rates::FrameRate::FPS_29_97)
-    }
-
-    fn playhead(&self) -> Tick {
-        Tick::ZERO
-    }
-
-    fn view(&mut self) -> &mut crate::time::TimeView {
-        &mut self.0
-    }
-
-    fn tracks(&self) -> Vec<TrackInfo<'_>> {
-        Vec::new()
-    }
-
-    fn clips(&self, _: TrackId, _: TimeRange) -> Vec<ClipInfo<'_>> {
-        Vec::new()
-    }
-
-    fn selection(&self) -> &[ClipId] {
-        &[]
-    }
-}

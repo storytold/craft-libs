@@ -86,8 +86,9 @@ struct MediaItem(&'static str);
 /// How long a dropped item's clip is.
 const MEDIA_SECONDS: f64 = 4.0;
 
-/// The sample sequence: the model the panel reads and the edits are applied to.
-struct Sequence {
+/// The sample sequence: the model the panel reads and the edits are applied to, and the model the pattern's
+/// registration probe names.
+pub(super) struct Sequence {
     tracks: Vec<TrackData>,
     clips: Vec<ClipData>,
     markers: Vec<Marker>,
@@ -378,25 +379,25 @@ fn plain_story(ui: &mut Ui, data: &mut StoryData, make: fn(f64) -> Sequence) -> 
     out.into()
 }
 
-#[story(Timeline<'static, super::EmptySequence>, covers = [Default, Many], drive = Drive::Never)]
+#[story(Timeline<'static, Sequence>, covers = [Default, Many], drive = Drive::Never)]
 fn timeline_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, sample_sequence)
 }
 
 /// A dissolve across V1's cut and a selected dip on V2; a drag of a span moves it.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Transitions")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Transitions")]
 fn timeline_transitions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, with_transitions)
 }
 
 /// V1's cut picked on both sides as a roll, and the gap on V2 picked.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Edit points and gap")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Edit points and gap")]
 fn timeline_edit_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, with_edit_points)
 }
 
 /// A volume line on A1's clip and a track line on A2, which hides A2's clip lines.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Value lines (clip and track)")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Value lines (clip and track)")]
 fn timeline_value_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, with_lines)
 }
@@ -424,7 +425,7 @@ fn tool_choice(ui: &mut Ui, chosen: &Cell<TimelineTool>) {
 
 /// The tools beyond Selection over the sample with value lines: a row of tool toggles over the panel picks the tool,
 /// as an app's tools panel does; the panel's own toolbar keeps only its own members.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Tools (Track Select, Remix, Pen, Hand, Zoom)")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Tools (Track Select, Remix, Pen, Hand, Zoom)")]
 fn timeline_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let chosen = Cell::new(*data.value("tool", TimelineTool::TrackSelectForward));
     Row::new().show(ui, |ui, _| tool_choice(ui, &chosen));
@@ -437,14 +438,14 @@ fn timeline_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// V2 locked: its clips are striped and take no drag.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Locked track")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Locked track")]
 fn timeline_locked_track(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, with_locked_track)
 }
 
 /// The panes take the story's media items and the OS's files: an item over a track shows the clip it would make, files
 /// show a placeholder, and a released item becomes a clip.
-#[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Drops over the tracks")]
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Drops over the tracks")]
 fn timeline_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (room, shared) = staged(ui, data, sample_sequence);
     let mut sequence = lock(&shared);

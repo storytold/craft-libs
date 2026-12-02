@@ -289,8 +289,8 @@ pub struct ParamDialogOutput {
     /// The point of the preview picture a click landed on this pass (`PreviewOutput::clicked`): an eyedropper on the
     /// preview samples there.
     pub preview_click: Option<Pos2>,
-    /// The id of the extra footer button or the custom row's button pressed this pass (`ParamDialog::extra_buttons`,
-    /// `CustomContext::request_action`).
+    /// The id of the extra footer button or the row's button pressed this pass (`ParamDialog::extra_buttons`,
+    /// `CustomContext::request_action`, `Param::action`).
     pub action: Option<String>,
     /// The preset edits of this pass: Apply, Create, Rename and Delete from the presets row (`ParamDialog::presets`).
     pub presets: Vec<NamedPresetEvent<String>>,
@@ -1617,10 +1617,12 @@ struct ShownState {
     centre: Option<Pos2>,
 }
 
-/// What a [`HostedParamDialog`]'s host says about rows `build` makes, by row key: the label, and whether the row shows.
+/// What a [`HostedParamDialog`]'s host says about rows `build` makes, by row key: the label, a read-only row's text,
+/// and whether the row shows.
 #[derive(Default)]
 struct HostRows {
     labels: Vec<(String, Label)>,
+    texts: Vec<(String, Label)>,
     shown: Vec<(String, bool)>,
     actions: Vec<(String, bool)>,
 }
@@ -1636,13 +1638,18 @@ impl HostRows {
 
     /// Gives the rows of `dialog`, shared and in every tab, the host's labels and shown states.
     fn apply(&self, dialog: &mut ParamDialog<'_>) {
-        if self.labels.is_empty() && self.shown.is_empty() {
+        if self.labels.is_empty() && self.texts.is_empty() && self.shown.is_empty() {
             return;
         }
         let apply = |params: &mut [Param]| {
             for param in params {
                 if let Some((_, label)) = self.labels.iter().find(|(key, _)| *key == param.key) {
                     param.label = label.clone();
+                }
+                if let ParamKind::ReadOnlyText { text } = &mut param.kind
+                    && let Some((_, shown)) = self.texts.iter().find(|(key, _)| *key == param.key)
+                {
+                    *text = shown.clone();
                 }
                 if let Some((_, shown)) = self.shown.iter().find(|(key, _)| *key == param.key) {
                     param.shown = *shown;
@@ -1812,6 +1819,12 @@ impl HostedParamDialog {
     /// host's jobs (the pages a box applies to), which `build` cannot capture as they change.
     pub fn set_param_label(&mut self, key: impl Into<String>, label: impl Into<Label>) {
         HostRows::put(&mut self.rows.labels, key.into(), label.into());
+    }
+
+    /// Sets the text of the read-only row `key` ([`Param::read_only_text`]) from the next pass on, over the one `build`
+    /// gives: a figure the host works out on request (a disk space a Calculate button measures). Other rows ignore it.
+    pub fn set_param_text(&mut self, key: impl Into<String>, text: impl Into<Label>) {
+        HostRows::put(&mut self.rows.texts, key.into(), text.into());
     }
 
     /// Sets whether the row `key` shows from the next pass on, over `build`'s [`Param::shown`]: when the host's jobs
