@@ -50,7 +50,8 @@ submits jobs with copies, collation, duplex and color.
   `GetDefaultPrinter`. `printers` also reads each driver's PrintCapabilities to report two-sided
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
-  device, and `two_sided(name)` asks the driver of just the printer picked. A job asks the
+  device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
+  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D

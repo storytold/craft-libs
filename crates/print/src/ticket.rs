@@ -27,6 +27,39 @@ pub(crate) fn points(micrometres: u32) -> f64 {
     f64::from(micrometres) * 72.0 / 25_400.0
 }
 
+/// A `PageMediaSize` option of a driver's PrintCapabilities, as the driver gives it: its sides in
+/// micrometres (zero for a side the driver keeps elsewhere), its display name, and the standard
+/// name of the size when the option is a schema keyword.
+#[cfg(any(windows, test))]
+pub(crate) struct MediaOffer<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) display_name: Option<&'a str>,
+    pub(crate) standard_name: Option<String>,
+}
+
+/// The papers of a driver's media options, in the driver's order and in points to 0.01. An option
+/// under 1 inch or over 200 inches on a side (or with a side the driver doesn't give) isn't a
+/// paper a user picks. The name is the driver's display name, else the standard name, else the
+/// size; the same name and size, to a tenth of a point, is listed once.
+#[cfg(any(windows, test))]
+pub(crate) fn paper_catalog<'a>(offers: impl IntoIterator<Item = MediaOffer<'a>>) -> Vec<crate::PrinterPaper> {
+    let mut papers: Vec<crate::PrinterPaper> = Vec::new();
+    for offer in offers {
+        let width = f64::from(offer.width) * 72.0 / 25_400.0;
+        let height = f64::from(offer.height) * 72.0 / 25_400.0;
+        if !(72.0..=14_400.0).contains(&width) || !(72.0..=14_400.0).contains(&height) {
+            continue;
+        }
+        let name = offer.display_name.map(str::to_string).or(offer.standard_name).unwrap_or_else(|| format!("{width:.1} x {height:.1} pt"));
+        let (width, height) = ((width * 100.0).round() / 100.0, (height * 100.0).round() / 100.0);
+        if !papers.iter().any(|p| p.name == name && (p.width - width).abs() < 0.1 && (p.height - height).abs() < 0.1) {
+            papers.push(crate::PrinterPaper { name, width, height });
+        }
+    }
+    papers
+}
+
 /// The PrintTicket the job asks for: the job's options, the orientation, and no scaling (the
 /// sheets are laid out at their final size; `sheets.rs` reframes them for shrink-to-fit). The
 /// paper is merged in separately, as the driver's own option. Only schema keywords and bounded
