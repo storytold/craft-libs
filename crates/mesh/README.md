@@ -145,10 +145,11 @@ and `.gltf` with separate files.
 **U3D.** `u3d::read(bytes, &limits)` reads self-contained streams from ECMA-363, fourth edition
 (June 2007), clauses 9–10. It reconstructs CLOD base meshes and sequential resolution updates,
 including meshes starting at zero resolution, to the declared full resolution. Both compressed
-and no-compression profiles are accepted. Corner positions, normals, diffuse colours and 2D UV
-sets are converted to the neutral model. Named group/model nodes keep their transforms and
-multiple-parent placements; cycles and non-finite composed transforms are errors. Shading groups
-resolve forward references to shaders and materials, including per-instance material overrides.
+and no-compression profiles are accepted. Corner positions, normals, diffuse colours and 1D and
+2D UV sets are converted to the neutral model; a 1D layer becomes `(U, 0)`, since it uses U only
+(§9.6.1.2.4.5). Named group/model nodes keep their transforms and multiple-parent placements;
+cycles and non-finite composed transforms are errors. Shading groups resolve forward references
+to shaders and materials, including per-instance material overrides.
 Single-image texture resources retain their encoded bytes; external images are named but never
 opened. Declared units are retained as `Scene::extras["u3d"]["metres_per_unit"]`, not applied.
 ECMA-363 names no colour space: material diffuse and emissive colours are read as display values

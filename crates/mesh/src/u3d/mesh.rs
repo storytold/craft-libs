@@ -13,6 +13,8 @@ pub(super) struct Appearance {
 pub(super) struct Shading {
     pub colours: u32,
     pub layers: usize,
+    /// Bit `k` is set when texture layer `k` has 1D coordinates, which use U only (§9.6.1.2.4.5).
+    pub one_dimensional: u8,
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct AuthorCorner {
@@ -78,7 +80,8 @@ impl AuthorMesh {
             if layers > 8 {
                 return Err(unsupported("more than eight texture layers"));
             }
-            for _ in 0..layers {
+            let mut one_dimensional = 0u8;
+            for layer in 0..layers {
                 let dimension = r.u32()?;
                 if !(1..=4).contains(&dimension) {
                     return Err(malformed("texture coordinate dimension"));
@@ -86,9 +89,12 @@ impl AuthorMesh {
                 if dimension > 2 {
                     return Err(unsupported("3D/4D texture coordinates"));
                 }
+                if dimension == 1 {
+                    one_dimensional |= 1 << layer;
+                }
             }
             let _original_shading = r.u32()?;
-            push(&mut shading, Shading { colours, layers }, r.budget)?;
+            push(&mut shading, Shading { colours, layers, one_dimensional }, r.budget)?;
         }
         let minimum = r.u32()? as usize;
         let maximum_resolution = r.u32()? as usize;
@@ -220,56 +226,82 @@ impl AuthorMesh {
         let uses_colour = |shading: usize| materials.get(shading).is_none_or(|a| a.vertex_colours);
         let has_colour = self.shading.iter().enumerate().any(|(i, s)| s.colours & 1 != 0 && uses_colour(i));
         let mut colour_map = HashMap::<(u32, u32), u32>::new();
+        let mut coloured = Vec::new();
         if has_colour {
             reserve(&mut mesh.colors, self.positions.len(), budget)?;
             mesh.colors.resize(self.positions.len(), [1.0; 4]);
+            reserve(&mut coloured, self.positions.len(), budget)?;
+            coloured.resize(self.positions.len(), false);
         }
         let layers = self.shading.iter().map(|s| s.layers).max().unwrap_or(0);
         for _ in 0..layers {
             push(&mut mesh.uv_sets, Vec::new(), budget)?;
         }
-        let mut uv_map = HashMap::<[u32; 8], u32>::new();
+        let mut uv_map = HashMap::<([u32; 8], u8), u32>::new();
         for (i, _) in self.shading.iter().enumerate() {
             push(&mut mesh.parts, Part { material: materials.get(i).and_then(|a| a.material), ..Part::default() }, budget)?;
         }
         for face in &self.faces {
             budget.work(1)?;
+            let one_dimensional = self.shading.get(face.shading).ok_or_else(|| malformed("shading reference"))?.one_dimensional;
             for source in face.corners {
                 let mut c = Corner { position: source.position, normal: source.normal, uv: NONE };
-                if has_colour && source.diffuse != NONE && uses_colour(face.shading) {
-                    c.position = if let Some(index) = colour_map.get(&(source.position, source.diffuse)) {
+                if has_colour {
+                    // Default-colour corners participate too: assigning the first explicit
+                    // colour must not recolour an uncoloured face that shares this position.
+                    let diffuse = if uses_colour(face.shading) { source.diffuse } else { NONE };
+                    c.position = if let Some(index) = colour_map.get(&(source.position, diffuse)) {
                         *index
                     } else {
-                        let position = *self.positions.get(source.position as usize).ok_or_else(|| malformed("position reference"))?;
-                        let colour = *self.diffuse.get(source.diffuse as usize).ok_or_else(|| malformed("diffuse reference"))?;
-                        let index = u32::try_from(mesh.positions.len()).map_err(|_| large("position indices"))?;
-                        budget.output([1, 0, 0, 0, 0], limits)?;
-                        push(&mut mesh.positions, position.map(f64::from), budget)?;
-                        push(&mut mesh.colors, colour, budget)?;
+                        let colour = if diffuse == NONE {
+                            [1.0; 4]
+                        } else {
+                            *self.diffuse.get(diffuse as usize).ok_or_else(|| malformed("diffuse reference"))?
+                        };
+                        let assigned = coloured.get_mut(source.position as usize).ok_or_else(|| malformed("position reference"))?;
+                        let index = if *assigned {
+                            let position = *self.positions.get(source.position as usize).ok_or_else(|| malformed("position reference"))?;
+                            let index = u32::try_from(mesh.positions.len()).map_err(|_| large("position indices"))?;
+                            budget.output([1, 0, 0, 0, 0], limits)?;
+                            push(&mut mesh.positions, position.map(f64::from), budget)?;
+                            push(&mut mesh.colors, colour, budget)?;
+                            index
+                        } else {
+                            *assigned = true;
+                            *mesh.colors.get_mut(source.position as usize).ok_or_else(|| malformed("colour position reference"))? = colour;
+                            source.position
+                        };
                         budget.bytes(64)?;
                         colour_map.try_reserve(1).map_err(|_| large("colour index allocation"))?;
-                        colour_map.insert((source.position, source.diffuse), index);
+                        colour_map.insert((source.position, diffuse), index);
                         index
                     };
                 }
                 if source.texture[0] != NONE {
-                    c.uv = if let Some(index) = uv_map.get(&source.texture) {
+                    // The same indices give a different row when a layer is 1D in one shading
+                    // and 2D in another.
+                    let key = (source.texture, one_dimensional);
+                    c.uv = if let Some(index) = uv_map.get(&key) {
                         *index
                     } else {
                         let index = u32::try_from(mesh.uv_sets.first().map_or(0, Vec::len)).map_err(|_| large("UV indices"))?;
-                        budget.output([0, 0, layers, 0, 0], limits)?;
-                        for (pool, t) in mesh.uv_sets.iter_mut().zip(source.texture) {
+                        // Each tuple adds one row to every UV set. Across meshes the first
+                        // set is at least as long as every later set, so counting rows once
+                        // enforces max_vertices for each pool. Storage still charges all sets.
+                        budget.output([0, 0, 1, 0, 0], limits)?;
+                        for (layer, (pool, t)) in mesh.uv_sets.iter_mut().zip(source.texture).enumerate() {
                             let uv = if t == NONE {
                                 [0.0; 2]
                             } else {
                                 let value = self.texture.get(t as usize).ok_or_else(|| malformed("texture coordinate reference"))?;
-                                [value[0], value[1]]
+                                // §9.6.1.2.4.5: a 1D layer uses U only, whatever V is stored.
+                                [value[0], if one_dimensional & (1 << layer) != 0 { 0.0 } else { value[1] }]
                             };
                             push(pool, uv, budget)?;
                         }
                         budget.bytes(96)?;
                         uv_map.try_reserve(1).map_err(|_| large("UV index allocation"))?;
-                        uv_map.insert(source.texture, index);
+                        uv_map.insert(key, index);
                         index
                     };
                 }

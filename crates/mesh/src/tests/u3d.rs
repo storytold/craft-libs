@@ -2,6 +2,7 @@
 //! No model or bytes from an external implementation. Repository licence applies.
 use super::*;
 mod attributes;
+mod conversion;
 mod encode;
 mod encoder_output;
 mod envelope;
@@ -350,6 +351,7 @@ fn damaged_u3d_never_panics_or_returns_an_invalid_scene() {
         encoder_shaped,
         limits::normal_fan(6),
         envelope::extension_geometry(false),
+        conversion::mixed_layers(),
     ] {
         hammer(&bytes, &|b| crate::u3d::read_with_work_limit(b, &limits, 100_000));
     }

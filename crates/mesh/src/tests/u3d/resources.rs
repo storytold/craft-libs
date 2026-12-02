@@ -15,12 +15,16 @@ pub(super) fn chain(name: &str, palette: u32, blocks: &[Vec<u8>]) -> Vec<u8> {
     block(0xffff_ff14, &b)
 }
 fn material(name: &str, colour: [f32; 3]) -> Vec<u8> {
+    material_with_emissive(name, colour, [0.0; 3])
+}
+fn material_with_emissive(name: &str, colour: [f32; 3], emissive: [f32; 3]) -> Vec<u8> {
     let mut b = Vec::new();
     string(&mut b, name);
     u32s(&mut b, &[0x3f]);
     floats(&mut b, &[0.1; 3]);
     floats(&mut b, &colour);
-    floats(&mut b, &[0.0; 6]);
+    floats(&mut b, &[0.0; 3]);
+    floats(&mut b, &emissive);
     floats(&mut b, &[0.2, 0.5]);
     block(0xffff_ff54, &b)
 }
@@ -158,6 +162,44 @@ fn material_colours_are_display_values_and_are_stored_linear() {
     let colour = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color;
     assert!(colour[0] < 0.5, "a display grey is darker in linear terms: {colour:?}");
     assert!((crate::linear_to_srgb(colour[0]) - 0.5).abs() < 1e-5, "it converts back to the written value: {colour:?}");
+}
+
+#[test]
+fn finite_display_colours_cannot_overflow_linear_materials() {
+    for (diffuse, emissive) in [([0.5; 3], [f32::MAX; 3]), ([f32::MAX; 3], [0.5; 3])] {
+        let bytes = file(&[shader("paint", "colour", None), material_with_emissive("colour", diffuse, emissive)], &[]);
+        assert!(matches!(crate::u3d::read(&bytes, &Limits::default()), Err(Error::Malformed(_))));
+    }
+    let bytes = file(&[shader("paint", "colour", None), material_with_emissive("colour", [0.5; 3], [0.5; 3])], &[]);
+    let scene = crate::u3d::read(&bytes, &Limits::default()).unwrap();
+    assert!(scene.materials[0].emissive.iter().all(|v| v.is_finite() && *v > 0.0 && *v < 0.5));
+}
+
+#[test]
+fn a_large_texture_axis_does_not_hide_shear_in_the_other_axis() {
+    let mut m = IDENTITY.map(|v| v as f32);
+    m[0] = 1e20;
+    m[4] = 1.0; // shear moves (0, 1) to (1, 1), which scale/rotation cannot reproduce
+    let scene = crate::u3d::read(&textured_file_with(&png_pixel(), m), &Limits::default()).unwrap();
+    let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
+    assert!(slot.transform.is_none());
+    assert!(scene.warnings.iter().any(|w| w.contains("shear")));
+}
+
+#[test]
+fn reflections_and_collapsed_texture_axes_match_the_matrix() {
+    let (sin, cos) = 0.7f32.sin_cos();
+    for (sx, sy) in [(-2.0, 3.0), (0.0, 3.0), (-2.0, 0.0), (0.0, 0.0)] {
+        let mut m = IDENTITY.map(|v| v as f32);
+        (m[0], m[1], m[4], m[5], m[12], m[13]) = (cos * sx, -sin * sx, sin * sy, cos * sy, 0.25, 0.5);
+        let scene = crate::u3d::read(&textured_file_with(&png_pixel(), m), &Limits::default()).unwrap();
+        let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
+        let transform = slot.transform.unwrap();
+        for [u, v] in [[1.0, 0.0], [0.0, 1.0], [0.3, 0.7]] {
+            let expected = [m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13]];
+            assert!(transform.apply([u, v]).iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5));
+        }
+    }
 }
 
 #[test]

@@ -138,6 +138,9 @@ impl Resources {
         if flags & 8 != 0 {
             material.emissive = emissive.map(srgb_to_linear);
         }
+        if material.base_color.iter().chain(&material.emissive).any(|v| !v.is_finite()) {
+            return Err(malformed("material colour overflows after conversion to linear"));
+        }
         if alpha < 1.0 {
             material.alpha_mode = AlphaMode::Blend;
         }
@@ -393,7 +396,9 @@ fn uv_transform(matrix: [f32; 16]) -> Option<UvTransform> {
     let rotation = if sx == 0.0 { m[4].atan2(m[5]) } else { (-m[1]).atan2(m[0]) };
     let sy = if sx > 0.0 { (m[0] * m[5] - m[1] * m[4]) / sx } else { m[4].hypot(m[5]) };
     let (sin, cos) = rotation.sin_cos();
-    let tolerance = sx.max(sy.abs()).max(f64::MIN_POSITIVE) * 1e-5;
+    // Test the second column relative to its own length. A large first column must not
+    // hide shear in a much smaller second column.
+    let tolerance = m[4].hypot(m[5]) * 1e-5;
     let scale = [sx as f32, sy as f32];
     let representable = (m[4] - sin * sy).abs() <= tolerance
         && (m[5] - cos * sy).abs() <= tolerance
