@@ -1179,6 +1179,103 @@ fn update_refuses_a_link_that_is_not_its_releases_own() {
     assert!(result.unwrap_err().contains("isn't the one its release publishes"));
 }
 
+/// Every file under `dir`, with its contents.
+#[cfg(target_os = "linux")]
+fn files_under(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+/// storytold/craft-libs#4424: a dry run downloads and verifies the update, and leaves the
+/// installed app, the records and a download kept for a real update as they were.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_dry_run_downloads_and_verifies_but_changes_nothing() {
+    use crate::http::tests::{Reply, serve};
+    use crate::{Arch, Os};
+    let new = b"the new version".to_vec();
+    let published = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(published.path(), &new).unwrap();
+    let sha = crate::http::sha256_file(published.path()).unwrap();
+    let name = "artcraft-launcher-0.3.0-linux-x86_64.AppImage";
+    let http = Http::new(crate::TEST_AGENT).unwrap();
+    let platform = Platform { os: Os::Linux, arch: Arch::X64 };
+    for (sha, verifies) in [(sha, true), ("0".repeat(64), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        let installed = dir.path().join("launcher.AppImage");
+        std::fs::write(&installed, "the old version").unwrap();
+        // A real update paused part way, and another release's download it kept.
+        std::fs::create_dir_all(paths.downloads()).unwrap();
+        std::fs::write(paths.downloads().join(format!("{name}.{}.part", new.len())), "the").unwrap();
+        let older = "artcraft-launcher-0.2.5-linux-x86_64.AppImage";
+        std::fs::write(paths.downloads().join(older), "kept").unwrap();
+        std::fs::write(paths.cache.join("self-update-download.txt"), older).unwrap();
+        let before = files_under(dir.path());
+        let (url, requests) = serve(new.clone(), vec![Reply::Full, Reply::Full]);
+        let release = Release {
+            version: version::parse("0.3.0"),
+            tag: "v0.3.0".into(),
+            assets: vec![Asset { name: name.into(), size: new.len() as u64, url, sha256: Some(sha) }],
+            ..Release::default()
+        };
+        let mut installing = false;
+        let result = dry_run_update(
+            &crate::suite::LAUNCHER,
+            &Install::AppImage(installed),
+            &release,
+            platform,
+            &http,
+            &paths,
+            &Stop::default(),
+            &mut |p| installing |= matches!(p, JobPhase::Installing),
+            Some("0.2.0"),
+        );
+        assert_eq!(result.is_ok(), verifies, "{result:?}");
+        assert!(!requests.lock().unwrap().is_empty(), "the update was downloaded");
+        assert!(!installing);
+        assert_eq!(files_under(dir.path()), before);
+        assert_eq!(std::fs::read_dir(&paths.cache).unwrap().count(), 2, "no folder is left behind");
+    }
+}
+
+/// A copy this system can't replace is refused before anything is downloaded.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_dry_run_refuses_a_copy_that_cannot_update_itself() {
+    use crate::{Arch, Os};
+    let dir = tempfile::tempdir().unwrap();
+    let name = "artcraft-launcher-0.3.0-macos-universal.dmg";
+    let (url, requests) = crate::http::tests::serve(b"x".to_vec(), vec![crate::http::tests::Reply::Full]);
+    let release = Release {
+        version: version::parse("0.3.0"),
+        tag: "v0.3.0".into(),
+        assets: vec![Asset { name: name.into(), size: 1, url, sha256: Some("0".repeat(64)) }],
+        ..Release::default()
+    };
+    let result = dry_run_update(
+        &crate::suite::LAUNCHER,
+        &Install::MacApp(dir.path().join("ArtCraft Launcher.app")),
+        &release,
+        Platform { os: Os::MacOs, arch: Arch::X64 },
+        &Http::new(crate::TEST_AGENT).unwrap(),
+        &Paths::under(dir.path()),
+        &Stop::default(),
+        &mut |_| (),
+        Some("0.2.0"),
+    );
+    assert!(result.unwrap_err().contains("can't update itself"));
+    assert!(requests.lock().unwrap().is_empty());
+}
+
 /// [`release_tarball`], with entries that `more` appends after the files.
 #[cfg(unix)]
 fn release_tarball_with(path: &Path, files: &[(&str, &[u8])], more: impl FnOnce(&mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>)) {
