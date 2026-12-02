@@ -45,3 +45,24 @@ fn lpoptions_only_keeps_page_choices_with_reliable_sizes() {
     assert!(custom.width < a4.width && a4.width < letter.width);
     assert!(catalog.custom.is_none(), "a placeholder does not advertise any bounds");
 }
+
+#[trial]
+fn choices_from_the_same_queue_survive_partial_media_listings() {
+    let mut catalog = ppd_media("*PaperDimension Letter/Office stock: \"610 790\"");
+    let default = lpoptions_media("PageSize: Letter *Custom.144x216", &mut catalog);
+    catalog.set_default(default);
+    let [letter, card] = catalog.sizes.as_slice() else { panic!("both driver and user forms should be listed") };
+    assert_eq!((letter.label.as_str(), letter.width, letter.height), ("Office stock", 610.0, 790.0));
+    assert_eq!(catalog.default.as_deref(), Some(card.key.as_str()));
+
+    // A driverless queue lists a basic form through lpoptions and an extra form over IPP.
+    let mut catalog = MediaCatalog::default();
+    lpoptions_media("PageSize: Letter", &mut catalog);
+    let mut ipp = MediaCatalog::default();
+    ipp.add("LETTER", "Letter", (612.0, 792.0));
+    ipp.add("oe_card_4x6in", "Card", (288.0, 432.0));
+    ipp.set_default(Some("oe_card_4x6in"));
+    catalog.include_ipp(ipp);
+    assert_eq!(catalog.sizes.iter().map(|size| size.key.as_str()).collect::<Vec<_>>(), ["Letter", "oe_card_4x6in"]);
+    assert_eq!(catalog.default.as_deref(), Some("oe_card_4x6in"));
+}
