@@ -2,7 +2,7 @@
 
 use craft_ui::contract::{BodyCx, Gap, Lazy, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Text};
-use craft_ui::layout::RowAlign;
+use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::SurfaceKind;
@@ -114,33 +114,27 @@ impl<'a> ChannelStrip<'a> {
                 let sizing =
                     if self.kind == StripKind::Track { Sizing::RoleWidth(LeastWidth::Strip) } else { Sizing::RoleWidthAtMost(LeastWidth::Strip) };
                 let column = Stack::new().label(self.label.clone()).sizing(sizing);
-                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, cx| {
-                    if self.kind == StripKind::Track {
-                        if let Some(region) = self.slots.as_mut() {
-                            region(ui, cx);
-                        }
-                        if let Some(region) = self.routing.as_mut() {
-                            region(ui, cx);
-                        }
+                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, _| {
+                    let track = self.kind == StripKind::Track;
+                    if track {
+                        section(ui, "slots", self.slots.as_deref_mut());
+                        section(ui, "routing", self.routing.as_deref_mut());
                     }
                     // A clip's strip heads with its automation mode, over the pan; a track's mode sits under its pan.
-                    if self.kind == StripKind::Clip
-                        && let Some(region) = self.mode.as_mut()
-                    {
-                        region(ui, cx);
+                    if !track {
+                        section(ui, "mode", self.mode.as_deref_mut());
                     }
-                    if let Some(region) = self.pan.as_mut() {
-                        region(ui, cx);
-                    }
-                    if self.kind == StripKind::Track
-                        && let Some(region) = self.mode.as_mut()
-                    {
-                        region(ui, cx);
+                    section(ui, "pan", self.pan.as_deref_mut());
+                    if track {
+                        section(ui, "mode", self.mode.as_deref_mut());
                     }
                     // A track's switches stand centred under its mode; a clip's sit at the start, under its pan.
                     if let Some(region) = self.switches.as_mut() {
-                        let align = if self.kind == StripKind::Track { RowAlign::Center } else { RowAlign::Start };
-                        Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
+                        let align = if track { RowAlign::Center } else { RowAlign::Start };
+                        let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                            Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
+                        };
+                        section(ui, "switches", Some(&mut switches));
                     }
                     if let Some(region) = self.fader_meter.as_mut() {
                         Stack::new().fill().show(ui, |ui, cx| {
@@ -155,6 +149,22 @@ impl<'a> ChannelStrip<'a> {
             })
             .output
     }
+}
+
+/// Shows `region`, the strip's section `name`, at least as tall as the tallest such section of the strips in the
+/// `SectionGroup` around (a `StripRow`'s), so a strip whose section is shorter or empty (the Mix strip's routing and
+/// pan) keeps its room and the sections under it line up across the row. An absent region takes no room.
+fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'static str, region: Option<&mut F>) {
+    let Some(region) = region else { return };
+    let row = Row::new().fill_width().gap(Gap::None);
+    let row = match SectionGroup::height(ui, name) {
+        Some(least) => row.least_height(least),
+        None => row,
+    };
+    row.show(ui, |ui, _| {
+        let took = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| region(ui, cx)).output.rect.height();
+        SectionGroup::report(ui, name, took);
+    });
 }
 
 /// What kind of channel a strip is.
@@ -205,9 +215,12 @@ impl StripRow {
         // whichever is taller.
         let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
         row.show(ui, |ui, _| {
-            for (index, id) in ids.iter().enumerate() {
-                Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
-            }
+            // The strips share each section's height, so their faders start level whatever sections a strip lacks.
+            SectionGroup::scope(ui, "sections", |ui| {
+                for (index, id) in ids.iter().enumerate() {
+                    Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
+                }
+            });
         });
     }
 }
