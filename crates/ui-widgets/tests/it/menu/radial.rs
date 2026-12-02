@@ -155,6 +155,133 @@ fn a_click_on_an_item_returns_it_once() {
 }
 
 #[trial]
+fn read_only_menus_reject_pointer_and_flick_picks_and_allow_dismissal() {
+    for flick in [false, true] {
+        let (mut fixture, state) = if flick { held_open() } else { opened() };
+        state.borrow_mut().read_only = true;
+        fixture.settle();
+        if flick {
+            fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 0.0)), key_release(Key::Q, Modifiers::NONE)]);
+        } else {
+            let copy = item_center(&fixture, "Copy");
+            fixture.click_at(copy);
+        }
+        fixture.idle(2);
+        assert!(picked(&state).is_empty(), "read-only menus reject command activation, flick: {flick}");
+        assert!(is_open(&state));
+        let close = item_center(&fixture, "Close");
+        fixture.click_at(close);
+        fixture.idle(2);
+        assert!(!is_open(&state), "the pointer can still dismiss a read-only menu");
+        assert!(picked(&state).is_empty());
+        assert_eq!(state.borrow().last_closed, Some(CloseReason::Requested));
+    }
+}
+
+#[trial]
+fn pointer_item_and_center_clicks_follow_their_release_event_order() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for center in [false, true] {
+        for release_first in [false, true] {
+            let (mut fixture, state) = opened();
+            let at = item_center(&fixture, if center { "Close" } else { "Copy" });
+            fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+            let cut = fixture.by_label("Cut").expect("the item Cut");
+            let access = access_request_on(AccessActionKind::Click, &cut);
+            let release = pointer::release(at);
+            fixture.frame(if release_first { vec![release, access] } else { vec![access, release] });
+            fixture.idle(2);
+            if release_first && center {
+                assert!(picked(&state).is_empty());
+                assert_eq!(state.borrow().last_closed, Some(CloseReason::Requested));
+                assert_eq!(state.borrow().closed, 1);
+            } else {
+                let expected = if release_first { "copy" } else { "cut" };
+                assert_eq!(picked(&state), vec![expected.to_owned()], "center: {center}, release first: {release_first}");
+                assert_eq!(state.borrow().closed, 0);
+            }
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
+fn escape_cancels_only_picks_that_arrive_after_it() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for escape_first in [false, true] {
+        for accessible in [false, true] {
+            let (mut fixture, state) = opened();
+            let copy = fixture.by_label("Copy").expect("the item Copy");
+            let pick = if accessible { access_request_on(AccessActionKind::Click, &copy) } else { key_press(Key::Enter, Modifiers::NONE) };
+            let escape = key_press(Key::Escape, Modifiers::NONE);
+            fixture.frame(if escape_first { vec![escape, pick] } else { vec![pick, escape] });
+            fixture.idle(2);
+            if escape_first {
+                assert!(picked(&state).is_empty());
+                assert_eq!(state.borrow().last_closed, Some(CloseReason::Escape));
+                assert_eq!(state.borrow().closed, 1);
+            } else {
+                assert_eq!(picked(&state), vec!["copy".to_owned()], "the command was picked before Escape");
+                assert_eq!(state.borrow().closed, 0);
+            }
+            assert!(!is_open(&state));
+        }
+    }
+}
+
+#[trial]
+fn delayed_accessible_clicks_keep_their_command_identity() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+
+    for removed in [false, true] {
+        let (mut fixture, state) = opened();
+        let copy = fixture.by_label("Copy").expect("the original Copy item");
+        if removed {
+            state.borrow_mut().items[0] = RadialItem::new("delete", "Delete");
+        } else {
+            state.borrow_mut().items.swap(0, 2);
+        }
+        fixture.settle();
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &copy)]);
+        fixture.idle(2);
+        if removed {
+            assert!(picked(&state).is_empty(), "the removed command's request cannot activate its replacement");
+            assert!(is_open(&state));
+        } else {
+            assert_eq!(picked(&state), vec!["copy".to_owned()], "the request follows Copy to its new slot");
+            assert!(!is_open(&state));
+        }
+        assert_eq!(state.borrow().closed, 0);
+    }
+}
+
+#[trial]
+fn explicit_navigation_allows_enter_after_the_highlighted_item_is_disabled() {
+    for navigation in [None, Some(Key::ArrowRight), Some(Key::Tab)] {
+        for enter_first in [false, true] {
+            let (mut fixture, state) = opened();
+            state.borrow_mut().items[0] = RadialItem::new("copy", "Copy").disabled("Nothing is selected");
+            let mut events = vec![key_press(Key::Enter, Modifiers::NONE)];
+            if let Some(navigation) = navigation {
+                let navigation = key_press(navigation, Modifiers::NONE);
+                events.insert(if enter_first { events.len() } else { 0 }, navigation);
+            }
+            fixture.frame(events);
+            fixture.idle(2);
+            if navigation.is_some() && !enter_first {
+                assert_eq!(picked(&state), vec!["cut".to_owned()], "Enter activates the explicitly selected enabled item");
+                assert!(!is_open(&state));
+            } else {
+                assert!(picked(&state).is_empty(), "Enter aimed at the newly disabled item is rejected");
+                assert!(is_open(&state));
+            }
+        }
+    }
+}
+
+#[trial]
 fn a_click_on_a_disabled_item_picks_nothing() {
     let (mut fixture, state) = opened();
     let lock = item_center(&fixture, "Lock");

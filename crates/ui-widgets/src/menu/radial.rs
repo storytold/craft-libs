@@ -18,7 +18,6 @@ use crate::contract::{
     OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, SetPosition, Show as _, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
-use crate::runtime::commands::FireSource;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
@@ -606,9 +605,9 @@ impl Component for RadialMenu<'_> {
             self.closed.get_or_insert(why);
         }
         if let Some(ring) = shown.and_then(|shown| shown.inner) {
-            if let Some(index) =
-                ring.pick.filter(|_| self.closed.is_none() || (ring.flick && matches!(self.closed, Some(CloseReason::Escape | CloseReason::Outside))))
-            {
+            if let Some(index) = ring.pick.filter(|_| {
+                self.closed.is_none() || self.closed == Some(CloseReason::Escape) || (ring.flick && self.closed == Some(CloseReason::Outside))
+            }) {
                 self.picked = items.get(index).map(|item| item.id.clone());
             } else if let Some(why) = ring.close {
                 self.closed.get_or_insert(why);
@@ -728,6 +727,7 @@ struct RingMemory {
 
 /// The ring reads navigation, activation, and key releases in arrival order.
 enum Step {
+    Escape,
     Move(NavMove),
     Up(Key, Option<Pos2>),
     Activate(bool),
@@ -778,6 +778,7 @@ fn ring_steps(
         };
         steps.extend(step.map(|step| (step, place)));
     }
+    steps.extend(crate::runtime::keys::escape_places(ctx).into_iter().map(|place| (Step::Escape, Some(place))));
     for (place, event) in events {
         let step = match event {
             egui::Event::PointerMoved(at) => Some(Step::Pointer(Some(*at))),
@@ -850,8 +851,15 @@ struct Ring<'a> {
 }
 
 impl Ring<'_> {
-    fn item(index: usize) -> PartRef {
-        ITEM.at(index as u64)
+    /// The part of item `index`, keyed by its command and how many earlier items carry the same command, so a request
+    /// queued for one command never reaches another command that took its slot.
+    fn item(&self, index: usize) -> PartRef {
+        use std::hash::{Hash as _, Hasher as _};
+        let id = &self.items[index].id;
+        let repeat = self.items[..index].iter().filter(|item| &item.id == id).count();
+        let mut hasher = std::hash::DefaultHasher::new();
+        (id, repeat).hash(&mut hasher);
+        ITEM.at(hasher.finish())
     }
 
     fn enabled_items(&self) -> Vec<bool> {
@@ -920,16 +928,13 @@ impl Ring<'_> {
                 close.get_or_insert(CloseReason::Outside);
             }
         }
-        if cx.part_activated(CLOSE) == Some(FireSource::Pointer) {
-            close.get_or_insert(CloseReason::Requested);
-        }
         close
     }
 
     /// Follows a hover change that no pointer event of this pass explains, such as the ring moving under a still pointer.
     /// Pointer events are applied as steps, in arrival order with the keys.
     fn sync_hover(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, enabled: &[bool], events: &[(usize, egui::Event)]) {
-        let hovered = (0..self.items.len()).find(|at| enabled.get(*at).copied().unwrap_or(false) && cx.part(Self::item(*at)).hovered);
+        let hovered = (0..self.items.len()).find(|at| enabled.get(*at).copied().unwrap_or(false) && cx.part(self.item(*at)).hovered);
         let pointer_input = events
             .iter()
             .any(|(_, event)| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerGone | egui::Event::PointerButton { .. }));
@@ -975,7 +980,7 @@ impl Ring<'_> {
     /// Tracks the press on item `index` and returns whether a pointer click picks it. `live` says the item is enabled and holds
     /// the command it was drawn with.
     fn read_item(&self, cx: &mut Cx<'_, Self>, memory: &mut RingMemory, index: usize, live: bool, ids: &[String]) -> bool {
-        let part = cx.part(Self::item(index));
+        let part = cx.part(self.item(index));
         if matches!(part.press.phase, PressPhase::Down { .. }) {
             memory.pressed = live.then(|| (index, ids[index].clone()));
         } else if !live && memory.pressed.as_ref().is_some_and(|(at, _)| *at == index) {
@@ -984,7 +989,7 @@ impl Ring<'_> {
         }
         // A pointer click picks only the command its press went down on.
         let held = memory.pressed.as_ref().is_some_and(|(at, id)| *at == index && ids.get(index) == Some(id));
-        cx.part_activated(Self::item(index)).is_some_and(|activation| live && activation == FireSource::Pointer && held)
+        cx.resolved.enabled && !cx.resolved.read_only && live && held && part.press.phase.is_click()
     }
 
     /// Whether an Escape or a press outside the disc arrived before `release` of the opening key.
@@ -1009,7 +1014,7 @@ impl Ring<'_> {
         }
         memory.holding = false;
         let dismissed = release.is_some_and(|release| self.dismissed_before(cx, release));
-        if memory.acted || dismissed || close.is_some() {
+        if !cx.resolved.enabled || cx.resolved.read_only || memory.acted || dismissed || close.is_some() {
             return None;
         }
         let aim = pointer.map(|at| at - self.origin).filter(|aim| aim.length() >= self.size.flick())?;
@@ -1026,6 +1031,19 @@ impl Ring<'_> {
         let start = from.unwrap_or(if forward { count - 1 } else { 0 });
         (1..=count).map(|n| if forward { (start + n) % count } else { (start + count * 2 - n) % count }).find(|at| self.items[*at].enabled)
     }
+}
+
+/// Whether an egui button event and a press record name the same button.
+fn same_button(event: egui::PointerButton, press: craft_behavior::PointerButton) -> bool {
+    use craft_behavior::PointerButton as B;
+    matches!(
+        (event, press),
+        (egui::PointerButton::Primary, B::Primary)
+            | (egui::PointerButton::Secondary, B::Secondary)
+            | (egui::PointerButton::Middle, B::Middle)
+            | (egui::PointerButton::Extra1, B::Extra1)
+            | (egui::PointerButton::Extra2, B::Extra2)
+    )
 }
 
 /// The direction among the items' clockwise angles an arrow key moves toward. Forward is right in a left-to-right
@@ -1089,7 +1107,7 @@ impl Component for Ring<'_> {
         for (index, item) in self.items.iter().enumerate() {
             let at = self.size.item_center(center, index, count, rtl);
             // A disabled item offers no click to the pointer or to assistive technology.
-            cx.part(Self::item(index), HitShape::circle(at, self.size.button / 2.0))
+            cx.part(self.item(index), HitShape::circle(at, self.size.button / 2.0))
                 .sense(if item.enabled { Sense::CLICK } else { Sense::HOVER })
                 .inactive(!item.enabled)
                 .pointer_only("the arrows and Tab move the highlight, and Enter or Space picks it");
@@ -1123,7 +1141,7 @@ impl Component for Ring<'_> {
         if restored {
             memory.highlight = first;
         }
-        let moved_on = moved_on || restored;
+        let mut moved_on = moved_on || restored;
         // The pointer coming onto an enabled item, or moving over it after the keys moved the highlight, makes it the
         // highlight, so the caption and Enter name one command.
         let events = crate::runtime::keys::pass_events(&cx.core.ctx);
@@ -1134,10 +1152,14 @@ impl Component for Ring<'_> {
         let same = |at: usize| drawn.get(at) == ids.get(at);
         let mut pick = None;
         let mut close = self.initial_close(cx, &mut memory, &events);
+        let mut pointer_clicks = Vec::new();
         for (index, on) in enabled.iter().enumerate() {
             if self.read_item(cx, &mut memory, index, *on && same(index), &ids) {
-                pick = Some(index);
+                pointer_clicks.push(self.item(index));
             }
+        }
+        if cx.part(CLOSE).press.phase.is_click() {
+            pointer_clicks.push(CLOSE.into());
         }
         // Tab steps among the arrows, Enter and focus requests in the order they arrived. While the opening key is held,
         // a Tab in the pass it goes up leaves the pick to Enter, also when the release came first.
@@ -1153,6 +1175,16 @@ impl Component for Ring<'_> {
         let release = memory.opener.and_then(|key| crate::runtime::keys::release(&cx.core.ctx, key));
         let ctx = cx.core.ctx.clone();
         let mut steps = ring_steps(&ctx, cx.intents(), memory.opener, &memory.arrows, &events);
+        for part in pointer_clicks {
+            if let PressPhase::Release { start, .. } = cx.part(part).press.phase
+                && let Some(place) = events.iter().rev().find_map(|(place, event)| match event {
+                    egui::Event::PointerButton { button, pressed: false, .. } if same_button(*button, start.button) => Some(*place),
+                    _ => None,
+                })
+            {
+                steps.push((Step::Click(part), Some(place)));
+            }
+        }
         if self.fresh
             && let Some(key) = memory.opener
             && let Some(release) = &release
@@ -1165,8 +1197,14 @@ impl Component for Ring<'_> {
                 break;
             }
             match step {
+                Step::Escape => {
+                    close.get_or_insert(CloseReason::Escape);
+                }
                 Step::Tab(forward) => {
                     memory.highlight = self.stepped(memory.highlight, forward);
+                    if memory.highlight.is_some() {
+                        moved_on = false;
+                    }
                     memory.keyed = true;
                     memory.acted = memory.holding;
                 }
@@ -1187,20 +1225,24 @@ impl Component for Ring<'_> {
                     if part == CLOSE.into() {
                         close.get_or_insert(CloseReason::Requested);
                     } else if cx.resolved.enabled && !cx.resolved.read_only && close.is_none() {
-                        pick = (0..self.items.len()).find(|at| part == Self::item(*at) && enabled[*at] && same(*at));
+                        pick = (0..self.items.len()).find(|at| part == self.item(*at) && enabled[*at] && same(*at));
                     }
                 }
                 Step::Focus(part) => {
                     // Assistive technology focusing an enabled item makes it the highlight, so Enter picks the item that
                     // has focus. A slot whose command the app replaced since the last pass keeps the highlight where it is.
-                    if let Some(at) = (0..self.items.len()).find(|at| part == Self::item(*at)).filter(|at| enabled[*at] && same(*at)) {
+                    if let Some(at) = (0..self.items.len()).find(|at| part == self.item(*at)).filter(|at| enabled[*at] && same(*at)) {
                         memory.highlight = Some(at);
+                        moved_on = false;
                         memory.keyed = true;
                         memory.acted = memory.holding;
                     }
                 }
                 Step::Move(mv) => {
                     self.move_highlight(&mut memory, mv, &enabled, rtl);
+                    if arrow_direction(mv).is_some() && memory.highlight.is_some() {
+                        moved_on = false;
+                    }
                 }
                 Step::Up(key, pointer) => {
                     if let Some(at) = self.released_pick(cx, &mut memory, key, pointer, release.as_ref(), close) {
@@ -1237,7 +1279,7 @@ impl Component for Ring<'_> {
 
         let count = self.items.len();
         for (index, item) in self.items.iter().enumerate() {
-            let part = Self::item(index);
+            let part = self.item(index);
             let mut node = SubNode::new(part, Role::MENU_ITEM);
             node.name = Name::Text(item.label.clone());
             node.description = item.detail.clone();
@@ -1272,7 +1314,7 @@ impl Component for Ring<'_> {
         draw.fill(&PaintShape::Circle(center, self.size.outer_radius()), cx.resolve(&style.disc));
         draw.stroke(&PaintShape::Circle(center, self.size.outer_radius()), StrokeWidth::Thin, cx.resolve(&style.edge));
         // A disabled item under the pointer is not the highlight, so it names no command in the caption.
-        let hovered = (0..count).find(|at| self.items[*at].enabled && cx.part(Self::item(*at)).hovered);
+        let hovered = (0..count).find(|at| self.items[*at].enabled && cx.part(self.item(*at)).hovered);
         for (index, item) in self.items.iter().enumerate() {
             let at = self.size.item_center(center, index, count, rtl);
             let shape = PaintShape::Circle(at, self.size.button / 2.0);
@@ -1284,7 +1326,7 @@ impl Component for Ring<'_> {
                 draw.stroke(&shape, StrokeWidth::Thin, cx.resolve(&style.edge));
             }
             // A disabled item's part is inactive, which resolves the ink in its off state.
-            let ink = cx.resolve_part(Self::item(index), if lit { &style.highlight_ink } else { &style.ink });
+            let ink = cx.resolve_part(self.item(index), if lit { &style.highlight_ink } else { &style.ink });
             if let Some(icon) = item.icon.clone() {
                 let side = (self.size.button / 2.0).max(1.0);
                 draw.icon(Rect::from_center_size(at, Vec2::splat(side)), &IconSpec::svg(icon).color(ink));

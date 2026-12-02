@@ -89,6 +89,11 @@ pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
     current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
 }
 
+/// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
+pub fn escape_places(ctx: &Context) -> Vec<usize> {
+    current(ctx, |stage| stage.escape_places.clone())
+}
+
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
@@ -373,6 +378,8 @@ pub(crate) struct Stage {
     events: Vec<(usize, Event)>,
     /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
     key_plain: Vec<(usize, bool)>,
+    /// The places of this pass's Escape presses that are not repeats.
+    escape_places: Vec<usize>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
