@@ -297,7 +297,9 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     mut rows: impl FnMut(&mut Ui, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
-    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(S::INITIAL_FOCUS);
+    // A held size dialog edits an action step and starts at the first field.
+    let initial_focus = if held.is_some() { Initial::FirstField } else { S::INITIAL_FOCUS };
+    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
     if let Some(held) = held {
         dialog = dialog.held(held);
     }
