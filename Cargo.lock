@@ -2056,6 +2056,7 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rustix 1.1.6",
 ]
 

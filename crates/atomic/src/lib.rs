@@ -36,8 +36,9 @@
 //!
 //! ### Attributes
 //! A replaced file is the same document: its stage gets the file's extended attributes (macOS),
-//! its hidden and system attributes (Windows, at creation) and its creation date (macOS,
-//! Windows) before it is flushed. An extended attribute that cannot be read or copied whole, or
+//! its hidden and system attributes (Windows, at creation), its `Zone.Identifier` stream (Windows,
+//! best effort: where the file came from) and its creation date (macOS, Windows) before it is
+//! flushed. An extended attribute that cannot be read or copied whole, or
 //! passes a bound, refuses the save and leaves the original as it was. Saving through a symbolic
 //! link keeps the link and replaces the file it names, so the attributes kept are that file's.
 //!
@@ -463,7 +464,7 @@ fn stage(
                     })
                     .map_err(|e| permissions_error(e, path))
             })
-            .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
+            .and_then(|()| keep_attributes(&file, &tmp, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
         #[allow(
             clippy::drop_non_drop,
@@ -507,17 +508,24 @@ fn restore_kept_attributes(target: &Path, replaced: &std::fs::Metadata) {
     }
 }
 
-/// Give the stage what the replaced regular file (`replaced`: its resolved path and `metadata`)
-/// carries besides its bytes and mode, before the stage is flushed: on macOS its extended
-/// attributes (`copy_xattrs`; an attribute that cannot be kept refuses the save), on macOS and
-/// Windows its creation date (best effort: a volume that stores none keeps the stage's own). A
-/// saved document is the same document. A new file has nothing to keep.
-fn keep_attributes(stage: &File, replaced: Option<(&Path, &std::fs::Metadata)>) -> io::Result<()> {
+/// Give the stage (`stage`, created at `stage_path`) what the replaced regular file (`replaced`:
+/// its resolved path and `metadata`) carries besides its bytes and mode, before the stage is
+/// flushed: on macOS its extended attributes (`copy_xattrs`; an attribute that cannot be kept
+/// refuses the save), on Windows its `Zone.Identifier` stream (`copy_zone_identifier`, best
+/// effort), on macOS and Windows its creation date (best effort: a volume that stores none keeps
+/// the stage's own). A saved document is the same document. A new file has nothing to keep.
+fn keep_attributes(stage: &File, stage_path: &Path, replaced: Option<(&Path, &std::fs::Metadata)>) -> io::Result<()> {
     let Some((target, meta)) = replaced else { return Ok(()) };
     #[cfg(target_os = "macos")]
     copy_xattrs(target, stage)?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    if let Err(e) = copy_zone_identifier(target, stage_path) {
+        log::warn!("{}: the saved file could not keep its Zone.Identifier stream: {e}", target.display());
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = target;
+    #[cfg(not(windows))]
+    let _ = stage_path;
     #[cfg(any(target_os = "macos", windows))]
     if let Ok(created) = meta.created() {
         #[cfg(target_os = "macos")]
@@ -529,6 +537,45 @@ fn keep_attributes(stage: &File, replaced: Option<(&Path, &std::fs::Metadata)>) 
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (stage, meta);
     Ok(())
+}
+
+/// The largest `Zone.Identifier` stream copied from a replaced file. Windows writes a few lines;
+/// a larger stream is not a zone marker and is left behind.
+#[cfg(windows)]
+const MAX_ZONE_IDENTIFIER_BYTES: u64 = 64 * 1024;
+
+/// The alternate data stream `stream` of the file at `path` (`path:stream`).
+#[cfg(windows)]
+fn data_stream(path: &Path, stream: &str) -> PathBuf {
+    let mut named = path.as_os_str().to_owned();
+    named.push(":");
+    named.push(stream);
+    PathBuf::from(named)
+}
+
+/// Copy the `Zone.Identifier` stream of the regular file at `target` (where the file came from:
+/// the internet, an intranet, an email attachment) to the stage at `stage`, so a saved download
+/// is still opened with the caution the system gives files from that zone. A target with no such
+/// stream, or a volume without streams, has nothing to copy; a stream over
+/// [`MAX_ZONE_IDENTIFIER_BYTES`] is left behind. Errors are for the caller to log: losing the mark
+/// must not refuse the save.
+#[cfg(windows)]
+fn copy_zone_identifier(target: &Path, stage: &Path) -> io::Result<()> {
+    use std::io::Read;
+    const STREAM: &str = "Zone.Identifier";
+    let source = match File::open(data_stream(target, STREAM)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut zone = Vec::new();
+    source.take(MAX_ZONE_IDENTIFIER_BYTES + 1).read_to_end(&mut zone)?;
+    if u64::try_from(zone.len()).ok().is_none_or(|len| len > MAX_ZONE_IDENTIFIER_BYTES) {
+        return Err(io::Error::other("the Zone.Identifier stream exceeds 64 KiB"));
+    }
+    let mut copy = OpenOptions::new().write(true).create_new(true).open(data_stream(stage, STREAM))?;
+    copy.write_all(&zone)?;
+    copy.sync_all()
 }
 
 /// The longest list of extended attribute names read from a replaced file.
