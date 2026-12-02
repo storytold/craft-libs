@@ -49,6 +49,24 @@ fn a_table_cell_text_field_reports_edits() {
     assert_eq!(edited.borrow().as_deref(), Some("1"), "typing reports an edit before Enter");
 }
 
+/// A numeric column that takes its widest cell's width shows that cell whole: the cell paints tabular figures, which
+/// the width counts. Measured with proportional figures, the widest number of a column came out short and elided.
+#[trial]
+fn a_numeric_content_column_shows_its_widest_number_whole() {
+    const NUMBERS: [&str; 4] = ["313,219", "10,421", "1,111", "4"];
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "+", ColumnWidth::Content).numeric()];
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::new("Counts", columns)
+            .show_items(ui, &source, &mut |key, icx| ListRow::new("Someone").cells(icx.cells()).cell(SIZE, NUMBERS[*key]));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    for number in NUMBERS {
+        assert!(fixture.texts().iter().any(|painted| painted.text == number), "{number} shows whole");
+    }
+}
+
 #[trial]
 fn a_table_cell_can_show_a_field_followed_by_text() {
     use craft_ui::contract::Bind;
@@ -602,6 +620,21 @@ fn a_keyed_metadata_field_names_its_own_row() {
     let make = fixture.by_label("FUJIFILM").expect("the Make value");
     assert!(row.contains(model.rect.center()), "the keyed row holds the Model field");
     assert!(!row.contains(make.rect.center()), "the keyed row is not the Make field");
+}
+
+/// A `Content` column of a table with no rows is as wide as its header label: the label shows whole, not elided.
+#[trial]
+fn an_empty_tables_content_column_shows_its_whole_header() {
+    const HEADER: &str = "Keyboard Shortcut";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, HEADER, ColumnWidth::Content)];
+        let source = keyed(&[] as &[usize], |key: &usize| *key);
+        Table::new("Files", columns).empty("No files").show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let header = column_rect(&fixture, HEADER);
+    let painted = fixture.texts().into_iter().find(|text| text.text == HEADER).expect("the header label is painted whole");
+    assert!(header.width() >= painted.rect.width(), "the column {header:?} holds its label {:?}", painted.rect);
 }
 
 fn column_rect(fixture: &Fixture, label: &str) -> Rect {

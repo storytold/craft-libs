@@ -194,12 +194,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.hit.target", len(*target));
     out.line("size.hit.edge", len(*edge));
     out.line("size.checker", len(*checker));
-    let PlotSizes { width, height, grown, row: plot_row, row_short } = plot;
+    let PlotSizes { width, height, grown } = plot;
     out.line("size.plot.width", len(*width));
     out.line("size.plot.height", len(*height));
     out.line("size.plot.grown", len(*grown));
-    out.line("size.plot.row", len(*plot_row));
-    out.line("size.plot.row_short", len(*row_short));
     let LengthSizes { field, track, short, number, strip } = length;
     out.line("size.length.field.sm", len(field.sm));
     out.line("size.length.field.md", len(field.md));

@@ -13,6 +13,7 @@ use craft_behavior::{
     Selection, SelectionChange, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
+use craft_theme::PlotHeight;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::Remember as _;
 use craft_ui::contract::{
@@ -469,9 +470,8 @@ pub struct GraphEditorStyle {
     button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
     plot: f32,
-    /// The plot's height under a property row (`GraphLayout::Inline`), as a value graph and as a speed graph.
-    row: f32,
-    row_short: f32,
+    /// The control height, which an inline plot's height counts in ([`inline_plot`]).
+    control: f32,
     /// The side of a key's square, and the diameter of a handle's dot.
     key_side: f32,
     /// A key's and a handle's pointer reach.
@@ -827,6 +827,12 @@ fn applied(selection: &Selection<KeyframeId>, change: &SelectionChange<KeyframeI
     next
 }
 
+/// How tall a graph under a property row is: a value graph a standard plot, a speed graph, one curve read against zero,
+/// a short one. The one plot-height measure the histograms use, so the graph and its [`GraphScale`] stand as high.
+pub(crate) fn inline_plot(mode: GraphMode) -> PlotHeight {
+    if mode == GraphMode::Speed { PlotHeight::Short } else { PlotHeight::Standard }
+}
+
 impl Component for GraphEditor<'_> {
     const DISABLED: DisabledLook = DisabledLook::Faded;
     const ROLE: Role = Role::GROUP;
@@ -859,8 +865,7 @@ impl Component for GraphEditor<'_> {
             label: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.faint))),
             button: cx.control().height,
             plot: tokens.size.plot.height,
-            row: tokens.size.plot.row,
-            row_short: tokens.size.plot.row_short,
+            control: cx.control().height,
             key_side: tokens.size.handle.sm,
             hit: tokens.size.hit.target,
             gap: tokens.space.gap.inline,
@@ -875,13 +880,12 @@ impl Component for GraphEditor<'_> {
         Some(Axis::X)
     }
 
-    /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is a row plot high, and a
-    /// speed graph, one curve read against zero, a short one.
+    /// As wide as its room, a plot high over the bottom bar. Under a property row the plot is as high as
+    /// [`inline_plot`] says for its mode.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let height = match self.layout {
             GraphLayout::Full => cx.style.plot + cx.style.button,
-            GraphLayout::Inline if cx.value().is_some_and(|range| range.mode == GraphMode::Speed) => cx.style.row_short,
-            GraphLayout::Inline => cx.style.row,
+            GraphLayout::Inline => cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls(),
         };
         Vec2::new(0.0, height)
     }

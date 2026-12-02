@@ -34,7 +34,10 @@ impl BezierStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
         let mut anchor = cx.handle();
-        anchor.side = tokens.size.handle.sm;
+        anchor.side = match cx.env::<crate::ui::PathHandles>() {
+            crate::ui::PathHandles::Fine => tokens.size.handle.md,
+            _ => tokens.size.handle.sm,
+        };
         let mut control = anchor.clone();
         control.fill = cx.handle().fill;
         let close = cx.handle();
