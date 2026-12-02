@@ -40,7 +40,7 @@ use rank::{Info, shown_name};
 
 #[cfg(feature = "suite")]
 #[path = "picker/tooltip_texts_tests.rs"]
-mod tooltip_texts_tests;
+pub(crate) mod tooltip_texts_tests;
 
 craft_ui::words! {
     /// The picker's words, English by default.
