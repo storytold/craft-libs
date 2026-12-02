@@ -45,6 +45,22 @@ pub struct PageSpec<'a> {
     pub custom: bool,
     /// Whether the page offers Reset Section.
     pub resettable: bool,
+    /// How the page lays out its groups.
+    pub arrangement: PageArrangement,
+}
+
+/// How a page lays out its groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageArrangement {
+    /// One under another, in order.
+    #[default]
+    Stacked,
+    /// In two columns of equal width, the columns' tops level: each group in order goes to the column that is shorter
+    /// so far (the first on a tie), so the page reads down the first column, then the second. A room narrower than
+    /// `size.dialog.columns` stacks the groups in order: a page of several framed groups that a wide preferences
+    /// window shows side by side (FilmCraft's Labels page).
+    Two,
 }
 
 impl<'a> PageSpec<'a> {
@@ -55,15 +71,22 @@ impl<'a> PageSpec<'a> {
         self
     }
 
+    /// Lays the page's groups out as `arrangement` says.
+    #[must_use]
+    pub fn arrangement(mut self, arrangement: PageArrangement) -> Self {
+        self.arrangement = arrangement;
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true }
+        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true, arrangement: PageArrangement::Stacked }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.

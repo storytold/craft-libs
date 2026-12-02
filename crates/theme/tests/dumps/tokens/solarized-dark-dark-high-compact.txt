@@ -216,6 +216,7 @@ size.dock.column = 340
 size.drop.ghost = 120
 size.dialog.least = 380
 size.dialog.wrap = 440
+size.dialog.columns = 560
 size.dialog.button = 84
 size.dialog.side_button = 96
 size.dialog.button_height = 24

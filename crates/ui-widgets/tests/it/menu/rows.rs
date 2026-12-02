@@ -633,6 +633,24 @@ fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_
     assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
 }
 
+/// A menu row's shortcut reads at its label's size, as a native menu's does (q802), not in the smaller caption a `Kbd`
+/// takes elsewhere.
+#[trial]
+fn a_menu_rows_shortcut_and_label_share_one_text_size() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Edit").show(ui);
+        Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Edit").expect("the opener");
+    fixture.click(&opener).settle();
+    let label = run(&fixture, "Copy").expect("the label");
+    let shortcut = run(&fixture, "Ctrl+C").expect("the shortcut");
+    assert!((label.height() - shortcut.height()).abs() < 0.5, "one text size: label {label:?}, shortcut {shortcut:?}");
+}
+
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
 /// root value `icons`.
 fn label_starts(icons: MenuIcons) -> (f32, f32) {

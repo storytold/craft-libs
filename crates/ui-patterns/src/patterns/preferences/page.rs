@@ -3,15 +3,16 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::model::{PageSpec, PreferencesModel};
+use super::model::{PageArrangement, PageSpec, PreferencesModel};
 use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
-use crate::layout_components::{Row, Stack};
+use crate::layout::{CellAlign, GridFit};
+use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
@@ -21,7 +22,7 @@ use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -212,6 +213,7 @@ struct ShownPage {
     title: Label,
     custom: bool,
     resettable: bool,
+    arrangement: PageArrangement,
     footnote: Option<Label>,
     groups: Vec<ShownGroup>,
 }
@@ -279,6 +281,7 @@ fn shown_page(matcher: &Matcher, listed: &Listed, page: &PageSpec<'_>) -> ShownP
         title: Label::from(page.title.to_owned()),
         custom: page.custom,
         resettable: page.resettable,
+        arrangement: page.arrangement,
         footnote: page.footnote.map(|note| Label::from(note.to_owned())),
         groups,
     }
@@ -367,7 +370,8 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     }
     if !page.groups.is_empty() {
         FieldGroup::new(page.title.clone()).show(ui, |ui, _| {
-            for (at, group) in page.groups.iter().enumerate() {
+            show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
+                let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
                     Stack::new().id_salt(at).show(ui, |ui, _| {
                         for row in &group.rows {
@@ -384,7 +388,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                     }
                     None => rows(ui),
                 }
-            }
+            });
         });
     }
     if let Some(note) = &page.footnote {
@@ -452,7 +456,8 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
         } else if page.groups.is_empty() && !searching {
             Notice::new(Tone::Info, words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
         }
-        for (at, group) in page.groups.iter().enumerate() {
+        show_groups(ui, page.arrangement, page.groups.len(), |ui, at| {
+            let group = &page.groups[at];
             let mut rows = |ui: &mut Ui| {
                 let name = group.title.clone().unwrap_or_else(|| page.title.clone());
                 FieldGroup::new(name).show(ui, |ui, _| {
@@ -467,13 +472,49 @@ fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                 }
                 None => rows(ui),
             }
-        }
+        });
         if let Some(note) = &page.footnote {
             Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
         let reset_key = key.map(|key| format!("{key}.reset.{}", page.id));
         if page.resettable && !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone(), reset_key) {
             out.reset = Some(page.id.clone());
+        }
+    });
+}
+
+/// The two equal columns of a [`PageArrangement::Two`] page.
+const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// Shows a page's `count` groups, each through `group`, as `arrangement` lays them out. In two columns each group is
+/// measured at a column's width and goes to the column shorter so far, so the columns end as level as the groups'
+/// order allows; a room narrower than `size.dialog.columns` (or a page of one group) stacks them in order.
+fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut group: impl FnMut(&mut Ui, usize)) {
+    let room = ui.available_width();
+    let two = arrangement == PageArrangement::Two && count > 1 && room.is_finite() && room >= Env::of(ui).tokens.size.dialog.columns;
+    if !two {
+        for at in 0..count {
+            group(ui, at);
+        }
+        return;
+    }
+    let gap = Gap::Section.points(ui);
+    let width = ((room - gap) / 2.0).max(0.0);
+    let mut heights = [0.0_f32; 2];
+    let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for at in 0..count {
+        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let column = usize::from(heights[1] < heights[0]);
+        heights[column] += height + gap;
+        columns[column].push(at);
+    }
+    Grid::new(&HALVES).fill_width().gap(Gap::Section).cells(CellAlign::Top).fit(GridFit::Fixed).show(ui, |ui, _| {
+        for (side, groups) in columns.iter().enumerate() {
+            Stack::new().fill_width().gap(Gap::Section).id_salt(side).show(ui, |ui, _| {
+                for &at in groups {
+                    group(ui, at);
+                }
+            });
         }
     });
 }
