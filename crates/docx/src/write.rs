@@ -129,6 +129,8 @@ pub(crate) struct Writer<'d> {
     /// Note part id → file note id, in first-reference order.
     footnotes: Vec<u32>,
     endnotes: Vec<u32>,
+    /// Notes (is footnote, part id) cited at least once by their automatic number.
+    numbered_notes: std::collections::HashSet<(bool, u32)>,
     /// Header/footer part id → (file name, is footer).
     hf: Vec<(u32, String, bool)>,
     /// The headers each slot has so far in body order, with sections' empty slots linked to the
@@ -271,6 +273,12 @@ impl Writer<'_> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
     }
 
+    /// Whether the note being written is cited only with a custom mark, which its text holds as
+    /// plain text.
+    fn custom_marked_note(&self) -> bool {
+        self.current_note.is_some_and(|note| !self.numbered_notes.contains(&note))
+    }
+
     /// Whether `p` holds a reference to the note being written.
     fn holds_own_ref(&self, p: &craft_wordmodel::Paragraph) -> bool {
         let Some((foot, id)) = self.current_note else { return false };
@@ -282,7 +290,8 @@ impl Writer<'_> {
         })
     }
 
-    /// Note stories: the first paragraph starts with the note's own reference mark.
+    /// Note stories: the first paragraph starts with the note's own reference mark, unless the
+    /// note is cited only with a custom mark.
     fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
         self.pending_mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
         self.current_note = Some((foot, part));

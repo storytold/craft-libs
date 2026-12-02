@@ -106,6 +106,7 @@ impl Writer<'_> {
                 self.rpr(w, &p);
                 let tag = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
                 if custom.is_empty() {
+                    self.numbered_notes.insert((foot, *id));
                     w.empty(tag, &[("w:id", &nid)]);
                 } else {
                     w.empty(tag, &[("w:customMarkFollows", "1"), ("w:id", &nid)]);
