@@ -1240,9 +1240,10 @@ impl Mesh {
         let mut mid_sources = std::collections::HashMap::new();
         let mut mid = |m: &mut Mesh, mids: &mut std::collections::HashMap<(u32, u32), u32>, a: u32, b: u32| -> Result<u32> {
             let key = (a.min(b), a.max(b));
-            if let Some(&midpoint) = mids.get(&key) {
-                return Ok(midpoint);
-            }
+            let entry = match mids.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => return Ok(*entry.get()),
+                std::collections::hash_map::Entry::Vacant(entry) => entry,
+            };
             let ends = (preserve_sources && marked_edges.contains(&key)).then(|| self.wire_ends((a, b)));
             if let Some(ends) = ends
                 && !mid_sources.contains_key(&ends)
@@ -1279,7 +1280,7 @@ impl Mesh {
                 midpoint
             };
             // Reserved for three midpoints per triangle before each call.
-            mids.insert(key, midpoint);
+            entry.insert(midpoint);
             Ok(midpoint)
         };
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
@@ -1323,12 +1324,12 @@ impl Mesh {
         candidate_ends: &std::collections::HashSet<WireEnds>,
     ) -> Result<Vec<u8>> {
         let mut visible_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
-        let mut vetoed_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
+        let mut vetoed_diagonals = try_zeroed(triangles.len(), "vetoed diagonals")?;
         let mut material_ranges: Vec<Vec<std::ops::Range<usize>>> = try_with_capacity(self.materials.len().max(1), "material ranges")?;
         material_ranges.resize_with(self.materials.len().max(1), Vec::new);
         for submesh in &self.submeshes {
             let Some(ranges) = material_ranges.get_mut(submesh.material) else { continue };
-            ranges.try_reserve(1).map_err(|_| oom("material ranges"))?;
+            try_reserve_in("listed material ranges", || ranges.try_reserve(1))?;
             ranges.push(self.listed_range(submesh, triangles.len()));
         }
         for mut ranges in material_ranges {
@@ -3961,7 +3962,9 @@ mod tests {
             (&mesh, "diagonal candidates"),
             (&mesh, "candidate edges"),
             (&mesh, "visible diagonals"),
+            (&mesh, "vetoed diagonals"),
             (&mesh, "material ranges"),
+            (&mesh, "listed material ranges"),
             (&mesh, "merged material ranges"),
             (&mesh, "twin edges"),
             (&copied, "marked edges"),
