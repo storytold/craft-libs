@@ -73,8 +73,11 @@
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
-//! rule for which keys a command may get, and a `visible` rule for which catalog entries the table
-//! lists (hidden entries keep their keys and still count in conflicts).
+//! rule for which keys a command may get, a `visible` rule for which catalog entries the table
+//! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
+//! offers Undo and Redo over the dialog's history or one button that steps the last change
+//! ([`UndoButtons`]), and whether a chord pressed into a row's shortcut cell is committed at once
+//! or waits there for Accept ([`CellEdit`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -199,6 +202,34 @@ pub enum ConflictMode {
     Keep,
 }
 
+/// How the footer offers undo in [`Layout::Table`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UndoButtons {
+    /// Undo and Redo, side by side, over the whole history of the dialog's edits.
+    #[default]
+    History,
+    /// One button that steps the last change only: Undo reverts it and the button becomes Redo, which applies it
+    /// again and turns back into Undo. Starting to record a shortcut disables it until the next change. The undo
+    /// and redo keys step the same change.
+    Toggle,
+}
+
+/// What a chord pressed into a row's shortcut cell in [`Layout::Table`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CellEdit {
+    /// The chord is committed at once, through the conflict mode.
+    #[default]
+    Immediate,
+    /// The chord waits in the cell, with a warning when another command holds it ([`Options::pending_note`] for a
+    /// free one), and the bars offer Accept. Pressing another chord replaces it. Accept, Enter, OK, or moving to
+    /// another row or cell commits it, taking it from its holders (or keeping both with [`ConflictMode::Keep`]);
+    /// Escape and Undo Changes drop it. Enter and Escape are never recorded into the cell, and a chord the command
+    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once.
+    Pending,
+}
+
 /// An app's own Show entry.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -280,6 +311,13 @@ pub enum Layout {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String>>;
 
+/// The app's own controls under the set row ([`ShortcutsDialog::under_sets`]).
+type UnderSets<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// The warning, already translated, for a free chord waiting in a shortcut cell ([`CellEdit::Pending`]); `None`
+/// shows none.
+pub type PendingNote = Box<dyn Fn(&CommandDef, &Binding) -> Option<String>>;
+
 /// How the dialog looks and behaves. [`Options::default`] gives the defaults noted on each field;
 /// set fields on it, or with [`Options::with`].
 #[non_exhaustive]
@@ -335,6 +373,15 @@ pub struct Options {
     /// [`Layout::Table`]: how the body is arranged. The keymap, the `accept` rule, the conflict mode
     /// and undo are the same in every layout.
     pub layout: Layout,
+    /// [`UndoButtons::History`]: how the footer offers undo.
+    pub undo: UndoButtons,
+    /// [`CellEdit::Immediate`]: what a chord pressed into a row's shortcut cell does.
+    pub cell_edit: CellEdit,
+    /// With [`CellEdit::Pending`]: the app's warning for a free chord waiting in a shortcut cell.
+    pub pending_note: Option<PendingNote>,
+    /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
+    /// cell is being edited.
+    pub instructions: Option<String>,
 }
 
 impl Default for Options {
@@ -361,6 +408,10 @@ impl Default for Options {
             summary: true,
             accept: None,
             layout: Layout::Table,
+            undo: UndoButtons::History,
+            cell_edit: CellEdit::Immediate,
+            pending_note: None,
+            instructions: None,
         }
     }
 }
@@ -423,6 +474,7 @@ pub struct ShortcutsDialog<'a> {
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
     holds: Option<&'a mut HoldSetting>,
+    under_sets: Option<UnderSets<'a>>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
@@ -435,7 +487,15 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// A dialog editing `keymap`; without further builder calls it has no sets and default options.
     pub fn new(keymap: &'a mut Keymap) -> Self {
-        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None }
+        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None, under_sets: None }
+    }
+
+    /// The app's own controls under the set row, drawn by `draw` on each pass of the shortcuts page: a setting about
+    /// the keys that the dialog does not edit itself (one the app reads at its next launch, say). They are not drawn
+    /// on an app tab, during an import review or in [`Layout::CommandLists`]. The app keeps and saves what they change.
+    pub fn under_sets(mut self, draw: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.under_sets = Some(Box::new(draw));
+        self
     }
 
     /// Shows and edits named sets.
@@ -451,7 +511,9 @@ impl<'a> ShortcutsDialog<'a> {
     /// hold shortcuts in the Hold column. In [`ConflictMode::Ask`], a conflict leaves the old binding in place
     /// until the user confirms. Hosts can use [`ConflictMode::Steal`] or [`ConflictMode::Keep`] for immediate
     /// handling. Replacing a shortcut with an equivalent trigger leaves it alone. A replacement that changes
-    /// the shortcut can be undone in one step. `Err` says why the field was refused.
+    /// the shortcut can be undone in one step. `pressed`, `assign`, `remove` and `replace` are refused when the
+    /// user could not edit a shortcut: in a read-only dialog, while a prompt, review or recording is open, or on an
+    /// app tab. `Err` says why the field was refused.
     pub fn set_json_field(self, ui: &Ui, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
         use craft_ui::dialog::FieldRefusal;
         let rejects = || FieldRefusal::Rejects(value).message(field);
@@ -470,13 +532,16 @@ impl<'a> ShortcutsDialog<'a> {
                     state.select_row(&command.ok_or_else(rejects)?);
                 }
                 "pressed" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
                     let trigger = Trigger::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
                     let command = state.selected.clone().ok_or_else(inactive)?;
                     state.set_field(env, command, trigger);
                 }
                 "assign" => match value {
                     serde_json::Value::Bool(true) => {
-                        if state.field.is_none() {
+                        if !state.can_edit(env) || state.field.is_none() {
                             return Err(inactive());
                         }
                         state.assign_field(env);
@@ -486,6 +551,9 @@ impl<'a> ShortcutsDialog<'a> {
                     _ => return Err(rejects()),
                 },
                 "remove" => {
+                    if !state.can_edit(env) {
+                        return Err(inactive());
+                    }
                     let wanted = Binding::parse(value.as_str().ok_or_else(rejects)?).map_err(|_| rejects())?;
                     let command = state.selected.clone().ok_or_else(inactive)?;
                     if !env.keymap.bindings(&command).contains(&wanted) {
@@ -495,7 +563,7 @@ impl<'a> ShortcutsDialog<'a> {
                     state.edit_result()?;
                 }
                 "replace" => {
-                    if !env.options.editable || !state.is_showing() || state.modal() || state.is_recording() || env.has_app_tab(state.tab) {
+                    if !state.can_edit(env) {
                         return Err(inactive());
                     }
                     let command = state.selected.clone().ok_or_else(inactive)?;
@@ -540,8 +608,15 @@ impl<'a> ShortcutsDialog<'a> {
                 &fallback
             }
         };
-        let mut env =
-            Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say, holds: self.holds };
+        let mut env = Env {
+            keymap: self.keymap,
+            sets: self.sets,
+            options,
+            tabs: self.tabs.as_deref_mut().map(pages::shorten),
+            text: say,
+            holds: self.holds,
+            under_sets: self.under_sets.as_deref_mut().map(state::shorten_draw),
+        };
         f(&mut env)
     }
 
@@ -598,6 +673,11 @@ const READ_ONLY_HEIGHT: f32 = 480.0;
 enum Act {
     Undo,
     Redo,
+    /// [`UndoButtons::Toggle`]'s one button, reading Redo when `redoes`, else Undo. A footer label is fixed for its
+    /// pass, so the button acts only while the last change still steps the way it reads.
+    Toggle {
+        redoes: bool,
+    },
     ResetAll,
     Summarize,
     Ok,
@@ -607,7 +687,7 @@ enum Act {
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run.
-fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
+fn footer(env: &Env<'_>, state: &DialogState) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
     let mut acts = Vec::new();
     let mut add = |act: Act, label: String, role: DialogRole, stays_open: bool| {
@@ -623,8 +703,14 @@ fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
         return (buttons, acts);
     }
     if editable {
-        add(Act::Undo, word!(env, undo), DialogRole::Other, true);
-        add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+        match env.options.undo {
+            UndoButtons::Toggle if state.toggle_redoes() => add(Act::Toggle { redoes: true }, word!(env, redo), DialogRole::Other, true),
+            UndoButtons::Toggle => add(Act::Toggle { redoes: false }, word!(env, undo), DialogRole::Other, true),
+            UndoButtons::History => {
+                add(Act::Undo, word!(env, undo), DialogRole::Other, true);
+                add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+            }
+        }
         add(Act::ResetAll, word!(env, reset_all_more), DialogRole::Other, true);
     }
     // With sets, Summarize… is in the set row, which a read-only dialog does not show.
@@ -652,7 +738,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }
-    let (buttons, acts) = footer(env);
+    let (buttons, acts) = footer(env, state);
     let enter = env.options.enter_is_ok && !state.modal() && !state.is_recording();
     let title = env.title();
     let mut open = true;
@@ -681,6 +767,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
                 button.set_enabled(match act {
                     Act::Undo => idle && state.can_undo(),
                     Act::Redo => idle && state.can_redo(),
+                    Act::Toggle { redoes } => idle && state.can_toggle() && state.toggle_redoes() == *redoes,
                     Act::ResetAll => idle && !env.keymap.overrides().is_empty(),
                     Act::Ok | Act::Close => idle,
                     Act::Cancel => idle,
@@ -696,12 +783,25 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         .show(ui, |ui, cx| {
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
-            while let Some(step) = cx.take_step(!state.modal() && state.can_undo(), !state.modal() && state.can_redo()) {
+            let redoes = state.toggle_redoes();
+            loop {
+                // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
+                let (undo, redo) = match env.options.undo {
+                    UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
+                    UndoButtons::History => (state.can_undo(), state.can_redo()),
+                };
+                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let Some(step) = cx.take_step(undo, redo) else { break };
+                // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
-                    Step::Undo => state.undo(env),
-                    Step::Redo => state.redo(env),
+                    Step::Undo if undo => state.undo(env),
+                    Step::Redo if redo => state.redo(env),
                     _ => {}
                 }
+            }
+            // The toggling button's label was fixed before the keys flipped it: show the new one on the next pass.
+            if state.toggle_redoes() != redoes {
+                cx.wake_at(cx.now());
             }
             view::body(ui, cx, env, state);
             if state.change_pending() {
@@ -713,6 +813,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     match picked.and_then(|at| acts.get(at)) {
         Some(Act::Undo) => state.undo(env),
         Some(Act::Redo) => state.redo(env),
+        Some(Act::Toggle { redoes }) if state.toggle_redoes() == *redoes => state.toggle(env),
+        Some(Act::Toggle { .. }) => {}
         Some(Act::ResetAll) => state.ask_reset_all(),
         Some(Act::Summarize) => state.summarize(env),
         Some(Act::Ok | Act::Close) => state.ok(env),

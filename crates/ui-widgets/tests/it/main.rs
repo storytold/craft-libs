@@ -29,13 +29,17 @@ pub(crate) mod pickers;
 pub(crate) mod picture;
 pub(crate) mod popover;
 pub(crate) mod runtime;
+pub(crate) mod segmented;
 
+pub(crate) mod shrinking_tab_look;
 pub(crate) mod suite_rtl;
 pub(crate) mod suite_rules;
 pub(crate) mod suite_title;
+pub(crate) mod tab_underline;
 pub(crate) mod table;
 pub(crate) mod tabs;
 pub(crate) mod text;
+pub(crate) mod text_tab_look;
 pub(crate) mod tile_grid;
 pub(crate) mod value_drag;
 pub(crate) mod values;

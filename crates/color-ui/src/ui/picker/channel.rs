@@ -5,15 +5,16 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{Axis, Metrics, PartKey, PressPhase, Sense};
-use craft_theme::{Channel, ColorModel, Srgba};
+use craft_theme::{Channel, ChannelPrecision, ColorModel, Srgba};
 use craft_ui::contract::{
     Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, GlyphLabel, LabelKind, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _, Role,
     Show as _, ShowContainer as _, SideLabel, Sizing,
 };
-use craft_ui::form::{Field, SliderField, SliderFieldLayout};
+use craft_ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::memory::sub;
 use craft_ui::runtime::pointer;
 use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_ui::value_drag::{SliderThumb, TrackFace};
@@ -29,15 +30,35 @@ pub struct ChannelRule {
     pub step: f64,
     /// The decimals the number field shows.
     pub decimals: u8,
+    /// Whether number edits keep exact finite f32 values; false for the built-in rules.
+    pub round_trip_f32: bool,
+    /// An explicit visual track range; numeric edits still use `range`.
+    pub track_range: Option<RangeInclusive<f64>>,
 }
 
 impl ChannelRule {
     /// The alpha row's rule: 0 to 100 %, whole percents.
-    pub const ALPHA: ChannelRule = ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0 };
+    pub const ALPHA: ChannelRule =
+        ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+
+    /// The rule of `model`'s channel, including its opt-in numeric precision.
+    pub fn in_model(model: &dyn ColorModel, channel: &Channel) -> Self {
+        Self {
+            round_trip_f32: model.channel_precision() == ChannelPrecision::Float32,
+            track_range: model.channel_track_range().map(|(low, high)| f64::from(low)..=f64::from(high)),
+            ..Self::of(channel)
+        }
+    }
 
     /// The rule of `channel`.
     pub fn of(channel: &Channel) -> ChannelRule {
-        ChannelRule { range: f64::from(channel.min)..=f64::from(channel.max), step: f64::from(channel.step), decimals: channel.decimals }
+        ChannelRule {
+            range: f64::from(channel.min)..=f64::from(channel.max),
+            step: f64::from(channel.step),
+            decimals: channel.decimals,
+            round_trip_f32: false,
+            track_range: None,
+        }
     }
 }
 
@@ -149,7 +170,8 @@ impl Component for TrackRamp {
     }
 }
 
-/// The slider and number field of a channel, over `value`, with `track` colours on the groove.
+/// The slider and number field of a channel, over `value`, with `track` colours on the groove. The field shows the
+/// decimals the rule declares, a percent channel too ("67", not the percent look's "66.7").
 pub(crate) fn channel_slider<'a>(
     name: Label,
     value: Bind<'a, f64>,
@@ -157,7 +179,12 @@ pub(crate) fn channel_slider<'a>(
     unit: ChannelUnit,
     track: Option<(Vec<Srgba>, bool)>,
 ) -> SliderField<'a> {
-    let field = SliderField::new(name, value, rule.range.clone()).step(rule.step);
+    let range = rule.track_range.as_ref().unwrap_or(&rule.range).clone();
+    let field = SliderField::new(name, value, range)
+        .step(rule.step)
+        .field_decimals(FieldDecimals::Fixed(usize::from(rule.decimals)))
+        .round_trip_f32(rule.round_trip_f32);
+    let field = if rule.track_range.is_some() { field.numeric_range(rule.range.clone()) } else { field };
     let field = match unit {
         ChannelUnit::None => field,
         ChannelUnit::Percent => field.unit_kind(UnitKind::Percent),
@@ -172,7 +199,8 @@ pub(crate) fn channel_slider<'a>(
 
 /// One channel on one line, as Photoshop's Color panel draws it: the label at the start (the channel's short label
 /// where one is given, "C"), which scrubs the value, the slider over the channel's colours with the pointer under its
-/// track, and the number field with its unit at the end, as wide as its widest value.
+/// track, and the number field with its unit at the end, as wide as its widest value, showing the channel's declared
+/// decimals.
 #[derive(craft_ui::contract::Pattern)]
 pub struct ChannelRow<'a> {
     label: Label,
@@ -349,23 +377,22 @@ impl Component for UnitsCell {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let first = cx.id.with("units-first-click");
-        let ctx = &cx.response.ctx;
+        let first = sub(cx.core.id, "units-first-click");
         // A press off the cell ends the cell's click run, even when it starts a new count that the next click on the
         // cell continues.
-        if pointer::frame(ctx).press.is_some_and(|press| !cx.response.rect.contains(press.origin)) {
-            ctx.data_mut(|data| data.remove::<(f64, u32)>(first));
+        if pointer::frame(&cx.response.ctx).press.is_some_and(|press| !cx.response.rect.contains(press.origin)) {
+            *cx.core.memory.shown::<Option<(f64, u32)>>(first) = None;
         }
         let PressPhase::Release { start, click: true, .. } = cx.part(UNITS).press.phase else { return };
         // The click count also counts a press just beside the cell, on the number field, so a click is the second of a
         // double click only when the click just before it, by the count, was a click on this cell.
-        let earlier = ctx.data(|data| data.get_temp::<(f64, u32)>(first));
+        let earlier = *cx.core.memory.shown::<Option<(f64, u32)>>(first);
         let follows = earlier.is_some_and(|(time, clicks)| start.clicks == clicks + 1 && start.time - time <= MULTI_CLICK_TIME);
         if start.clicks >= 2 && follows {
             self.double_clicked = true;
-            ctx.data_mut(|data| data.remove::<(f64, u32)>(first));
+            *cx.core.memory.shown::<Option<(f64, u32)>>(first) = None;
         } else {
-            ctx.data_mut(|data| data.insert_temp(first, (start.time, start.clicks)));
+            *cx.core.memory.shown::<Option<(f64, u32)>>(first) = Some((start.time, start.clicks));
         }
     }
 

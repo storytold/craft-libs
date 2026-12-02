@@ -172,3 +172,21 @@ fn a_tabbed_document_dialog_aligns_its_fields_and_fills_the_width() {
     );
     assert!(title.width() > 300.0, "the fields fill the dialog: {title:?}");
 }
+
+/// In a document dialog whose captions share a column, a radio row with its options in a row keeps its caption in that
+/// column, before the options, as production's Orientation row does.
+#[trial]
+fn a_radio_row_in_a_row_keeps_its_caption_in_a_shared_caption_column() {
+    use craft_ui::patterns::form_dialogs::ParamKind;
+    let mut fixture = Fixture::new(|ui| {
+        let mut fields = DialogFields::new();
+        let orient = ParamKind::radio(vec![("portrait".into(), "Portrait".into()), ("landscape".into(), "Landscape".into())], None);
+        let rows = vec![Param::number("w", "Width", 1.0, 1.0, 0), Param::new("orient", "Orientation", orient).options_in_row()];
+        ParamDialog::new("size", "Slide Size", rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.room(vec2(900.0, 700.0));
+    fixture.settle();
+    let (orientation, width, portrait) = (caption(&fixture, "Orientation"), caption(&fixture, "Width"), rect_of(&fixture, "Portrait"));
+    assert!((orientation.min.x - width.min.x).abs() < 0.5, "the caption stands in the caption column: {orientation:?} {width:?}");
+    assert!(portrait.min.x >= orientation.max.x, "the options follow the caption: {portrait:?} {orientation:?}");
+}
