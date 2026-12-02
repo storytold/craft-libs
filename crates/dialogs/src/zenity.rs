@@ -10,9 +10,9 @@
 //!
 //! The parent: zenity 4 cannot be attached to another program's window (its `--attach` does nothing). With an X11
 //! parent the crate makes the box a dialog of the app window itself ([`owner`]), which the window manager places over
-//! the app window, keeps over it and leaves off the taskbar. zenity 3 also takes `--attach`. On Wayland nothing can
-//! name another program's window as the parent, so a message box asked there is a window of its own, marked modal; the
-//! framework's prompts stay in the window there instead (`service`).
+//! the app window, keeps over it and leaves off the taskbar. zenity 3 also takes `--attach`. In a Wayland session zenity
+//! opens on Wayland, where it can't be given the app window as its parent, so a message box asked there is a window of
+//! its own; the framework's prompts stay in the window there instead (`service`).
 
 use crate::{Answer, Message, MessageButtons, MessageLevel, MessageResult};
 
@@ -87,8 +87,8 @@ pub(crate) fn answer(buttons: &MessageButtons, status: Option<i32>, output: &str
 }
 
 /// Shows `m` with zenity and waits for the answer; `closed` set from outside closes the box (its answer is then
-/// `Unavailable`, which nobody reads). With an X11 parent the box becomes a dialog of the parent if it maps within
-/// [`OWN_WITHIN`]; after that it stays a window of its own.
+/// `Unavailable`, which nobody reads). With an X11 parent the box shows only as a dialog of the parent: if it isn't one
+/// within [`OWN_WITHIN`], or zenity ends before it is, zenity is stopped and the answer is `Unavailable`.
 pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &std::sync::atomic::AtomicBool) -> Answer {
     let mut command = std::process::Command::new("zenity");
     command.args(args(m, parent_xid));

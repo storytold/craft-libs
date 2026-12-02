@@ -126,9 +126,9 @@ pub(crate) enum Route {
 
 /// The Wayland rule, kept here alone: a prompt shows as zenity's box only in an X11 session with an app window that
 /// isn't a Wayland one, where the crate can make the box a dialog of the window. In a Wayland session the prompts stay
-/// in the window, XWayland windows included: zenity opens on Wayland there, and no Wayland protocol lets one program
-/// name another program's window as its parent (in a GNOME session the box opened at the screen's centre and fell
-/// behind the app window at a click). A route for Wayland changes this function.
+/// in the window, XWayland windows included: zenity opens on Wayland there, and zenity can't be given another
+/// program's window as its parent (in a GNOME session the box opened at the screen's centre and fell behind the app
+/// window at a click). A route for Wayland changes this function.
 pub(crate) fn route(x11_session: bool, parent_on_wayland: bool) -> Route {
     if x11_session && !parent_on_wayland { Route::X11Box } else { Route::InWindow }
 }

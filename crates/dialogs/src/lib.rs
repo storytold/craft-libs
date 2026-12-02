@@ -19,8 +19,7 @@
 //! dialog is a modal owned by the parent window. On Linux and the BSDs the file dialogs are the
 //! desktop portal's, owned by the parent window, and a message box is zenity's: with an X11
 //! parent in an X11 session the crate makes it a dialog of the parent window, and in a Wayland
-//! session it is a window of its own, marked modal (zenity 4 cannot be attached to another program's
-//! window). The
+//! session it is a window of its own (zenity 4 cannot be attached to another program's window). The
 //! framework's prompts show as one only in an X11 session with an X11 parent; in a Wayland session,
 //! XWayland windows included, they stay in the window.
 #![warn(missing_docs)]
