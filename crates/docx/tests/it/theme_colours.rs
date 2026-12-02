@@ -533,3 +533,29 @@ fn a_shading_cleared_in_place_shows_what_it_saves() {
     assert_eq!(shown, shading(&mut again), "shown as saved");
     assert_eq!(shown, Some(Rgb(0xF2, 0xE6, 0xA0)), "the character style's shading");
 }
+
+/// A table style part whose only property is a shading that paints nothing, in a theme colour,
+/// keeps that shading in Word 2003 XML, which has no theme colours: the style writer doesn't drop
+/// the part before its shading is written. A part whose themed shading was cleared in place, its
+/// record left behind, sets nothing and is left out. (From the independent review's probe.)
+#[test]
+fn word_2003_xml_keeps_a_table_style_part_whose_only_shading_paints_nothing() {
+    use craft_wordmodel::styles::TablePart;
+    let part = |kind: &str, shd: &str| format!(r#"<w:tblStylePr w:type="{kind}"><w:tcPr>{shd}</w:tcPr></w:tblStylePr>"#);
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="table" w:styleId="SyntheticTableParts"><w:name w:val="Synthetic Table Parts"/>{}{}</w:style>"#,
+        part("firstRow", r#"<w:shd w:val="clear" w:color="auto" w:themeColor="accent1" w:fill="auto"/>"#),
+        part("lastRow", r#"<w:shd w:val="clear" w:fill="445566" w:themeFill="accent2"/>"#),
+    );
+    let mut d = craft_docx::read(&package("<w:p/>", &styles, true)).unwrap();
+    let table = std::sync::Arc::make_mut(&mut d.styles).get_mut("SyntheticTableParts").and_then(|s| s.table.as_mut()).expect("the table style");
+    let mut cleared = table.part(TablePart::LastRow);
+    cleared.fill = None;
+    table.set_part(TablePart::LastRow, cleared);
+    let root = craft_xml::parse(&craft_docx::write_wordml2003(&d).unwrap()).unwrap();
+    let style = root.descendants().find(|s| s.name == "w:style" && s.attr("w:styleId") == Some("SyntheticTableParts")).expect("the table style");
+    let shd =
+        |kind: &str| style.children("w:tblStylePr").find(|p| p.attr("w:type") == Some(kind)).map(|p| p.path(&["w:tcPr", "w:shd"]).map(colour_attrs));
+    assert_eq!(shd("firstRow"), Some(Some(attrs(&[("w:val", "clear"), ("w:color", "auto"), ("w:fill", "auto")]))), "no shading, stated");
+    assert_eq!(shd("lastRow"), None, "left out: a record left behind");
+}
