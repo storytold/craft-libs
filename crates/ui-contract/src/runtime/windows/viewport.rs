@@ -47,13 +47,28 @@ pub(crate) struct ViewportOpen<'a> {
 /// resizable window's size goes out only to open it (`ViewportOpen::follows_size`).
 pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: impl FnMut(&mut Ui)) {
     let viewport = viewports::viewport_id(open.id);
+    shared(ctx, |shared| {
+        if !shared.shown.contains(&viewport) {
+            shared.shown.push(viewport);
+        }
+    });
     let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.seen.is_some());
     let (size, pos) = saved_geometry(ctx, open, opened).map_or((open.size, None), |(size, pos)| (Some(size), pos));
-    let pos = pos.or(open.position);
-    if opened {
-        keep_placed(ctx, viewport, pos, size.filter(|_| open.follows_size));
-    }
     let spec = open.spec;
+    let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
+    let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
+        let owner = viewports::current(ctx);
+        let owner_rect = owner.inner.or(owner.outer);
+        let display = super::host::monitor_of(ctx, &owner).map(|monitor| monitor.points_at(monitor.scale));
+        dialog_position(owner_rect, display, size, pos)
+    } else {
+        pos.or(open.position)
+    };
+    if opened {
+        // A remembered position initializes a dialog once. Sending it back during an OS drag pins the window.
+        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size));
+    }
+    let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
     let (chrome, captions) = frame_of_spec(ctx, spec);
@@ -64,6 +79,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.resizable = Some(open.resizable);
         record.min_size = open.limits.0;
         record.moved_by_app = open.moved_by_app;
+        record.cancel_to = cancel_to;
         record.awaiting_first_paint |= spec.shown_after_first_paint && record.facts.is_none();
         if record.title.as_deref() != Some(open.title) {
             record.title = Some(open.title.to_owned());
@@ -104,6 +120,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         active: spec.takes_focus,
         passes_pointer: spec.passes_pointer,
         app_id: &app,
+        x11_type: x11_window_type(spec.kind),
     };
     viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
@@ -196,7 +213,48 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     });
     if let Some(opener) = closed.flatten() {
         act(ctx, opener, WindowAction::Focus);
+        let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| shared.focus_handoff = Some(due));
     }
+}
+
+/// On first open put an unplaced dialog on its owner's display and keep its saved spot on that display.
+pub(crate) fn dialog_position(owner: Option<Rect>, display: Option<Rect>, size: Option<Vec2>, saved: Option<Pos2>) -> Option<Pos2> {
+    let (Some(owner), Some(size)) = (owner, size) else { return saved };
+    if saved.is_some_and(|p| display.is_none_or(|screen| screen.contains(p + size * 0.5))) {
+        return saved;
+    }
+    let at = owner.center() - size * 0.5;
+    Some(display.map_or(at, |screen| at.clamp(screen.min, screen.min.max(screen.max - size))))
+}
+
+/// The X11 window type of a window of `kind`. A tiling window manager floats a utility or dialog window over the main
+/// window and tiles a normal one beside it.
+pub(crate) fn x11_window_type(kind: WindowKind) -> egui::X11WindowType {
+    match kind {
+        WindowKind::Tool => egui::X11WindowType::Utility,
+        WindowKind::Dialog => egui::X11WindowType::Dialog,
+        _ => egui::X11WindowType::Normal,
+    }
+}
+
+/// The size a window of `kind` reopens at from its saved size `saved`: within the container's `limits`, and a tool
+/// window no larger than its owner's inner size `owner` where that is known. A tiling window manager that tiled the
+/// window records the tile's size.
+pub(crate) fn restored_size(kind: WindowKind, saved: Vec2, limits: (Option<Vec2>, Option<Vec2>), owner: Option<Vec2>) -> Vec2 {
+    let mut size = saved;
+    if let Some(max) = limits.1 {
+        size = size.min(max);
+    }
+    if kind == WindowKind::Tool
+        && let Some(owner) = owner
+    {
+        size = size.min(owner);
+    }
+    if let Some(min) = limits.0 {
+        size = size.max(min);
+    }
+    size
 }
 
 /// Fits saved geometry to the current display layout once, before the viewport opens.
@@ -207,6 +265,11 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         saved
     } else {
         let min = open.limits.0.map_or([1.0; 2], Into::into);
+        let owner = viewports::current(ctx);
+        let owner_size = owner.inner.or(owner.outer).map(|rect| rect.size());
+        let size = restored_size(open.spec.kind, saved.normal.size.into(), open.limits, owner_size);
+        let mut saved = saved;
+        saved.normal.size = size.into();
         let defaults = Defaults::new(saved.normal.size, min).with_no_position(!positions);
         place(Some(&saved), &monitors(ctx), None, &defaults)
     };
@@ -225,8 +288,8 @@ pub(crate) fn take_close_request(ctx: &Context, id: Id) -> bool {
 
 /// Whether container `id` shows in an OS window that has not reported its place yet: its body lays out in room the OS
 /// has not given, so what it takes there is no size of its content.
-pub(crate) fn unplaced(ctx: &Context, id: Id) -> bool {
-    super::mount_window(ctx, id)
+pub(crate) fn unplaced(ctx: &Context, id: Id, spec: Option<&super::WindowSpec>) -> bool {
+    super::mount_window(ctx, id, spec)
         && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && record.seen.is_none())
 }
 

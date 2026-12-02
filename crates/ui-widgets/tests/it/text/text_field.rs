@@ -1,22 +1,112 @@
 //! `TextField`: the search form's clear part empties the text; a multi-line field grows to `max_lines` or fills its
-//! room and scrolls its text inside; a bound caret goes both ways.
+//! room and scrolls its text inside; a bound caret goes both ways; the wheel over a focused field or check box scrolls
+//! the form around it, and a focused number field or range still takes it.
 
 use craft_behavior::PartKey;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, pointer, trial};
-use craft_ui::text::TextField;
-use egui::{Id, Key, Modifiers, Rect, Vec2};
+use craft_ui::text::{NumberField, TextField};
+use egui::{Id, Key, Modifiers, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const CLEAR: PartKey = PartKey::new("clear");
+
+/// Real deletions keep reaching the text part, and an empty-field request is consumed only by an opted-in field.
+#[trial]
+fn a_reporting_field_takes_backspace_only_while_empty() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let reports = Rc::new(Cell::new(0usize));
+    let enabled = Rc::new(Cell::new(true));
+    let left = Rc::new(Cell::new(false));
+    let (value, seen, option, remaining) = (text.clone(), reports.clone(), enabled.clone(), left.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = value.borrow_mut();
+        let field = TextField::new("Text", Bind::bound(&mut *text));
+        let out = if option.get() { field.reports_empty_backspace() } else { field }.show(ui);
+        let backspace = craft_behavior::Intent::delete(false, craft_behavior::Granularity::Unit);
+        if craft_ui::runtime::keys::intents_of(ui.ctx(), Some(out.response.id), false).untaken(&backspace) {
+            remaining.set(true);
+        }
+        if out.empty_backspace {
+            seen.set(seen.get() + 1);
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show the enclosing editor after an empty Backspace");
+        }
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).type_text("ab");
+    let typed = text.borrow().clone();
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().len() < typed.len(), "the first press deletes text");
+    assert_eq!(reports.get(), 0, "a deletion does not request an enclosing edit");
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().is_empty());
+    assert_eq!(reports.get(), 0, "deleting the final character is still a text edit");
+    left.set(false);
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "an empty press reports once, including a second pass inside the frame");
+    assert!(!left.get(), "the reporting field consumed the intent");
+    enabled.set(false);
+    fixture.settle();
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "the ordinary field reports nothing");
+    assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
+}
 
 /// Half a point: rects compared across passes may round apart by that much.
 const SNAP: f32 = 0.5;
 
 /// The room a filling field is shown in.
 const ROOM: Vec2 = Vec2::new(320.0, 240.0);
+
+/// A field reused for a second object with the same text drops the first object's unfinished draft when its edit
+/// target changes, so leaving the field commits nothing; without an edit target the draft stays and commits there.
+#[trial]
+fn changing_a_multiline_edit_target_retires_its_draft_without_moving_focus() {
+    for configured in [true, false] {
+        let active = Rc::new(Cell::new(0usize));
+        let values = Rc::new(RefCell::new(["starting note".to_owned(), "starting note".to_owned()]));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (shown_target, shown_values, shown_id) = (active.clone(), values.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let target = shown_target.get();
+            let mut values = shown_values.borrow_mut();
+            let field = TextField::new("Note", Bind::given(values[target].clone())).lines(3);
+            let field = if configured { field.edit_target(target) } else { field };
+            let out = field.show(ui);
+            shown_id.set(out.response.id);
+            if let Some(value) = out.events.committed() {
+                values[target] = value.clone();
+            }
+            TextField::new("Other", Bind::given(String::new())).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("unfinished note").settle();
+        let focus = fixture.focused_stop().expect("the note has focus");
+        assert!(fixture.texts().iter().any(|text| text.text == "unfinished note"));
+        assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+
+        active.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some(focus), "switching edit targets keeps keyboard focus");
+        let retained = fixture.texts().iter().any(|text| text.text == "unfinished note");
+        assert_eq!(retained, !configured, "the previous TextField target's draft still shows");
+        if configured {
+            assert_eq!(fixture.tree().value(id.get()), Some("starting note"), "the field's node reads the new target's text");
+        }
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&other).settle();
+        if configured {
+            assert_eq!(&*values.borrow(), &["starting note", "starting note"]);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("new note").settle();
+            fixture.click(&other).settle();
+            assert_eq!(&*values.borrow(), &["starting note", "new note"]);
+        } else {
+            assert_eq!(&*values.borrow(), &["starting note", "unfinished note"]);
+        }
+    }
+}
 
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's
 /// edges when it is taller.
@@ -191,6 +281,41 @@ fn a_capped_field_grows_to_its_lines_then_scrolls_with_the_caret_in_view() {
     assert!((rect.get().height() - field.height()).abs() <= SNAP, "the wheel leaves the field's height alone");
 }
 
+/// A wrapping field (`wraps`) holds one paragraph at one line and grows as its text wraps at its width, where a
+/// one-line field keeps its one line and cuts the text; Enter breaks its line.
+#[trial]
+fn a_wrapping_field_grows_from_one_line_with_its_wrapped_text() {
+    let long = "Charged particles from the sun meet the magnetic field and glow green and red high over the poles. ".repeat(3);
+    let height = |text: &str, wraps: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let (seen, text) = (rect.clone(), text.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Slide text", Bind::given(text.clone()));
+            seen.set(if wraps { field.wraps() } else { field.lines(1) }.show(ui).response.rect);
+        });
+        fixture.settle();
+        rect.get().height()
+    };
+    let (short, tall, cut) = (height("Aurora", true), height(&long, true), height(&long, false));
+    assert!(tall > 2.0 * short, "the wrapping field grows with its wrapped lines: {short} to {tall}");
+    assert!((cut - height("Aurora", false)).abs() <= SNAP, "a one-line field keeps its height: {cut}");
+
+    let text = Rc::new(RefCell::new(String::from("One")));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Slide text", Bind::bound(&mut *shown.borrow_mut())).wraps().show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    fixture.key(Key::End, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.type_text("Two");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(text.borrow().lines().count(), 2, "Enter breaks the line of a wrapping field: {:?}", text.borrow());
+}
+
 /// A multi-line field sized `Sizing::Fill` takes the room it is offered, with no regard for `max_lines` or its text's
 /// height, and its text scrolls inside it with the caret's line in view.
 #[trial]
@@ -296,4 +421,360 @@ fn the_clear_part_empties_the_field_in_the_pass_of_its_click() {
     fixture.access(AccessActionKind::Click, &clear);
     assert_eq!(text.borrow().as_str(), "", "the click emptied the text");
     assert_eq!(fixture.tree().value(id.get()), Some(""), "the field reads empty in the pass of the click");
+}
+
+/// A 200 × 120 form: `first`, then twenty text fields, in a scrolling stack a 100-point room caps, so the fields
+/// overflow it.
+fn scrolling_form(mut first: impl FnMut(&mut Ui) + 'static) -> Fixture {
+    let texts = Rc::new(RefCell::new(vec![String::new(); 20]));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().room_height(100.0).show(ui, |ui, _| {
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                first(ui);
+                for (row, text) in texts.borrow_mut().iter_mut().enumerate() {
+                    TextField::new(format!("Field {row}"), Bind::bound(text)).id_salt(row).show(ui);
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(200.0, 120.0)).settle();
+    fixture
+}
+
+/// The wheel over a focused single-line text field, which has nothing to scroll or step, scrolls the form around it,
+/// as native fields do; a focused number field under the pointer still steps by the wheel and keeps the form still.
+#[trial]
+fn the_wheel_over_a_focused_text_field_scrolls_the_form_around_it() {
+    let name = Rc::new(RefCell::new(String::new()));
+    let shown = Rc::clone(&name);
+    let mut fixture = scrolling_form(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *shown.borrow_mut())).id_salt("name").show(ui);
+    });
+    let field = fixture.by_label("Name").expect("the Name field");
+    fixture.click(&field).settle();
+    assert!(fixture.focused_stop().is_some(), "the click focuses the Name field");
+    fixture.frame(vec![pointer::moved(field.center())]);
+    fixture.frame(vec![pointer::wheel(-40.0)]);
+    fixture.idle(3);
+    let moved = fixture.by_label("Name").expect("the Name field").rect;
+    assert!(moved.top() < field.rect.top() - 1.0, "the wheel scrolls the form, moving the Name field up: {:?} to {moved:?}", field.rect);
+
+    let value = Rc::new(Cell::new(Some(10.0)));
+    let held = Rc::clone(&value);
+    let mut fixture = scrolling_form(move |ui| {
+        let mut current = held.get();
+        NumberField::new("Size", Bind::bound(&mut current)).id_salt("size").range(0.0..=100.0).show(ui);
+        held.set(current);
+    });
+    let field = fixture.by_label("Size").expect("the Size field");
+    fixture.click(&field).settle();
+    fixture.frame(vec![pointer::moved(field.center())]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.idle(3);
+    assert_ne!(value.get(), Some(10.0), "the wheel steps the focused number field");
+    let still = fixture.by_label("Size").expect("the Size field").rect;
+    assert!((still.top() - field.rect.top()).abs() <= SNAP, "and the form stays put: {:?} to {still:?}", field.rect);
+}
+
+/// The wheel over a focused check box, which neither senses nor reads the wheel, scrolls the form around it; a range
+/// slider, which senses the wheel only while focused (`Sense::WHEEL_Y_FOCUSED`), still steps its focused thumb and
+/// keeps the form still.
+#[trial]
+fn the_wheel_over_a_focused_check_box_scrolls_the_form_and_a_focused_range_steps() {
+    use craft_behavior::Mixed;
+    use craft_ui::choice::Checkbox;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::value_drag::RangeSlider;
+
+    let agreed = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&agreed);
+    let mut fixture = scrolling_form(move |ui| {
+        let mut on = shown.get();
+        Checkbox::new(Bind::bound(&mut on)).label("Agree").id_salt("agree").show(ui);
+        shown.set(on);
+    });
+    let check = fixture.by_label("Agree").expect("the Agree check box");
+    fixture.access(AccessActionKind::Focus, &check).settle();
+    assert!(fixture.focused_stop().is_some(), "the check box holds focus");
+    fixture.frame(vec![pointer::moved(check.center())]);
+    fixture.frame(vec![pointer::wheel(-40.0)]);
+    fixture.idle(3);
+    let moved = fixture.by_label("Agree").expect("the Agree check box").rect;
+    assert!(moved.top() < check.rect.top() - 1.0, "the wheel scrolls the form, moving the check box up: {:?} to {moved:?}", check.rect);
+    assert!(!agreed.get(), "the wheel leaves the check box's value alone");
+
+    let start = (Mixed::Same(20.0), Mixed::Same(80.0));
+    let range = Rc::new(Cell::new(start));
+    let rect = Rc::new(Cell::new(Rect::NOTHING));
+    let (held, seen) = (Rc::clone(&range), Rc::clone(&rect));
+    let mut fixture = scrolling_form(move |ui| {
+        let mut pair = held.get();
+        seen.set(RangeSlider::new(Bind::bound(&mut pair), 0.0..=100.0).label("Hue").id_salt("hue").show(ui).response.rect);
+        held.set(pair);
+    });
+    let slider = rect.get();
+    // A click on the span between the thumbs focuses the nearer one and moves neither.
+    fixture.click_at(slider.center()).settle();
+    assert!(fixture.focused_stop().is_some_and(|(_, part)| part.is_some()), "the click focuses a thumb");
+    assert_eq!(range.get(), start, "the click moves neither thumb");
+    fixture.frame(vec![pointer::moved(slider.center())]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.idle(3);
+    assert_ne!(range.get(), start, "the wheel steps the focused thumb");
+    assert!((rect.get().top() - slider.top()).abs() <= SNAP, "and the form stays put: {slider:?} to {:?}", rect.get());
+}
+
+/// A field that keeps its text on Escape (`keeps_on_escape`, a live filter's query) commits the typing, lets focus
+/// go and leaves the same Escape to its enclosing scope; it reports the focus loss as `text_lost_focus`.
+#[trial]
+fn a_field_that_keeps_its_text_on_escape_commits_leaves_focus_and_passes_the_escape_on() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let (passed, lost, id) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(false)), Rc::new(Cell::new(Id::NULL)));
+    // What the field reported: the commits and cancels of its events and the passes that reported a submit.
+    let (commits, cancels, submits) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
+    let (shown, scope_saw, lost_seen, field) = (text.clone(), passed.clone(), lost.clone(), id.clone());
+    let (seen_commits, seen_cancels, seen_submits) = (commits.clone(), cancels.clone(), submits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        Stack::new().show(ui, |ui, body| {
+            let out = TextField::new("Filter", Bind::bound(&mut *held)).keeps_on_escape().show(ui);
+            field.set(out.response.id);
+            lost_seen.set(lost_seen.get() || out.text_lost_focus);
+            for event in out.events.iter() {
+                match event {
+                    craft_behavior::EditEvent::Commit { .. } => seen_commits.set(seen_commits.get() + 1),
+                    craft_behavior::EditEvent::Cancel { .. } => seen_cancels.set(seen_cancels.get() + 1),
+                    _ => {}
+                }
+            }
+            seen_submits.set(seen_submits.get() + u32::from(out.submitted));
+            if body.take_cancel() {
+                scope_saw.set(scope_saw.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.type_text("abc");
+    fixture.idle(2);
+    assert!(!lost.get(), "typing loses no focus");
+    let (commits_before, cancels_before) = (commits.get(), cancels.get());
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(*text.borrow(), "abc", "Escape keeps the typed text");
+    assert_eq!(commits.get() - commits_before, 1, "the open typing run commits exactly once");
+    assert_eq!(cancels.get() - cancels_before, 0, "and nothing is cancelled");
+    assert_eq!(submits.get(), 0, "the Escape submits nothing");
+    assert_eq!(passed.get(), 1, "the enclosing scope gets the one Escape");
+    assert_ne!(fixture.focused(), Some(id.get()), "the field lets focus go");
+    assert!(lost.get(), "and reports the focus loss");
+}
+
+/// Without `keeps_on_escape` a plain field keeps its default: Escape over a typing run restores the text from before
+/// it and the field takes that Escape; a search field still clears.
+#[trial]
+fn without_keeps_on_escape_plain_and_search_fields_keep_their_escape() {
+    let (plain, search) = (Rc::new(RefCell::new(String::from("old"))), Rc::new(RefCell::new(String::new())));
+    let passed = Rc::new(Cell::new(0_u32));
+    let (a, b, scope_saw) = (plain.clone(), search.clone(), passed.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut first, mut second) = (a.borrow_mut(), b.borrow_mut());
+        Stack::new().show(ui, |ui, body| {
+            TextField::new("Plain", Bind::bound(&mut *first)).id_salt("plain").select_on_focus().show(ui);
+            TextField::search("Search", Bind::bound(&mut *second)).id_salt("search").show(ui);
+            if body.take_cancel() {
+                scope_saw.set(scope_saw.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.type_text("new");
+    fixture.idle(1);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(*plain.borrow(), "old", "a plain field's Escape restores the text from before the run");
+    assert_eq!(passed.get(), 0, "and the field takes that Escape");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(1);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.type_text("q");
+    fixture.idle(1);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(*search.borrow(), "", "a search field's Escape still clears");
+}
+
+/// `text_lost_focus` reports a real focus loss without an edit, and nothing while the field keeps focus.
+#[trial]
+fn text_lost_focus_reports_a_focus_loss_without_an_edit() {
+    let (first, second) = (Rc::new(RefCell::new(String::from("one"))), Rc::new(RefCell::new(String::from("two"))));
+    let lost = Rc::new(Cell::new(0_u32));
+    let (a, b, seen) = (first.clone(), second.clone(), lost.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextField::new("First", Bind::bound(&mut *a.borrow_mut())).id_salt("first").show(ui);
+        if out.text_lost_focus {
+            seen.set(seen.get() + 1);
+        }
+        TextField::new("Second", Bind::bound(&mut *b.borrow_mut())).id_salt("second").show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(lost.get(), 0, "a focused field reports no loss");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(lost.get(), 1, "Tab off the unedited field reports one loss");
+    assert_eq!(*first.borrow(), "one", "and edits nothing");
+}
+
+/// A field that keeps its text on Escape does so only while it can be edited: one that went read-only in the middle of
+/// a typing run takes Escape as a plain field does, so the run is cancelled, not committed. (A read-only component
+/// refuses every event that carries a value, so the cancel reaches the app as an event and writes nothing back.)
+#[trial]
+fn a_field_that_went_read_only_mid_run_cancels_its_run_on_escape() {
+    let text = Rc::new(RefCell::new(String::from("old")));
+    let read_only = Rc::new(Cell::new(false));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (shown, locked, log, field) = (text.clone(), read_only.clone(), events.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let out = TextField::new("Filter", Bind::bound(&mut *held)).keeps_on_escape().select_on_focus().read_only(locked.get()).show(ui);
+        field.set(out.response.id);
+        log.borrow_mut().extend(out.events.iter().map(|event| match event {
+            craft_behavior::EditEvent::Commit { .. } => "commit",
+            craft_behavior::EditEvent::Cancel { .. } => "cancel",
+            _ => "other",
+        }));
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.type_text("new");
+    fixture.idle(2);
+    assert_eq!(*text.borrow(), "new", "the typing reached the binding");
+    read_only.set(true);
+    fixture.idle(2);
+    events.borrow_mut().clear();
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(!events.borrow().contains(&"commit"), "the run is not committed: {:?}", events.borrow());
+    assert!(events.borrow().contains(&"cancel"), "the run is cancelled: {:?}", events.borrow());
+    // The draft is gone: the field shows the host's value again, not the text typed before the run ended.
+    *text.borrow_mut() = String::from("host");
+    fixture.idle(3);
+    assert_eq!(fixture.tree().value(id.get()), Some("host"), "the field shows the host's value");
+}
+
+/// A kept Escape that closes the popover the field sits in hands focus back to the popover's opener, as any Escape that
+/// closes it does: the field is let go only after the popover's focus restoration has found it holding the focus.
+#[trial]
+fn a_kept_escape_that_closes_its_popover_returns_focus_to_the_opener() {
+    use craft_ui::buttons::Button;
+    use craft_ui::popover::Popover;
+    use craft_ui::testing::contract::clicked;
+    let open = Rc::new(Cell::new(false));
+    let text = Rc::new(RefCell::new(String::new()));
+    let opener_id = Rc::new(Cell::new(Id::NULL));
+    let (shown, held, opener_seen) = (open.clone(), text.clone(), opener_id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Filter options").show(ui);
+        opener_seen.set(opener.response.id);
+        let mut is_open = shown.get();
+        if clicked(&opener) {
+            is_open = !is_open;
+        }
+        Popover::new("Filter", Bind::bound(&mut is_open)).opened_by(&opener).show(ui, |ui, _| {
+            let mut query = held.borrow_mut();
+            TextField::new("Query", Bind::bound(&mut *query)).keeps_on_escape().show(ui);
+        });
+        shown.set(is_open);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Filter options").expect("the opener");
+    fixture.click(&button);
+    fixture.idle(4);
+    assert!(open.get() && fixture.by_label("Query").is_some(), "the popover opened on its field");
+    fixture.type_text("ab");
+    fixture.idle(2);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(6);
+    assert_eq!(*text.borrow(), "ab", "the kept Escape keeps the text");
+    assert!(!open.get(), "the Escape closed the popover");
+    assert_eq!(fixture.focused(), Some(opener_id.get()), "focus returned to the opener");
+}
+
+/// The placeholder colour and the fill under it that an empty field paints, in either look.
+fn placeholder_on_fill(mode: craft_theme::Mode, look: craft_ui::style::FieldLook) -> (egui::Color32, egui::Color32) {
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::search("Search", Bind::given(String::new())).look(look).placeholder("Find a command").show(ui);
+    });
+    fixture.theme(mode, craft_theme::Contrast::Standard).settle();
+    let shapes = fixture.frame_shapes();
+    let hint = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Find a command" => {
+                Some((text.visual_bounding_rect(), text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter()).next()?.color))
+            }
+            _ => None,
+        })
+        .expect("the empty field paints its placeholder");
+    let fill = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() == 255 && rect.rect.contains_rect(hint.0) => Some(rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .expect("the field paints its fill under the placeholder")
+        .fill;
+    (hint.1, fill)
+}
+
+/// A quiet field (a bar's search box) sits on the bar's fill, where the faint placeholder of other fields falls under
+/// the 4.5:1 text contrast: its placeholder reads at 4.5:1 on its own fill in light and dark, and other fields keep
+/// theirs.
+#[trial]
+fn a_quiet_field_placeholder_reads_on_its_fill_and_other_fields_keep_theirs() {
+    use craft_ui::style::FieldLook;
+    let ratio = |a: egui::Color32, b: egui::Color32| {
+        craft_theme::contrast_ratio(craft_theme::Rgba::rgb(a.r(), a.g(), a.b()), craft_theme::Rgba::rgb(b.r(), b.g(), b.b()))
+    };
+    for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+        let (quiet, fill) = placeholder_on_fill(mode, FieldLook::Quiet);
+        let (plain, _) = placeholder_on_fill(mode, FieldLook::Normal);
+        assert!(ratio(quiet, fill) >= 4.5, "{mode:?}: the quiet placeholder reads at {:.2}:1 on its fill", ratio(quiet, fill));
+        assert_ne!(plain, quiet, "{mode:?}: other fields keep their own placeholder colour");
+    }
+}
+
+/// An inline field (an outline's line) paints no box of its own at rest, so its text reads as the text around it; a
+/// normal field paints its fill and edge, and the inline one shows its edge once it holds focus.
+#[trial]
+fn an_inline_field_paints_no_box_until_it_holds_focus() {
+    use craft_ui::style::FieldLook;
+    let boxed = |look: FieldLook, focus: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(TextField::new("Slide title", Bind::given(String::from("Aurora"))).look(look).show(ui).response.rect);
+        });
+        fixture.settle();
+        if focus {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+        }
+        let field = rect.get();
+        fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Rect(painted) => {
+                let near = (painted.rect.min - field.min).length() <= 2.0 && (painted.rect.max - field.max).length() <= 2.0;
+                near && (painted.fill.a() > 0 || (painted.stroke.width > 0.0 && painted.stroke.color.a() > 0))
+            }
+            _ => false,
+        })
+    };
+    assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
+    assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
+    assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }

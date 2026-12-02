@@ -6,8 +6,9 @@ use crate::contract::{Bind, Props as _, Show as _};
 use crate::notices::Notice;
 use crate::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::runtime::env::Label;
-use crate::shell::{RecentFile, RecentList, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
+use crate::shell::{RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::text::TextField;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 use egui::Ui;
@@ -198,10 +199,90 @@ fn start_screen_greeting(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Templates that stand for page sizes: their cards show the pages.
+fn page_templates() -> Vec<Template> {
+    vec![
+        Template::new("letter", "Letter", "612 × 792 pt").page(612.0, 792.0),
+        Template::new("web", "Web 1920×1080", "1920 × 1080 px").page(1920.0, 1080.0),
+        Template::new("phone", "Phone 390×844", "390 × 844 px").page(390.0, 844.0),
+        Template::new("square", "Square 1080×1080", "1080 × 1080 px").page(1080.0, 1080.0),
+    ]
+}
+
+/// The links of the Column stories: a call to action and two plain links.
+fn column_links() -> [StartLink; 3] {
+    [
+        StartLink::url("Join the community", Some(IconId::new("note")), "https://example.com/chat").primary(),
+        StartLink::url("Website", Some(IconId::new("globe")), "https://example.com"),
+        StartLink::url("Source code", Some(IconId::new("open")), "https://example.com/source"),
+    ]
+}
+
+/// The Column page of `files`: title and subtitle, New and Open, the recent rows, the page templates and the links.
+fn column_screen(ui: &mut Ui, files: &[RecentFile]) -> StoryOutput {
+    let (templates, links) = (page_templates(), column_links());
+    let (mut view, mut sort) = (RecentView::default(), RecentSort::default());
+    StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), files)
+        .max_recent(6)
+        .templates(&templates)
+        .templates_title("Start a new file")
+        .links(&links)
+        .layout(StartLayout::Column)
+        .title("Welcome")
+        .subtitle("Make something today.")
+        .links_title("Community")
+        .show(ui)
+        .into()
+}
+
+/// One centred column, with recent files.
+#[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
+fn start_screen_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    column_screen(ui, &plain_files())
+}
+
+/// One centred column with no recent files: no Recent section.
+#[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
+fn start_screen_column_without_files(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    column_screen(ui, &[])
+}
+
 #[story(RecentList<'static>, covers = [], drive = Drive::Never)]
 fn recent_list(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let files = plain_files();
     RecentList::new(&files).now(Some(NOW)).empty("No recent files").show(ui).into()
+}
+
+/// A host-supplied section title and a search field in the section's trailing header region.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_with_header_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    let (query, query_at) = data.value_at("query", String::new());
+    let folded = query.trim().to_lowercase();
+    let files: Vec<RecentFile> = files.into_iter().filter(|file| file.name.to_lowercase().contains(&folded)).collect();
+    RecentList::new(&files)
+        .heading("Presentations")
+        .controls(|ui, _| {
+            let _ = TextField::search("Search for a file", query_at.bind(query)).show(ui);
+        })
+        .now(Some(NOW))
+        .show(ui)
+        .into()
+}
+
+/// `RecentRemove::Always`: every row shows its remove button, not only the hovered or selected one.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_remove_always(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).now(Some(NOW)).remove(RecentRemove::Always).show(ui).into()
+}
+
+/// `RecentList::heading_sections`: the list as a page's own section, its heading in the heading strength with no
+/// rule above it.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_heading_sections(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).heading("Presentations").heading_sections().now(Some(NOW)).show(ui).into()
 }
 
 /// No recent files: the muted line under the heading, at the reading start.

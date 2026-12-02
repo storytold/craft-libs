@@ -1,6 +1,7 @@
 use craft_text::ui::character::{CharacterControls, CharacterRows, CharacterValues, Kerning, Leading};
+use craft_theme::TextSize;
 use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use egui::{Rect, vec2};
 
 #[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
@@ -42,5 +43,124 @@ fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
         for label in ["Baseline shift", "All Caps"] {
             assert_eq!(fixture.by_label(label).is_some(), shown, "{label} shown with {rows:?}");
         }
+    }
+}
+
+/// Edges closer than this are the same edge.
+const EDGE: f32 = 0.5;
+
+#[trial]
+fn character_fields_line_up_in_their_columns_at_every_width_and_text_size() {
+    let families = vec!["Inter".to_owned()];
+    let styles = vec!["Regular".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues {
+            family: Some("Inter".to_owned()),
+            style: Some("Regular".to_owned()),
+            size: Some(12.0),
+            leading: Some(Leading::Auto),
+            kerning: Some(Kerning::Metrics),
+            ..CharacterValues::default()
+        };
+        CharacterControls::new("Character", &values, &families, &styles).show(ui);
+    });
+    let left = ["Font size", "Kerning", "Vertical scale", "Baseline shift"];
+    let right = ["Leading", "Tracking", "Horizontal scale"];
+    let across = ["Font family", "Style"];
+
+    for text_size in [TextSize::Small, TextSize::Large] {
+        fixture.text_size(text_size);
+        for width in [222.0, 300.0, 340.0, 402.0, 520.0] {
+            fixture.room(vec2(width, 900.0)).settle();
+            let at = format!("at {width} pt, {text_size:?} text");
+            let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown {at}")).rect;
+            let same = |a: f32, b: f32| (a - b).abs() <= EDGE;
+            let size = rect("Font size");
+            let leading = rect("Leading");
+            let lined_up = |labels: &[&str], column: Rect| {
+                for label in labels {
+                    let field = rect(label);
+                    assert!(
+                        same(field.left(), column.left()) && same(field.right(), column.right()),
+                        "{label} {field:?} spans its column {column:?} {at}"
+                    );
+                }
+            };
+            let full = Rect::from_x_y_ranges(size.left()..=leading.right(), size.y_range());
+            if size.bottom() <= leading.top() {
+                // One column: every field spans it.
+                lined_up(&left, size);
+                lined_up(&right, size);
+                lined_up(&across, size);
+                assert!(same(rect("Text color").right(), size.right()), "the colour well ends at the column's end {at}");
+            } else {
+                assert!(size.right() <= leading.left(), "the columns do not overlap {at}");
+                lined_up(&left, size);
+                lined_up(&right, leading);
+                lined_up(&across, full);
+                assert!(same(rect("Text color").right(), leading.right()), "the colour well ends at the right column's end {at}");
+            }
+            assert!(full.right() <= size.left() + width + EDGE, "no field runs past the panel {at}");
+            for value in ["12", "Metrics"] {
+                let text = fixture.texts().iter().find(|run| run.text == value).unwrap_or_else(|| panic!("{value} is painted {at}")).clone();
+                assert!(!text.elided && text.clip.expand(EDGE).contains_rect(text.rect), "{value} fits inside its field {at}: {text:?}");
+            }
+        }
+    }
+}
+
+/// The Digits select shows only for an app that passes its digit styles, and a pick reports the app's tag.
+#[trial]
+fn the_digits_select_reports_the_picked_tag() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_text::ui::character::CharacterChange;
+
+    let values = CharacterValues { digits: Some("western".to_owned()), ..CharacterValues::default() };
+    let plain = values.clone();
+    let shown = Fixture::new(move |ui| {
+        CharacterControls::new("Character", &plain, &[], &[]).show(ui);
+    });
+    assert!(shown.by_label("Digits").is_none(), "no Digits row without the app's styles");
+
+    let digits: Vec<(String, String)> = [("western", "Western"), ("devanagari", "Devanagari")].map(|(t, n)| (t.to_owned(), n.to_owned())).to_vec();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let picking = values;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = CharacterControls::new("Character", &picking, &[], &[]).digits(&digits).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.idle(10);
+    let select = fixture.by_label("Digits").expect("the Digits row is shown");
+    fixture.click(&select).idle(10);
+    let entry = fixture.by_label("Devanagari").expect("the app's styles are offered");
+    fixture.click(&entry).idle(10);
+    let picked: Vec<CharacterChange> = edits.borrow().iter().filter_map(|e| e.value().cloned()).collect();
+    assert_eq!(picked, vec![CharacterChange::Digits("devanagari".to_owned())]);
+}
+
+#[trial]
+fn character_scale_menus_apply_the_selected_percentage() {
+    use craft_text::ui::character::CharacterChange;
+    use std::{cell::RefCell, rc::Rc};
+
+    for (label, expected) in
+        [("Vertical scale", CharacterChange::VerticalScale(125.0)), ("Horizontal scale", CharacterChange::HorizontalScale(125.0))]
+    {
+        let picked = Rc::new(RefCell::new(Vec::new()));
+        let sink = picked.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { vertical_scale: Some(121.0), horizontal_scale: Some(100.0), ..CharacterValues::default() };
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+        });
+        fixture.room(vec2(402.0, 800.0)).settle();
+        let field = fixture.by_label(label).expect("scale field").rect;
+        fixture.click_at(egui::pos2(field.right() - 8.0, field.center().y)).settle();
+        let row = fixture.texts().iter().find(|run| run.text == "125").expect("125 percent preset").rect;
+        fixture.click_at(row.center()).settle();
+        assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }

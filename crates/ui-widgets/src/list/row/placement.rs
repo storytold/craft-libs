@@ -1,12 +1,12 @@
 //! Where a row's parts lie: its sizes, bands and the placement of label, cells and trailing items.
 
 use super::ListRow;
-use super::show::named;
-use super::style::ListRowStyle;
-use super::thumb::{Thumb, ThumbSize};
+use super::show::{TOGGLE_CELL, named};
+use super::style::{ListRowStyle, ThumbRows, TreeIndent};
+use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
-use crate::buttons::Link;
-use crate::contract::{ColumnAlign, PartsCx, RowHeight, WordSetCx as _};
+use crate::buttons::{ControlPlace, Link};
+use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::list::toggle::ToggleState;
 use crate::list::words::ListWords;
@@ -24,8 +24,10 @@ const MIN_LABEL_HEIGHTS: f32 = 3.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sizes {
     pub(super) row: f32,
-    /// The slot of an icon, a toggle cell's mark or a step of indent.
+    /// The slot of an icon or a toggle cell's mark.
     pub(super) icon: f32,
+    /// A level of indent (`TreeIndent`, else `ThumbRows`).
+    indent: f32,
     /// The side the row's icon and its toggle marks draw at in their slots: the control's icon side, the small
     /// control's in a sub-row.
     pub(super) mark: f32,
@@ -35,6 +37,8 @@ pub(super) struct Sizes {
     pub(super) min_label: f32,
     thumbs: [f32; 3],
     thumb_pad: f32,
+    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies.
+    pub(super) thumb_frame: f32,
     /// The least height of a row with a thumbnail.
     thumb_row: f32,
     pub(super) tight: f32,
@@ -55,21 +59,38 @@ impl Sizes {
         let (control, tokens) = (cx.control(), cx.tokens);
         let thumbs = &tokens.size.thumb;
         let small = cx.control_of(ControlSize::Sm);
+        let tight = cx.env::<ThumbRows>() == ThumbRows::Tight;
+        let label_line = tokens.typography.get(role).line_height;
+        // A row of a page's side menu is a place, as the menu's buttons are: the large icon set off from its name by a
+        // section gap, roomy sides, and `space.pad.segment` above and below its line.
+        let place = cx.env::<ControlPlace>() == ControlPlace::SideMenu && !sub_row;
+        let row = match () {
+            _ if sub_row => small.height,
+            _ if place => rows.of(cx).max(label_line + 2.0 * tokens.space.pad.segment),
+            _ => rows.of(cx),
+        };
+        let icon = if place { control.icon.max(tokens.size.icon.lg) } else { control.icon };
+        let own_indent = if tight { small.icon + tokens.space.gap.tight } else { control.icon };
+        // A host's own step (`TreeIndent`) wins over the size set's; 0, or no value, keeps the size set's.
+        let set_indent = cx.env::<TreeIndent>().step();
         Sizes {
-            row: if sub_row { small.height } else { rows.of(cx) },
-            icon: control.icon,
-            mark: if sub_row { small.icon } else { control.icon },
-            pad: control.pad_x,
-            gap: control.gap,
+            row,
+            icon,
+            // (a host's step must be a real length: `+inf` would make a depth-0 row's `0 * step` a NaN and fail every fit)
+            indent: if set_indent.is_finite() && set_indent > 0.0 { set_indent } else { own_indent },
+            mark: if sub_row { small.icon } else { icon },
+            pad: if place { tokens.space.pad.roomy } else { control.pad_x },
+            gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
             trailing_pad: tokens.space.pad.regular,
             min_label: MIN_LABEL_HEIGHTS * control.height,
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
-            thumb_pad: tokens.space.gap.stack,
+            thumb_pad: if tight { tokens.space.gap.tight } else { tokens.space.gap.stack },
+            thumb_frame: tokens.stroke.thin,
             // A standard control and the panel padding, as the old `thumb_row_min`.
-            thumb_row: tokens.size.control.md + tokens.space.pad.regular,
+            thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
-            label_line: tokens.typography.get(role).line_height,
+            label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
             // A text row's wrapped cell keeps the room a text row has around its line.
@@ -83,16 +104,28 @@ impl Sizes {
         (cell - 2.0 * self.cell_inset).max(0.0)
     }
 
+    /// The thumbnail side of `thumb`: a token side, or for a custom size the entered height less the padding.
     fn side(&self, thumb: ThumbSize) -> f32 {
-        thumb.pick(self.thumbs)
+        match thumb {
+            ThumbSize::Custom(points) => (points.length() - self.thumb_pad).max(0.0),
+            _ => thumb.pick(self.thumbs),
+        }
+    }
+
+    /// The width of a thumbnail slot `side` high whose picture, inside the slot's frame, has `aspect`.
+    fn thumb_width(&self, side: f32, aspect: ThumbAspect) -> f32 {
+        let frame = 2.0 * self.thumb_frame;
+        aspect.of((side - frame).max(0.0)) + frame
     }
 
     /// The height of a row with a thumbnail of `thumb` and, if `detail`, a detail line: the row height, the thumbnail
-    /// with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest.
+    /// with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest. A custom size is the
+    /// row's height itself, at least the label's line.
     pub(super) fn height(&self, thumb: ThumbSize, detail: bool) -> f32 {
-        let base = match self.side(thumb) {
-            0.0 => self.row,
-            side => (side + self.thumb_pad).max(self.thumb_row),
+        let base = match (thumb, self.side(thumb)) {
+            (ThumbSize::Custom(points), _) => points.length().max(self.label_line),
+            (_, 0.0) => self.row,
+            (_, side) => (side + self.thumb_pad).max(self.thumb_row),
         };
         if detail { base.max(self.label_line + self.detail_line + self.gap) } else { base }
     }
@@ -213,7 +246,7 @@ impl ListRow<'_> {
     fn leading(&self, sizes: &Sizes, widths: &Widths) -> Option<f32> {
         let side = sizes.side(self.thumb);
         if self.shows_thumbs(sizes) {
-            let first = self.thumb_aspect.of(side);
+            let first = sizes.thumb_width(side, self.thumb_aspect);
             let between = |extra: &Thumb<'_>| if extra.link.is_some() { sizes.icon } else { sizes.gap };
             Some(first + self.extras.iter().map(|extra| first + between(extra)).sum::<f32>())
         } else if let Some(lead) = widths.lead {
@@ -223,13 +256,14 @@ impl ListRow<'_> {
         }
     }
 
-    /// Takes the toggle columns, their keys, the columns' alignments and the press the collection holds on the row from
+    /// Takes the toggle columns, their keys, the ones that do not flip in this row, the columns' alignments and the press the collection holds on the row from
     /// the facts it recorded for this row: an end-aligned column's text ends at the cell's end (mirrored in a
     /// right-to-left interface) and a numeric column's figures are tabular.
     pub(super) fn adopt_facts(&mut self, env: &EnvView<'_>, id: egui::Id) {
         if let Some(facts) = env.facts_of(id) {
             self.toggle_columns.clone_from(&facts.toggles);
             self.toggle_keys.clone_from(&facts.toggle_keys);
+            self.closed_toggles.clone_from(&facts.closed_toggles);
             self.aligns = facts.aligns.iter().map(|(key, align, tabular)| (key.clone(), halign(*align), *tabular)).collect();
             if self.pressed.is_none() {
                 self.pressed.clone_from(&facts.pressed);
@@ -238,14 +272,25 @@ impl ListRow<'_> {
         }
     }
 
-    /// Hands the collection the names of this row's toggle cells, so its cell nodes read them.
+    /// Hands the collection this row's toggle cells, so its cell nodes read their names and roles and go under the
+    /// row's cell nodes.
     pub(super) fn record_toggle_names(&self, cx: &PartsCx<'_, Self>) {
         let words = cx.words::<ListWords>();
         let label = cx.resolved.label;
+        let id = cx.resolved.id;
+        // A row without a node, or a spacer, reports no cell nodes: the collection's node goes under the row's.
+        let cells = self.node && !self.spacer;
         let names = self
             .toggles
             .iter()
-            .map(|toggle| (toggle.column.clone(), named(toggle.name_pattern(&words), label), toggle.state == ToggleState::Mixed))
+            .enumerate()
+            .map(|(at, toggle)| RowToggle {
+                column: toggle.column.clone(),
+                name: named(toggle.name_pattern(&words), label),
+                mixed: toggle.state == ToggleState::Mixed,
+                check_box: toggle.check_box,
+                cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
+            })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);
     }
@@ -258,7 +303,7 @@ impl ListRow<'_> {
     /// The thumbnail width and height of this row.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
         let side = sizes.side(self.thumb);
-        Vec2::new(self.thumb_aspect.of(side), side)
+        Vec2::new(sizes.thumb_width(side, self.thumb_aspect), side)
     }
 
     /// The height the line of components under the text takes with the gap above it; 0 without one.
@@ -333,7 +378,11 @@ impl ListRow<'_> {
 
     /// The indent a row asks for before it gives way to the label's least width.
     pub(super) fn indent_full(&self, sizes: &Sizes) -> f32 {
-        (self.steps() + usize::from(self.clipped)) as f32 * sizes.icon
+        // A leaf's extra step (`tree_steps`) passes its parent's disclosure column, an icon slot wide; the others are
+        // levels.
+        let steps = self.steps();
+        let past_disclosure = usize::from(steps > 0 && self.group.is_none());
+        (steps - past_disclosure + usize::from(self.clipped)) as f32 * sizes.indent + past_disclosure as f32 * sizes.icon
     }
 
     /// The column no text or toggle cell claims, which holds the label.
@@ -457,7 +506,7 @@ impl ListRow<'_> {
         let cells_of = if self.sub_row {
             let toggle = |key: &ColumnKey| self.toggle_columns.contains(key) || self.toggles.iter().any(|toggle| toggle.column == *key);
             let mut cells = columns.to_vec();
-            craft_behavior::sub_row_cells(&mut cells, toggle, self.sub_steps as f32 * sizes.icon, rtl);
+            craft_behavior::sub_row_cells(&mut cells, toggle, self.sub_steps as f32 * sizes.indent, rtl);
             moved = cells;
             &moved[..]
         } else {
@@ -618,6 +667,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
     let sizes = Sizes {
         row: 20.0,
         icon: 16.0,
+        indent: 16.0,
         mark: 16.0,
         pad: 6.0,
         gap: 4.0,
@@ -625,6 +675,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         min_label: 60.0,
         thumbs: [24.0, 32.0, 48.0],
         thumb_pad: 4.0,
+        thumb_frame: 1.0,
         thumb_row: 28.0,
         tight: 2.0,
         gap_row: 0.0,

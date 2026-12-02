@@ -10,6 +10,7 @@ use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, Font
 
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
 const CJK: &[u8] = include_bytes!("../../fonts/NotoSansCJKsc-test.otf");
+const NOTO_SANS: &[u8] = include_bytes!("../../fonts/NotoSans-test.ttf");
 
 const OFFERED: &[&str] = &["en", "ar", "ja", "zh-CN", "zh-TW", "zh-HK", "ko", "th", "ka", "ru"];
 
@@ -27,6 +28,7 @@ const CRAFT: &[EmbeddedFace] = &[
     face("Noto Sans CJK HK", "Regular", &["Hant-HK", "Latn"]),
     face("Noto Sans CJK KR", "Regular", &["Kore", "Latn"]),
     face("Noto Sans Arabic", "Regular", &["Arab"]),
+    face("Noto Sans Hebrew", "Regular", &["Hebr"]),
     face("Noto Sans Thai", "Regular", &["Thai"]),
     face("Noto Sans Georgian", "Regular", &["Geor"]),
 ];
@@ -71,6 +73,41 @@ fn ui_language_face_leads_when_the_app_face_lacks_its_script() {
         assert_eq!(head(&stack, &FontRef::proportional(), want.len()), *want, "{language}");
         // Monospace keeps the app's face first, so code and numbers stay aligned.
         assert_eq!(stack.chain(&FontRef::monospace()).first().map(String::as_str), Some("mono"), "{language}");
+    }
+}
+
+#[trial]
+fn every_shipped_script_has_a_face_in_the_interface_chain() {
+    let family = FontRef::proportional();
+    let defaults = craft_ui::fonts::deflated_default_definitions();
+    // Hebrew comes from craft-fonts like the other non-Latin scripts; the framework's default tail carries none.
+    for language in OFFERED.iter().copied().chain(["he"]) {
+        let stack = fonts(language).stack();
+        let chain = head(&stack, &family, stack.chain(&family).len());
+        let app = chain.iter().position(|name| name == "ui").expect("the app face stays in the chain");
+        for script in ["Kore", "Hans", "Jpan", "Hebr"] {
+            let positions: Vec<_> = CRAFT
+                .iter()
+                .filter(|face| face.style == "Regular" && face.scripts.contains(&script))
+                .filter_map(|face| chain.iter().position(|name| name == &format!("{} {}", face.family, face.style)))
+                .collect();
+            assert!(!positions.is_empty(), "{language}: no embedded face for {script}");
+            // The CJK faces also carry Latin, so they must not take the app's Latin rows.
+            if script != "Hebr" {
+                assert!(positions.iter().all(|&position| app < position), "{language}: CJK fallbacks preserve the app's Latin row face");
+            }
+        }
+
+        let flat = stack.flat_definitions();
+        let flat_chain = flat.families.get(&family.family()).expect("the proportional family");
+        let app = flat_chain.iter().position(|name| name == "ui").expect("the app face precedes the default tail");
+        for (position, name) in flat_chain.iter().enumerate() {
+            if defaults.font_data.contains_key(name) {
+                assert!(position > app, "{language}: default faces follow the configured app face");
+                let data = flat.font_data.get(name).expect("the default face's shipped bytes");
+                assert!(data.bytes() == defaults.font_data[name].bytes(), "{language}: the fallback holds the shipped default bytes");
+            }
+        }
     }
 }
 
@@ -181,6 +218,82 @@ fn a_craft_face_with_the_signature_role_leads_only_the_signature_family() {
     assert_eq!(without.chain(&FontRef::signature()), without.chain(&FontRef::proportional()), "without its face it is the proportional chain");
 }
 
+/// The x-height of `data` as drawn, in ems of the font size: its x-height at the instance its variation coordinates
+/// set, times its scale.
+fn drawn_x_height(data: &FontData) -> f32 {
+    use skrifa::MetadataProvider as _;
+    let font = skrifa::FontRef::from_index(data.bytes(), data.index).expect("a font");
+    let location = font.axes().location(data.tweak.coords.as_ref());
+    let metrics = font.metrics(skrifa::instance::Size::unscaled(), &location);
+    data.tweak.scale * metrics.x_height.expect("an x-height") / f32::from(metrics.units_per_em)
+}
+
+/// craft-fonts' tab-title face leads the tab-title family, scaled to the semibold family's x-height and followed by
+/// that family's chain, and draws in no other family. The app's own semibold faces follow it under names of their own.
+/// Without the face, or with the OS's interface face, the stack has no tab-title family.
+#[trial]
+fn a_craft_face_with_the_tab_role_leads_the_tab_title_family() {
+    const TAB: EmbeddedFace = EmbeddedFace {
+        family: "Noto Sans",
+        style: "Condensed SemiBold",
+        scripts: &["Latn"],
+        bytes: NOTO_SANS,
+        index: 0,
+        role: Some(craft_fonts_build::TAB_ROLE),
+    };
+    let build = |faces: &[EmbeddedFace], interface| {
+        UiFonts::new(&I18nScripts)
+            .craft_faces(faces)
+            .languages(&["en", "vi"])
+            .ui_language("vi")
+            .system_fonts(SystemFonts::Off)
+            .interface_font(interface)
+            .stack()
+    };
+    let name = "Noto Sans Condensed SemiBold";
+    let tab = FontRef::named(craft_ui::fonts::TAB_TITLE);
+    let semibold = FontRef::named(craft_ui::fonts::SEMIBOLD);
+
+    let with: Vec<EmbeddedFace> = CRAFT.iter().copied().chain([TAB]).collect();
+    let stack = build(&with, craft_theme::InterfaceFont::Suite);
+    let chain = stack.chain(&tab);
+    assert_eq!(chain.first().map(String::as_str), Some(name), "the tab-title face leads the tab-title family");
+    assert_eq!(&chain[1..], stack.chain(&semibold), "the semibold chain follows");
+    for family in [FontRef::proportional(), FontRef::monospace(), FontRef::signature(), semibold.clone()] {
+        // A Vietnamese UI asks Latin faces for the letters its base faces lack: the tab-title face isn't one of them.
+        assert!(!stack.chain(&family).iter().any(|face| face == name), "{family:?} has no tab-title face");
+    }
+    let definitions = stack.flat_definitions();
+    let lead = definitions.font_data.get(name).expect("the tab-title face's data");
+    let reference = stack.chain(&semibold).first().and_then(|first| definitions.font_data.get(first)).expect("the semibold family's first face");
+    assert!(lead.tweak.scale != 1.0, "the stand-in face is scaled: {}", lead.tweak.scale);
+    assert!((drawn_x_height(lead) - drawn_x_height(reference)).abs() < 1e-4, "an x is as tall in a tab title as in semibold text");
+    assert!(stack.weights().contains(&(tab.clone(), 600)), "{:?}", stack.weights());
+
+    // The app's semibold face follows under its own name, and the face it names stays in the semibold family.
+    let app = UiFonts::new(&I18nScripts)
+        .app_face("ui-semibold", FontData::from_static(ARABIC), std::slice::from_ref(&semibold))
+        .craft_faces(&[TAB])
+        .languages(&["en"])
+        .ui_language("en")
+        .system_fonts(SystemFonts::Off)
+        .stack();
+    // The variable test face draws at 600 under the name `ui-semibold @600`.
+    let own = app.chain(&semibold).first().cloned().unwrap_or_default();
+    assert!(own.starts_with("ui-semibold"), "{:?}", app.chain(&semibold));
+    assert_eq!(app.chain(&tab).get(1), Some(&format!("{own} (tab title)")), "{:?}", app.chain(&tab));
+    let app_definitions = app.flat_definitions();
+    assert!(app_definitions.font_data.contains_key(&format!("{own} (tab title)")), "the copy has its data");
+    // The variable face's x-height grows with its weight: the tab-title face matches it at 600.
+    let lead = app_definitions.font_data.get(name).expect("the tab-title face's data");
+    let reference = app_definitions.font_data.get(&own).expect("the app's semibold face's data");
+    assert!(!reference.tweak.coords.as_ref().is_empty(), "the app's semibold face is set to a weight");
+    assert!((drawn_x_height(lead) - drawn_x_height(reference)).abs() < 1e-4, "an x is as tall in a tab title as in the app's semibold text");
+
+    assert!(build(CRAFT, craft_theme::InterfaceFont::Suite).chain(&tab).is_empty(), "without the face there is no tab-title family");
+    assert!(build(&with, craft_theme::InterfaceFont::System).chain(&tab).is_empty(), "the OS's interface face keeps tab titles");
+}
+
 #[trial]
 fn variable_faces_draw_at_regular_weight() {
     // The Arabic test face's default instance is Thin (100), like many variable system fonts.
@@ -203,4 +316,43 @@ fn variable_faces_draw_at_regular_weight() {
     let mut set = thin();
     set.tweak.coords.push(*b"wght", 300.0);
     assert!(!set_weight(&mut set, 400));
+}
+
+/// The embedded Inter subsets keep their TrueType hinting tables so skrifa runs Inter's native bytecode
+/// interpreter (`Engine::AutoFallback`) instead of falling back to the generic autohinter, and retain
+/// an outline on `.notdef` so missing characters show a visible tofu box.
+#[trial]
+fn the_default_inter_faces_keep_their_truetype_hinting() {
+    use skrifa::MetadataProvider as _;
+
+    struct CountingPen(usize);
+    impl skrifa::outline::OutlinePen for CountingPen {
+        fn move_to(&mut self, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn line_to(&mut self, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn quad_to(&mut self, _cx0: f32, _cy0: f32, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn curve_to(&mut self, _cx0: f32, _cy0: f32, _cx1: f32, _cy1: f32, _x: f32, _y: f32) {
+            self.0 += 1;
+        }
+        fn close(&mut self) {}
+    }
+
+    let defaults = craft_ui::fonts::deflated_default_definitions();
+    for name in ["Inter-Regular", "Inter-SemiBold"] {
+        let data = defaults.font_data.get(name).unwrap_or_else(|| panic!("{name} is in the default fonts"));
+        let face = skrifa::FontRef::from_index((*data.font).as_ref(), data.index).unwrap_or_else(|e| panic!("parse {name}: {e}"));
+        let outlines = face.outline_glyphs();
+        assert!(outlines.prefer_interpreter(), "{name} should retain TrueType hinting for skrifa's interpreter");
+        let notdef = outlines.get(skrifa::GlyphId::NOTDEF).unwrap_or_else(|| panic!("{name} .notdef (glyph 0) should exist"));
+        let mut pen = CountingPen(0);
+        notdef
+            .draw((skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()), &mut pen)
+            .unwrap_or_else(|e| panic!("draw {name} .notdef: {e}"));
+        assert!(pen.0 > 0, "{name} .notdef (glyph 0) should have a non-empty outline");
+    }
 }

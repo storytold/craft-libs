@@ -77,6 +77,11 @@ impl Frames {
         self.screen = room.max(Self::SCREEN);
     }
 
+    /// The size of the egui screen rect in every following frame, exactly `size`: a window smaller than the default.
+    pub fn window(&mut self, size: Vec2) {
+        self.screen = size;
+    }
+
     /// A fresh context with the runtime installed.
     pub fn new() -> Self {
         let mut frames = Self::uninstalled();
@@ -199,6 +204,12 @@ impl Frames {
             ui(root);
         });
         passes
+    }
+
+    /// One frame with `events`, as [`frame`](Self::frame); returns whether the frame sent a window a close command.
+    pub fn frame_closing(&mut self, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> bool {
+        set_input(&self.ctx, self.input());
+        self.run(egui::ViewportId::ROOT, events, ui)
     }
 
     /// One frame with no `set_input`, as an app that never calls it would drive it: the root values and the

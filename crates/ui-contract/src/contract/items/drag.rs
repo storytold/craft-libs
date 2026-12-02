@@ -10,8 +10,8 @@
 use super::marquee::MarqueeDrag;
 use super::{ItemsHooks, Placement};
 use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ColumnKind, ContextMenuRequest, DropAt, DropPayload, DropPlace, ListDrag, PendingDrop, ReorderMove,
-    ToggleColumn, ToggleEdit,
+    CollectionEvent, CollectionProps, ColumnKind, ContextMenuRequest, DragScope, DragSelection, DropAt, DropPayload, DropPlace, ListDrag,
+    PendingDrop, ReorderMove, RowPreview, ToggleColumn, ToggleEdit,
 };
 use crate::contract::reorder;
 use crate::contract::{Collection, Cx, DragPreview, DropMark, DropTarget, Pointer as _};
@@ -25,6 +25,7 @@ use craft_behavior::{
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
+use std::borrow::Cow;
 
 /// Maps a point to layout coordinates once for every collection type.
 fn logical_point(layout: &dyn ItemLayout, rect: Rect, rtl: bool, at: Pos2) -> Pos2 {
@@ -589,13 +590,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) {
         let id = cx.core.id;
         let key = self.source.key(at);
-        let keys = self.keys_at(&self.acted_on(at));
+        let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
+        let keys = self.keys_at(&places);
         let count = keys.len() as u64;
-        let preview = match props.drag_count.filter(|_| props.drag_badge) {
-            Some(word) => DragPreview::Badge(Label::from(cx.env.counted(word, count))),
-            None if !props.drag_badge => DragPreview::None,
-            None if count > 1 => DragPreview::Badge(Label::from(count.to_string())),
-            None => self.source.text(at).map_or(DragPreview::None, |text| DragPreview::Badge(Label::from(text.into_owned()))),
+        let text = || match props.drag_count {
+            Some(word) => Some(cx.env.counted(word, count)),
+            None if count > 1 => Some(count.to_string()),
+            None => self.source.text(at).map(Cow::into_owned),
+        };
+        let preview = match props.drag_preview {
+            RowPreview::Badge => text().map_or(DragPreview::None, |text| DragPreview::Badge(Label::from(text))),
+            RowPreview::Named => text().map_or(DragPreview::None, |text| DragPreview::Named(Label::from(text))),
+            _ => DragPreview::None,
         };
         let drag = ListDrag::new(id, keys, key.clone());
         let also: Vec<_> = props.drag_payloads.iter().filter_map(|map| map.of(&drag)).collect();
@@ -622,6 +628,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let outline = Outline::new(&*self.source);
         drop_spot(layout, &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
+    }
+
+    /// Sibling restriction resolves before acceptance so every consumer uses the same legal mark and target.
+    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: &C::Key, step: f32, at: Pos2) -> Option<Spot> {
+        let Placement { rect, offset, rtl } = place;
+        let grabbed = self.index_of(grabbed)?;
+        let outline = Outline::new(&*self.source);
+        let gap = reorder::sibling_gap_at(&outline, grabbed, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at)?;
+        // Acceptance describes the resolved sibling rather than an unrelated row under the pointer.
+        let over = (gap.insert..self.source.len()).find(|&row| reorder::parent_of(&outline, row) == gap.parent).unwrap_or(grabbed);
+        Some(Spot { over, insert: gap.insert, parent: gap.parent, mark: gap.mark.mapped(|point| self.on_screen(point)) })
     }
 
     /// Whether a drop inside the group row `parent` would put a dragged item inside itself.
@@ -736,6 +753,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Step 9: sweeps, row drags, drops and the free-layout move, from the collection's own press and the drag session.
+    /// A click without a drag starts no row session and changes no order.
     pub(super) fn drag_step(
         &mut self,
         comp: &C,
@@ -765,7 +783,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 {
                     if free {
                         self.free_move(cx, origin, layer(pos));
-                    } else if (props.reorder.is_some() || !props.drag_payloads.is_empty()) && self.drags.grabbed.is_none() {
+                    } else if (props.reorder.is_some() || !props.drag_payloads.is_empty())
+                        && self.drags.grabbed.is_none()
+                        && matches!(phase, PressPhase::DragStart { .. })
+                    {
+                        if props.drag_selection == DragSelection::SelectUnselected && !self.holds(at) {
+                            self.pick(comp, at, false, false);
+                        }
                         self.begin_row_drag(cx, props, at);
                     }
                 }
@@ -798,12 +822,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if rect.x_range().contains(point.x) {
                     self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
                 }
-                let groups = rule.into_groups && matches!(layout.nav(), NavShape::Tree);
+                let groups = (rule.into_groups || rule.siblings_only) && matches!(layout.nav(), NavShape::Tree);
                 let step = groups.then(|| cx.env.control(cx.core.resolved.size).icon);
                 spot = if self.source.is_empty() {
                     self.empty_spot(rect, layer(at)).filter(|spot| comp.accepts(&payload, None, spot.insert))
                 } else {
-                    self.spot(layout, rect, offset, rtl, step, layer(at))
+                    let resolved = if rule.siblings_only {
+                        self.sibling_spot(layout, Placement { rect, offset, rtl }, &payload.grabbed, step.unwrap_or(0.0), layer(at))
+                    } else {
+                        self.spot(layout, rect, offset, rtl, step, layer(at))
+                    };
+                    resolved
                         .filter(|spot| comp.accepts(&payload, Some(&self.source.key(spot.over)), spot.insert))
                         .filter(|spot| !groups || !self.inside_dragged(&payload, spot.parent))
                 };

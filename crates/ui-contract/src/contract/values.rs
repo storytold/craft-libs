@@ -631,6 +631,8 @@ fn write_tracked<T: Value>(event: &EditEvent<T>, count: &Cell<u64>, apply: impl 
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct EditResponse<T> {
+    /// A field reporting empty Backspace took Backspace with no text in this pass; carried by `map`.
+    pub empty_backspace: bool,
     /// The component's response.
     pub response: Response,
     /// The pass's events in order (`EditEvents`); empty when nothing was edited.
@@ -646,6 +648,10 @@ pub struct EditResponse<T> {
     /// Tab (`Some(true)`) or Shift+Tab (`Some(false)`) moved focus off the text part in this pass, which ended its
     /// edit; a list's rename continues on the next or previous row.
     pub left_by_tab: Option<bool>,
+    /// The text part lost key focus in this pass, with or without an edit: a click elsewhere, Tab, or an Escape that
+    /// keeps the text (`keep_on_escape`). It decides nothing; `submitted`, `escaped` and `left_by_tab` stay their own
+    /// facts. False for a component with no text part.
+    pub text_lost_focus: bool,
     /// The edit was abandoned with Escape.
     pub escaped: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
@@ -686,12 +692,14 @@ pub struct Hover {
 impl<T> EditResponse<T> {
     pub(crate) fn new(response: Response, events: EditEvents<T>, validity: Validity<T>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
             submit_mods: craft_keymap::Mods::NONE,
             activation_mods: craft_keymap::Mods::NONE,
             left_by_tab: None,
+            text_lost_focus: false,
             escaped: false,
             unparsed: false,
             validity,
@@ -709,12 +717,14 @@ impl<T> EditResponse<T> {
     /// its children.
     pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self {
         EditResponse {
+            empty_backspace: false,
             response,
             events,
             submitted: false,
             submit_mods: craft_keymap::Mods::NONE,
             activation_mods: craft_keymap::Mods::NONE,
             left_by_tab: None,
+            text_lost_focus: false,
             escaped: false,
             unparsed: false,
             validity: Validity::Ok,
@@ -750,12 +760,14 @@ impl<T: Clone> EditResponse<T> {
             Mixed::Mixed => Mixed::Mixed,
         });
         EditResponse {
+            empty_backspace: self.empty_backspace,
             response: self.response,
             events: self.events.map(&f),
             submitted: self.submitted,
             submit_mods: self.submit_mods,
             activation_mods: self.activation_mods,
             left_by_tab: self.left_by_tab,
+            text_lost_focus: self.text_lost_focus,
             escaped: self.escaped,
             unparsed: self.unparsed,
             validity,
@@ -805,6 +817,16 @@ pub trait ItemOutput<E>: Outcome {
 
     /// The rect of the item's label, where a rename editor goes; `None` puts it over the whole row.
     fn label_rect(&self) -> Option<egui::Rect> {
+        None
+    }
+
+    /// The lead item's resolved fill, which the collection uses as the background of its focus ring.
+    fn lead_fill(&self) -> Option<craft_theme::Rgba> {
+        None
+    }
+
+    /// The lead item's focus ring bounds, in the item's layer. The default uses the item's full bounds.
+    fn lead_focus_bounds(&self) -> Option<egui::Rect> {
         None
     }
 }

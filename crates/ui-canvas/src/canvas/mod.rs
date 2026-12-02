@@ -37,14 +37,16 @@ pub use words::CanvasWords;
 pub use tool::tool_probe;
 pub use tool::{CanvasTool, NoTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRegion, ViewEase};
 pub use tool_groups::{PickStep, tool_pick};
-pub use tool_host::{ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, tool_pass};
+pub use tool_host::{
+    ContextRequest, ContextSource, StandInKey, ToolHost, ToolHostResponse, ToolInput, ToolReadout, ViewPan, ViewZoomStep, tool_pass,
+};
 
 mod raster_source;
 pub use raster_source::{PixelRect, RasterSource};
 
 pub(crate) mod pasteboard;
 pub(crate) mod split;
-pub use pasteboard::{PageBorder, PageFill, PageFrame, Pasteboard, PasteboardColor, PasteboardOutput, PasteboardStyle};
+pub use pasteboard::{ArtboardEdge, PageBorder, PageFill, PageFrame, Pasteboard, PasteboardColor, PasteboardOutput, PasteboardStyle};
 pub use split::{PanePress, SplitAt, SplitLayout, SplitPane, SplitPaneAt, SplitStyle, SplitViews, SplitViewsOutput, TabDrop, TabDropTarget};
 pub use words::SplitWords;
 
@@ -72,19 +74,20 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, WheelAction, WheelInput,
-    WheelNavigation, WheelScheme, pan,
+    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis, WheelAction,
+    WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ViewCommands, ViewRequest, ViewTarget, ZoomTool};
+pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
 pub(crate) mod scrollbars;
 pub use rulers::{
-    INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers,
+    RulersOutput, StepLadder, TickRule,
 };
-pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput};
+pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 
 // canvas-navigator-a
 pub(crate) mod navigator;
@@ -106,7 +109,7 @@ use crate::contract::{
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::Label;
 use crate::runtime::focus::{EditSet, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
@@ -165,6 +168,8 @@ pub struct CanvasStyle {
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
     mark: Option<(StyleColor, StyleColor)>,
+    /// The room editor fitting leaves around the document at each side (`space.inset.fit`).
+    fit_margin: f32,
 }
 
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
@@ -220,6 +225,10 @@ pub struct Canvas<'a> {
     /// arrows that turn its pages.
     #[prop]
     body_nudges: NudgeMods,
+    /// Chords the canvas claims in addition to its own key policy while focused, through `KeyUse::with_claims`.
+    /// An empty list leaves the existing policy unchanged.
+    #[prop]
+    key_claims: &'static [craft_keymap::Chord],
     /// The canvas registers one editor part of this purpose: the part's widget is the component's focus holder and the
     /// input-method owner, and keys arrive as editor input ([`ToolPass::editor_input`]); [`keys_to_body`](Self::keys_to_body)
     /// does not apply. The body reports its editor state through [`ToolPass::editor`].
@@ -259,6 +268,8 @@ pub struct Canvas<'a> {
     settled: Option<Settled>,
     /// The Menu key or Shift+F10 reached the focused canvas this pass.
     context_key: bool,
+    /// The text of the paste the editor part takes this pass, taken in `update` with its inputs.
+    pasted: Option<Arc<str>>,
     /// The ease the app asked for from the view it drew ([`ease_from`](Self::ease_from)).
     ease: Option<Steer>,
     /// The app's tool moves the view with the pointer this pass (an image-moving crop slides the view by fractional
@@ -298,18 +309,21 @@ struct Settled {
     shown: CanvasView,
     /// A zoom eases: `shown` is part way to `target`.
     easing: bool,
+    /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
+    zoomed: bool,
     /// The keys the canvas leaves to its body.
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
     wheel: Option<Wheel>,
+    wheel_token: Option<crate::runtime::wheel::ClaimToken>,
     /// A middle-button autoscroll or a held middle pan runs.
     auto_scrolling: bool,
     /// The mark of a running middle-button autoscroll, in screen points.
     mark: Option<Pos2>,
     /// A press that stopped an autoscroll is down: it reaches no tool.
     swallowing: bool,
-    /// The screen point a wheel or pinch zoom of this pass kept still ([`CanvasSpace::zoom_anchor`]).
-    zoom_anchor: Option<Pos2>,
+    /// The screen point a wheel or pinch zoom of this pass kept still and its accompanying pan.
+    zoom_anchor: Option<ZoomAnchor>,
 }
 
 impl<'a> Canvas<'a> {
@@ -331,6 +345,7 @@ impl<'a> Canvas<'a> {
             ruler_output: None,
             keys_to_body: false,
             body_nudges: NudgeMods::NONE,
+            key_claims: &[],
             editor: None,
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
@@ -342,6 +357,7 @@ impl<'a> Canvas<'a> {
             snap: None,
             settled: None,
             context_key: false,
+            pasted: None,
             ease: None,
             follows_pointer: false,
             tool_regions: Vec::new(),
@@ -404,11 +420,11 @@ impl<'a> Canvas<'a> {
 
     /// Publishes the view commands' state for this canvas and applies the ones the app queued, then the ones routed to
     /// it, in order, to `view`: the view they ask for, and how the pass moves to it.
-    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion)> {
+    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool)> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
-        let scheme = Env::of_root(&cx.core.ctx).view().get::<ZoomScheme>();
-        let target = view.zip(self.document);
+        let scheme = cx.env.get::<ZoomScheme>();
+        let target = view.zip(self.target(cx));
         for command in ViewCommands::ALL {
             let enabled = target.is_some_and(|(view, document)| command.available(&view, &document, self.layer_bounds, pixels_per_point, &scheme));
             cx.publish(command, CommandState::new().enabled(enabled));
@@ -434,12 +450,23 @@ impl<'a> Canvas<'a> {
         } else {
             CommandMotion::Keep
         };
-        (next != view).then_some((next, motion))
+        (next != view || zoomed).then_some((next, motion, zoomed))
+    }
+
+    /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
+    fn target(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
+        let margin = f64::from(cx.style.fit_margin);
+        self.document.map(|target| ViewTarget { fit_margin: margin, ..target })
     }
 
     /// The document's size, from the target the app gave.
     fn document_size(&self) -> Option<Size> {
         self.document.map(|target| target.document)
+    }
+
+    /// What bounds the view with Overscroll off: the document's size and how far past its edges it may scroll.
+    fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
+        self.target(cx)
     }
 
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
@@ -451,13 +478,13 @@ impl<'a> Canvas<'a> {
         let mut motion = ViewMotion::take(&ctx, id);
         let pixels_per_point = cx.env.scale().0;
         let size = self.document_size().unwrap_or(Size::ZERO);
-        let scheme = Env::of_root(&ctx).view().get::<ZoomScheme>();
+        let scheme = cx.env.get::<ZoomScheme>();
         let mut view = given;
         let area = cx.content_rect;
         if area.width() > 0.0 && area.height() > 0.0 {
             let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
             view.rect = area;
-            if never_shown && let Some(document) = self.document {
+            if never_shown && let Some(document) = self.target(cx) {
                 ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
             }
         }
@@ -471,22 +498,34 @@ impl<'a> Canvas<'a> {
         // A press, a key move and a view command also drop the eased wheel zoom's owed part; its own zoom does not.
         let mut stop_zoom_ease = halt;
         let mut jumped = false;
+        let mut zoomed = false;
         let mut line_pan = Vec2::ZERO;
         // The screen point a wheel or pinch zoom of this pass kept still, before the clamp below can move the centre.
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
-        if let Some(wheel) = &wheel {
+        // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
+        // the motion the eased wheel and the eased wheel zoom still owe is dropped.
+        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+            motion.glide.stop();
+            cx.stop_wheel_ease();
+            motion.wheel_zoom.stop_if(true);
+            motion.wheel = WheelNavigation::default();
+        }
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;
             zoom_anchor = read.zoom_anchor.or(zoom_anchor);
             halt |= read.zoomed;
+            zoomed |= read.zoomed;
         }
-        let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, size, pixels_per_point, &scheme, now);
+        let paid = pay_wheel_zoom(&mut motion, &mut view, size, pixels_per_point, &scheme, &self.navigation, now);
+        repaint_while_owed(&ctx, &motion);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
         halt |= paid.zoomed;
+        zoomed |= paid.zoomed;
         // Every pass feeds the ease, the line pan or nothing, so owed motion keeps paying; the service takes the time
         // from its own clock, so a later pass of the same frame pays nothing.
         if self.navigation.eased_wheel && !halt {
@@ -567,7 +606,8 @@ impl<'a> Canvas<'a> {
             steer = Some(Steer::Stop);
         }
         let before = view;
-        if let Some((next, motion)) = self.view_commands(cx, Some(view)) {
+        if let Some((next, motion, command_zoomed)) = self.view_commands(cx, Some(view)) {
+            zoomed |= command_zoomed;
             // A view command's zoom keeps its own point (the centre), not the wheel's.
             if next.zoom != view.zoom {
                 zoom_anchor = None;
@@ -586,7 +626,7 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.document_size(), &self.navigation);
+        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
         }
@@ -614,7 +654,8 @@ impl<'a> Canvas<'a> {
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
-        Settled { target, shown, easing, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
+        let wheel_token = crate::runtime::wheel::claim_token(&ctx, id);
+        Settled { target, shown, easing, zoomed, keys, wheel, wheel_token, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -624,6 +665,7 @@ impl<'a> Canvas<'a> {
         let size = self.document_size().unwrap_or(Size::ZERO);
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
+        motion.wheel.note_pass(wheel, now);
         if let Some(action) = motion.wheel.read(wheel, line, os, &self.navigation) {
             match action {
                 // The eased wheel hands a line's pan to the wheel service, which pays it out over the passes after.
@@ -640,12 +682,25 @@ impl<'a> Canvas<'a> {
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
-                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-                    let scheme = Env::of_root(&cx.core.ctx).view().get::<ZoomScheme>();
-                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme);
+                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, &self.navigation), view.zoom);
+                    let scheme = cx.env.get::<ZoomScheme>();
+                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
-                        read.zoom_anchor = anchor;
+                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
                     }
+                }
+            }
+            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
+            // Apply the translation after the zoom. A pure touch pan already moved the view above.
+            if matches!(action, WheelAction::Zoom(_))
+                && self.navigation.touch_gestures
+                && wheel.touch_pan != Vec2::ZERO
+                && wheel.touch_pan.is_finite()
+            {
+                pan(view, wheel.touch_pan);
+                read.jumped = true;
+                if let Some(anchor) = &mut read.zoom_anchor {
+                    anchor.pinch_pan = wheel.touch_pan;
                 }
             }
         }
@@ -760,7 +815,10 @@ impl<'a> Canvas<'a> {
             Some(settled) => (settled.shown, settled.target, settled.easing, settled.keys, settled.wheel, settled.zoom_anchor),
             None => (self.given?, self.given?, false, BodyKeys::default(), None, None),
         };
-        let mut space = CanvasSpace::new(target, pixels_per_point).with_follows_pointer(self.follows_pointer).with_zoom_anchor(zoom_anchor);
+        let mut space = CanvasSpace::new(target, pixels_per_point)
+            .with_follows_pointer(self.follows_pointer)
+            .with_zoom_anchor(zoom_anchor.map(|anchor| anchor.at))
+            .with_pinch_pan(zoom_anchor.map_or(Vec2::ZERO, |anchor| anchor.pinch_pan));
         space.set_view(target);
         if easing {
             space.ease_through(shown);
@@ -774,6 +832,7 @@ impl<'a> Canvas<'a> {
             .with_precise(self.precise_cursors != caps_lock)
             .with_zoom_scheme(scheme)
             .with_wheel(wheel)
+            .with_wheel_token(self.settled.and_then(|settled| settled.wheel_token))
             .with_canvas(id);
         Some(match self.picture {
             Some(slot) => space.with_picture(slot),
@@ -826,8 +885,10 @@ impl<'a> Canvas<'a> {
         // A press that stopped an autoscroll is the autoscroll's until its release.
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
         let caps_lock = lock_keys::caps_lock(&cx.response.ctx);
-        let scheme = Env::of_root(&cx.response.ctx).view().get::<ZoomScheme>();
-        let space = self.space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme);
+        let scheme = cx.env.get::<ZoomScheme>();
+        let space = self
+            .space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme)
+            .map(|space| space.with_space_held(tool_host::space_held(&cx.response.ctx)));
         ToolPass {
             id: cx.response.id,
             rect: cx.response.rect,
@@ -835,10 +896,11 @@ impl<'a> Canvas<'a> {
             space,
             view: self.settled.map(|settled| settled.target).filter(|target| Some(*target) != self.given),
             snap: self.snapped(cx.env.shell().os),
-            document: self.document_size(),
+            scroll_bounds: self.scroll_bounds(cx),
             navigation: self.navigation,
             editor_input: self.editor_input.clone(),
             editor: cx.editor_handle(),
+            pasted: self.pasted.clone(),
         }
     }
 
@@ -854,6 +916,8 @@ impl<'a> Canvas<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct CanvasOutput {
+    /// True when this pass's wheel, pinch or zoom command zoomed.
+    pub zoomed: bool,
     /// The canvas's response.
     pub response: Response,
     /// The press on the background part: a press no canvas control claimed. A middle-button press pans the view and
@@ -906,12 +970,17 @@ pub struct ToolPass {
     /// The canvas's view of this pass, when it differs from the view the app gave, as [`CanvasOutput::view`].
     pub view: Option<CanvasView>,
     pub(crate) snap: Option<Snap>,
-    pub(crate) document: Option<Size>,
+    pub(crate) scroll_bounds: Option<ViewTarget>,
     pub(crate) navigation: NavigationOptions,
     /// The editor part's inputs of this pass, in the order they arrived; the body applies them to its own document.
     pub editor_input: Arc<[EditorInput]>,
     /// The editor part of this pass, through which the body reports its editor state; `None` without an editor.
     pub editor: Option<EditorHandle>,
+    /// The text of the paste the editor part takes this pass (its [`EditorInput::Edit`] of
+    /// [`EditCommand::Paste`](craft_behavior::EditCommand::Paste)), as the platform's paste event carried it: Ctrl+V's,
+    /// or the one a Paste command asks the platform for. The framework takes that event out of egui's input, and the
+    /// platform's read can succeed where the installed clipboard can't be opened. `None` in a pass without one.
+    pub pasted: Option<Arc<str>>,
 }
 
 impl ToolPass {
@@ -939,10 +1008,10 @@ impl ToolPass {
         }
     }
 
-    /// `view` as the canvas keeps it: inside the document's edges with Overscroll off. The tool host passes a tool's
-    /// view through it.
+    /// `view` as the canvas keeps it: inside the document's scroll bounds with Overscroll off. The tool host passes a
+    /// tool's view through it.
     pub(crate) fn clamped(&self, view: CanvasView) -> CanvasView {
-        clamped(view, self.document, &self.navigation)
+        clamped(view, self.scroll_bounds, &self.navigation)
     }
 
     /// Hides the pointer for this pass while it is over the canvas, over every other request, links and the tool's
@@ -950,7 +1019,7 @@ impl ToolPass {
     /// in each pass the pointer should stay hidden, and stops asking when it moves. A measuring run publishes no pass,
     /// so only the real run asks.
     pub fn hide_pointer(&self, ui: &egui::Ui) {
-        if ui.ctx().pointer_hover_pos().is_some_and(|at| self.rect.contains(at)) {
+        if crate::runtime::pointer::hover_point_in(ui.ctx(), self.rect).is_some() {
             let hidden = craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Hidden);
             crate::runtime::cursor::request(ui.ctx(), hidden, CursorPriority::Hidden);
         }
@@ -981,6 +1050,7 @@ impl Component for Canvas<'_> {
             surface: Some(surface),
             rulers: Rulers::content_rect(cx, Rect::ZERO).min.to_vec2(),
             mark: Some((cx.color(overlay.handle_fill), cx.color(overlay.stroke))),
+            fit_margin: cx.tokens.space.inset.fit,
             ..CanvasStyle::default()
         }
     }
@@ -989,13 +1059,14 @@ impl Component for Canvas<'_> {
     /// as editor input, where the canvas's own keys would leave the text unrouted and make the arrows the tool's
     /// nudges. It still marks its window as showing a document.
     fn keys(&self) -> KeyUse {
-        match self.editor {
+        let keys = match self.editor {
             Some(_) => {
                 let keys = KeyUse::of(Input::Editor).with_chrome_key(true).with_moves().with_inactive(self.inactive_edits);
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
             None => Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges)),
-        }
+        };
+        keys.with_claims(self.key_claims)
     }
 
     fn sense(&self) -> Sense {
@@ -1031,6 +1102,10 @@ impl Component for Canvas<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
+        self.pasted = match cx.clipboard().paste() {
+            crate::runtime::pending::Pending::Ready(content) => content.text.clone(),
+            _ => None,
+        };
         // Left untaken: the canvas's generic context request is recorded as for a secondary click.
         self.context_key = cx.intents().untaken(&Intent::ContextMenu);
         // The canvas is no value component: it reads and writes its view's binding itself, as a container does.
@@ -1101,6 +1176,7 @@ impl Component for Canvas<'_> {
         let autoscroll = self.settled.and_then(|settled| settled.mark);
         let auto_scrolling = self.settled.is_some_and(|settled| settled.auto_scrolling);
         CanvasOutput {
+            zoomed: self.settled.is_some_and(|settled| settled.zoomed),
             response: cx.response.clone(),
             press: pass.press,
             space: pass.space,
@@ -1115,41 +1191,48 @@ impl Component for Canvas<'_> {
 
 impl Container for Canvas<'_> {}
 
-/// `view` inside the document's edges with Overscroll off: the one clamp of a canvas's view, the canvas's own and a
-/// tool's alike. A view with no rect yet, or a canvas without a document, is left as it is.
-fn clamped(mut view: CanvasView, document: Option<Size>, navigation: &NavigationOptions) -> CanvasView {
-    if let Some(document) = document
+/// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
+/// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
+/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
+    if let Some(target) = bounds
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        CanvasScrollbars::clamp(&mut view, DocRect::from_origin_size(Point::ZERO, document));
+        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
     }
     view
 }
 
-/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`,
-/// and asks for the next pass while more is owed: whether it zoomed, whether the view moved and the point the zoom kept
-/// still.
+/// Pays this pass's part of what the eased wheel zoom's notches owe (`NavigationOptions::eased_wheel_zoom`) on `view`
+/// under `navigation`: whether it zoomed, whether the view moved and the point the zoom kept still. The caller asks for
+/// the next pass while more is owed.
 fn pay_wheel_zoom(
-    ctx: &Context,
     motion: &mut ViewMotion,
     view: &mut CanvasView,
     size: Size,
     pixels_per_point: f32,
     scheme: &ZoomScheme,
+    navigation: &NavigationOptions,
     now: f64,
 ) -> WheelRead {
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
-        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme);
-        WheelRead { jumped, zoom_anchor: anchor.filter(|_| view.zoom != zoom), zoomed: true, ..WheelRead::default() }
+        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
+        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
+        let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
+        WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });
+    paid.unwrap_or_default()
+}
+
+/// Asks for the next pass while the eased wheel zoom still owes part of a notch.
+fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
     if motion.wheel_zoom.owes() {
         frame::request_repaint(ctx);
     }
-    paid.unwrap_or_default()
 }
 
 /// Whether the eased wheel zoom takes `wheel`'s zoom: a wheel notch under the zoom modifier (Cmd or Ctrl), whose
@@ -1169,7 +1252,14 @@ struct WheelRead {
     /// Whether the view moved at once.
     jumped: bool,
     /// The screen point a zoom kept still.
-    zoom_anchor: Option<Pos2>,
+    zoom_anchor: Option<ZoomAnchor>,
     /// Whether the wheel zoomed or turned the view.
     zoomed: bool,
+}
+
+/// The anchor selected before clamping and the accepted translation from the same sample.
+#[derive(Clone, Copy, Debug)]
+struct ZoomAnchor {
+    at: Pos2,
+    pinch_pan: Vec2,
 }

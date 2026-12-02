@@ -11,11 +11,33 @@ use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
 use craft_theme::ControlSize;
 use egui::{Response, Ui};
 use std::num::NonZeroU8;
+
+/// The bar's surface, keeping the same arrangement in each look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BarLook {
+    /// The standard chrome surface.
+    #[default]
+    Chrome,
+    /// A pill scrim with ghost members in on-strong text.
+    OverPicture,
+}
+
+/// Ownership of a press on empty bar space, below member interactions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BarBackgroundPress {
+    /// Lets a background gesture pass through.
+    #[default]
+    PassThrough,
+    /// Owns the initiating press through drag and release without taking keyboard focus.
+    Absorb,
+}
 
 /// The trailing group's content.
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
@@ -52,6 +74,8 @@ pub enum BarCommands {
 pub struct BarStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(surface)]
+    surface: Option<SurfaceLook>,
 }
 
 /// What a bar reports: its response and the commit and cancel buttons clicked this pass.
@@ -93,14 +117,22 @@ impl Outcome for BarOutput {
 /// The bar is a plain container; its members are the host's. A host memoizes them with a `MemoView` inside the body
 /// closure, over props that hold what the members read (`BarItem`, `StatusMessage`, `StatusProgress` and the other
 /// member types derive `MemoProps`), and sends the members' events through an `Outbox`.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Bar<'a> {
     #[common]
     common: Common,
-    #[container]
+    // The bar writes its container props itself (`surface` keeps the over-picture scrim): no builder is forwarded.
+    #[container()]
     props: ContainerProps,
     kind: BarKind,
+    /// The surface and member placement of the bar.
+    #[style_key]
+    look: BarLook,
+    chrome_surface: SurfaceKind,
+    /// Whether empty bar space owns background presses through drag and release.
+    #[prop]
+    background_press: BarBackgroundPress,
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
@@ -108,6 +140,20 @@ pub struct Bar<'a> {
 }
 
 impl<'a> Bar<'a> {
+    /// Stands the bar over a picture ([`BarLook::OverPicture`]): a pill scrim with ghost members in place of the
+    /// chrome surface, with the same member arrangement.
+    #[must_use]
+    pub fn over_picture(mut self) -> Self {
+        self.look = BarLook::OverPicture;
+        self.apply_surface();
+        self
+    }
+
+    fn apply_surface(&mut self) {
+        // The styled scrim supplies its own ink and corners; a props surface would paint over those corners.
+        self.props.surface = (self.look == BarLook::Chrome).then_some(self.chrome_surface);
+    }
+
     /// A bar named `label` of `kind`.
     pub fn new(label: impl Into<Label>, kind: BarKind) -> Self {
         let gap = match kind {
@@ -132,7 +178,19 @@ impl<'a> Bar<'a> {
         if kind == BarKind::Options {
             props = props.child_glyphs(GlyphRole::Tool);
         }
-        Bar { common: Common::new(), props, kind, commit_cancel: None, committed: false, cancelled: false, trailing: None }.label(label)
+        Bar {
+            common: Common::new(),
+            props,
+            kind,
+            look: BarLook::Chrome,
+            chrome_surface: SurfaceKind::Chrome,
+            background_press: BarBackgroundPress::PassThrough,
+            commit_cancel: None,
+            committed: false,
+            cancelled: false,
+            trailing: None,
+        }
+        .label(label)
     }
 
     /// Sets the number of rows the body holds.
@@ -153,7 +211,9 @@ impl<'a> Bar<'a> {
     }
 
     /// Lays out the members as a row that wraps instead of scrolling under an overlay bar: no horizontal scroll, no row
-    /// cap; a member wider than the bar narrows and elides by the shared rules.
+    /// cap. A row too long for the bar first narrows its selects and elidable text to fit one line, the last first, and
+    /// continues on a new line only when they do not fit it even at their least; a member wider than the bar narrows
+    /// and elides by the shared rules.
     #[must_use]
     pub fn wrap(mut self) -> Self {
         self.props.layout = self.props.layout.clone().wrap(true);
@@ -186,10 +246,11 @@ impl<'a> Bar<'a> {
     }
 
     /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
-    /// is a floating surface with its corners and shadow.
+    /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]
     pub fn surface(mut self, kind: SurfaceKind) -> Self {
-        self.props = self.props.surface(kind);
+        self.chrome_surface = kind;
+        self.apply_surface();
         self
     }
 
@@ -204,11 +265,14 @@ impl<'a> Bar<'a> {
 
     /// Ends the bar with a group of controls that stays at the reading end, outside the scroll, while the members
     /// before it scroll. The group sits after the cancel and commit buttons and gets the bar's body context, so it can
-    /// read and write the state the body reads. In a measuring run it runs before the body.
+    /// read and write the state the body reads. In a measuring run it runs before the body. The group joins the body's
+    /// fit: on a bar too short for the body's members, the group's members that carry a `fit_rank` (a `Row` given one)
+    /// leave first, lowest rank first, before any member of the body narrows or leaves, as a status bar drops its
+    /// readouts at its end before its message.
     #[must_use]
     pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.trailing = Some(Box::new(group));
-        self.props = self.props.end(EndRegion::new().gap(Gap::Stack));
+        self.props = self.props.end(EndRegion::new().gap(Gap::Stack).fit(true));
         self
     }
 }
@@ -222,12 +286,17 @@ impl Component for Bar<'_> {
     type Style = BarStyle;
     type Output = BarOutput;
 
-    fn style(_: &StyleCx<'_>, _: BarStyleKey) -> BarStyle {
-        BarStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, key: BarStyleKey) -> BarStyle {
+        let surface = (key.look == BarLook::OverPicture).then(|| cx.over_picture_surface());
+        BarStyle { metrics: Metrics::new(), surface }
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        // `sensing::background_shape` ranks below members; its press machine keeps ownership outside the rect.
+        match self.background_press {
+            BarBackgroundPress::PassThrough => Sense::empty(),
+            BarBackgroundPress::Absorb => Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS,
+        }
     }
 
     /// An options bar is a group and a status bar a status region; a bar the caller did not label is named by the
@@ -255,6 +324,11 @@ impl Component for Bar<'_> {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        if self.look == BarLook::OverPicture {
+            values.set(crate::buttons::ControlPlace::OverPicture);
+            // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.
+            values.set(crate::style::TrackFill::Accent);
+        }
     }
 
     /// The commit and cancel commands that ran this pass, from the buttons or from their chords.

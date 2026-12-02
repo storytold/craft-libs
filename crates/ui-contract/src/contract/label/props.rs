@@ -121,6 +121,66 @@ impl crate::runtime::env::EnvValue for GlyphColon {
     }
 }
 
+/// The ink of a field's label shown as a link ([`SideLabel::link`]), which opens its control's options. An app sets it
+/// once at its root (`RootEnv::values`); the default is the link look's accent. Either way it stays underlined, so
+/// colour is not its only cue. A free `Link` keeps the accent: one that opens options asks for `Tone::Neutral`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LinkLabelInk {
+    /// The link look (`StyleCx::link_look`): `accent.text`.
+    #[default]
+    Accent,
+    /// `text.normal`, the ink of a `Link` in `Tone::Neutral`: VectorCraft's "Opacity:" and "Stroke" labels, as
+    /// production drew them.
+    Neutral,
+}
+
+/// Where a one-line link label ([`SideLabel::link`]) draws its underline. An app sets it once at its root
+/// (`RootEnv::values`); the default is `Edge`. Neither changes the label's rect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LinkLabelUnderline {
+    /// On the name's text box's bottom edge, where egui strokes an underlined span. The label's rect, which clips its
+    /// paint, can stand shorter than that box, and then it cuts the underline away.
+    #[default]
+    Edge,
+    /// On the text box's bottom edge or the rect's, whichever is higher, so the rect always holds it: VectorCraft's
+    /// "Stroke" and "Opacity:" links, as production drew them.
+    Inside,
+}
+
+/// The ink of a side label's name, other than a link's ([`LinkLabelInk`]) and the text after a check box or a radio,
+/// which reads at full ink. An app sets it once at its root (`RootEnv::values`); the default is the muted ink of a
+/// caption that reads as secondary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum CaptionInk {
+    /// `text.muted`.
+    #[default]
+    Muted,
+    /// `text.normal`, the ink of the values beside it: VectorCraft's field labels ("X:", "Angle:", "Opacity"), as
+    /// production drew them.
+    Normal,
+}
+
+/// The ink of the text after a check box, a radio or a switch. An app sets it for the controls it wraps (`with_env`);
+/// the default is the full ink. A disabled control's text stays the disabled ink either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum AfterInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`, the theme's secondary text ink: the label after a control that reads as secondary (an app sets it per control, for example while the control is off).
+    /// The label stays clickable, so a theme whose muted ink falls below text contrast on chrome, background, panel,
+    /// dialog or popup surfaces keeps `text.normal`.
+    Muted,
+}
+
 /// Whether the beside captions of a [`LabelScheme::Inline`] form share one column. Off (the default), each caption is
 /// as wide as its own text and its control follows it at once. On, the captions keep to the row start in one column as
 /// wide as the widest, so the controls after them line up (production's Rotate Pages dialog: Direction:, Pages: and
@@ -143,6 +203,25 @@ impl CaptionColumn {
 impl crate::runtime::env::EnvValue for CaptionColumn {
     fn root() -> Self {
         CaptionColumn::OWN
+    }
+}
+
+/// The gap between a beside label's column and its control, outside a bar (a bar's labels keep `space.gap.item`). A
+/// container sets it for what it holds (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LabelGap {
+    /// `space.gap.inline`: the label reads with its control, as in a panel or a dialog.
+    #[default]
+    Inline,
+    /// `space.gap.section`: a page's property list, whose values stand in their own column apart from the names
+    /// (DeckCraft's Info page).
+    Section,
+}
+
+impl crate::runtime::env::EnvValue for LabelGap {
+    fn root() -> Self {
+        LabelGap::Inline
     }
 }
 

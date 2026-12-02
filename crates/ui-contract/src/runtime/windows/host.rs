@@ -277,10 +277,11 @@ impl WindowHost {
         true
     }
 
-    /// Withdraws the injected input of `viewport` (the document changed) at its next input hook: a step whose pass
-    /// has not run and the queue behind it; what is dropped counts as withdrawn
+    /// Withdraws the stale injected input of `viewport` (the document or layout changed) at its next input hook: the
+    /// requests aimed at a screen point and the node actions whose node is gone. Keys, text and input-method steps go to
+    /// the focus current when they run, and the other node actions to their nodes. What is dropped counts as withdrawn
     /// ([`take_injected_withdrawn`](Self::take_injected_withdrawn)). Called from the raw input hook, so every
-    /// request queued before the framework's input hook is dropped with the rest.
+    /// request queued before the framework's input hook is judged with the rest.
     pub fn withdraw_injected(&self, viewport: ViewportId) {
         injected::withdraw(&self.ctx, viewport);
     }
@@ -314,11 +315,24 @@ impl WindowHost {
         injected::take_withdrawn(&self.ctx)
     }
 
+    /// How a failure names the node of a node action ([`inject_access`](Self::inject_access)) withdrawn since the
+    /// last call because its node is gone: its number and its name.
+    pub fn take_injected_gone(&self) -> Option<String> {
+        injected::take_gone(&self.ctx)
+    }
+
     /// Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for
-    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own.
+    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own. Any thread may call it:
+    /// outside a pass of this context (the control server's and agent link's threads) it only asks egui, since the
+    /// pass state that records a pass's wake belongs to the thread running the pass.
     pub fn repaint_in(&self, viewport: ViewportId, seconds: f64) {
-        if seconds.is_finite() {
+        if !seconds.is_finite() {
+            return;
+        }
+        if crate::runtime::pass_state::in_pass_here(&self.ctx) {
             crate::runtime::egui::repaint::request_after(&self.ctx, viewport, seconds);
+        } else {
+            self.ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
         }
     }
 
@@ -454,6 +468,20 @@ impl WindowHost {
         }
     }
 
+    /// The room the macOS traffic lights take over the running viewport's content: `leading` wide at the end they sit
+    /// at, twice their centre's distance from the top high. `None` for any other frame and in full screen, where the
+    /// lights are not over the content.
+    pub fn lights_room(&self) -> Option<Rect> {
+        let Frame::Inset(inset) = self.frame() else { return None };
+        if shell_of(&self.ctx, pass::current_viewport(&self.ctx)).window.state == WindowState::Fullscreen {
+            return None;
+        }
+        let window = self.ctx.viewport_rect();
+        let size = Vec2::new(inset.leading.min(window.width()), (2.0 * inset.centre_from_top).min(window.height()));
+        let min = if inset.lights_right { Pos2::new(window.right() - size.x, window.top()) } else { window.min };
+        Some(Rect::from_min_size(min, size))
+    }
+
     /// The desktop the app's windows open on, as the installed frame decision detected it; `None` when the app
     /// installed no decision (an embedded shell, a trial). The caption buttons take the desktop's icon theme from it.
     pub fn desktop(&self) -> Option<Desktop> {
@@ -477,8 +505,19 @@ impl WindowHost {
     /// The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
     pub fn pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
         let desktop = self.desktop_pointer()?;
-        let inner = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))?;
+        let inner = self.inner_on_desktop(viewport)?;
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
+    /// What a point of `from`'s window adds to land at the same desktop place in `to`'s window, by the inner rects
+    /// the windows last reported, as [`Self::pointer_in`] maps the desktop pointer.
+    pub(crate) fn offset_between(&self, from: ViewportId, to: ViewportId) -> Option<Vec2> {
+        Some(self.inner_on_desktop(from)?.min - self.inner_on_desktop(to)?.min)
+    }
+
+    /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
+    fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))
     }
 }
 

@@ -16,15 +16,16 @@ use crate::runtime::keys;
 use crate::runtime::memory::Remember as _;
 use crate::runtime::windows::WindowHost;
 use crate::style::{ComponentStyle, GlyphRole, RuleKind, StyleCx};
-use craft_behavior::{Insets, Metrics, OwnerClass, Sense};
+use craft_behavior::{Insets, Metrics, OwnerClass, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{
     Variant,
     variant::{Emphasis, Tone},
 };
-use egui::{Context, Id, Pos2, Rect, Response, Ui};
+use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -60,6 +61,8 @@ pub struct FooterBar {
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
     column: bool,
+    /// The members stay on one line and do not continue on a new one when they do not fit.
+    one_line: bool,
     /// How many of the first actions sit at the start edge; the rest sit at the end edge.
     start: usize,
     /// The `armed_after` seconds of the buttons that have one.
@@ -79,8 +82,15 @@ struct DropShown {
     over: bool,
 }
 
-/// Shows an action's drop slot around its button.
-type DropShow = dyn Fn(&mut Ui, &FooterAction) -> DropShown + Send + Sync;
+/// Shows an action's drop slot around its button: the slot under the first id, the button under the second id
+/// (`member_id`) when given or an id from the flow.
+type DropShow = dyn Fn(&mut Ui, &FooterAction, Id, Option<Id>) -> DropShown + Send + Sync;
+
+/// One payload type accepted by an action, and the drop slot that can report it.
+struct ActionDrop {
+    matches: Box<dyn Fn(&Context) -> bool + Send + Sync>,
+    show: Box<DropShow>,
+}
 
 /// An icon action of a panel footer: an `IconButton` named by its label.
 #[derive(Clone)]
@@ -88,13 +98,13 @@ pub struct FooterAction {
     icon: IconSpec<'static>,
     label: Label,
     enabled: bool,
-    pressed: bool,
+    pressed: Option<bool>,
     tone: Option<Tone>,
     popup: Option<PopupKind>,
     expanded: Option<bool>,
     takes_drops_disabled: bool,
     drop_hint: Option<Label>,
-    drops: Option<Arc<DropShow>>,
+    drops: Vec<Arc<ActionDrop>>,
 }
 
 impl fmt::Debug for FooterAction {
@@ -109,7 +119,7 @@ impl fmt::Debug for FooterAction {
             .field("expanded", &self.expanded)
             .field("takes_drops_disabled", &self.takes_drops_disabled)
             .field("drop_hint", &self.drop_hint)
-            .field("accepts_drops", &self.drops.is_some())
+            .field("accepts_drops", &!self.drops.is_empty())
             .finish()
     }
 }
@@ -121,13 +131,13 @@ impl FooterAction {
             icon: icon.into(),
             label: label.into(),
             enabled: true,
-            pressed: false,
+            pressed: None,
             tone: None,
             popup: None,
             expanded: None,
             takes_drops_disabled: false,
             drop_hint: None,
-            drops: None,
+            drops: Vec::new(),
         }
     }
 
@@ -139,11 +149,11 @@ impl FooterAction {
         self
     }
 
-    /// Whether the action shows the host's state, as the on look: Button Mode while the panel is in it, Record
-    /// while recording. A click is reported as usual; the host changes its state or ignores the click.
+    /// The host's on or off state for a stateful action, reported to assistive technology and shown in its face.
+    /// A click is reported as usual; the host changes its state or ignores the click.
     #[must_use]
     pub fn pressed(mut self, on: bool) -> Self {
-        self.pressed = on;
+        self.pressed = Some(on);
         self
     }
 
@@ -185,23 +195,47 @@ impl FooterAction {
 
     /// Lets drags carrying a `P` that `accepts` takes drop on the action. The action shows the drop outline while
     /// such a drag is over it, and the drop comes back in [`FooterOutput::dropped`]. `accepts` may capture: a caller
-    /// checks that the drag comes from its own list.
+    /// checks that the drag comes from its own list. This replaces any predicates already set on the action.
     #[must_use]
     pub fn accepts_drops<P: Clone + Send + Sync + 'static>(mut self, accepts: impl Fn(&P) -> bool + Send + Sync + 'static) -> Self {
+        self.drops.clear();
+        self.also_accepts_drops(accepts)
+    }
+
+    /// Adds a predicate for a dropped payload of type `P`. If a drag carries multiple payloads that the action
+    /// accepts, the first matching predicate determines which payload appears in [`FooterOutput::dropped`].
+    #[must_use]
+    pub fn also_accepts_drops<P: Clone + Send + Sync + 'static>(mut self, accepts: impl Fn(&P) -> bool + Send + Sync + 'static) -> Self {
         let accepts: Arc<dyn Fn(&P) -> bool + Send + Sync> = Arc::new(accepts);
-        self.drops = Some(Arc::new(move |ui, action| {
+        let matches = Arc::clone(&accepts);
+        let matches = Box::new(move |ctx: &Context| crate::runtime::drag::active::<P>(ctx).is_some_and(|payload| matches(&payload)));
+        let show = Box::new(move |ui: &mut Ui, action: &FooterAction, id: Id, button_id: Option<Id>| {
             let accepts = Arc::clone(&accepts);
-            let slot = DropAction::new(move |payload: &P| accepts(payload)).enabled(action.enabled || action.takes_drops_disabled);
-            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui)).show(ui).response);
+            let slot = DropAction::new(move |payload: &P| accepts(payload)).enabled(action.enabled || action.takes_drops_disabled).id(id);
+            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui), button_id).show(ui).response);
             let response = shown.inner.unwrap_or_else(|| shown.output.response.clone());
             DropShown { response, dropped: shown.output.dropped.map(|payload| Arc::new(payload) as Dropped), over: shown.output.over }
-        }));
+        });
+        self.drops.push(Arc::new(ActionDrop { matches, show }));
         self
     }
 
-    /// The button, enabled when the action is or when `accepting` lifts it for an accepted drag over it.
-    fn icon_button(&self, accepting: bool) -> IconButton<'static> {
-        let mut button = IconButton::new(self.icon.clone()).label(self.label.clone()).enabled(self.enabled || accepting).selected(self.pressed);
+    fn drop_slot(&self, ctx: &Context) -> Option<&ActionDrop> {
+        let first = self.drops.first()?;
+        let slot = if self.drops.len() > 1 { self.drops.iter().find(|drop| (drop.matches)(ctx)).unwrap_or(first) } else { first };
+        Some(slot)
+    }
+
+    /// The button, enabled when the action is or when `accepting` lifts it for an accepted drag over it, with the id
+    /// `id` when given.
+    fn icon_button(&self, accepting: bool, id: Option<Id>) -> IconButton<'static> {
+        let mut button = IconButton::new(self.icon.clone()).label(self.label.clone()).enabled(self.enabled || accepting);
+        if let Some(on) = self.pressed {
+            button = button.selected(on);
+        }
+        if let Some(id) = id {
+            button = button.id(id);
+        }
         if let Some(tone) = self.tone {
             button = button.variant(Variant::look(Emphasis::Ghost, tone));
         }
@@ -392,6 +426,9 @@ pub enum DialogButtonLook {
     /// PdfCraft's: Cancel and an Alternate answer (Don't Save, No) are plain text (the ghost look) beside the accented
     /// accepting button, as production's prompts show them.
     Quiet,
+    /// VectorCraft's: every button but the accepting and the destructive one is a filled neutral tile with no edge
+    /// (`buttons::FILLED`).
+    Filled,
 }
 
 /// What a dialog button means; it decides the button's look and its place in the row.
@@ -441,12 +478,14 @@ impl DialogRole {
 pub struct FooterButton {
     label: Label,
     role: DialogRole,
+    tag: Option<Id>,
     letter: Option<char>,
     chord: Option<Chord>,
     enabled: bool,
     disabled_reason: Option<Label>,
     tooltip: Option<Label>,
     stays_open: bool,
+    last: bool,
     armed_after: Option<f64>,
 }
 
@@ -475,14 +514,30 @@ impl FooterButton {
         FooterButton {
             label: label.into(),
             role,
+            tag: None,
             letter: None,
             chord: None,
             enabled: true,
             disabled_reason: None,
             tooltip: None,
             stays_open: false,
+            last: false,
             armed_after: None,
         }
+    }
+
+    /// Associates a generated button with the dialog body that handles it.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn tagged(mut self, tag: Id) -> Self {
+        self.tag = Some(tag);
+        self
+    }
+
+    /// The generated button's identity, preserved through footer settlement and picking.
+    #[doc(hidden)]
+    pub const fn tag(&self) -> Option<Id> {
+        self.tag
     }
 
     /// The letter that activates the button while its dialog holds focus and no text part owns the keys. On Windows
@@ -523,6 +578,14 @@ impl FooterButton {
         self
     }
 
+    /// Stands the button after the others in a column ([`FooterBar::column`], `ButtonPlace::Side`), whatever its role:
+    /// Cancel last, as in Word's list dialogs. A row ignores it. Tab follows the same order.
+    #[must_use]
+    pub const fn last(mut self) -> Self {
+        self.last = true;
+        self
+    }
+
     /// Whether a click leaves the dialog open (an Apply): the pick is reported and nothing closes. `Cancel` always
     /// closes.
     #[must_use]
@@ -532,7 +595,7 @@ impl FooterButton {
     }
 
     /// Whether a click on the button closes its dialog.
-    pub(crate) fn closes(&self) -> bool {
+    pub fn closes(&self) -> bool {
         self.role == DialogRole::Cancel || !self.stays_open
     }
 
@@ -627,10 +690,20 @@ impl FooterBar {
             actions: false,
             enter: false,
             column: false,
+            one_line: false,
             start: 0,
             arms: Vec::new(),
             armed_for: 0.0,
         }
+    }
+
+    /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
+    /// buttons standing in a row in a short window, which measures the row at its one-line width to decide whether the
+    /// row fits beside the body.
+    #[must_use]
+    pub(crate) fn one_line(mut self) -> Self {
+        self.one_line = true;
+        self
     }
 
     /// The members stand in a column at the top of the bar, each as wide as the widest: the buttons of a dialog whose
@@ -645,7 +718,8 @@ impl FooterBar {
     /// A footer bar of icon actions laid out from the reading end, as Photoshop's panel footers: the first action given
     /// sits at the end edge (Delete), the next one before it, and a panel menu given last at the start of the group.
     /// Tab visits them in display order; the indexes the output reports are those of the given order. The actions show
-    /// their icons at the tool size (`GlyphRole::Tool`). Show it with `show_footer`.
+    /// their icons at the tool size (`GlyphRole::Tool`). Actions that do not fit beside each other in the bar continue
+    /// on a new line. Show it with `show_footer`.
     pub fn actions(actions: impl IntoIterator<Item = FooterAction>) -> Self {
         let body = FooterBar::body();
         let props = body.props.child_glyphs(GlyphRole::Tool);
@@ -663,7 +737,8 @@ impl FooterBar {
     }
 
     /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each at least
-    /// `size.dialog.button` wide (`size.dialog.side_button` in a column). Show it with `show_footer`.
+    /// `size.dialog.button` wide (`size.dialog.side_button` in a column). Buttons that do not fit beside each other in
+    /// the bar continue on a new line. Show it with `show_footer`.
     pub fn buttons(buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         let buttons: Vec<FooterButton> = buttons.into_iter().collect();
         let arms = buttons.iter().filter_map(|button| button.armed_after).collect();
@@ -678,6 +753,7 @@ impl FooterBar {
     /// Shows a bar of actions or buttons with the host's `leading` controls at its start edge, before the actions
     /// placed there by [`at_start`](FooterBar::at_start), under the same rule: a preset panel's size slider, a filter
     /// dialog's Preview box. `leading` gets the bar's body context. Returns what `leading` returned on its last run.
+    /// The end group moves below the leading controls when they cannot fit beside its wrapped members.
     pub fn show_footer_leading<R>(self, ui: &mut Ui, leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> (FooterOutput, Option<R>) {
         self.show_footer_with(ui, Some(leading))
     }
@@ -685,24 +761,51 @@ impl FooterBar {
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
         let content = std::mem::take(&mut self.content);
         let (enter, column, start) = (self.enter, self.column, self.start);
+        let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
+        if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
+            // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
+            // leading controls when every action is in the start group. A bar whose start group leaves an end group
+            // places that group by its probes.
+            self.props.layout = self.props.layout.clone().wrap(true);
+        }
+        if matches!(content, Content::Actions(_)) {
+            if all_start {
+                // With no end group, the start group and any leading controls stay together at the start edge.
+                self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+            } else if start == 0 && leading.is_none() {
+                // Actions that `at_start(0)` leaves all in the end group stay at the end edge.
+                self.props.layout = self.props.layout.clone().align(RowAlign::End);
+            }
+        }
         let mut led = None;
-        let shown = self.show(ui, |ui, bar| match &content {
+        let probed = match &content {
+            Content::Actions(actions) => start < actions.len() && (leading.is_some() || start > 0),
+            Content::Buttons(buttons) => leading.is_some() && !buttons.is_empty(),
+            Content::Body => false,
+        };
+        let mut body = |ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>| match &content {
             Content::Body => Shown::default(),
             Content::Actions(actions) => {
                 let mut shown = Shown::default();
                 let start = start.min(actions.len());
                 let from_end = || (start..actions.len()).rev();
-                if let Some(leading) = leading.as_mut() {
-                    // The leading controls are units of the bar's row, so they narrow to leave the actions their
-                    // width; the end group fills the rest.
-                    led = Some(leading(ui, bar));
-                    show_actions(ui, actions, 0..start, &mut shown);
-                    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown));
-                } else if start == 0 {
-                    show_actions(ui, actions, from_end(), &mut shown);
+                if leading.is_some() || start > 0 {
+                    // The leading controls and the start group are units of the bar's row, so they narrow to leave the
+                    // end group its width; the end group fills the rest, and moves below them when it does not fit
+                    // beside them. The actions take their ids from the bar, so they keep them when the end group wraps.
+                    let base = Some(bar.id);
+                    if let Some(leading) = leading.as_mut() {
+                        let ran = run_leading(ui, bar, end, leading);
+                        if matches!(end, EndGroup::Show { .. }) {
+                            led = Some(ran);
+                        }
+                    }
+                    show_actions(ui, actions, 0..start, &mut shown, base);
+                    if start < actions.len() {
+                        show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base));
+                    }
                 } else {
-                    Row::new().show(ui, |ui, _| show_actions(ui, actions, 0..start, &mut shown));
-                    Row::new().show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown));
+                    show_actions(ui, actions, from_end(), &mut shown, None);
                 }
                 shown.responses.sort_by_key(|(at, _)| *at);
                 shown
@@ -719,19 +822,29 @@ impl FooterBar {
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let default_at = buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for));
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
-                let quiet = Env::of(ui).get::<DialogButtonLook>() == DialogButtonLook::Quiet;
-                let place = |ui: &mut Ui, shown: &mut Shown| {
-                    for at in display_order(&roles, os == Os::Windows, column) {
+                let look = Env::of(ui).get::<DialogButtonLook>();
+                let buttons_id = bar.resolved.id;
+                // Shows the buttons. With `base`, each takes its id from it (`member_id`); `measured` shows them only to
+                // measure the line, so no chord is held or taken.
+                let place = |ui: &mut Ui, shown: &mut Shown, base: Option<Id>, measured: bool| {
+                    let mut order = display_order(&roles, os == Os::Windows, column);
+                    // Stable: the buttons that stand last keep their order after the rest.
+                    order.sort_by_key(|&at| column && buttons[at].last);
+                    for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
                             DialogRole::Accept => Variant::PRIMARY,
                             DialogRole::Destructive => Variant::DANGER,
                             // Production shows Cancel and Don't Save as plain text beside the accented answer.
-                            DialogRole::Cancel | DialogRole::Alternate if quiet => Variant::GHOST,
-                            DialogRole::Cancel | DialogRole::Other | DialogRole::Alternate | DialogRole::Alternative => Variant::SECONDARY,
+                            DialogRole::Cancel | DialogRole::Alternate if look == DialogButtonLook::Quiet => Variant::GHOST,
+                            DialogRole::Cancel | DialogRole::Other | DialogRole::Alternate | DialogRole::Alternative => match look {
+                                DialogButtonLook::Filled => crate::buttons::FILLED,
+                                DialogButtonLook::Standard | DialogButtonLook::Quiet => Variant::SECONDARY,
+                            },
                         };
                         let live = button.live(armed_for);
-                        let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
+                        let mut widget =
+                            Button::new(button.label.clone()).id(buttons_id.with(("button", at))).variant(variant).enabled(live).least_width(least);
                         if column {
                             widget = widget.sizing(Sizing::FillWidth);
                         }
@@ -745,6 +858,9 @@ impl FooterBar {
                         }
                         if default_at == Some(at) {
                             widget = widget.default_stop();
+                        }
+                        if let Some(base) = base {
+                            widget = widget.id(member_id(base, at));
                         }
                         let clicked = crate::contract::clicked(&widget.show(ui));
                         if live && clicked {
@@ -760,7 +876,7 @@ impl FooterBar {
                         let alt = key.map(|key| Chord::new(Mods::ALT, key)).filter(|_| chorded && os != Os::Mac);
                         let modified = button.chord.filter(|_| chorded);
                         let chords = letter.into_iter().chain(alt).chain(modified);
-                        for chord in chords.filter(|_| live && !ui.is_sizing_pass()) {
+                        for chord in chords.filter(|_| live && !measured && !ui.is_sizing_pass()) {
                             keys::capture(&ctx, owner, chord);
                             if keys::take_claimed(&ctx, owner, chord) {
                                 shown.picked = Some(at);
@@ -769,19 +885,33 @@ impl FooterBar {
                     }
                 };
                 if let Some(leading) = leading.as_mut() {
-                    // The leading controls stand at the start edge of the buttons' line; the buttons fill the rest and
-                    // sit at the end edge.
-                    led = Some(leading(ui, bar));
-                    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| place(ui, &mut shown));
+                    // The leading controls stand at the start edge of the buttons' line; the buttons fill the rest, sit at
+                    // the end edge and continue on a new line when they do not fit beside the leading controls at their
+                    // least. The buttons take their ids from the bar, so they keep them when they wrap.
+                    let base = Some(bar.id);
+                    let ran = run_leading(ui, bar, end, leading);
+                    let probe = !matches!(end, EndGroup::Show { .. });
+                    if !probe {
+                        led = Some(ran);
+                    }
+                    show_end_group(ui, bar, end, |ui| place(ui, &mut shown, base, probe));
                 } else {
-                    place(ui, &mut shown);
+                    place(ui, &mut shown, None, false);
                 }
-                if enter && shown.picked.is_none() && !ui.is_sizing_pass() {
+                if enter && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
                     shown.picked = default_at.filter(|_| enter_reaches_footer(&ctx) && keys::take_submit(&ctx));
                 }
                 shown
             }
-        });
+        };
+        // A bar with leading controls is first measured with its end group on one line, in this pass, to find whether
+        // the group runs past the bar's line once the leading controls have narrowed; the bar then shows the group on
+        // more lines if it does, in its measuring run and its real run alike.
+        let placement = if probed { self.end_group_runs_past(ui, |ui, bar, end| body(ui, bar, end)) } else { EndPlacement::default() };
+        if placement.below {
+            self.props.layout = self.props.layout.clone().wrap(true);
+        }
+        let shown = self.show(ui, |ui, bar| body(ui, bar, EndGroup::Show { wraps: placement.wraps }));
         let inner = shown.inner.unwrap_or_default();
         let mods = if inner.picked.is_some() || inner.dropped.is_some() {
             crate::runtime::pointer::frame(ui.ctx()).pick_mods
@@ -798,15 +928,189 @@ impl FooterBar {
         };
         (output, led)
     }
+
+    /// The probes measure the end group on one line and with wrapping after the leading controls narrow.
+    fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> EndPlacement {
+        let owner = self.next_id(ui);
+        let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
+        if !room.x.is_finite() {
+            let env = Env::of(ui);
+            if !env.view().measuring_least_width() {
+                // The probes use the remaining viewport width in a horizontally scrolling body.
+                room.x = crate::layout::view_room(ui, &env, craft_behavior::Axis::X).unwrap_or(room.x);
+            }
+        }
+        if !room.x.is_finite() {
+            // Both rows wrap for minimum-width measurement or when there is no finite viewport width.
+            return EndPlacement { wraps: true, below: true };
+        }
+        // The probes and the kept placements take their ids from the id the bar is shown under next, and the shown
+        // placement goes with the bar's other shown state.
+        let id = owner.with("footer.end_probe");
+        let placement_id = id.with("footer.placement");
+        // The probe carries the bar's props (its size, glyph role and look), under an id of its own.
+        let mut probe = FooterBar {
+            common: self.common.clone(),
+            props: self.props.clone(),
+            content: Content::Body,
+            actions: self.actions,
+            enter: false,
+            column: self.column,
+            one_line: self.one_line,
+            start: self.start,
+            arms: Vec::new(),
+            armed_for: self.armed_for,
+        }
+        .id(id);
+        // Each probe hands its answer forward inside its own measure, so a measure that serves again without running
+        // the body, in this pass or a later one, brings back the answer it found.
+        let wraps_id = placement_id.with("wraps");
+        let ran_past = Cell::new(None);
+        // The leading controls read the memory of the body of the bar shown under `owner`.
+        let state = crate::runtime::memory::sub(owner, "body");
+        probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
+            body(ui, bar, EndGroup::Probe(&ran_past, state));
+            hand_forward(ui.ctx(), wraps_id, ran_past.get());
+        });
+        let ctx = ui.ctx();
+        let wraps = ran_past.get().or_else(|| found(ctx, wraps_id)).unwrap_or(false);
+        let below = if wraps {
+            let below_id = placement_id.with("below");
+            let ran_past = Cell::new(None);
+            probe = probe.id(id.with("wrapped"));
+            probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
+                body(ui, bar, EndGroup::WrappedProbe(&ran_past, state));
+                hand_forward(ui.ctx(), below_id, ran_past.get());
+            });
+            ran_past.get().or_else(|| found(ctx, below_id)).unwrap_or(false)
+        } else {
+            false
+        };
+        let placement = EndPlacement { wraps, below };
+        // The bar's kept measure holds the group's old placement: a pass whose placement differs from the last shown
+        // one runs again, measuring the bar afresh. Only a real run keeps the shown placement: a bar that is only
+        // measured registers no owner, and its slot would never be evicted.
+        if !crate::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
+            let was = Placements::put(ctx, owner, id.with("shown"), placement);
+            if was.is_some_and(|was| was != placement) {
+                if frame::discardable(ctx) {
+                    frame::discard_pass(ctx, "a footer bar's end group changed lines");
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        placement
+    }
 }
 
-/// Shows the bar's `actions` at the indexes `order`, in display order, and collects what happened to them.
-fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown) {
+/// How one run of the body of a bar with leading controls lays out its end group.
+#[derive(Clone, Copy)]
+enum EndGroup<'a> {
+    /// The bar's probe (`FooterBar::end_group_runs_past`): the group stays on one line, and whether it runs past the
+    /// bar's line in the run is set here; a later run of the measure sets it again.
+    /// The id is the body id of the bar shown next, whose memory the leading controls read (`run_leading`).
+    Probe(&'a Cell<Option<bool>>, Id),
+    WrappedProbe(&'a Cell<Option<bool>>, Id),
+    /// The bar shown: the group continues on a new line when `wraps`.
+    Show {
+        wraps: bool,
+    },
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct EndPlacement {
+    wraps: bool,
+    below: bool,
+}
+
+/// Hands one probe's answer, whether the end group ran past the bar's line, forward through layout memory under `id`.
+/// Called inside the probe's measure, it is recorded with that measure and comes back when the measure serves again.
+fn hand_forward(ctx: &Context, id: Id, ran_past: Option<bool>) {
+    let text = ran_past.map(|ran_past| if ran_past { "past" } else { "within" });
+    crate::runtime::layout_memory::emit_text(ctx, id, text);
+}
+
+/// The answer a probe of this pass handed forward under `id`.
+fn found(ctx: &Context, id: Id) -> Option<bool> {
+    match crate::runtime::layout_memory::text(ctx, id).as_deref() {
+        Some("past") => Some(true),
+        Some("within") => Some(false),
+        _ => None,
+    }
+}
+
+/// The end-group placement a real run of a bar with leading controls last showed, in a shown slot of the bar shown
+/// under `owner`: it is evicted with the bar.
+struct Placements;
+
+impl Placements {
+    /// Sets the placement under `id` and returns the one it replaces.
+    fn put(ctx: &Context, owner: Id, id: Id, placement: EndPlacement) -> Option<EndPlacement> {
+        crate::runtime::memory::with_shown(ctx, owner, id, |kept: &mut Option<EndPlacement>| kept.replace(placement))
+    }
+}
+
+/// The id of the member at `at` in the given order of a bar whose members take their ids from `base`.
+fn member_id(base: Id, at: usize) -> Id {
+    base.with(("footer.member", at))
+}
+
+/// Runs a bar's `leading` controls with its body context. In a probe, the context reads the memory of the bar shown
+/// next, so the controls show the state they show in its real run, while the probe keeps its own id, layout records
+/// and member ids. The probe is a measuring run, so its stage writes nothing back.
+fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading: &mut impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> R {
+    let (EndGroup::Probe(_, state) | EndGroup::WrappedProbe(_, state)) = end else {
+        return leading(ui, bar);
+    };
+    let own = bar.read_memory_of(Some(state));
+    let ran = leading(ui, bar);
+    bar.read_memory_of(own);
+    ran
+}
+
+/// Shows the end group of a bar with leading controls, `body`, in a row that fills the rest of the bar's line and sits
+/// at its end edge, as `end` lays it out. The probe takes the group's place on one line instead: as long as the group
+/// is on one line, measured, with nothing shown.
+fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: impl FnMut(&mut Ui)) {
+    match end {
+        EndGroup::Probe(ran_past, _) => {
+            let room = ui.max_rect();
+            // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
+            // a drop slot in the group a room of NaN width.
+            let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
+            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
+            if room.width().is_finite() {
+                // Half a point: less than a pixel shows at any scale the box runs.
+                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+            }
+        }
+        EndGroup::WrappedProbe(ran_past, _) => {
+            let room = ui.max_rect();
+            Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
+                body(ui);
+                let rect = ui.min_rect();
+                ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));
+            });
+        }
+        EndGroup::Show { wraps } => {
+            Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
+        }
+    }
+}
+
+/// Shows the bar's `actions` at the indexes `order`, in display order, and collects what happened to them. With `base`,
+/// each action takes its id from it (`member_id`); without, from the flow.
+fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown, base: Option<Id>) {
     for at in order {
         let action = &actions[at];
-        let response = match &action.drops {
+        let id = base.map(|base| member_id(base, at));
+        let response = match action.drop_slot(ui.ctx()) {
             Some(drops) => {
-                let slot = drops(ui, action);
+                // All payload types share this slot and its child button. A different type can be over it next pass.
+                let slot_id = id.map_or_else(|| ui.scope_id().with(("footer-action-drop", at)), |id| id.with("drop"));
+                let slot = (drops.show)(ui, action, slot_id, id);
                 if let Some(payload) = slot.dropped {
                     shown.dropped = Some(FooterDrop { index: at, payload });
                 }
@@ -815,7 +1119,7 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
                 }
                 slot.response
             }
-            None => action.icon_button(false).show(ui).response,
+            None => action.icon_button(false, id).show(ui).response,
         };
         if crate::contract::clicked(&response) {
             shown.picked = Some(at);

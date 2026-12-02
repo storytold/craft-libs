@@ -19,6 +19,8 @@ craft_ui::words! {
         points: unit "units.points" = "{n} pt";
         times: unit "units.times" = "{n}×";
         inches: unit "units.inches" = "{n} in";
+        /// Inches under `InchSpelling::Mark`.
+        inches_mark: unit "units.inchesMark" = "{n}″";
         centimetres: unit "units.centimetres" = "{n} cm";
         millimetres: unit "units.millimetres" = "{n} mm";
         picas: unit "units.picas" = "{n} pica";
@@ -36,6 +38,8 @@ craft_ui::words! {
         hyphens: unit "units.hyphens" = "{n} hyphens";
         minutes: unit "units.minutes" = "{n} min";
         columns: unit "units.columns" = "{n} col";
+        per_inch: unit "units.perInch" = "{n}/in";
+        milliseconds: unit "units.milliseconds" = "{n} ms";
         pixels_name: "units.pixelsName" = "Pixels";
         percent_name: "units.percentName" = "Percent";
         degrees_name: "units.degreesName" = "Degrees";
@@ -52,12 +56,15 @@ craft_ui::words! {
         lines_per_inch_name: "units.linesPerInchName" = "Lines/Inch";
         lines_per_centimetre_name: "units.linesPerCentimetreName" = "Lines/Centimetre";
         feet_name: "units.feetName" = "Feet";
+        feet_inches_name: "units.feetInchesName" = "Feet & Inches";
         yards_name: "units.yardsName" = "Yards";
         metres_name: "units.metresName" = "Metres";
         q_name: "units.qName" = "Q";
         ha_name: "units.haName" = "Ha";
         letters_name: "units.lettersName" = "Letters";
         hyphens_name: "units.hyphensName" = "Hyphens";
+        per_inch_name: "units.perInchName" = "Per Inch";
+        milliseconds_name: "units.millisecondsName" = "Milliseconds";
     }
 }
 
@@ -93,14 +100,53 @@ impl EnvValue for PointSize {
     }
 }
 
+/// How many decimals a zoom shows. An app sets it once on its root env with `RootEnv::values`; [`Units::zoom_codec`]
+/// follows it, so every zoom display (a zoom field, the status bar's, a print preview's row) reads alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum ZoomPrecision {
+    /// Up to two decimals, for the ladder's rungs such as 66.67 %.
+    #[default]
+    Fractional,
+    /// A whole percent ("94 %"), as a word processor shows its zoom. The zoom itself keeps its fraction, and a typed
+    /// fraction still applies; only the shown number is whole.
+    Whole,
+}
+
+impl EnvValue for ZoomPrecision {
+    fn root() -> Self {
+        ZoomPrecision::default()
+    }
+}
+
 impl EnvValue for craft_behavior::ZoomScheme {
     fn root() -> Self {
         craft_behavior::ZoomScheme::PHOTOSHOP
     }
 }
 
+/// How a number of inches spells its unit. An app sets it once on its root env with `RootEnv::values`; `Units` writes
+/// inches with it, and under `Mark` reads typed inches in either spelling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum InchSpelling {
+    /// The abbreviation: `2.5 in`.
+    #[default]
+    Abbreviation,
+    /// The inch mark against the number: `2.5″` (a slide editor's lengths).
+    Mark,
+}
+
+impl EnvValue for InchSpelling {
+    fn root() -> Self {
+        InchSpelling::default()
+    }
+}
+
 /// What a number counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum UnitKind {
@@ -136,6 +182,10 @@ pub enum UnitKind {
     LinesPerCentimetre,
     /// `{n} ft`.
     Feet,
+    /// `{n} ft`: the Feet & Inches unit of a document. Its numbers are feet, written and read as [`Feet`](Self::Feet)
+    /// writes and reads them; only its name differs, so a list of units can offer both and check the one a document
+    /// uses.
+    FeetInches,
     /// `{n} yd`.
     Yards,
     /// `{n} m`.
@@ -148,6 +198,11 @@ pub enum UnitKind {
     Letters,
     /// `{n} hyphens`: a hyphenation setting counted in hyphens.
     Hyphens,
+    /// `{n}/in`: how many of something fall in an inch of length, such as the points a distortion adds along a path.
+    /// It is a count, not a length: [`per_inch`](Self::per_inch) answers `None` for it.
+    PerInch,
+    /// `{n} ms`: a duration or delay in milliseconds.
+    Milliseconds,
 }
 
 impl UnitKind {
@@ -161,7 +216,7 @@ impl UnitKind {
         Self::ALL.get(tag as usize).copied()
     }
 
-    const ALL: [UnitKind; 22] = [
+    const ALL: [UnitKind; 25] = [
         UnitKind::Pixels,
         UnitKind::Percent,
         UnitKind::Degrees,
@@ -178,21 +233,24 @@ impl UnitKind {
         UnitKind::LinesPerInch,
         UnitKind::LinesPerCentimetre,
         UnitKind::Feet,
+        UnitKind::FeetInches,
         UnitKind::Yards,
         UnitKind::Metres,
         UnitKind::Q,
         UnitKind::Ha,
         UnitKind::Letters,
         UnitKind::Hyphens,
+        UnitKind::PerInch,
+        UnitKind::Milliseconds,
     ];
 
     /// The digits after the decimal mark a number of this kind shows by default, at most.
     pub const fn decimals(self) -> RangeInclusive<usize> {
         match self {
-            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens => 0..=0,
+            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens | UnitKind::Milliseconds => 0..=0,
             UnitKind::Percent | UnitKind::Degrees | UnitKind::Points => 0..=1,
             UnitKind::Q | UnitKind::Ha => 0..=2,
-            UnitKind::Feet | UnitKind::Yards | UnitKind::Metres => 0..=4,
+            UnitKind::Feet | UnitKind::FeetInches | UnitKind::Yards | UnitKind::Metres => 0..=4,
             UnitKind::Times
             | UnitKind::Centimetres
             | UnitKind::Millimetres
@@ -200,7 +258,8 @@ impl UnitKind {
             | UnitKind::PixelsPerInch
             | UnitKind::PixelsPerCentimetre
             | UnitKind::LinesPerInch
-            | UnitKind::LinesPerCentimetre => 0..=2,
+            | UnitKind::LinesPerCentimetre
+            | UnitKind::PerInch => 0..=2,
             UnitKind::Inches | UnitKind::Columns => 0..=3,
         }
     }
@@ -209,7 +268,13 @@ impl UnitKind {
     /// the kind steps by the kind's rule.
     pub const fn step(self) -> f64 {
         match self {
-            UnitKind::Times | UnitKind::Inches | UnitKind::Centimetres | UnitKind::Feet | UnitKind::Yards | UnitKind::Metres => 0.1,
+            UnitKind::Times
+            | UnitKind::Inches
+            | UnitKind::Centimetres
+            | UnitKind::Feet
+            | UnitKind::FeetInches
+            | UnitKind::Yards
+            | UnitKind::Metres => 0.1,
             _ => 1.0,
         }
     }
@@ -226,7 +291,7 @@ impl UnitKind {
             UnitKind::Millimetres => Some(25.4),
             UnitKind::Points => Some(points_per_inch),
             UnitKind::Picas => Some(points_per_inch / 12.0),
-            UnitKind::Feet => Some(1.0 / 12.0),
+            UnitKind::Feet | UnitKind::FeetInches => Some(1.0 / 12.0),
             UnitKind::Yards => Some(1.0 / 36.0),
             UnitKind::Metres => Some(0.0254),
             UnitKind::Q | UnitKind::Ha => Some(101.6),
@@ -370,23 +435,37 @@ pub struct Units {
     readers: Arc<[OnceLock<Reader>; UnitKind::ALL.len() + 1]>,
     /// The scope's point size: what `reader` and `points_per_inch` use for Points and Picas.
     point_size: PointSize,
+    /// The scope's spelling of inches.
+    inches: InchSpelling,
+    /// The decimals a zoom shows (`zoom_codec`).
+    zoom: ZoomPrecision,
 }
 
 /// What every number it reads and writes depends on: the format, the unit words and the scope's words (each by its
 /// generation) and the point size.
 impl crate::contract::MemoProps for Units {
     fn key(&self, key: &mut crate::contract::MemoKey) {
-        let Units { format, words, scope_words, readers: _, point_size } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size), key);
+        let Units { format, words, scope_words, readers: _, point_size, inches, zoom } = self;
+        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches, zoom), key);
     }
 }
 
 impl Units {
     /// The codec of a zoom field in percent: the percent reader, up to two decimals (the zoom ladder has rungs such as
     /// 66.67 %), with zoom typing (`a/b` as a ratio, a second separator cutting the text), so every zoom field reads
-    /// typed text by the same rules.
+    /// typed text by the same rules. Under [`ZoomPrecision::Whole`] it writes whole percents.
     pub fn zoom_codec(&self) -> NumberCodec {
-        NumberCodec::new(self.reader(Some(UnitKind::Percent)), ZOOM_DECIMALS).zoom_typing()
+        NumberCodec::new(self.reader(Some(UnitKind::Percent)), self.zoom_decimals()).zoom_typing()
+    }
+}
+
+impl Units {
+    /// The most decimals a zoom shows: the env's [`ZoomPrecision`], shared by `zoom_codec` and `zoom_percent`.
+    fn zoom_decimals(&self) -> usize {
+        match self.zoom {
+            ZoomPrecision::Fractional => ZOOM_DECIMALS,
+            ZoomPrecision::Whole => 0,
+        }
     }
 }
 
@@ -396,7 +475,20 @@ const ZOOM_DECIMALS: usize = 2;
 impl Units {
     #[doc(hidden)]
     pub fn new(format: Arc<Format>, words: Arc<UnitWords>, scope_words: Arc<Words>, point_size: PointSize) -> Units {
-        Units { format, words, scope_words, readers: Arc::default(), point_size }
+        Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default(), zoom: ZoomPrecision::default() }
+    }
+
+    /// These units with inches spelt `inches`.
+    pub(crate) fn inches(mut self, inches: InchSpelling) -> Units {
+        self.inches = inches;
+        self
+    }
+
+    /// The same units with `zoom` as the decimals a zoom shows: the env's [`ZoomPrecision`].
+    #[must_use]
+    pub(crate) fn with_zoom_precision(mut self, zoom: ZoomPrecision) -> Self {
+        self.zoom = zoom;
+        self
     }
 
     /// How many points make an inch in the scope: the app's point-size preference.
@@ -412,7 +504,10 @@ impl Units {
             UnitKind::Degrees => words.degrees.as_str(),
             UnitKind::Points => words.points.as_str(),
             UnitKind::Times => words.times.as_str(),
-            UnitKind::Inches => words.inches.as_str(),
+            UnitKind::Inches => match self.inches {
+                InchSpelling::Abbreviation => words.inches.as_str(),
+                InchSpelling::Mark => words.inches_mark.as_str(),
+            },
             UnitKind::Centimetres => words.centimetres.as_str(),
             UnitKind::Millimetres => words.millimetres.as_str(),
             UnitKind::Picas => words.picas.as_str(),
@@ -422,13 +517,15 @@ impl Units {
             UnitKind::Columns => words.columns.as_str(),
             UnitKind::LinesPerInch => words.lines_per_inch.as_str(),
             UnitKind::LinesPerCentimetre => words.lines_per_centimetre.as_str(),
-            UnitKind::Feet => words.feet.as_str(),
+            UnitKind::Feet | UnitKind::FeetInches => words.feet.as_str(),
             UnitKind::Yards => words.yards.as_str(),
             UnitKind::Metres => words.metres.as_str(),
             UnitKind::Q => words.q.as_str(),
             UnitKind::Ha => words.ha.as_str(),
             UnitKind::Letters => words.letters.as_str(),
             UnitKind::Hyphens => words.hyphens.as_str(),
+            UnitKind::PerInch => words.per_inch.as_str(),
+            UnitKind::Milliseconds => words.milliseconds.as_str(),
         }
     }
 
@@ -452,12 +549,15 @@ impl Units {
             UnitKind::LinesPerInch => &words.lines_per_inch_name,
             UnitKind::LinesPerCentimetre => &words.lines_per_centimetre_name,
             UnitKind::Feet => &words.feet_name,
+            UnitKind::FeetInches => &words.feet_inches_name,
             UnitKind::Yards => &words.yards_name,
             UnitKind::Metres => &words.metres_name,
             UnitKind::Q => &words.q_name,
             UnitKind::Ha => &words.ha_name,
             UnitKind::Letters => &words.letters_name,
             UnitKind::Hyphens => &words.hyphens_name,
+            UnitKind::PerInch => &words.per_inch_name,
+            UnitKind::Milliseconds => &words.milliseconds_name,
         };
         name.clone()
     }
@@ -509,9 +609,9 @@ impl Units {
     }
 
     /// A zoom of `n` percent: `100%`, `12.5%`, `66.67%`. The fewest digits that show it to two decimals, so the
-    /// ladder's thirds read as Photoshop shows them.
+    /// ladder's thirds read as Photoshop shows them. Under [`ZoomPrecision::Whole`] a whole percent.
     pub fn zoom_percent(&self, n: f64) -> String {
-        self.text(UnitKind::Percent, n, 0..=2)
+        self.text(UnitKind::Percent, n, 0..=self.zoom_decimals())
     }
 
     /// `n` degrees: `12°`.
@@ -586,7 +686,7 @@ impl Units {
     pub fn length_reader(&self, lengths: LengthUnits) -> Reader {
         let Some(shown) = self.length_per_inch(lengths.shown, lengths.pixels_per_inch) else { return self.reader(None) };
         let factor = |other: UnitKind| Some(shown / self.length_per_inch(other, lengths.pixels_per_inch)?);
-        let reader = self.reader_over(factor);
+        let reader = self.reader_over(Some(lengths.shown), factor);
         match lengths.bare.and_then(factor) {
             Some(bare) => reader.bare(bare),
             None => reader,
@@ -599,8 +699,8 @@ impl Units {
     }
 
     fn build_reader(&self, kind: Option<UnitKind>, points_per_inch: f64) -> Reader {
-        let Some(kind) = kind else { return self.reader_over(|_| None) };
-        self.reader_over(|other| match (kind.per_inch(points_per_inch), other.per_inch(points_per_inch)) {
+        let Some(kind) = kind else { return self.reader_over(None, |_| None) };
+        self.reader_over(Some(kind), |other| match (kind.per_inch(points_per_inch), other.per_inch(points_per_inch)) {
             (Some(of), Some(per)) => Some(of / per),
             _ if other == kind => Some(1.0),
             _ => None,
@@ -614,22 +714,29 @@ impl Units {
     pub fn document_reader(&self, ruler: UnitKind, extent: f64, pixels_per_inch: f64, points_per_inch: f64) -> Reader {
         let pixels = |kind: UnitKind| kind.to_pixels(1.0, extent, pixels_per_inch, points_per_inch);
         let one_ruler = pixels(ruler).filter(|one| *one != 0.0);
-        self.reader_over(|other| Some(pixels(other)? / one_ruler?))
+        self.reader_over(Some(ruler), |other| Some(pixels(other)? / one_ruler?))
     }
 
     /// The locale's separators and, for every unit kind `factor` gives a factor to, its spellings (in the user's
-    /// language and in English) reading as that many of the reader's own unit.
-    fn reader_over(&self, factor: impl Fn(UnitKind) -> Option<f64>) -> Reader {
+    /// language and in English) reading as that many of the reader's own unit. `own`'s spellings come first, so a
+    /// spelling two kinds share (`ft` for Feet and Feet & Inches) names `own` when it is one of them.
+    fn reader_over(&self, own: Option<UnitKind>, factor: impl Fn(UnitKind) -> Option<f64>) -> Reader {
         let (decimal, group) = self.format.separators();
         let mut reader = Reader::new().decimal(decimal);
         if let Some(group) = group {
             reader = reader.group(group);
         }
-        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size);
+        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size).inches(self.inches);
+        // Under the inch mark a typed abbreviation still reads as inches.
+        let abbreviations = (self.inches == InchSpelling::Mark)
+            .then(|| [self.clone(), english.clone()].map(|units| units.inches(InchSpelling::Abbreviation).symbol(UnitKind::Inches)));
         let points = factor(UnitKind::Points);
-        for (tag, other) in UnitKind::ALL.into_iter().enumerate() {
+        let order = own.into_iter().chain(UnitKind::ALL.into_iter().filter(|other| Some(*other) != own));
+        for other in order {
+            let Some(tag) = UnitKind::ALL.iter().position(|kind| *kind == other) else { continue };
             let Some(factor) = factor(other) else { continue };
-            for spelling in [self.symbol(other), english.symbol(other)] {
+            let abbreviated = abbreviations.iter().filter(|_| other == UnitKind::Inches).flatten().cloned();
+            for spelling in [self.symbol(other), english.symbol(other)].into_iter().chain(abbreviated) {
                 if is_unit_spelling(&spelling) {
                     reader = reader.unit_tagged(&spelling, factor, tag as u32);
                 }

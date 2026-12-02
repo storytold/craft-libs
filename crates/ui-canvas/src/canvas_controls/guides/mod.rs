@@ -32,6 +32,17 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
+/// How guide positions are read: from the ruler zero or from the bounds' centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GuideReadout {
+    /// Reads from the rulers' zero.
+    #[default]
+    Ruler,
+    /// Reads the distance and side from the bounds' centre, falling back to the ruler without bounds.
+    FromCentre,
+}
+
 /// The part of one guide: `GUIDE.at(key)` with the guide's `GuideKey::get`.
 pub(super) const GUIDE: PartKey = PartKey::new("guide");
 
@@ -165,6 +176,9 @@ pub struct Guides<'a> {
     /// Where guides may live, in document units; a guide released outside is removed. Without bounds, the canvas.
     #[prop]
     bounds: Option<DocRect>,
+    /// Reads guide positions from the ruler or the bounds' centre.
+    #[prop]
+    readout: GuideReadout,
     /// The distance an arrow key moves a guide, in document units.
     #[prop(quantity = "document units")]
     step: f64,
@@ -193,6 +207,7 @@ impl<'a> Guides<'a> {
             interactive: false,
             moves_with_command: false,
             bounds: None,
+            readout: GuideReadout::Ruler,
             step: NUDGE,
             big_step: NUDGE_FAR,
             report: Report::default(),
@@ -251,6 +266,29 @@ impl<'a> Guides<'a> {
         let words = cx.words::<CanvasControlWords>();
         let (ruler, zero) = space.rulers().across(along);
         let digits = (*ruler.kind.decimals().end()).max(1);
+        if self.readout == GuideReadout::FromCentre
+            && let Some(bounds) = self.bounds
+        {
+            let (lo, hi) = place::across_range(bounds, along);
+            let offset = position - (lo + hi) / 2.0;
+            let sides = match along {
+                Axis::Y => Some((&words.left_of_centre, &words.right_of_centre)),
+                Axis::X => Some((&words.above_centre, &words.below_centre)),
+                _ => None,
+            };
+            if let Some((negative, positive)) = sides {
+                let units = cx.env.units();
+                let distance = ruler.format(&units, offset.abs(), 0.0, 0..=digits);
+                let text = if distance == ruler.format(&units, 0.0, 0.0, 0..=digits) {
+                    words.at_centre.as_str().to_owned()
+                } else {
+                    let sentence = if offset < 0.0 { negative } else { positive };
+                    sentence.fill(&[("distance", distance.as_str())])
+                };
+                readout(cx, at, &[(Label::from(""), text)]);
+                return;
+            }
+        }
         let value = ruler.format(&cx.env.units(), position, zero, 0..=digits);
         let label = if along == Axis::Y { &words.x } else { &words.y };
         readout(cx, at, &[(Label::from(label.as_str().to_owned()), value)]);
@@ -323,7 +361,9 @@ impl<'a> Guides<'a> {
                     let (lo, hi) = self.drag_range(space, guide.along);
                     let position = place::clamped(Self::pointer_position(space, snap.as_ref(), guide.along, pos, press.mods), (lo, hi));
                     cx.propose_with(place::moved(guides, guide.key, position), Some(GuideReading { along: guide.along, position }));
-                    self.show_readout(cx, space, pos, guide.along, position);
+                    if self.readout == GuideReadout::Ruler {
+                        self.show_readout(cx, space, pos, guide.along, position);
+                    }
                 }
                 PressPhase::Release { start, pos, click, .. } => match (start.button, click) {
                     (PointerButton::Primary, true) => {
@@ -499,7 +539,7 @@ impl Component for Guides<'_> {
             let Some([a, b]) = place::segment(&space.view, guide.along, guide.position, guide.span, rect) else { continue };
             let part = cx
                 .part(guide.key.part(GUIDE), HitShape::segment(a, b))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(resize_cursor(&space.view, motion_across(guide.along)))
                 .focusable();
@@ -532,6 +572,34 @@ impl Component for Guides<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (Some(space), Some(guides)) = (canvas_space(&cx.env), cx.value()) else { return };
+        if self.readout == GuideReadout::FromCentre
+            && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update))
+            && let Some(at) = crate::runtime::pointer::frame(&cx.ctx).pos
+        {
+            // PressMachine::step preserves the held drag on an input-free pass; Rulers::drag_out publishes
+            // that state through ruler_guide. Painting it neither begins nor proposes an edit.
+            let pending = ruler_guide(&cx.env).and_then(|drag| {
+                if drag.key.is_some() || !matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update) {
+                    return None;
+                }
+                let position = drag.at?;
+                let snap = canvas_snap(&cx.env);
+                Some(GuideReading::new(drag.along, Self::snapped(&space, snap.as_ref(), drag.along, position, drag.mods)))
+            });
+            let reading = pending.or_else(|| {
+                guides
+                    .iter()
+                    .find(|guide| {
+                        cx.part_if_declared(guide.key.part(GUIDE)).is_some_and(|part| {
+                            part.press.phase.button_down() && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+                        })
+                    })
+                    .map(|guide| GuideReading::new(guide.along, guide.position))
+            });
+            if let Some(reading) = reading {
+                self.show_readout(cx, &space, at, reading.along, reading.position);
+            }
+        }
         let painter = ui.content_painter(cx);
         let (style, ppp) = (&cx.style, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == GUIDE).and_then(|part| part.index);

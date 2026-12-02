@@ -55,6 +55,12 @@ fn low_frame() -> Vec<Point> {
     [(120.0, 290.0), (520.0, 290.0), (520.0, 390.0), (120.0, 390.0)].into_iter().map(|(x, y)| Point::new(x, y)).collect()
 }
 
+/// A frame far larger than the story canvas, as a crop frame on a document zoomed past the view: it leaves no room for
+/// a bar above or below it.
+fn filling_frame() -> Vec<Point> {
+    [(-2000.0, -2000.0), (3000.0, -2000.0), (3000.0, 3000.0), (-2000.0, 3000.0)].into_iter().map(|(x, y)| Point::new(x, y)).collect()
+}
+
 /// A canvas that shows the bar for the scene's anchor and place, with the More menu before a Done button: a movable
 /// bar, or a `fixed` one, which takes no place.
 fn fixture(scene: &Rc<RefCell<Scene>>, fixed: bool) -> Fixture {
@@ -424,6 +430,36 @@ fn a_fixed_task_bar_ignores_a_drag_shows_no_more_menu_and_opens_above_with_no_ro
     );
 }
 
+/// An anchor that fills the canvas leaves no room on either side: the task bar and a fixed bar still show all their
+/// members, over the anchor at the area's bottom edge, instead of an empty surface at its top (photocraft#16657).
+#[trial]
+fn a_bar_whose_anchor_fills_the_area_keeps_its_members_at_the_bottom_edge() {
+    for fixed in [false, true] {
+        let scene = Rc::new(RefCell::new(Scene {
+            anchor: filling_frame(),
+            place: TaskBarPlace::default(),
+            bounds: Rect::NOTHING,
+            area: Rect::NOTHING,
+            rect: Rect::NOTHING,
+        }));
+        let mut fixture = fixture(&scene, fixed);
+        fixture.settle();
+        let shown = seen(&scene);
+        assert!(shown.bounds.contains_rect(shown.area), "fixed {fixed}: the anchor {:?} covers the canvas {:?}", shown.bounds, shown.area);
+        let done = fixture.by_label("Done").unwrap_or_else(|| panic!("fixed {fixed}: the bar shows its members"));
+        assert!(done.rect.is_positive(), "fixed {fixed}: Done has a size: {:?}", done.rect);
+        assert!(shown.rect.contains_rect(done.rect.shrink(SLACK)), "fixed {fixed}: Done {:?} lies in the bar {:?}", done.rect, shown.rect);
+        assert!(inside_area(&shown), "fixed {fixed}: inside the canvas {:?}: {:?}", shown.area, shown.rect);
+        assert!(
+            (shown.area.bottom() - shown.rect.bottom()).abs() < SLACK,
+            "fixed {fixed}: on the canvas's bottom edge {:?}: {:?}",
+            shown.area,
+            shown.rect
+        );
+        assert_eq!(fixture.by_label("More options").is_some(), !fixed, "fixed {fixed}: only the task bar has its More menu");
+    }
+}
+
 /// The grip is one of the bar's members: it sits on the members' line, centred with them, inside the bar's padding,
 /// and a drag on it still moves the bar.
 #[trial]
@@ -568,4 +604,52 @@ fn a_bar_clear_of_the_handles_hangs_farther_below_its_anchor() {
     let (default, clear) = (below(|bar| bar), below(|bar| bar.hang_gap(TaskBarHang::ClearOfHandles)));
     assert!(default > 0.0, "the bar hangs below its anchor: {default}");
     assert!(clear > default + 2.0 * SLACK, "the bar clear of the handles hangs farther below: {clear} against {default}");
+}
+
+/// What a task bar of three buttons and a select showing its short entry beside a long one shows in an area cut to
+/// `width` (the whole canvas when `None`): the bar's rect, then the rects of the first button, the select and the More
+/// button.
+fn type_bar(width: Option<f32>) -> (Rect, [Rect; 3]) {
+    use craft_ui::contract::{Entry, Props as _};
+    use craft_ui::pickers::Select;
+    let scene = scene();
+    let shared = Rc::clone(&scene);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, area, view| {
+            let mut held = shared.borrow_mut();
+            let scene = &mut *held;
+            let area = width.map_or(area, |width| Rect::from_min_size(area.min, Vec2::new(width, area.height())));
+            scene.bounds = Rect::from_points(&scene.anchor.iter().map(|point| view.to_screen(*point)).collect::<Vec<_>>());
+            scene.area = area;
+            let entries = [Entry::new(0u8, "Source Sans 3"), Entry::new(1, "Source Sans 3 Semibold Condensed")];
+            let shown = TaskBar::new("Type", &scene.anchor, Bind::bound(&mut scene.place)).show(ui, area, |ui, _| {
+                let _ = Button::new("Create Outlines").show(ui);
+                let _ = Button::new("Convert To Area Type").show(ui);
+                let _ = Button::new("Duplicate").show(ui);
+                let _ = Select::new("Font family", Bind::given(0u8), &entries).label("Font family").show(ui);
+            });
+            scene.rect = shown.output.rect;
+            shown.output
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}")).rect;
+    let members = [rect("Create Outlines"), rect("Font family"), rect("More options")];
+    (seen(&scene).rect, members)
+}
+
+/// A task bar a little too wide for its area narrows its select to fit one line before any member goes on a new line:
+/// More stays on the members' line, and the bar is no wider than the area.
+#[trial]
+fn a_task_bar_a_little_too_wide_narrows_its_select_and_keeps_more_on_its_line() {
+    let (natural, [_, select, _]) = type_bar(None);
+    let width = natural.width() - select.width() / 4.0;
+    let (bar, [first, narrowed, more]) = type_bar(Some(width));
+    assert!(bar.width() <= width + SLACK, "the bar {bar:?} fits the area {width} wide");
+    for (name, member) in [("the select", narrowed), ("More", more)] {
+        assert!((member.center().y - first.center().y).abs() < SLACK, "{name} {member:?} sits on the first member's line {first:?}");
+    }
+    assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
+    assert!(more.max.x <= bar.max.x + SLACK, "More {more:?} lies inside the bar {bar:?}");
 }

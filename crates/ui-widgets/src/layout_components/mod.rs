@@ -3,7 +3,7 @@
 
 use crate::contract::{
     Access, BodyCx, Bracket, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterPlace, FooterRegion, Gap, HeaderRegion, LabelScheme,
-    LeastWidth, Pad, Role, Scroll, Sizing, ThemeScope, WrapWidth,
+    LeastWidth, Pad, PadEdges, Role, Scroll, Sizing, ThemeScope, WrapWidth,
 };
 use crate::layout::{BodyLayout, CellAlign, GridFit, RowAlign};
 use crate::style::{ComponentStyle, StyleCx};
@@ -95,6 +95,12 @@ macro_rules! layout_component {
             /// The padding tier around the children.
             pub fn pad(mut self, pad: Pad) -> Self {
                 self.props = self.props.pad(pad);
+                self
+            }
+
+            /// The edges the padding tier applies to (every edge by default).
+            pub fn pad_edges(mut self, edges: PadEdges) -> Self {
+                self.props = self.props.pad_edges(edges);
                 self
             }
 
@@ -270,6 +276,15 @@ impl<'a> Stack<'a> {
     pub fn footer_gap(mut self, gap: Gap) -> Self {
         if let Some(footer) = self.props.footer {
             self.props = self.props.footer(footer.gap(gap));
+        }
+        self
+    }
+
+    /// A divider rule between the body and the footer, in a band of its own. Set it after [`footer`](Stack::footer).
+    #[must_use]
+    pub fn footer_rule(mut self) -> Self {
+        if let Some(footer) = self.props.footer {
+            self.props = self.props.footer(footer.rule(true));
         }
         self
     }

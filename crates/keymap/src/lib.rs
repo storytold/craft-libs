@@ -13,7 +13,9 @@
 //! user's keyboard layout, for matching, recording and labels. [`editor`] is the model of a
 //! shortcut editor: undo, a chord recorder, conflict queries and search. With the `egui` feature,
 //! the `egui` module
-//! converts to and from egui keys and matches key presses against bindings.
+//! converts to and from egui keys and matches key presses against bindings. With the `global`
+//! feature, the `global` module registers chords with the operating system so that they run
+//! commands while another application has the keyboard.
 //!
 //! ```
 //! use craft_keymap::{Chord, Platform};
@@ -61,6 +63,10 @@
 //! assert_eq!(press("Cmd+B", &editing), Lookup::Run("type.bold".into()));
 //! assert_eq!(press("M", &editing), Lookup::None, "plain keys go to the text field");
 //! ```
+//!
+//! A command whose keys the app runs itself keeps its bindings and shows their chords, and the keymap matches none of
+//! them: `CommandDef::new(..).with_dispatch(Dispatch::App)` tells the surfaces what to show for a command whose keys
+//! the app's own key handling takes (a canvas's tool keys), so the menus and the shortcut editor still read the catalog.
 //!
 //! # Storing overrides
 //!
@@ -139,8 +145,11 @@ mod commands;
 pub mod editor;
 #[cfg(feature = "egui")]
 pub mod egui;
+#[cfg(all(feature = "global", not(target_arch = "wasm32")))]
+pub mod global;
 pub mod import;
 pub mod keymap;
+pub mod keytips;
 pub mod layout;
 mod matcher;
 pub mod mnemonic;
@@ -158,8 +167,8 @@ pub use import::{
     ContextRule, DecodedCode, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportPlan, ImportReport, NoneDefined, NotRead, Start, plan,
 };
 pub use keymap::{
-    AssignError, Assigned, Binding, BindingError, CommandDef, CommandKind, Conflict, ConflictKind, DropReason, Holder, Keymap, Lookup,
-    MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule, text_editing_chords,
+    AssignError, Assigned, Binding, BindingError, CommandDef, CommandKind, Conflict, ConflictKind, DeleteKeys, Dispatch, DropReason, Holder, Keymap,
+    Lookup, MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule, text_editing_chords,
 };
 pub use layout::{COMMON_SYMBOLS, KeyInput, Layout, SYMBOL_TABLE, SymbolLayout};
 pub use matcher::{Hit, Matcher, Press};

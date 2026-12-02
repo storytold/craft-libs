@@ -11,7 +11,7 @@ use crate::runtime::env::{Label, Message};
 use crate::runtime::focus::{self};
 use crate::runtime::{inspect, keys, pass_state};
 use crate::style::Flags;
-use craft_behavior::Sense;
+use craft_behavior::{PartRef, Sense};
 use egui::Id;
 
 /// What step 16 reads that the pass computed before: the part declarations, the sense and the container facts.
@@ -90,6 +90,14 @@ fn register_validity(p: &dyn ErasedPass<'_>) -> Option<(String, bool)> {
     Some((text, shown))
 }
 
+/// Records the component's command for the inspected region. Outside a recording nothing keeps it, so the command is
+/// not cloned.
+fn note_command(core: &CxCore<'_>) {
+    if inspect::recording(&core.ctx) {
+        inspect::note_command(&core.ctx, core.id, core.command.as_deref().map(|command| (*command.command).clone()));
+    }
+}
+
 /// `validity` is the validity message as text: the node's description when the component gives none.
 fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>, validity: Option<String>) {
     let core = p.core_ref();
@@ -115,7 +123,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let resolved = core.resolved;
     // Before any return: a component without an AccessKit node (merged, or AccessKit off) still records its command
     // for the inspected region, which keytips place their badges by.
-    inspect::note_command(ctx, id, core.command.as_deref().map(|command| command.command.clone()));
+    note_command(core);
     let paint = core.paint.borrow();
     if role == Role::Merged {
         let facts = scope::Merged {
@@ -185,6 +193,12 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let two_state = (role == crate::runtime::egui::access::NodeRole::Button)
         .then(|| p.shown_bool().or_else(|| core.command.as_deref().and_then(|command| command.checked)))
         .flatten();
+    let popups_by_part = crate::contract::overlay::has_toggle_nodes(&core.toggles, &access.nodes);
+    // The root takes Expand and Collapse for a sole toggling part that has no node of its own.
+    let toggle = match core.toggles.as_slice() {
+        [toggle] if !popups_by_part => Some(toggle.part),
+        _ => None,
+    };
     let own = Own {
         id,
         component: facts.name,
@@ -210,14 +224,23 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         scrolls: input.scrolls,
         access: &access,
         popups: &if facts.overlays { crate::contract::overlay::popups_shown(ctx, id) } else { Vec::new() },
-        popups_by_part: crate::contract::overlay::has_toggle_nodes(&core.toggles, &access.nodes),
+        popups_by_part,
+        toggle,
         ltr_axis: resolved.ltr_axis,
     };
+    let editor_record = || {
+        let widget = core.editor.as_ref()?.widget;
+        pass_state::with::<EditorRecords, _>(ctx, |records| records.0.remove(&widget))
+    };
+    let text_facts = core.text_access.take().or_else(editor_record);
     if let Some(owner) = inner_of {
         // Shown as the owner's control: the owner's node is the one node, and stands for this root's key focus.
         access::hide(ctx, id);
         scope::leave(ctx, id);
-        access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone() });
+        // Disabled with its own inner component as well, so the state reaches every owner of a nested `inner`.
+        let disabled =
+            !resolved.enabled || folded.as_ref().is_some_and(|folded| folded.disabled) || text_facts.as_ref().is_some_and(|facts| facts.disabled);
+        access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone(), disabled });
         if flags.contains(Flags::FOCUSED) {
             access::set_focus(ctx, owner);
         }
@@ -228,18 +251,19 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(folded) = &folded {
-        keys::register_node(ctx, id, folded.inner, None, focusable);
+        keys::register_node(ctx, id, folded.inner, None, focusable, false);
+        // Disabled with the inner component it stands for, or with that component's text part.
+        if !resolved.enabled || folded.disabled {
+            keys::register_disabled(ctx, id);
+        }
     }
-    let editor_record = || {
-        let widget = core.editor.as_ref()?.widget;
-        pass_state::with::<EditorRecords, _>(ctx, |records| records.0.remove(&widget))
-    };
-    if let Some(facts) = core.text_access.take().or_else(editor_record) {
+    if let Some(facts) = text_facts {
         crate::runtime::access::text::report_text(ctx, id, &facts, access.unit.as_deref(), access.value.as_deref());
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
     }
-    if core.member_of.is_some() && flags.contains(Flags::FOCUSED) {
+    // An arena member's focus is its own node; a folded child's is its owner's, set above.
+    if inner_of.is_none() && core.member_of.is_some() && flags.contains(Flags::FOCUSED) {
         access::set_focus(ctx, id);
     }
     let facts = core.env.facts_of(id);
@@ -276,6 +300,16 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], 
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
         report_sub(core, decls, &SubNode::new(face.part, face.role), Some(face), parent);
     }
+    for (decl, extras) in decls {
+        let part = PartRef { key: decl.key, index: decl.index };
+        let Some((role, name)) = &extras.node else { continue };
+        if seen.contains(&part) || faces.iter().any(|face| face.part == part) {
+            continue;
+        }
+        let mut node = SubNode::new(part, *role);
+        node.name = access::Name::Text(name.clone());
+        report_sub(core, decls, &node, None, parent);
+    }
 }
 
 fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
@@ -289,9 +323,11 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         component: "",
         node: &node,
         rect: result.map_or(core.rect, |result| result.rect),
-        enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
-        focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),
-        clickable: core.resolved.enabled && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+        enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
+        focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
+        clickable: core.resolved.enabled
+            && node.enabled
+            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
@@ -305,6 +341,10 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    // A part that takes context requests offers the component's context menu on its own node.
+    if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
+        crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));
+    }
 }
 
 /// A node of a component whose size failed the guard: it shows nothing, so it is an unnamed group. The component's own
@@ -340,6 +380,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             access: &access,
             popups: &[],
             popups_by_part: false,
+            toggle: None,
             ltr_axis: core.resolved.ltr_axis,
         },
     );
