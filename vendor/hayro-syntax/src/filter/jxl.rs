@@ -1,9 +1,9 @@
-//! PdfCraft patch (48): `JXLDecode`, JPEG XL image data (ISO/IEC 18181) in an image XObject.
+//! `PdfCraft` patch (48): `JXLDecode`, JPEG XL image data (ISO/IEC 18181) in an image `XObject`.
 //!
 //! ISO 32000-2 defines no JPEG XL filter yet (the PDF Association has announced it as the
 //! preferred new image format for HDR in PDF and invites implementers to join:
 //! <https://pdfa.org/pdf-errata-makeover/>, 17 December 2025), so this reads the name
-//! `JXLDecode`, the placeholder other implementations use (for example the PDFium design doc). Only the first frame
+//! `JXLDecode`, the placeholder other implementations use (for example the `PDFium` design doc). Only the first frame
 //! is drawn (a PDF image is static), as 8-bit grey or RGB with an optional alpha channel;
 //! CMYK, spot colours and other layouts are refused (the image is then not drawn).
 //!
@@ -21,12 +21,19 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use jxl_oxide::color::TransferFunction;
-use jxl_oxide::{EnumColourEncoding, ExtraChannelType, JxlImage, Moxcms, PixelFormat, RenderingIntent};
+use jxl_oxide::{AllocTracker, EnumColourEncoding, ExtraChannelType, JxlImage, Moxcms, PixelFormat, RenderingIntent};
+
+/// The working memory jxl-oxide may hold before the canvas size is known, on top of the file's own size.
+const DECODER_BASE: usize = 32 << 20;
+
+/// And this much more for each canvas pixel, once the size has passed the caps. On files written by libjxl the
+/// decoder needed at most about 29 bytes a pixel (lossy with alpha; lossless with alpha about 18).
+const DECODER_BYTES_PER_PIXEL: usize = 64;
 
 /// The signature box every JPEG XL container starts with. A bare codestream does not.
 const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
 
-/// Decode a JPEG XL image for an image XObject described by `image_params`, refusing images over
+/// Decode a JPEG XL image for an image `XObject` described by `image_params`, refusing images over
 /// `max_pixels` pixels or whose decoded raster would take more than `limit` bytes (1 to 4 bytes
 /// for each pixel, before the alpha channel is split off); `None` when it can't be decoded.
 #[cfg(test)]
@@ -44,7 +51,10 @@ pub(crate) fn decode_with(
     native_samples: bool,
 ) -> Option<FilterResult<'static>> {
     let data = without_brob_boxes(data)?;
-    let mut image = JxlImage::builder().read(std::io::Cursor::new(data.as_ref())).ok()?;
+    // A frame's size is independent of the canvas's, so a 1 x 1 image can hold a frame of gigabytes, which the
+    // checks on the canvas below never see: everything jxl-oxide allocates is counted against an allowance.
+    let tracker = AllocTracker::with_limit(DECODER_BASE.saturating_add(data.len()));
+    let mut image = JxlImage::builder().alloc_tracker(tracker.clone()).read(std::io::Cursor::new(data.as_ref())).ok()?;
     // The colour-management system for embedded ICC profiles, which jxl-oxide has none of by itself; without it
     // an image whose profile needs a real conversion fails in `render_frame`.
     image.set_cms(Moxcms);
@@ -57,7 +67,7 @@ pub(crate) fn decode_with(
         return None;
     }
     let (color_space, has_alpha, channels) = match image.pixel_format() {
-        PixelFormat::Gray => (ImageColorSpace::Gray, false, 1usize),
+        PixelFormat::Gray => (ImageColorSpace::Gray, false, 1_usize),
         PixelFormat::Graya => (ImageColorSpace::Gray, true, 2),
         PixelFormat::Rgb => (ImageColorSpace::Rgb, false, 3),
         PixelFormat::Rgba => (ImageColorSpace::Rgb, true, 4),
@@ -72,6 +82,8 @@ pub(crate) fn decode_with(
     if bytes > limit {
         return None;
     }
+    // Saturating, and kept clear of `usize::MAX`, so that the sum cannot wrap on a 32-bit target.
+    tracker.expand_limit(pixels.saturating_mul(DECODER_BYTES_PER_PIXEL).min(usize::MAX / 2));
     // The samples go on as `DeviceGray` or `DeviceRGB`, which are sRGB-like, so the codestream's own
     // encoding (linear, a wide gamut, HDR transfer) is converted to sRGB first; jxl-oxide would
     // otherwise hand out native samples. An indexed image keeps its raw samples (they are indices), and so does
@@ -98,7 +110,7 @@ pub(crate) fn decode_with(
     if stream.channels() as usize != channels {
         return None;
     }
-    let mut buf = vec![0u8; bytes];
+    let mut buf = vec![0_u8; bytes];
     let indexed = image_params.is_indexed;
     // jxl-oxide scales every sample to the full range of its type (a 4-bit sample 1 reads as 17 in
     // 8 bits), which would turn a palette index into another one. An indexed image therefore reads
@@ -111,7 +123,7 @@ pub(crate) fn decode_with(
         // Premultiplied colour is divided by alpha while it is still a float, then quantised: the
         // interpreter composites straight colour with the alpha it is given, so leaving it
         // premultiplied would attenuate it twice.
-        let mut floats = vec![0f32; bytes];
+        let mut floats = vec![0_f32; bytes];
         if stream.write_to_buffer::<f32>(&mut floats) != floats.len() {
             return None;
         }
@@ -157,7 +169,7 @@ fn quantise(v: f32) -> u8 {
 
 /// The integer a `depth`-bit sample (at most 8) was written as, from the float jxl-oxide scales it to.
 fn sample_to_index(v: f32, depth: u32) -> u8 {
-    let max = ((1u32 << depth) - 1) as f32;
+    let max = ((1_u32 << depth) - 1) as f32;
     (v.clamp(0.0, 1.0) * max + 0.5) as u8
 }
 
@@ -206,12 +218,12 @@ fn without_brob_boxes(data: &[u8]) -> Option<Cow<'_, [u8]>> {
         return Some(Cow::Borrowed(data));
     }
     let mut kept: Option<Vec<u8>> = None;
-    let mut at = 0usize;
+    let mut at = 0_usize;
     while at < data.len() {
         let head = data.get(at..at.checked_add(8)?)?;
         let size = u64::from(u32::from_be_bytes(head.get(..4)?.try_into().ok()?));
         let (header, total) = match size {
-            0 => (8u64, (data.len() - at) as u64),
+            0 => (8_u64, (data.len() - at) as u64),
             1 => (16, u64::from_be_bytes(data.get(at + 8..at.checked_add(16)?)?.try_into().ok()?)),
             n => (8, n),
         };
@@ -245,7 +257,7 @@ mod tests {
     const GREY: &[u8] = include_bytes!("jxl_grey.jxl");
 
     fn grey_expected() -> Vec<u8> {
-        (0..32usize).flat_map(|y| (0..64usize).map(move |x| ((4 * x + 7 * y) % 256) as u8)).collect()
+        (0..32_usize).flat_map(|y| (0..64_usize).map(move |x| ((4 * x + 7 * y) % 256) as u8)).collect()
     }
 
     fn pixel(x: usize, y: usize) -> [u8; 3] {
@@ -328,10 +340,23 @@ mod tests {
         assert_eq!(decode_with(GREY, &params(0, 0), usize::MAX, 1 << 28, true).unwrap().data.as_ref(), grey_expected().as_slice());
     }
 
+    /// A 1 x 1 canvas holding a 4096 x 4096 frame: libjxl's lossless file of an all-zero grey image with the
+    /// canvas height set to 1 and the frame given its size by an explicit crop. libjxl reads it as one black pixel.
+    const BIG_FRAME: &[u8] = include_bytes!("jxl_big_frame.jxl");
+
+    #[test]
+    fn a_frame_far_larger_than_its_canvas_is_refused_by_the_allocation_allowance() {
+        // The file is sound: without an allowance jxl-oxide renders its one pixel (after building the whole frame).
+        let image = JxlImage::builder().read(std::io::Cursor::new(BIG_FRAME)).unwrap();
+        assert_eq!((image.width(), image.height()), (1, 1));
+        assert!(image.render_frame(0).is_ok());
+        assert!(decode(BIG_FRAME, &params(1, 1), usize::MAX, 1 << 28).is_none());
+    }
+
     #[test]
     fn a_scaled_sample_gives_back_the_integer_it_was_written_as() {
-        for depth in 1..=8u32 {
-            let max = (1u32 << depth) - 1;
+        for depth in 1..=8_u32 {
+            let max = (1_u32 << depth) - 1;
             for index in 0..=max {
                 assert_eq!(u32::from(sample_to_index(index as f32 / max as f32, depth)), index, "{depth}-bit index {index}");
             }
@@ -382,7 +407,7 @@ mod tests {
             stream.decoded_image(&params).map(|r| r.data.len()).ok()
         };
         // 64 x 32 grey is 2048 bytes in 8 bits, which a 1-bit dictionary's own allowance (2 x 256) is short of.
-        for bpc in [1u8, 2, 4, 8] {
+        for bpc in [1_u8, 2, 4, 8] {
             assert_eq!(decoded(bpc, DecodeLimits::default()), Some(2048), "/BitsPerComponent {bpc}");
         }
         // The document's cap still holds.

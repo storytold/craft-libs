@@ -55,7 +55,7 @@ pub enum Filter {
     DctDecode,
     /// JPEG 2000 compression.
     JpxDecode,
-    /// PdfCraft patch (48): JPEG XL compression. ISO 32000-2 defines no such filter yet, so the
+    /// `PdfCraft` patch (48): JPEG XL compression. ISO 32000-2 defines no such filter yet, so the
     /// name `JXLDecode` is a placeholder until the standard names one.
     JxlDecode,
     /// Encryption filter.
