@@ -3,8 +3,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel};
-use craft_ui::contract::Show as _;
+use craft_behavior::IconId;
+use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel, Ribbon, RibbonGroup, RibbonTab};
+use craft_ui::buttons::{IconButton, RibbonLook};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Label, with_env};
@@ -295,6 +298,86 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), tile0, "{who}: Tab focused the current tile");
         let shapes = seen(&mut fixture);
         assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the focused current tile keeps its fill");
+    }
+}
+
+/// What a ribbon row shows of a framed gallery of three 3:2 tiles in a titled group, beside a column of three buttons.
+struct InRow {
+    /// The gallery's own rect.
+    gallery: Rect,
+    tile: Rect,
+    /// The three buttons together.
+    column: Rect,
+    /// The column of three buttons beside the gallery, one in each of the ribbon's rows.
+    rows: Rect,
+    /// The sunken fills painted inside the gallery's rect.
+    frames: Vec<Rect>,
+}
+
+/// The gallery in a ribbon whose rows are `row` high, its tiles' pictures `size` high.
+fn in_row(row: u8, size: ThumbSize) -> InRow {
+    fn fills(shapes: &[egui::Shape], fill: egui::Color32, out: &mut Vec<Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => fills(inner, fill, out),
+                egui::Shape::Rect(rect) if rect.fill == fill => out.push(rect.rect),
+                _ => {}
+            }
+        }
+    }
+    let seen = Rc::new(Cell::new((Rect::NOTHING, egui::Color32::TRANSPARENT)));
+    let held = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color.surface.sunken.0;
+        let sunken = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let held = &held;
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(RibbonLook::default().row(row)).show(ui, |body, _| {
+            body.group(RibbonGroup::new("styles", "Styles", IconId::new("list").into()), |ui| {
+                let paint = |_: &ContentPainterCx, _: Rect| {};
+                let items: Vec<GalleryItem<'_, usize>> =
+                    (0..9).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+                let out = Gallery::new("Styles", &items, None).tiles(3, 3).aspect(ThumbAspect::new(3, 2)).thumb(size).framed().show(ui);
+                held.set((out.response.rect, sunken));
+                let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    for name in ["Row 0", "Row 1", "Row 2"] {
+                        IconButton::new(IconId::new("list")).label(name).show(ui);
+                    }
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect;
+    let (tile, column) = (rect("Tile 0"), rect("Previous row").union(rect("Next row")).union(rect("More")));
+    let rows = rect("Row 0").union(rect("Row 2"));
+    let (gallery, sunken) = seen.get();
+    let mut frames = Vec::new();
+    fills(&fixture.frame_shapes(), sunken, &mut frames);
+    frames.retain(|frame| gallery.expand(1.0).contains_rect(*frame));
+    InRow { gallery, tile, column, rows, frames }
+}
+
+/// Taller rows don't stretch a gallery: its tiles keep their shape, its buttons and frame are as high as the tiles,
+/// and all of them are centred in the gallery's room.
+#[trial]
+fn taller_rows_keep_a_gallerys_tiles_and_centre_its_strip() {
+    for size in [ThumbSize::Medium, ThumbSize::Large] {
+        let (low, high) = (in_row(20, size), in_row(24, size));
+        assert!((high.tile.size() - low.tile.size()).length() < 0.5, "{size:?}: the tile keeps its shape: {:?} against {:?}", high.tile, low.tile);
+        assert!(high.column.height() <= high.tile.height() + 0.5, "{size:?}: the buttons {:?} are no taller than {:?}", high.column, high.tile);
+        assert!(high.gallery.height() > high.tile.height(), "{size:?}: the gallery keeps the room of its rows");
+        assert!((high.gallery.min.y - high.rows.min.y).abs() < 0.5, "{size:?}: the gallery starts with the rows {:?}", high.rows);
+        assert!((high.gallery.max.y - high.rows.max.y).abs() < 0.5, "{size:?}: {:?} ends with the rows {:?}", high.gallery, high.rows);
+        for part in [high.tile, high.column] {
+            assert!((part.center().y - high.gallery.center().y).abs() < 0.5, "{size:?}: {part:?} is centred in {:?}", high.gallery);
+        }
+        assert!(
+            high.frames.iter().any(|frame| (frame.height() - high.tile.height()).abs() < 1.0 && frame.contains_rect(high.tile.shrink(1.0))),
+            "{size:?}: the frame follows the tile {:?}: {:?}",
+            high.tile,
+            high.frames
+        );
     }
 }
 
