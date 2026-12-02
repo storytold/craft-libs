@@ -71,12 +71,13 @@ fn new_hwpx_hangul_takes_the_callers_font() {
             let list = head.iter("hh:fontface").find(|f| f.get("lang") == Some(lang)).expect("the fonts");
             list.iter("hh:font").find(|f| f.get("id") == Some(id)).and_then(|f| f.get("face")).expect("the font").to_string()
         };
-        (face("HANGUL", "hangul"), face("LATIN", "latin"))
+        (face("HANGUL", "hangul"), face("LATIN", "latin"), face("HANJA", "hanja"), face("JAPANESE", "japanese"))
     };
-    let (hangul, latin) = hangul_face(Some(|_| Some("Hangul Stand-in".into())));
+    let (hangul, latin, hanja, japanese) = hangul_face(Some(|_| Some("Hangul Stand-in".into())));
     assert_eq!(hangul, "Hangul Stand-in");
     assert_ne!(latin, hangul, "only the Hangul slot takes it");
-    let (hangul, latin) = hangul_face(None);
+    assert_eq!((hanja.as_str(), japanese.as_str()), (latin.as_str(), latin.as_str()), "hanja and Japanese keep the run's font");
+    let (hangul, latin, _, _) = hangul_face(None);
     assert_eq!(hangul, latin);
 }
 
@@ -635,4 +636,42 @@ fn new_hwpx_writes_a_turned_group_upright_and_says_so() {
     assert_eq!(c.find("hp:rotationInfo").and_then(|r| r.get("angle")), Some("0"), "upright");
     let sz = c.find("hp:sz").expect("its size");
     assert_eq!((sz.get("width"), sz.get("height")), (Some("8000"), Some("2000")), "its own size, not a turned box");
+}
+
+/// A memo's time is written as the instant it names: with an offset, moved to UTC; without one,
+/// taken as UTC. Before, the offset was dropped (09:00 at +09:00 written as 09:00 UTC).
+#[test]
+fn memo_times_take_their_offset() {
+    let at = super::new::filetime;
+    assert_eq!(at("2025-01-02T03:04:05+09:00"), at("2025-01-01T18:04:05Z"));
+    assert_eq!(at("2025-01-01T18:04:05"), at("2025-01-01T18:04:05Z"), "no offset: UTC");
+    assert!(at("2025-01-01T18:04:05.5Z") > at("2025-01-01T18:04:05Z"), "fractions of a second count");
+    assert_eq!(at("1601-01-01T00:00:00Z"), Some(0));
+    assert_eq!(at("no date"), None);
+}
+
+/// With even and odd headers on, a section's default header is written for odd pages only, as
+/// the model shows it (even pages without a header of their own show none). Before, it was
+/// written for both.
+#[test]
+fn new_hwpx_writes_a_default_header_for_odd_pages_with_even_and_odd_headers() {
+    use craft_wordmodel::{CharProps, Paragraph, PartKind, para_block};
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    let id = doc.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("머리말", CharProps::default()))]);
+    doc.last_section.headers.default = Some(id);
+    doc.settings.even_odd_headers = true;
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let sec = xml::parse(zip_part(&bytes, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let header = sec.iter("hp:header").next().expect("the header");
+    assert_eq!(header.get("applyPageType"), Some("ODD"));
+}
+
+/// A border of width 0, which the model draws (at the thinnest width), is written as a line,
+/// not as none. Before, only borders taking room were written.
+#[test]
+fn a_drawn_border_of_width_zero_is_written() {
+    let b = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::Single, width: 0.0, ..Default::default() };
+    assert_ne!(super::new::side(Some(b)).0, "NONE");
+    let none = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::None, width: 1.0, ..Default::default() };
+    assert_eq!(super::new::side(Some(none)).0, "NONE");
 }

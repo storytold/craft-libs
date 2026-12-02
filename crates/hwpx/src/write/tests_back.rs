@@ -75,7 +75,10 @@ fn write_back_of_an_unedited_document_keeps_the_file() {
     let (out, report) = write_back(&original, &doc);
     assert_eq!(report.modified + report.inserted + report.deleted, 0, "{report:?}");
     assert!(report.skipped.is_empty(), "{report:?}");
-    assert_eq!(zip_part(&out, "Contents/section0.xml"), zip_part(&original, "Contents/section0.xml"));
+    // every part as it was, not only the section
+    for part in ["Contents/section0.xml", "Contents/header.xml", "mimetype"] {
+        assert_eq!(zip_part(&out, part), zip_part(&original, part), "{part}");
+    }
 }
 
 /// The body's only paragraph replaced by a new one: it is that paragraph, edited, so the new text
@@ -744,4 +747,18 @@ fn write_back_leaves_out_a_picture_it_cannot_name() {
     let (bytes, _) = super::new::from_document(&doc, None).unwrap();
     let z = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 1000, max_total_bytes: 1 << 20 }).unwrap();
     assert!(z.names().all(|n| !n.starts_with("BinData/")), "no picture in the new package");
+}
+
+/// A paragraph added after one written with its page break in single quotes (`pageBreak='1'`)
+/// doesn't take the break. Before, only `pageBreak="1"` was cleared on the copied start tag.
+#[test]
+fn write_back_clears_a_page_break_however_it_is_quoted() {
+    let original = hwpx(&format!(r#"<hs:sec {NS}><hp:p pageBreak = '1'><hp:run><hp:t>첫째</hp:t></hp:run></hp:p></hs:sec>"#));
+    let mut doc = crate::read(&original).unwrap();
+    doc.body.push(craft_wordmodel::para_block(Paragraph::with_text("새 문단", CharProps::default())));
+    let (out, report) = write_back(&original, &doc);
+    assert_eq!(report.inserted, 1, "{report:?}");
+    let sec = zip_part(&out, "Contents/section0.xml");
+    let new = &sec[sec.rfind("<hp:p").unwrap()..];
+    assert!(new.contains("새 문단") && new.contains("pageBreak = '0'"), "{new}");
 }

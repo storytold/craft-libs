@@ -1023,6 +1023,10 @@ impl Job<'_> {
     fn restyle_para(&mut self, m: Mark) {
         let Some(st) = self.style.as_mut() else { return };
         let (Some(b), Some(a)) = (st.before.paras.get(&m), st.after.paras.get(&m)) else { return };
+        if b.numbering != a.numbering {
+            // a paragraph put in another list or at another level isn't written yet: said so
+            self.report.skipped.push("a paragraph's list or list level: not written".into());
+        }
         if b.para == a.para {
             return;
         }
@@ -1336,6 +1340,10 @@ impl Job<'_> {
         if !self.pictures {
             return self.skip(m, "a picture was added, changed or removed; pictures are not written to this format yet");
         }
+        if b.pics.len().max(a.pics.len()) > MAX_MATCHED_PICTURES {
+            // past what is matched one against another: not written rather than half written
+            return self.skip(m, "a paragraph of more than 256 pictures changed; its picture edits are not written");
+        }
         let (before, after) = (b.pics.clone(), a.pics.clone());
         let Some(sec) = self.sections.get(m.1) else { return };
         let Some(&p) = sec.paras.get(m.2) else { return };
@@ -1458,8 +1466,11 @@ impl Job<'_> {
 /// The run children that are pictures, drawings or groups: what `restyle`'s pictures are.
 const DRAWING_TAGS: [&str; 11] = ["pic", "rect", "ellipse", "line", "arc", "polygon", "curve", "container", "connectLine", "ole", "textart"];
 
+/// Most pictures of a paragraph matched one against another on a save.
+const MAX_MATCHED_PICTURES: usize = 256;
+
 fn match_pictures(before: &[crate::write::restyle::Pic], after: &[crate::write::restyle::Pic]) -> Vec<(Option<usize>, Option<usize>)> {
-    let (n, m) = (before.len().min(256), after.len().min(256));
+    let (n, m) = (before.len().min(MAX_MATCHED_PICTURES), after.len().min(MAX_MATCHED_PICTURES));
     let same = |i: usize, j: usize| before.get(i).zip(after.get(j)).is_some_and(|(x, y)| x.data == y.data);
     // longest common subsequence of the images
     let mut t = vec![vec![0usize; m + 1]; n + 1];
@@ -1553,6 +1564,18 @@ fn word_char(c: char) -> bool {
 }
 
 /// A copied paragraph start tag for a new paragraph: no page or column break, the usual id.
+/// The length of `name = "1"` (either quote, spaces around `=`) at the start of `rest`, if that
+/// is how it starts.
+fn set_flag_len(rest: &str, name: &str) -> Option<usize> {
+    let after = rest.strip_prefix(name)?;
+    let eq = after.trim_start().strip_prefix('=')?;
+    let value = eq.trim_start();
+    let q = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let inner = value.get(1..)?;
+    inner.strip_prefix('1')?.strip_prefix(q)?;
+    Some(rest.len() - inner.len() + 2)
+}
+
 fn new_start_tag(tag: &str) -> String {
     let mut out = String::with_capacity(tag.len());
     let mut i = 0;
@@ -1570,9 +1593,14 @@ fn new_start_tag(tag: &str) -> String {
                 }
                 continue;
             }
-            if let Some(name) = ["pageBreak", "columnBreak"].iter().find(|n| rest.starts_with(&format!("{n}=\"1\""))) {
-                out.push_str(&format!("{name}=\"0\""));
-                i += name.len() + 4;
+            // a break set however the attribute is written (`pageBreak = '1'`) is cleared,
+            // its spelling kept
+            if let Some(len) = ["pageBreak", "columnBreak"].iter().find_map(|n| set_flag_len(rest, n)) {
+                let flag = rest.get(..len).unwrap_or("");
+                out.push_str(flag.get(..len - 2).unwrap_or(""));
+                out.push('0');
+                out.push_str(flag.get(len - 1..).unwrap_or(""));
+                i += len;
                 continue;
             }
             if let Some(v) = rest.strip_prefix("id=\"")

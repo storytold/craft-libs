@@ -205,8 +205,9 @@ pub(crate) fn fill_xml(id: usize, k: &FillKey) -> String {
     o
 }
 
-fn side(b: Option<Border>) -> Side {
-    let Some(b) = b.filter(Border::is_visible) else { return ("NONE", "0.1 mm", "#000000".into()) };
+pub(crate) fn side(b: Option<Border>) -> Side {
+    // a line of width 0 is drawn (thinnest), as the model draws it
+    let Some(b) = b.filter(Border::is_drawn).map(|b| b.as_drawn()) else { return ("NONE", "0.1 mm", "#000000".into()) };
     let kind = match b.style {
         BorderStyle::None => "NONE",
         BorderStyle::Double => "DOUBLE_SLIM",
@@ -277,15 +278,21 @@ impl Tables {
         // no East Asian font named: the font the caller gives for Hangul with this one (none:
         // the run's own font)
         let hangul_font = self.hangul_font;
-        let east = rc
-            .font_ea
+        // Hangul, hanja and Japanese text use the run's East Asian font; without one, Hangul takes
+        // the caller's font for Hangul and the others the run's own font.
+        let east = rc.font_ea.clone();
+        let hangul = east
             .clone()
             .or_else(|| self.hangul_defaults.entry(latin.clone()).or_insert_with(|| hangul_font.and_then(|f| f(&latin))).clone())
             .unwrap_or_else(|| latin.clone());
+        let other_east = east.unwrap_or_else(|| latin.clone());
         let mut fonts = [0usize; 7];
         for (k, f) in fonts.iter_mut().enumerate() {
-            // Hangul, hanja and Japanese text use the East Asian font; the rest the run's.
-            let name = if matches!(k, 0 | 2 | 3) { &east } else { &latin };
+            let name = match k {
+                0 => &hangul,
+                2 | 3 => &other_east,
+                _ => &latin,
+            };
             *f = self.font(k, name);
         }
         let size = rc.size.max(1.0);
@@ -562,6 +569,8 @@ struct Memos {
     open: Vec<(u32, usize)>,
     /// Writing a memo's own text.
     inside: bool,
+    /// The comments written as memos, by id (one in two text boxes of a story is written twice).
+    written: std::collections::BTreeSet<u32>,
 }
 
 /// The memo shape every memo uses (hh:memoPr id 1): a light blue box with a grey line.
@@ -590,25 +599,22 @@ fn field_end(id: usize) -> String {
 
 /// An ISO 8601 time (`2025-01-02T03:04:05Z`; no zone is taken as UTC) as a Windows FILETIME:
 /// 100 ns ticks since 1601-01-01 UTC, what a memo's field keeps (viewer-checked).
-fn filetime(iso: &str) -> Option<u64> {
-    let num = |a: usize, b: usize| iso.get(a..b).and_then(|t| t.parse::<i64>().ok());
-    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    let (h, mi) = (num(11, 13).unwrap_or(0), num(14, 16).unwrap_or(0));
-    let sec = num(17, 19).unwrap_or(0);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
-        return None;
-    }
-    // days from 1970-01-01 (proleptic Gregorian)
-    let yy = if mo <= 2 { y - 1 } else { y };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let mp = (mo + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    // 1601-01-01 is 134774 days before 1970-01-01
-    let secs = (days + 134_774) * 86_400 + h * 3600 + mi * 60 + sec;
-    u64::try_from(secs).ok()?.checked_mul(10_000_000)
+pub(crate) fn filetime(iso: &str) -> Option<u64> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+    let iso = iso.trim();
+    // with its offset (`+09:00`, `Z`) the instant it names; without one, taken as UTC; a date
+    // alone as its midnight
+    let at: DateTime<Utc> = match DateTime::parse_from_rfc3339(iso) {
+        Ok(t) => t.with_timezone(&Utc),
+        Err(_) => NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S%.f")
+            .or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M"))
+            .or_else(|_| NaiveDate::parse_from_str(iso, "%Y-%m-%d").map(|d| d.and_time(chrono::NaiveTime::MIN)))
+            .ok()?
+            .and_utc(),
+    };
+    let epoch = NaiveDate::from_ymd_opt(1601, 1, 1)?.and_time(chrono::NaiveTime::MIN).and_utc();
+    let ticks = (at - epoch).num_microseconds()?.checked_mul(10)?;
+    u64::try_from(ticks).ok()
 }
 
 /// `s` for a slash-separated field command: `\`, `/` and `;` behind a backslash.
@@ -1235,6 +1241,7 @@ impl Builder<'_> {
         }
         self.t.memos += 1;
         let n = self.t.memos;
+        self.memos.written.insert(id);
         self.memos.inside = true;
         let mut paras = self.story(c.part, MEMO_WIDTH);
         let replies: Vec<&craft_wordmodel::Comment> = self.doc.comments.values().filter(|r| r.parent == Some(id)).collect();
@@ -1279,6 +1286,9 @@ impl Builder<'_> {
         (story, freeform): (Option<u32>, Option<&craft_wordmodel::freeform::Freeform>),
     ) -> Option<Piece> {
         let (wd, ht) = self.dims(w, h);
+        if freeform.is_some_and(|f| f.paths.len() > 256 || f.paths.iter().any(|p| p.pts.len() > 10_000)) {
+            self.missing("freeform paths past 256 paths or 10,000 points (cut there)");
+        }
         let paths = freeform.map(|f| freeform_paths(f, wd, ht)).unwrap_or_default();
         if paths.len() > 1 && self.member.is_none_or(|m| m.level < MAX_GROUP_DEPTH) {
             // several paths: a group of one curve or polygon each, over the same frame
@@ -1542,8 +1552,7 @@ impl Builder<'_> {
         {
             let top = if k == 0 { sp.header } else { sp.page_h - sp.margin_bottom };
             self.area = Some(Area { left: sp.margin_left, top, body_top: sp.margin_top });
-            let pages: Vec<(Option<u32>, &str)> =
-                if even_odd && set.even.is_some() { vec![(set.default, "ODD"), (set.even, "EVEN")] } else { vec![(set.default, "BOTH")] };
+            let pages: Vec<(Option<u32>, &str)> = if even_odd { vec![(set.default, "ODD"), (set.even, "EVEN")] } else { vec![(set.default, "BOTH")] };
             for (id, apply) in pages {
                 let Some(id) = id else { continue };
                 let paras = self.story(id, width);
@@ -2147,7 +2156,11 @@ pub(crate) fn package(doc: &Document, memos: bool, hangul_font: HangulFont) -> R
             sections.push((std::mem::take(&mut cur), sp));
         }
     }
-    bld.close_memos(&mut cur);
+    // (a last continuous section without paragraphs: its open memos end in the one before)
+    match sections.last_mut() {
+        Some((paras, _)) if cur.is_empty() => bld.close_memos(paras),
+        _ => bld.close_memos(&mut cur),
+    }
     if !cur.is_empty() || sections.is_empty() {
         sections.push((cur, &doc.last_section));
     }
@@ -2173,12 +2186,13 @@ pub(crate) fn package(doc: &Document, memos: bool, hangul_font: HangulFont) -> R
     }
     let sections = grouped;
     let controls: Vec<String> = sections.iter().map(|(_, sp)| bld.headers_footers(sp)).collect();
-    let comments = doc.comments.values().filter(|c| c.parent.is_none()).count();
+    let comments = doc.comments.iter().filter(|(_, c)| c.parent.is_none()).count();
+    let unwritten = doc.comments.iter().filter(|(id, c)| c.parent.is_none() && !bld.memos.written.contains(*id)).count();
     if !memos && comments > 0 {
         bld.missing("comments");
-    } else if comments > bld.t.memos {
+    } else if unwritten > 0 {
         // no range in the body text to hang the memo on
-        *bld.left_out.entry("comments").or_insert(0) += comments - bld.t.memos;
+        *bld.left_out.entry("comments").or_insert(0) += unwritten;
     }
     for (what, n) in &bld.left_out {
         bld.report.skipped.push(format!("{n} {what} left out"));
