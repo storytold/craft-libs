@@ -307,6 +307,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let words = look.words;
     let list_id = ui.scope_id().with("pages");
     TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
+        .keeps_on_escape()
         .placeholder(words.search_placeholder.clone())
         .drives(list_id)
         .show(ui);
@@ -387,7 +388,10 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     out: &mut BodyOut,
 ) {
     Row::new().fill_width().show(ui, |ui, _| {
-        TextField::search(words.search_label.clone(), Bind::bound(&mut state.search)).placeholder(words.search_placeholder.clone()).show(ui);
+        TextField::search(words.search_label.clone(), Bind::bound(&mut state.search))
+            .keeps_on_escape()
+            .placeholder(words.search_placeholder.clone())
+            .show(ui);
         if snap.searching {
             let env = Env::of(ui);
             let n = env.format().integer(snap.matches as u64);
