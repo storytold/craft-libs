@@ -572,8 +572,10 @@ impl Reader {
             "pich" => self.pict_nat.1 = value,
             "picwgoal" => self.pict_w = Some(value.clamp(1, 31_680) as f32 / 20.0),
             "pichgoal" => self.pict_h = Some(value.clamp(1, 31_680) as f32 / 20.0),
-            "picscalex" => self.pict_sx = value.clamp(1, 1000) as f32,
-            "picscaley" => self.pict_sy = value.clamp(1, 1000) as f32,
+            // Word writes scales above 1000% (1333% for a small picture shown large); the
+            // scaled size is bounded where the picture is made, so only the floor is set here.
+            "picscalex" => self.pict_sx = value.max(1) as f32,
+            "picscaley" => self.pict_sy = value.max(1) as f32,
             _ => {}
         }
     }

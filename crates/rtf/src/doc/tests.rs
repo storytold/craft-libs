@@ -772,6 +772,41 @@ fn windows_1252_text_is_unchanged() {
     assert_eq!(texts(&f), ["Normal:é’“ ú"]);
 }
 
+/// `\picscalex`/`\picscaley` above 1000% still scale the picture (wordcraft#7225): Word writes
+/// 1333% for a 12 × 6 px picture shown at 120 × 60 pt.
+#[test]
+fn picture_scales_above_1000_percent_are_kept() -> Result<(), String> {
+    let pixels = image::RgbaImage::from_pixel(12, 6, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let size = |scale: i64| -> Result<(f32, f32), String> {
+        let rtf =
+            format!("{{\\rtf1\\ansi{{\\pict\\pngblip\\picw12\\pich6\\picwgoal180\\pichgoal90\\picscalex{scale}\\picscaley{scale} {hex}}}\\par}}");
+        let f = parse(rtf.as_bytes())?;
+        f.blocks
+            .iter()
+            .filter_map(|b| match b {
+                FBlock::Para(p) => p.inlines.iter().find_map(|i| match i {
+                    Inline::Image(img) => Some((img.w, img.h)),
+                    _ => None,
+                }),
+                FBlock::Table(_) => None,
+            })
+            .next()
+            .ok_or_else(|| "no picture".to_string())
+    };
+    let (w1000, h1000) = size(1000)?;
+    let (w1333, h1333) = size(1333)?;
+    let (w1500, h1500) = size(1500)?;
+    assert!(w1000 < w1333 && w1333 < w1500 && h1000 < h1333 && h1333 < h1500, "{w1000} {w1333} {w1500}");
+    assert!((w1333 - 120.0).abs() < 0.1 && (h1333 - 60.0).abs() < 0.1, "{w1333} x {h1333}");
+    // Hostile: the largest scale still gives a finite picture inside the usual limits.
+    let (w, h) = size(i64::from(i32::MAX))?;
+    assert!(w.is_finite() && h.is_finite() && w <= 1584.0 && h <= 1584.0, "{w} x {h}");
+    Ok(())
+}
+
 #[test]
 fn shppict_imports_one_image_and_skips_legacy_duplicate() -> Result<(), String> {
     let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
