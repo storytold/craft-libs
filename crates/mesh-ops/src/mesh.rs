@@ -260,8 +260,28 @@ fn oom(what: &'static str) -> GeomError {
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
 fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    if tests::FAIL_RESERVE.with(|fail| fail.get()) == Some(what) {
+        return Err(oom(what));
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
+    Ok(v)
+}
+
+/// Runs `reserve` and turns its failure into an error naming `what`.
+fn try_reserve_in(what: &'static str, reserve: impl FnOnce() -> std::result::Result<(), std::collections::TryReserveError>) -> Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_RESERVE.with(|fail| fail.get()) == Some(what) {
+        return Err(oom(what));
+    }
+    reserve().map_err(|_| oom(what))
+}
+
+/// `len` zero bytes in a reserved array, or an error naming `what`.
+fn try_zeroed(len: usize, what: &'static str) -> Result<Vec<u8>> {
+    let mut v = try_with_capacity(len, what)?;
+    v.resize(len, 0);
     Ok(v)
 }
 
@@ -1126,7 +1146,7 @@ impl Mesh {
     /// triangles of existing materials. Midpoint positions, UVs and colors are the halves of
     /// their end points' sums computed in `f64`, and midpoint normals and tangent directions
     /// are the `f64` sums normalized to unit length (zero when the sum is zero or not finite).
-    /// Each copied array is reserved first, and a failed reservation is
+    /// Each copied array and the scratch data for diagonal marks are reserved first, and a failed reservation is
     /// [`GeomError::OutOfMemory`] instead of an abort.
     pub fn try_subdivided(&self) -> Result<Mesh> {
         let n = self.positions.len();
@@ -1156,7 +1176,7 @@ impl Mesh {
         let mut visible_diagonals = Vec::new();
         if (self.wire_sources.is_empty() || preserve_sources) && any_marks {
             let triangles = self.indices.as_chunks::<3>().0;
-            let mut candidates = vec![0_u8; triangles.len()];
+            let mut candidates = try_zeroed(triangles.len(), "diagonal candidates")?;
             let mut candidate_ends = std::collections::HashSet::<WireEnds>::new();
             for (k, t) in triangles.iter().enumerate() {
                 let hidden = self.diagonals.get(k).copied().unwrap_or(0);
@@ -1169,12 +1189,13 @@ impl Mesh {
                         && (edge.0 == edge.1 || ends.iter().enumerate().any(|(j, &other)| j != i && hidden >> j & 1 != 0 && other == edge))
                     {
                         candidates[k] |= 1 << i;
+                        try_reserve_in("candidate edges", || candidate_ends.try_reserve(1))?;
                         candidate_ends.insert(edge);
                     }
                 }
             }
             if !candidate_ends.is_empty() {
-                visible_diagonals = self.visible_diagonals_by_material(triangles, &candidates, &candidate_ends);
+                visible_diagonals = self.visible_diagonals_by_material(triangles, &candidates, &candidate_ends)?;
             }
         }
         let identity_sources = self.wire_sources.iter().enumerate().all(|(index, &source)| source as usize == index);
@@ -1183,6 +1204,7 @@ impl Mesh {
             for (t, &hidden) in self.indices.as_chunks::<3>().0.iter().zip(&self.diagonals) {
                 for (i, (a, b)) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().enumerate() {
                     if hidden >> i & 1 != 0 {
+                        try_reserve_in("marked edges", || marked_edges.try_reserve(1))?;
                         marked_edges.insert((a.min(b), a.max(b)));
                     }
                 }
@@ -1216,8 +1238,18 @@ impl Mesh {
         let mut mids: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
         // The f64 average preserves finite extremes and subnormal components.
         let mut mid_sources = std::collections::HashMap::new();
-        let mut mid = |m: &mut Mesh, mids: &mut std::collections::HashMap<(u32, u32), u32>, a: u32, b: u32| -> u32 {
-            *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
+        let mut mid = |m: &mut Mesh, mids: &mut std::collections::HashMap<(u32, u32), u32>, a: u32, b: u32| -> Result<u32> {
+            let key = (a.min(b), a.max(b));
+            if let Some(&midpoint) = mids.get(&key) {
+                return Ok(midpoint);
+            }
+            let ends = (preserve_sources && marked_edges.contains(&key)).then(|| self.wire_ends((a, b)));
+            if let Some(ends) = ends
+                && !mid_sources.contains_key(&ends)
+            {
+                try_reserve_in("shared wire sources", || mid_sources.try_reserve(1))?;
+            }
+            let midpoint = {
                 let (i, j) = (a as usize, b as usize);
                 let half = |x: Vec3, y: Vec3| ((x.as_dvec3() + y.as_dvec3()) * 0.5).as_vec3();
                 let direction = |x: Vec3, y: Vec3| (x.as_dvec3() + y.as_dvec3()).try_normalize().map(|v| v.as_vec3()).unwrap_or(Vec3::ZERO);
@@ -1238,15 +1270,17 @@ impl Mesh {
                 // At most n + 3 x triangles vertices, checked to fit above.
                 let midpoint = (m.positions.len() - 1) as u32;
                 if preserve_sources {
-                    let source = if marked_edges.contains(&(a.min(b), a.max(b))) {
-                        *mid_sources.entry(self.wire_ends((a, b))).or_insert(midpoint)
-                    } else {
-                        midpoint
+                    let source = match ends {
+                        Some(ends) => *mid_sources.entry(ends).or_insert(midpoint),
+                        None => midpoint,
                     };
                     m.wire_sources.push(source);
                 }
                 midpoint
-            })
+            };
+            // Reserved for three midpoints per triangle before each call.
+            mids.insert(key, midpoint);
+            Ok(midpoint)
         };
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             // A triangle adds at most three midpoints.
@@ -1267,7 +1301,7 @@ impl Mesh {
             if preserve_sources {
                 m.wire_sources.try_reserve(3).map_err(|_| oom("wire sources"))?;
             }
-            let (ab, bc, ca) = (mid(&mut m, &mut mids, a, b), mid(&mut m, &mut mids, b, c), mid(&mut m, &mut mids, c, a));
+            let (ab, bc, ca) = (mid(&mut m, &mut mids, a, b)?, mid(&mut m, &mut mids, b, c)?, mid(&mut m, &mut mids, c, a)?);
             m.indices.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
         }
         // Children 0 to 2 keep the halves of the parent's edges; child 3 and the edges between
@@ -1287,12 +1321,14 @@ impl Mesh {
         triangles: &[[u32; 3]],
         candidates: &[u8],
         candidate_ends: &std::collections::HashSet<WireEnds>,
-    ) -> Vec<u8> {
-        let mut visible_diagonals = vec![0_u8; triangles.len()];
-        let mut vetoed_diagonals = vec![0_u8; triangles.len()];
-        let mut material_ranges = vec![Vec::new(); self.materials.len().max(1)];
+    ) -> Result<Vec<u8>> {
+        let mut visible_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
+        let mut vetoed_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
+        let mut material_ranges: Vec<Vec<std::ops::Range<usize>>> = try_with_capacity(self.materials.len().max(1), "material ranges")?;
+        material_ranges.resize_with(self.materials.len().max(1), Vec::new);
         for submesh in &self.submeshes {
             let Some(ranges) = material_ranges.get_mut(submesh.material) else { continue };
+            ranges.try_reserve(1).map_err(|_| oom("material ranges"))?;
             ranges.push(self.listed_range(submesh, triangles.len()));
         }
         for mut ranges in material_ranges {
@@ -1304,6 +1340,7 @@ impl Mesh {
                 {
                     last.end = last.end.max(range.end);
                 } else {
+                    try_reserve_in("merged material ranges", || material.try_reserve(1))?;
                     material.push(range);
                 }
             }
@@ -1322,6 +1359,9 @@ impl Mesh {
                     }
                     counted[i] = Some(ends);
                     if candidate_ends.contains(&ends) {
+                        if !twins.contains_key(&ends) {
+                            try_reserve_in("twin edges", || twins.try_reserve(1))?;
+                        }
                         let count = twins.entry(ends).or_default();
                         *count = count.saturating_add(1);
                     }
@@ -1349,7 +1389,7 @@ impl Mesh {
         for (visible, vetoed) in visible_diagonals.iter_mut().zip(vetoed_diagonals) {
             *visible &= !vetoed;
         }
-        visible_diagonals
+        Ok(visible_diagonals)
     }
 
     /// Uniformly scale and translate so the mesh is centered with the given bounding radius. A
@@ -1935,6 +1975,11 @@ impl mikktspace::Geometry for Mikk<'_> {
 
 #[cfg(test)]
 mod tests {
+    thread_local! {
+        /// The `what` of the reservation that `try_with_capacity` fails on this thread.
+        pub(super) static FAIL_RESERVE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn removing_unsafe_uv_faces_rechecks_weld_work() {
         let next = f32::from_bits(1.0f32.to_bits() + 1);
@@ -3890,6 +3935,44 @@ mod tests {
     fn failed_reservation_is_an_out_of_memory_error() {
         assert_eq!(try_with_capacity::<u64>(usize::MAX, "positions"), Err(GeomError::OutOfMemory("positions")));
         assert_eq!(oom("names").to_string(), "out of memory allocating names");
+    }
+
+    #[test]
+    fn subdividing_reports_failed_diagonal_scratch_reservations() {
+        // Edge 0 of the first triangle is degenerate and hidden, so it is a candidate.
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            indices: vec![0, 0, 1, 0, 1, 2],
+            diagonals: vec![1, 1],
+            submeshes: vec![SubMesh { name: "part".into(), material: 0, start: 0, count: 6 }],
+            ..Mesh::default()
+        };
+        assert!(mesh.try_subdivided().is_ok());
+        // Vertex 3 copies vertex 0, so the sources are preserved and not the identity.
+        let copied = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO],
+            indices: vec![0, 1, 2, 3, 2, 1],
+            diagonals: vec![1, 0],
+            wire_sources: vec![0, 1, 2, 0],
+            ..Mesh::default()
+        };
+        assert!(copied.try_subdivided().is_ok());
+        let cases = [
+            (&mesh, "diagonal candidates"),
+            (&mesh, "candidate edges"),
+            (&mesh, "visible diagonals"),
+            (&mesh, "material ranges"),
+            (&mesh, "merged material ranges"),
+            (&mesh, "twin edges"),
+            (&copied, "marked edges"),
+            (&copied, "shared wire sources"),
+        ];
+        for (mesh, what) in cases {
+            FAIL_RESERVE.with(|fail| fail.set(Some(what)));
+            let result = mesh.try_subdivided();
+            FAIL_RESERVE.with(|fail| fail.set(None));
+            assert_eq!(result, Err(GeomError::OutOfMemory(what)), "{what}");
+        }
     }
 
     #[test]
