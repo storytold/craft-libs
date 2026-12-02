@@ -129,8 +129,10 @@ fi
 # PDF driver to materialize them in the capture using its normal filters.
 awk '!/^\*cupsManualCopies:/ { print } END { print "*cupsManualCopies: True" }' "$ppd" >"$work/capture.ppd"
 timeout 20s lpadmin -h "$CUPS_SERVER" -p "$queue" -E -v "$device_uri" -P "$work/capture.ppd" -o PageSize=A4
-if [[ $(timeout 10s lpstat -v "$queue") != "device for $queue: $device_uri" ]]; then
-    echo "destination is not the expected test file" >&2
+# CUPS's lpstat prints the filesystem path, omitting the file: scheme.
+timeout 10s lpstat -v "$queue" | tee "$results/queue-device.log"
+if ! grep -Fxq -- "device for $queue: $capture" "$results/queue-device.log"; then
+    echo "destination is not the expected test file, see $results/queue-device.log" >&2
     exit 1
 fi
 timeout 10s lpoptions -p "$queue" -l | tee "$results/queue-options.log"
