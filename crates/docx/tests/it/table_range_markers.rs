@@ -1170,9 +1170,11 @@ fn permission_ranges_in_note_separators_are_cleaned_up_as_the_bodys_are() {
 
 /// Permission markers pair by their `w:id` as the file spells it, an `ST_String` (§17.13.7.2):
 /// an end whose id differs from a start's by a space doesn't close it, in a paragraph or in a
-/// table's structure. A start in a table's structure without the `w:id` the attribute requires
-/// pairs with nothing and is dropped, with its end; an empty one is an id like any other, and a
-/// paragraph's markers without one pair as before. As read, saved, and through two saves.
+/// table's structure. A start in a table's structure without the `w:id` the attribute requires is
+/// dropped, and so is the end the file pairs it with, a paragraph's too; an end there without one
+/// is dropped alone, so a paragraph's start before it stays, closed by nothing (an orphan, which
+/// makes nothing editable). An empty `w:id` is an id like any other, and a paragraph's markers
+/// without one pair as before. As read, saved, and through two saves.
 #[test]
 fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
     let t = |w: &str| format!(r#"<w:r><w:t xml:space="preserve">{w} </w:t></w:r>"#);
@@ -1182,8 +1184,10 @@ fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
             &(row(&format!("{start}{}{}", cell("a1"), cell("a2"))) + &row(&format!("<w:tc><w:p>{}{mid}</w:p></w:tc>{}{last}", t("b1"), cell("b2")))),
         )
     };
-    type IdCase = (&'static str, String, &'static [(&'static str, &'static [&'static str])]);
-    let cases: [IdCase; 5] = [
+    // A case's name and markup, the ranges it reads (editor and words), and the starts and ends
+    // a save writes.
+    type IdCase = (&'static str, String, &'static [(&'static str, &'static [&'static str])], (usize, usize));
+    let cases: [IdCase; 7] = [
         (
             "a space, in a paragraph",
             p(&format!(
@@ -1193,22 +1197,37 @@ fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
                 t("three")
             )),
             &[("spaced", &["one", "two"])],
+            (1, 1),
         ),
         (
             "a space, in a table's structure",
             rows(r#"<w:permStart w:id="alpha " w:ed="spaced"/>"#, r#"<w:permEnd w:id="alpha"/>"#, r#"<w:permEnd w:id="alpha "/>"#),
             &[("spaced", &["a1", "a2", "b1", "b2"])],
+            (1, 1),
         ),
-        ("no w:id, in a table's structure", rows(r#"<w:permStart w:ed="none"/>"#, "", "<w:permEnd/>"), &[]),
+        ("no w:id, in a table's structure", rows(r#"<w:permStart w:ed="none"/>"#, "", "<w:permEnd/>"), &[], (0, 0)),
         (
             "an empty w:id, in a table's structure",
             rows(r#"<w:permStart w:id="" w:ed="empty"/>"#, "", r#"<w:permEnd w:id=""/>"#),
             &[("empty", &["a1", "a2", "b1", "b2"])],
+            (1, 1),
         ),
-        ("no w:id, in a paragraph", p(&format!(r#"<w:permStart w:ed="none"/>{}<w:permEnd/>{}"#, t("one"), t("two"))), &[("none", &["one"])]),
+        ("no w:id, in a paragraph", p(&format!(r#"<w:permStart w:ed="none"/>{}<w:permEnd/>{}"#, t("one"), t("two"))), &[("none", &["one"])], (1, 1)),
+        (
+            "no w:id, a paragraph's start and an end in a table's structure",
+            p(&format!(r#"<w:permStart w:ed="none"/>{}"#, t("one"))) + &rows("", "", "<w:permEnd/>"),
+            &[],
+            (1, 0),
+        ),
+        (
+            "no w:id, a start in a table's structure and a paragraph's end",
+            rows(r#"<w:permStart w:ed="none"/>"#, "", "") + &p(&format!(r#"{}<w:permEnd/>"#, t("one"))),
+            &[],
+            (0, 0),
+        ),
     ];
     let mut problems = Vec::new();
-    for (name, markup, want) in &cases {
+    for (name, markup, want, markers) in &cases {
         let body = format!("<w:p>{}</w:p>{markup}<w:p>{}</w:p>", t("before"), t("after"));
         let want: Vec<(String, Vec<String>)> = want.iter().map(|(e, w)| (e.to_string(), w.iter().map(|w| w.to_string()).collect())).collect();
         let mut d = craft_docx::read(&package(&body)).unwrap();
@@ -1220,8 +1239,8 @@ fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
             let saved = craft_docx::write(&d).unwrap();
             let xml = document_xml(&saved);
             let (starts, ends) = (tags(&xml, "w:permStart").count(), tags(&xml, "w:permEnd").count());
-            if (starts, ends) != (want.len(), want.len()) {
-                problems.push(format!("{name}, saved {round}: {starts} starts and {ends} ends, want {} of each", want.len()));
+            if (starts, ends) != *markers {
+                problems.push(format!("{name}, saved {round}: {starts} starts and {ends} ends, want {markers:?}"));
             }
             d = craft_docx::read(&saved).unwrap();
         }
