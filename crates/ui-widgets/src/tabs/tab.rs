@@ -432,6 +432,7 @@ impl Component for Tab<'_> {
         };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
+        let shrinking = key.kind.shrinks_in(cx.env::<super::DocumentTabLook>());
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
         } else if text_only {
@@ -439,6 +440,11 @@ impl Component for Tab<'_> {
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
+        } else if shrinking {
+            // PdfCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of the selected tab's
+            // panel fill, so hovering never reads as selecting.
+            let pressed = c(colors.state.pressed);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, pressed, c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         } else {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
@@ -454,7 +460,15 @@ impl Component for Tab<'_> {
             }
         });
         let fill = if pill.is_some() { Stateful::new(c(clear)) } else { fill };
-        let surface = if ribbon { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
+        let surface = if ribbon {
+            SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm))
+        } else if shrinking {
+            // Rounded at the top only: the tab stands on the bar under it.
+            let round = UiTokens::corner(tokens.shape.radius.control);
+            SurfaceLook::new(fill).radius(egui::CornerRadius { sw: 0, se: 0, ..round })
+        } else {
+            SurfaceLook::new(fill)
+        };
         let disabled = c(colors.text.disabled);
         let ink = |off: Rgba, on: Rgba| {
             Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
@@ -494,7 +508,7 @@ impl Component for Tab<'_> {
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
-            shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
+            shrinking,
             strong,
             marker: marker.side,
             marker_color: marker.color,
