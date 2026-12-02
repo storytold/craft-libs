@@ -439,6 +439,18 @@ pub fn ppd_text(bytes: &[u8]) -> String {
     }
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn local_ppd(printer: &str) -> Option<String> {
+    use std::io::Read as _;
+    if !is_ppd_keyword(printer) {
+        return None;
+    }
+    const PPD_CAP: u64 = 16 << 20;
+    let mut bytes = Vec::new();
+    std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok()?.take(PPD_CAP).read_to_end(&mut bytes).ok()?;
+    Some(ppd_text(&bytes))
+}
+
 /// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
 /// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
 /// when the user asks, not every frame.
@@ -449,13 +461,7 @@ pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
         if !is_ppd_keyword(printer) {
             return Vec::new();
         }
-        const PPD_CAP: u64 = 16 << 20;
-        let ppd = std::fs::File::open(format!("/etc/cups/ppd/{printer}.ppd")).ok().and_then(|f| {
-            use std::io::Read as _;
-            let mut bytes = Vec::new();
-            f.take(PPD_CAP).read_to_end(&mut bytes).ok().map(|_| bytes)
-        });
-        let mut options = ppd.map(|b| parse_ppd(&ppd_text(&b))).unwrap_or_default();
+        let mut options = local_ppd(printer).map(|ppd| parse_ppd(&ppd)).unwrap_or_default();
         let current = queue_defaults(std::process::Command::new("lpoptions").args(["-p", printer, "-l"]), QUEUES_LIMIT);
         apply_queue_defaults(&mut options, &current);
         options
