@@ -364,7 +364,7 @@ struct GridProps<'a, T: PlainData> {
 struct HostTips<'a, T> {
     #[memo_props(
         covered_by = "has",
-        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows only while the pointer rests on its button, and the view runs in every pass the pointer is over it"
+        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows while the pointer rests on its button, when the view runs in every pass, or while its button holds keyboard focus, when the host's revision covers a changed body"
     )]
     tips: &'a dyn ToolTips<T>,
     /// Whether each tool of the slots, in order, has a tip.

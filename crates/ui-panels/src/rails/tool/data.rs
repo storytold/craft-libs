@@ -76,8 +76,9 @@ impl<T> ToolSlot<T> {
 /// command tooltip.
 ///
 /// The rail's grid replays its last run while the pointer is away from it and its inputs are unchanged. Its key holds
-/// which tools `has` a tip and the [`revision`](ToolTips::revision); a tip's body shows only while the pointer rests on
-/// a button, and the grid runs in every pass the pointer is over it.
+/// which tools `has` a tip and the [`revision`](ToolTips::revision). A tip's body shows while the pointer rests on a
+/// button, when the grid runs in every pass, or while a button holds keyboard focus, when the grid may replay the tip
+/// it showed: change the revision when a body changes then.
 pub trait ToolTips<T> {
     /// Whether `tool` has a tip.
     fn has(&self, tool: &T) -> bool;
