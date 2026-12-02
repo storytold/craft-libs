@@ -504,6 +504,15 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !offered.is_finite() {
         return measured;
     }
+    // Down the height, across its body, inside a view that scrolls along y, a fill never cuts the child's content
+    // either: a row of mixer strips there is the view's height or the strips' need, whichever is taller, and what is
+    // past the view scrolls. Across the width a measured width is a leaf's ideal, not its need, so a fill there keeps
+    // the room (a long label still elides).
+    let across = env.fill_body.is_none_or(|(_, along)| along != axis);
+    let view_scrolls = env.lazy.as_ref().is_some_and(|view| view.axes.1);
+    if axis == Axis::Y && across && view_scrolls {
+        return measured.max(offered);
+    }
     match main_fill(ui, env, id, axis) {
         MainFill::Measuring => 0.0,
         MainFill::Share(share, least) => least.max(share),

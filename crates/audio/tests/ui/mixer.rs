@@ -161,6 +161,15 @@ fn a_surround_strip_is_no_wider_than_a_stereo_strip() {
     assert!(parts[1..].iter().all(|field| !parts[0].intersect(*field).is_positive()), "the puck overlaps a field: {parts:?}");
 }
 
+/// Production's 5.1 pad is a square beside the Center and LFE fields (q724); measured at a wider width than the strip
+/// leaves it, the port's pad stood tall and narrow.
+#[trial]
+fn a_surround_pad_in_a_strip_is_square() {
+    let (_, parts) = least_strip(true);
+    let pad = parts.first().expect("the pad is shown");
+    assert!(pad.height() <= pad.width() + 1.0, "the pad is no taller than it is wide: {pad:?}");
+}
+
 fn fader_visibility(height: f32) -> (bool, bool) {
     let fader = Rc::new(Cell::new(false));
     let value = Rc::new(Cell::new(false));
@@ -256,4 +265,35 @@ fn a_clip_strip_heads_with_its_mode_and_a_track_strip_keeps_it_under_its_pan() {
     assert!(mode < pan, "a clip strip's mode is over its pan: {mode} against {pan}");
     let (mode, pan) = mode_and_pan_tops(StripKind::Track);
     assert!(pan < mode, "a track strip's mode is under its pan: {mode} against {pan}");
+}
+
+/// The rects of the last slot and of the strip's name in a strip whose slots need more height than the view gives.
+fn tall_strip_rects() -> (Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+            StripRow::new("Mixer").show(ui, &[0, 1], |ui, index| {
+                ChannelStrip::new(["A1", "A2"][index], format!("Audio {index}"))
+                    .slots(move |ui, _| {
+                        for slot in 0..12 {
+                            Text::new(format!("Slot {index}.{slot}")).show(ui);
+                        }
+                    })
+                    .pan(|ui, _| {
+                        Text::new("Pan").show(ui);
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(400.0, 160.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).expect("the part shows").rect;
+    (rect("Slot 0.11"), rect("Audio 0"))
+}
+
+/// Production's mixer kept its strips their content's height and scrolled them when the view was shorter (q722); a strip
+/// that took only the view's height painted its footer (the track name) over its upper sections.
+#[trial]
+fn a_strip_taller_than_the_view_keeps_its_content_height_and_scrolls() {
+    let (last_slot, name) = tall_strip_rects();
+    assert!(name.min.y >= last_slot.max.y, "the strip's name stands under its last slot, not over it: {name:?} against {last_slot:?}");
 }

@@ -377,6 +377,11 @@ impl Component for PointPicker<'_> {
         Some(craft_behavior::Axis::X)
     }
 
+    /// With an aspect the well is as tall as its image at the width its row leaves it.
+    fn height_follows_width(&self) -> bool {
+        self.aspect.is_some_and(|aspect| aspect.is_finite() && aspect > 0.0)
+    }
+
     /// A plot when it has the room, down to the square that grabs the point, so a narrow column (a mixer strip's panner)
     /// takes it at the width it leaves. With an aspect the well is as tall as its image at the width it is given, never
     /// taller than a plot.

@@ -528,16 +528,22 @@ impl<'a> StyleCx<'a> {
 
     /// The look of a text or value field: the text well with the failure colour on its edge while its value is
     /// invalid. A focused invalid field keeps the focus colour on its edge and draws the failure colour as a line
-    /// inside it.
+    /// inside it. While its value is written live (`Live::Recording`) its edge is `status.bad.solid`.
     pub fn field(&self) -> SurfaceLook {
         let mut look = self.text_well();
         let bad = self.tone(Tone::Bad);
         if let Some(edge) = &mut look.border {
             edge.when.push((Flags::INVALID.into(), bad));
+            edge.when.push((Flags::RECORDING.into(), self.recording_edge()));
             let clear = self.color(Rgba::TRANSPARENT);
             look.inner = Some(Stateful::new(clear).when(Flags::INVALID | Flags::FOCUSED, bad));
         }
         look
+    }
+
+    /// The edge of a field-like frame whose value is written live (`Flags::RECORDING`): `status.bad.solid`.
+    pub fn recording_edge(&self) -> StyleColor {
+        self.color(self.tokens.color.status.bad.solid)
     }
 
     /// The look of a field that sits in a bar (a title bar's search box,
