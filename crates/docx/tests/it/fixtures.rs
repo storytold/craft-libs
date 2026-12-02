@@ -5096,6 +5096,76 @@ mod field_markers {
         }
     }
 
+    /// The inline content controls of `p` in the order they start: whether each shows its
+    /// placeholder, its placeholder text, and the text it holds (a compact field's result
+    /// counted).
+    fn controls(p: &Paragraph) -> Vec<(bool, String, String)> {
+        let (mut found, mut open) = (Vec::new(), Vec::new());
+        let mut objects = p.objects.iter();
+        for c in p.text.chars() {
+            let piece = match c {
+                craft_wordmodel::para::OBJ => match objects.next().unwrap() {
+                    InlineObject::ControlStart { control } => {
+                        open.push(found.len());
+                        found.push((control.showing_placeholder, control.placeholder_text.clone(), String::new()));
+                        continue;
+                    }
+                    InlineObject::ControlEnd => {
+                        open.pop();
+                        continue;
+                    }
+                    o => o.plain_text().to_string(),
+                },
+                c => c.to_string(),
+            };
+            for &i in &open {
+                found[i].2.push_str(&piece);
+            }
+        }
+        found
+    }
+
+    fn complex(instr: &str) -> String {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+        )
+    }
+
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+    fn t(text: &str) -> String {
+        format!("<w:r><w:t>{text}</w:t></w:r>")
+    }
+
+    /// A control that opens before a field and ends in its result holds the result's text
+    /// before its end and none after it. A compact field, whose markers follow it, can't keep
+    /// that when text follows the end, so the field stays a range then, and only then.
+    #[test]
+    fn a_control_ending_inside_a_field_result_holds_only_its_own_text() {
+        let control = |content: &str| format!(r#"<w:sdt><w:sdtPr><w:tag w:val="box"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#);
+        let quote = complex("QUOTE x");
+        // (body, the text each control holds, whether the field stays compact)
+        for (body, held, compact) in [
+            (format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], false),
+            (format!("{}{}{END}", control(&quote), t("In")), vec![""], false),
+            (format!("{}{}{END}", control(&control(&format!("{quote}{}", t("In")))), t("Out")), vec!["In", "In"], false),
+            (format!("{}{END}{}", control(&format!("{quote}{}", t("In"))), t("Out")), vec!["In"], true),
+        ] {
+            let mut doc = read_body(&format!("<w:p>{body}</w:p>"));
+            let text = doc.body[0].as_para().unwrap().plain_text();
+            for cycle in 0..=2 {
+                let p = doc.body[0].as_para().unwrap();
+                assert_eq!(controls(p).iter().map(|(_, _, text)| text.as_str()).collect::<Vec<_>>(), held, "{body}, save {cycle}");
+                assert_eq!(p.plain_text(), text, "{body}, save {cycle}");
+                let kept_compact = p.objects.iter().any(|o| matches!(o, InlineObject::Field { instr, .. } if instr == "QUOTE x"));
+                assert_eq!(kept_compact, compact, "{body}, save {cycle}");
+                if cycle < 2 {
+                    doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn legacy_form_ancestors_keep_their_definition_and_markers() {
         let mut doc = read_body(

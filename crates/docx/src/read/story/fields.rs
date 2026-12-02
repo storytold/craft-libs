@@ -124,9 +124,11 @@ impl Reader<'_> {
         // in) keeps the field a range too: a cached text result has one revision at most, so
         // each piece stays an ordinary run with its own `w:ins` / `w:del` (#1037).
         let tracked_inside = f.buf.iter().any(|(_, p)| (p.ins, p.del) != (f.props.ins, f.props.del));
-        // So does a content control holding text or an object: a text result can't keep the
-        // control round its content. Markers alone (empty controls among them) never do.
-        let mut control_depth = 0_usize;
+        // So does a content control's boundary among the result's text or objects. A compact
+        // field's markers follow it, so a control begun in the result would lose its content,
+        // and one begun before the field and ended in the result would gain the text after its
+        // end. Markers alone (empty controls among them) never do.
+        let (mut control_depth, mut ended_from_before) = (0_usize, false);
         let controlled_result = f.form.is_empty()
             && f.buf.iter().any(|(item, _)| match item {
                 Item::Obj(o) if matches!(**o, InlineObject::ControlStart { .. }) => {
@@ -134,11 +136,14 @@ impl Reader<'_> {
                     false
                 }
                 Item::Obj(o) if matches!(**o, InlineObject::ControlEnd) => {
-                    control_depth = control_depth.saturating_sub(1);
+                    match control_depth.checked_sub(1) {
+                        Some(depth) => control_depth = depth,
+                        None => ended_from_before = true,
+                    }
                     false
                 }
-                Item::Text(text) => control_depth > 0 && !text.is_empty(),
-                Item::Obj(o) => control_depth > 0 && !o.is_marker(),
+                Item::Text(text) => (control_depth > 0 || ended_from_before) && !text.is_empty(),
+                Item::Obj(o) => (control_depth > 0 || ended_from_before) && !o.is_marker(),
             });
         if !nested_in_instr && (tracked_inside || controlled_result || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
