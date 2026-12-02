@@ -69,6 +69,8 @@ pub struct GradientOverlayStyle {
     line: StyleColor,
     /// The outline beside the line and the style shape, and round the diamonds.
     halo: StyleColor,
+    /// The outline on a midpoint reached by keyboard.
+    focus: StyleColor,
     /// Length of a dash of the mirrored style shape.
     dash: f32,
     /// Length of the gap between dashes of the mirrored style shape.
@@ -280,6 +282,7 @@ impl Component for GradientOverlay<'_> {
             marker: cx.marker(),
             line: cx.color(overlay.handle_fill),
             halo: cx.color(overlay.halo),
+            focus: cx.color(cx.tokens.color.line.focus),
             dash: stroke.dash,
             gap: stroke.dash_gap,
             diamond_radius: size.handle.sm,
@@ -367,6 +370,7 @@ impl GradientOverlay<'_> {
         let (start, end) = screen_line(view, value);
         let marked =
             |key, part: LinePart| cx.part(key).press.phase.is_drag() || (cx.is_focused() && cx.active_part().and_then(line_part) == Some(part));
+        let keyboard_part = cx.active_part().filter(|_| cx.focus_visible()).and_then(line_part);
         let selected = self.report.selected;
         let start_location = if self.reverse { 1.0 } else { 0.0 };
         let ends = [(start, start_location, marked(START, LinePart::Start)), (end, 1.0 - start_location, marked(END, LinePart::End))];
@@ -403,7 +407,12 @@ impl GradientOverlay<'_> {
                     let r = style.diamond_radius;
                     let diamond = PaintShape::Polygon(vec![at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0), at - vec2(0.0, r)]);
                     draw.fill(&diamond, style.line);
-                    draw.stroke(&diamond, StrokeWidth::Thin, style.halo);
+                    let (width, ink) = if keyboard_part == Some(LinePart::Midpoint(i)) {
+                        (StrokeWidth::Medium, style.focus)
+                    } else {
+                        (StrokeWidth::Thin, style.halo)
+                    };
+                    draw.stroke(&diamond, width, ink);
                 }
             }
             for (at, location, focused) in ends {
