@@ -681,12 +681,12 @@ fn queue_defaults(command: &mut std::process::Command, limit: std::time::Duratio
 }
 
 /// The most of a command's output that is read: far more than any `lpstat` listing.
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 const OUTPUT_CAP: u64 = 4 << 20;
 
 /// The time [`output_within`] keeps a command's limit against (`now`), and how it waits before
 /// it checks on the command again (`pause`).
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 struct Clock<'a> {
     now: &'a dyn Fn() -> std::time::Instant,
     pause: &'a dyn Fn(),
@@ -703,8 +703,25 @@ impl Clock<'static> {
 /// not connected. The exit status is not checked, as `Command::output` leaves it to the caller.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn output_within(command: &mut std::process::Command, limit: std::time::Duration, clock: &Clock<'_>) -> std::io::Result<Vec<u8>> {
+    // Let the reader collect output written just before a discovery command exits.
+    output_before(command, (clock.now)() + limit, std::time::Duration::from_millis(100), clock)
+}
+
+/// Read a subprocess by an absolute deadline, optionally allowing its output reader to finish
+/// after the process has exited. A process still running at the deadline is killed and reaped.
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn output_before(
+    command: &mut std::process::Command,
+    deadline: std::time::Instant,
+    output_grace: std::time::Duration,
+    clock: &Clock<'_>,
+) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     use std::process::Stdio;
+    let timed_out = || std::io::Error::new(std::io::ErrorKind::TimedOut, "the command did not answer before its deadline");
+    if (clock.now)() >= deadline {
+        return Err(timed_out());
+    }
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let stop = |child: &mut std::process::Child| {
         let _ = child.kill();
@@ -731,13 +748,10 @@ fn output_within(command: &mut std::process::Command, limit: std::time::Duration
         stop(&mut child);
         return Err(e);
     }
-    let timed_out = || std::io::Error::new(std::io::ErrorKind::TimedOut, format!("the command did not answer within {limit:?}"));
-    let deadline = (clock.now)() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => {
-                // A moment's grace, so output written just before an exit at the deadline counts.
-                let left = deadline.saturating_duration_since((clock.now)()).max(std::time::Duration::from_millis(100));
+                let left = deadline.saturating_duration_since((clock.now)()).max(output_grace);
                 return match rx.recv_timeout(left) {
                     Ok(read) => read,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
@@ -755,6 +769,12 @@ fn output_within(command: &mut std::process::Command, limit: std::time::Duration
             }
         }
     }
+}
+
+/// Authentication checks share the original watch deadline across all `lpstat` invocations.
+#[cfg(any(test, target_os = "macos"))]
+fn auth_probe_output(command: &mut std::process::Command, deadline: std::time::Instant, clock: &Clock<'_>) -> std::io::Result<Vec<u8>> {
+    output_before(command, deadline, std::time::Duration::ZERO, clock)
 }
 
 /// The printers the system knows, without asking their drivers anything: [`printers`] with
@@ -1160,17 +1180,25 @@ mod macos_auth {
         let Some((queue, _)) = id.rsplit_once('-') else { return message };
         let queue = job.printer.clone().unwrap_or_else(|| queue.to_owned());
         let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            let Ok(out) = Command::new("lpstat").args(["-l", "-o", &queue]).output() else { return message };
-            match held_for_auth(&String::from_utf8_lossy(&out.stdout), &id) {
+        loop {
+            let mut probe = Command::new("lpstat");
+            probe.args(["-l", "-o", &queue]);
+            let Ok(out) = super::auth_probe_output(&mut probe, deadline, &super::Clock::REAL) else { break };
+            match held_for_auth(&String::from_utf8_lossy(&out), &id) {
                 Some(true) => {
                     return if open_queue(&queue) {
-                        format!("{message} — waiting for printer sign-in: click Resume (↻) in the printer queue window and enter your credentials (tick \"Remember in keychain\")")
+                        format!(
+                            "{message} — waiting for printer sign-in: click Resume (↻) in the printer queue window and enter your credentials (tick \"Remember in keychain\")"
+                        )
                     } else {
-                        format!("{message} — waiting for printer sign-in: open System Settings › Printers & Scanners › {queue} › Printer Queue…, click Resume (↻) and enter your credentials")
+                        format!(
+                            "{message} — waiting for printer sign-in: open System Settings › Printers & Scanners › {queue} › Printer Queue…, click Resume (↻) and enter your credentials"
+                        )
                     };
                 }
-                Some(false) => std::thread::sleep(Duration::from_millis(300)),
+                Some(false) => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(300)));
+                }
                 None => break, // already printed or gone
             }
         }
@@ -1328,7 +1356,8 @@ mod macos_native {
             }
         }
         let bytes = path.as_os_str().as_encoded_bytes();
-        let url = Cf::new(unsafe { CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0) }, "the file URL")?;
+        let url =
+            Cf::new(unsafe { CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0) }, "the file URL")?;
         let mime = cfstr("application/pdf")?;
         // Cancellable until here; from now on the job may reach the spooler.
         cancel.start_sending().map_err(Failure::Final)?;

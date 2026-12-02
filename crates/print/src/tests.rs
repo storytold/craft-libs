@@ -7,6 +7,56 @@ pub(crate) mod windows_native;
 /// Set on the child process when a test runs this test binary as a stand-in for `lp`.
 const STAND_IN_LP: &str = "CRAFT_STAND_IN_LP";
 
+const STAND_IN_AUTH_PROBE: &str = "CRAFT_STAND_IN_AUTH_PROBE";
+
+/// A subprocess that signals readiness on a loopback socket and waits indefinitely.
+#[trial]
+fn stand_in_auth_probe() {
+    let Ok(endpoint) = std::env::var(STAND_IN_AUTH_PROBE) else { return };
+    let _connection = std::net::TcpStream::connect(endpoint).unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[trial]
+fn hung_auth_probe_is_stopped_at_the_shared_deadline() {
+    use std::cell::RefCell;
+    use std::io::{ErrorKind, Read as _};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "tests::stand_in_auth_probe", "--nocapture", "--"]);
+    command.env(STAND_IN_AUTH_PROBE, listener.local_addr().unwrap().to_string());
+
+    let connection = RefCell::new(None);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(3);
+    let now = || if connection.borrow().is_some() || start.elapsed() > Duration::from_secs(30) { deadline } else { start };
+    let pause = || match listener.accept() {
+        Ok((socket, _)) => *connection.borrow_mut() = Some(socket),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+        Err(error) => panic!("could not accept the probe's readiness signal: {error}"),
+    };
+    let clock = Clock { now: &now, pause: &pause };
+    let error = auth_probe_output(&mut command, deadline, &clock).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    let mut socket = connection.into_inner().expect("the probe must be running when the deadline advances");
+    socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let result = socket.read(&mut [0]);
+    assert!(
+        matches!(result, Ok(0)) || result.is_err_and(|e| matches!(e.kind(), ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset)),
+        "killing the hung probe closes its connection"
+    );
+    let expired = Clock { now: &|| deadline, pause: &|| () };
+    let mut impossible = std::process::Command::new(std::env::current_exe().unwrap().join("not-an-executable"));
+    let error = auth_probe_output(&mut impossible, deadline, &expired).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut, "another probe must not start after the shared deadline");
+}
+
 /// Not a test of its own: [`stand_in_lp`] re-runs this binary with only this test selected, and it
 /// then plays `lp`. It records its arguments and stdin in the folder named by [`STAND_IN_LP`], or,
 /// when the folder is `refuse`, exits without reading stdin, the way `lp` refuses an unknown
