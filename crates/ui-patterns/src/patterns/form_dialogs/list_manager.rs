@@ -899,7 +899,7 @@ impl<'a> ListManager<'a> {
                                     if let Some(key) = &automation_key {
                                         button = button.automation_key(crate::runtime::access::part_key(key, &action.id));
                                     }
-                                    if button.show(ui).clicked() {
+                                    if button.show(ui).clicks > 0 {
                                         activated.set(Some(at));
                                     }
                                 }

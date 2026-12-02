@@ -14,7 +14,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{PaintShape, StrokeWidth, TextRun};
+use crate::primitives::{DataWidth, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
@@ -68,6 +68,8 @@ pub struct ThumbRowStyle {
     span: f32,
     /// The height of [`SpanFace::Blocks`].
     block: f32,
+    /// The line a [`SpanFace::Blocks`] thumb draws: `stroke.medium`, `stroke.thick` under the pointer and pressed.
+    block_line: Stateful<f32>,
     #[style(text)]
     caption: TextLook,
     series: [DataColor; 8],
@@ -1039,6 +1041,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             span_muted: cx.color(colors.text.muted),
             span: cx.tokens.size.ramp.groove,
             block: control.height * 2.0,
+            block_line: {
+                let (medium, thick) = (cx.tokens.stroke.medium, cx.tokens.stroke.thick);
+                Stateful::new(medium).off(States::new(medium, thick, thick, medium))
+            },
             caption: track::mark_text(cx),
             series: colors.data.series.map(|color| DataColor::new(egui::Color32::from(craft_theme::Srgba::from(color.faded(Opacity::SPAN))))),
             caption_gap: cx.tokens.space.gap.tight,
@@ -1318,11 +1324,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             let state = cx.core.part_state_lit(part, track::lit(running, hovered, i));
             if blocks {
                 let line = PaintShape::Path(vec![pos2(xs[i], top), pos2(xs[i], thumbs.bottom())]);
-                let width = if matches!(state.state, craft_theme::State::Hover | craft_theme::State::Pressed) {
-                    StrokeWidth::Thick
-                } else {
-                    StrokeWidth::Medium
-                };
+                let width = DataWidth::points(state.resolve(&style.block_line));
                 match rules.thumbs[i].face {
                     Some(face) => draw.stroke(&line, width, face),
                     None => draw.stroke(&line, width, state.resolve(&style.face)),

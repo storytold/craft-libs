@@ -1069,6 +1069,34 @@ fn middle_drops(width: f32) -> [Rect; 4] {
     seen.get()
 }
 
+/// The rect of the bar and of its one button, under a picture or not.
+fn bar_and_member(under_picture: bool) -> (Rect, Rect) {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut member = Rect::NOTHING;
+        let bar = Bar::new("Monitor controls", BarKind::Options);
+        let bar = if under_picture { bar.under_picture() } else { bar };
+        let shown = bar.show(ui, |ui, _| member = Button::new("Fit").show(ui).rect);
+        out.set((shown.response.rect, member));
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_bar_under_a_picture_keeps_its_side_pad_and_drops_the_pad_above_and_below() {
+    let (bar, member) = bar_and_member(false);
+    let (under, under_member) = bar_and_member(true);
+    assert!(under.height() < bar.height(), "a bar under a picture ({under:?}) is no shorter than a standard bar ({bar:?})");
+    assert!(under_member.height() >= member.height() - SLACK, "its member shrank: {under_member:?} against {member:?}");
+    assert!(under_member.min.y - under.min.y < member.min.y - bar.min.y, "its member stands as far below its top: {under:?} {under_member:?}");
+    assert!(
+        (under_member.min.x - under.min.x - (member.min.x - bar.min.x)).abs() < SLACK,
+        "its side pad changed: {under:?} {under_member:?} against {bar:?} {member:?}"
+    );
+}
+
 #[trial]
 fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_below_when_not() {
     let wide = middle_drops(900.0);

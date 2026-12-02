@@ -857,6 +857,20 @@ impl<'p> Pass<'p> {
                     self.body(ui, body);
                 });
             }
+            // A titled frame: the title is the section's own heading, inside the frame's top.
+            Head::Frame => {
+                Stack::new().id_salt(head.key.as_str()).fill_width().surface(SurfaceKind::Frame).pad(Pad::Control).show(ui, |ui, _| {
+                    if title.as_str().is_empty() {
+                        self.body(ui, body);
+                    } else {
+                        Section::fixed(title.clone())
+                            .id_salt("frame")
+                            .strength(heading(ui, HeaderStrength::Caption))
+                            .show(ui, |ui, _| self.body(ui, body));
+                    }
+                });
+            }
+            Head::End => self.body(ui, body),
             Head::Check => {
                 Stack::new().id_salt(head.key.as_str()).show(ui, |ui, _| {
                     self.row(ui, head, false);

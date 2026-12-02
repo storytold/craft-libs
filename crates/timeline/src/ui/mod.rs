@@ -57,8 +57,8 @@ pub use clips::{
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
-    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, HandleMove,
-    HandleSide, auto_range, nice_step,
+    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyMove, GraphLayout, GraphMode, GraphRange, GraphScale,
+    HandleMove, HandleSide, auto_range, nice_step,
 };
 pub use keyframes::{
     AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeNavigator,
@@ -66,7 +66,7 @@ pub use keyframes::{
 };
 pub use markers::{
     MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerPlacement,
-    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, show_ruler_with_markers,
+    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};

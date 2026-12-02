@@ -340,13 +340,10 @@ impl<'a> AboutDialog<'a> {
         }
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
-        // FilmCraft's production sized it; the tab shown in the last pass decides.
-        let wide_id = ui.scope_id().with("about-dialog-wide");
-        let wide_tab = layout == AboutLayout::Column && ui.data(|data| data.get_temp::<bool>(wide_id)).unwrap_or(false);
-        if layout == AboutLayout::Listed || wide_tab {
+        // FilmCraft's production sized it: its body asks for that width in the pass that shows the tab.
+        if layout == AboutLayout::Listed {
             dialog = dialog.least_width(LeastWidth::WideDialog);
         }
-        let shown = Shown { wide: layout == AboutLayout::Listed || wide_tab, ..shown_at };
         let shown_dialog = dialog.show(ui, |ui, cx| {
             let mut kept = if cx.appeared() { View::default() } else { cx.memory::<View>().clone() };
             // A bound tab is the caller's each pass, so a tab set from outside shows on the next pass.
@@ -359,6 +356,7 @@ impl<'a> AboutDialog<'a> {
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
+            let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
             *view.borrow_mut() = kept;
             let body = Stack::new().header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
             let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
@@ -388,11 +386,6 @@ impl<'a> AboutDialog<'a> {
             }
             *cx.memory::<View>() = view.borrow().clone();
         });
-        let wide = matches!(view.borrow().tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
-        if layout == AboutLayout::Column && wide != wide_tab {
-            ui.data_mut(|data| data.insert_temp(wide_id, wide));
-            ui.ctx().request_repaint();
-        }
         let DialogOutput { response, closed, .. } = shown_dialog.output;
         AboutOutput { response, closed }
     }

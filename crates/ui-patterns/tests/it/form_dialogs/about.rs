@@ -225,6 +225,35 @@ fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
     }
 }
 
+/// The column layout's Contributors tab lays its toolbar and its grab bag across the wide tab from the first frame:
+/// the toolbar stands on one line and the names run over most of the tab, not at a paragraph's line length, and the
+/// first frame's lines are the settled ones. A width learnt a pass late wraps them at the narrow About tab's width.
+#[trial]
+fn the_column_abouts_grab_bag_spans_its_wide_tab_on_the_first_frame() {
+    static MANY: LazyLock<Credits> = LazyLock::new(|| {
+        let people: Vec<Contributor> = (0..60).map(|at| Contributor::new(format!("contributor-{at:02}")).counts(1, 2)).collect();
+        Credits::new(people, Vec::new(), 120)
+    });
+    let mut fixture = Fixture::new(|ui| {
+        let _ = AboutDialog::new(&INFO, &MANY).layout(AboutLayout::Column).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    let lines = |fixture: &Fixture| {
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+        let names = fixture.by_role(Role::LINK);
+        let right = names.iter().map(|name| name.rect.right()).fold(f32::MIN, f32::max);
+        let tops: Vec<i32> = names.iter().map(|name| name.rect.top().round() as i32).collect();
+        let (show, view) = (fixture.by_label("Username").expect("the Show control").rect, fixture.by_label("Table").expect("the View control").rect);
+        (dialog, right, tops, show, view)
+    };
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(1);
+    let (dialog, right, first, show, view) = lines(&fixture);
+    assert!(view.top() < show.bottom() && show.top() < view.bottom(), "the toolbar stands on one line: {show:?} and {view:?}");
+    assert!(right - dialog.left() > dialog.width() * 0.75, "the names run across the tab: to {right} in {dialog:?}");
+    fixture.idle(30);
+    let (_, _, settled, _, _) = lines(&fixture);
+    assert_eq!(first, settled, "the first frame's lines are the settled ones");
+}
+
 /// The listed layout's tabs are tab faces, as WordCraft's About's strip: each title is set in from its tab's start edge.
 /// The centred layout's are their text alone, starting at the tab's edge.
 #[trial]

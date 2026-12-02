@@ -125,6 +125,26 @@ fn param_rows_options_after_caption(ui: &mut Ui, data: &mut StoryData) -> StoryO
     rows_story(ui, data, &params, |_| {})
 }
 
+/// A titled framed group whose radio options stand at its edge with a check box after one of them and a number row
+/// under them, an untitled framed group of a radio row in a row, then a check box after the section's end, outside
+/// the frames.
+#[story(ParamRows<'static>, covers = [], drive = Drive::Never, title = "Framed groups")]
+fn param_rows_framed_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let points = vec![("in".to_owned(), "In Points".into()), ("timecode".to_owned(), "Timecode".into()), ("audio".to_owned(), "Audio".into())];
+    let audio = vec![("one".to_owned(), "Camera 1".into()), ("all".to_owned(), "All Cameras".into())];
+    let params = vec![
+        Param::framed("Synchronize Point"),
+        Param::new("method", "Synchronize Point", ParamKind::radio(points, Some("audio".to_owned()))).stacked_options(),
+        Param::new("hours", "Ignore Hours", ParamKind::bool(false)).under_option("timecode").beside_previous(),
+        Param::new("offset", "Offset", ParamKind::int(Some(-100), Some(100), 0)),
+        Param::framed(""),
+        Param::new("audio", "Audio", ParamKind::radio(audio, Some("one".to_owned()))).options_in_row(),
+        Param::section_end("end"),
+        Param::new("bin", "Move source clips", ParamKind::bool(true)),
+    ];
+    rows_story(ui, data, &params, |_| {})
+}
+
 /// Number, int and range rows with unit text no `UnitKind` names (`kbps`, `s`, `MiB`) beside a row in milliseconds.
 #[story(ParamRows<'static>, covers = [], drive = Drive::Never)]
 fn param_rows_unit_labels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
