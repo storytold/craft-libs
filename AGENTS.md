@@ -65,16 +65,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 
 Shared Rust libraries for the Craft Apps: a Cargo workspace (edition 2024, resolver 3) of crates under `crates/<name>`. See `README.md` for layout and released versions.
 
-- **New crates** go in `crates/<name>`, named `craft-<name>`, inherit the workspace package fields and lints, and are listed in `[workspace.dependencies]`. A new crate's `Cargo.toml` includes `[lints] workspace = true`.
+- **New crates** go in `crates/<name>`, named `craft-<name>`, inherit the workspace package fields and lints, and are listed in `[workspace.dependencies]`. A new crate's `Cargo.toml` includes `[lints] workspace = true` (`crates/font-os-windows` and `crates/plugin-sdk` are the exceptions; see `unsafe` below).
 - **No app code.** A crate here is useful to more than one app and does not depend on any app.
-- **`unsafe`:** the workspace sets `unsafe_code = "forbid"`, and no crate in `crates/` allows it, so no module here may use `unsafe`. The one exception is vendored upstream code in `vendor/hayro-syntax`.
-- **`unsafe` in the plugin SDK (proposed in RFC #414, question 4).** Only `craft-plugin-sdk` and
-  `craft-plugin-sdk-macros` may use `unsafe`, and only for wasm32 guest glue: the `craft_host.call`
-  import and the `craft_*` exports the host calls with raw addresses into linear memory.
-  `craft-plugin-sdk` does not inherit `[workspace.lints]`, because `forbid` cannot be lowered. It
-  copies them with `unsafe_code = "deny"`, denies `unsafe_op_in_unsafe_fn`,
-  `clippy::undocumented_unsafe_blocks` and `clippy::missing_safety_doc`, and allows `unsafe` only
-  in the modules its README lists. `craft-plugin-sdk-macros` inherits the workspace lints. It emits
-  the exports into the plugin crate with `#[allow(unsafe_code)]` on that one module. Any function
-  that takes a host address is an `unsafe fn` with a `# Safety` section. No other crate gets this.
+- **`unsafe`:** the workspace sets `unsafe_code = "forbid"`, so no module here may use `unsafe`, with three exceptions. Vendored upstream code in `vendor/hayro-syntax`. `crates/font-os-windows`, because loading a font into the running Windows session needs `AddFontResourceW`, which the Windows crates offer only as an unsafe call. `crates/plugin-sdk`, because the wasm32 guest glue takes raw addresses into linear memory: the `craft_host.call` import in `backend::imp` and the `craft_*` exports in `rt::wasm`. The two crates copy the workspace lints with `unsafe_code = "deny"` instead of `[lints] workspace = true`, and allow `unsafe` only on the functions that make those calls. `craft-plugin-sdk` also denies `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks` and `clippy::missing_safety_doc`, and every function that takes a host address is an `unsafe fn` with a `# Safety` section. `craft-plugin-sdk-macros` inherits the workspace lints and emits the exports into the plugin crate with `#[allow(unsafe_code)]` on that one module.
 - **Checks for the crates you changed:** `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>`.
