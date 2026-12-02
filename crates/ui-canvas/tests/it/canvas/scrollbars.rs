@@ -799,3 +799,24 @@ fn covered_edges_keep_a_fitted_and_a_clamped_document_centred_in_what_they_leave
     let (_, image) = settle(Size::new(200.0, 100.0), CanvasView::new(room, Point::new(-60.0, 140.0), 1.0));
     assert!((image.center() - uncovered.center()).length() < 0.5, "the clamp centres it in what they leave: {image:?} in {uncovered:?}");
 }
+
+#[trial]
+fn covered_edges_leave_a_view_the_clamp_accepts_where_it_is() {
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let document = Size::new(2000.0, 2000.0);
+    let start = CanvasView::new(room, Point::new(1000.0, 1000.0), 1.0);
+    let view = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.get();
+        let target = ViewTarget::new(document).covered(CoveredEdges::new(0.0, 0.0, 16.0, 16.0));
+        let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+        shown.set(output.view.unwrap_or(given));
+    });
+    fixture.room(room.size());
+    for _ in 0..5 {
+        fixture.frame(Vec::new());
+    }
+    let center = view.get().center;
+    assert!((center - start.center).hypot() < 1e-6, "a scrolled view inside the document does not drift: {center:?}");
+}

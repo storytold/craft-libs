@@ -112,9 +112,11 @@ pub(crate) fn in_uncovered(view: &mut CanvasView, covered: CoveredEdges, f: impl
         f(view);
         return;
     }
+    // The view's centre becomes the document point shown at the inner rect's centre, and back after `f`, so a view
+    // that `f` leaves alone stays where it is.
     view.rect = inner;
+    view.center += view.unmap_vec(inner.center() - whole.center());
     f(view);
-    // The document point at the inner rect's centre stays there once the centre is the whole rect's again.
     let at_inner = view.center;
     view.rect = whole;
     view.center = at_inner - view.unmap_vec(inner.center() - whole.center());
