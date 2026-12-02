@@ -245,7 +245,7 @@ fn field_glyph_captions_with_colons(ui: &mut Ui, data: &mut StoryData) -> StoryO
                     Field::new(name).side(side).show(ui, |ui, _| NumberField::new(name, data.bind(key, Some(value))).show(ui));
                 }
                 Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(100.0))).show(ui));
-                Field::new("Hex color").side(HexField::hash_label()).show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
+                Field::new("Hex color").side(HexField::hash_label(ui)).show(ui, |ui, _| HexField::hex("Hex color", data.bind("hex", BLUE)).show(ui));
             })
         },
     )
