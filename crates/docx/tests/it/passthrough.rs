@@ -348,6 +348,30 @@ fn an_english_normal_alone_stays_the_only_default_through_a_save() {
     assert_eq!(flagged_paragraph_styles(&s), ["Normal"], "{s}");
 }
 
+/// The paragraph styles flagged as the default after a save of a `styles.xml` holding `styles`.
+fn flagged_after_save(styles: &str) -> Vec<String> {
+    let styles = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
+    let bytes =
+        package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", &styles)]);
+    let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
+    flagged_paragraph_styles(&s).into_iter().map(String::from).collect()
+}
+
+/// An English `Normal` keeps its flag only as its kind's last flagged definition in the file: not
+/// when a later definition of it drops the flag, nor when a localized default is defined again
+/// after it (Word takes the last flagged one). `w:default="on"` flags it like "1".
+#[test]
+fn an_english_normal_keeps_its_flag_only_as_the_last_flagged_definition() {
+    let p = |id: &str, flag: &str| format!(r#"<w:style w:type="paragraph"{flag} w:styleId="{id}"><w:name w:val="{id}"/></w:style>"#);
+    let on = r#" w:default="1""#;
+    // Flagged, then defined again without the flag: the later definition is the one kept.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normal", "")].concat()), ["Normalny"]);
+    // A localized default defined again after Normal is the last flagged one.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normalny", on)].concat()), ["Normalny"]);
+    // "on" is a flag too.
+    assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", r#" w:default="on""#)].concat()), ["Normalny", "Normal"]);
+}
+
 #[test]
 fn list_identities_survive_and_a_copied_definition_gets_none() {
     let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:nsid w:val="1F2E3D4C"/><w:multiLevelType w:val="hybridMultilevel"/><w:tmpl w:val="0415000F"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;

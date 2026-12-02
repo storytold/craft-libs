@@ -65,14 +65,24 @@ fn builtin_heading_level(name: &str) -> Option<u8> {
 
 impl Reader<'_> {
     /// An English default the file flags beside a localized one of its kind keeps its flag: the
-    /// writer would otherwise flag only the localized style, and Word takes the last one.
+    /// writer would otherwise flag only the localized style, and Word takes the last one. Only
+    /// when it is that last one: the last flagged definition of its kind in the file, a style
+    /// defined twice counting by its later definition.
     fn keep_english_defaults(&self, root: &El, sheet: &mut StyleSheet) {
-        let mut english: Vec<String> = Vec::new();
-        for s in root.children("w:style").take(10_000).filter(|s| style_is_default(s)) {
+        let mut order: Vec<(StyleKind, String)> = Vec::new();
+        for s in root.children("w:style").take(10_000) {
             let Some(raw_id) = s.attr("w:styleId").filter(|i| !i.is_empty()) else { continue };
             let id = self.pc.style_id(raw_id);
-            if english_default(style_kind(s), &id) {
-                english.push(id);
+            order.retain(|(_, o)| *o != id);
+            if style_is_default(s) {
+                order.push((style_kind(s), id));
+            }
+        }
+        let mut english: Vec<String> = Vec::new();
+        for (i, (kind, id)) in order.iter().enumerate() {
+            let last = !order[i + 1..].iter().any(|(k, _)| k == kind);
+            if last && english_default(*kind, id) {
+                english.push(id.clone());
             }
         }
         let flagged: Vec<StyleKind> = sheet.styles.iter().filter(|s| s.default).map(|s| s.kind).collect();
