@@ -779,4 +779,85 @@ mod tests {
         assert!(write_with_limits(&pages, &info, Limits { input_bytes: 6, output_bytes: expected.len() - 1 }).is_err());
         assert!(write_with_limits(&pages, &info, Limits { input_bytes: 6, output_bytes: 0 }).is_err());
     }
+
+    #[test]
+    fn rendered_sheets_keep_their_own_paper_and_sample_dimensions() {
+        let sheets = [
+            Ok(RgbaSheet { size_points: [612.0, 792.0], size_pixels: [3, 2], rgba: [20, 40, 60, 100].repeat(6) }),
+            Ok(RgbaSheet { size_points: [864.0, 16_000.0], size_pixels: [1, 2], rgba: vec![0, 0, 0, 0, 190, 30, 55, 255] }),
+        ];
+        let pdf = write_rgba_sheets(sheets, false, &PdfInfo::default()).unwrap();
+        let syntax = String::from_utf8_lossy(&pdf);
+        assert!(syntax.contains("/Type /Pages /Count 2"), "both sheets are written");
+        assert!(syntax.contains("/MediaBox [0 0 612 792] /Resources"));
+        assert!(syntax.contains("/MediaBox [0 0 432 8000] /UserUnit 2 /Resources"), "the two PDF units recover 864 × 16000 pt");
+        assert!(!syntax.contains("/Annots") && !syntax.contains("/Font") && !syntax.contains("/SMask"));
+        let ids = images(&pdf);
+        assert_eq!(ids.len(), 2);
+        let first = object(&pdf, ids[0]);
+        assert!(first.0.contains("/Width 3 /Height 2 /ColorSpace /DeviceRGB"));
+        assert_eq!(inflate(&first.1), [175, 195, 215].repeat(6));
+        let second = object(&pdf, ids[1]);
+        assert!(second.0.contains("/Width 1 /Height 2 /ColorSpace /DeviceRGB"));
+        assert_eq!(inflate(&second.1), [255, 255, 255, 190, 30, 55]);
+        let placements: Vec<_> = syntax
+            .match_indices("/Contents ")
+            .map(|(index, _)| reference(&syntax[index..], "/Contents"))
+            .map(|id| String::from_utf8(inflate(&object(&pdf, id).1)).unwrap())
+            .collect();
+        assert_eq!(placements, ["q 612 0 0 792 0 0 cm /Im0 Do Q\n", "q 432 0 0 8000 0 0 cm /Im0 Do Q\n"]);
+    }
+
+    #[test]
+    fn rendered_gray_sheets_composite_on_white_before_luma() {
+        let sheet = RgbaSheet { size_points: [612.0, 792.0], size_pixels: [2, 1], rgba: vec![0, 0, 0, 0, 60, 30, 10, 128] };
+        let pdf = write_rgba_sheets([Ok(sheet)], true, &PdfInfo::default()).unwrap();
+        let (dict, data) = object(&pdf, images(&pdf)[0]);
+        assert!(dict.contains("/DeviceGray") && !dict.contains("/SMask"));
+        assert_eq!(inflate(&data), [255, 163]);
+    }
+
+    fn tiny_sheet() -> RgbaSheet {
+        RgbaSheet { size_points: [72.0, 72.0], size_pixels: [1, 1], rgba: vec![0, 0, 0, 0] }
+    }
+
+    #[test]
+    fn rendered_sheet_count_can_exceed_the_legacy_page_limit() {
+        let number = MAX_PAGES + 1;
+        let pdf = write_rgba_sheets((0..number).map(|_| Ok(tiny_sheet())), true, &PdfInfo::default()).unwrap();
+        assert!(object(&pdf, 2).0.contains(&format!("/Type /Pages /Count {number}")));
+        assert_eq!(images(&pdf).len(), number);
+        assert!(write(&vec![page(vec![]); number], &PdfInfo::default()).unwrap_err().contains(&MAX_PAGES.to_string()));
+    }
+
+    #[test]
+    fn streamed_sheets_enforce_limits_and_report_the_first_failure() {
+        let info = PdfInfo::default();
+        let empty = write_rgba_sheets([], false, &info).unwrap_err();
+        assert!(empty.contains("no pages"));
+        let malformed = RgbaSheet { size_points: [72.0, 72.0], size_pixels: [1, 1], rgba: vec![0; 3] };
+        assert!(write_rgba_sheets([Ok(malformed)], false, &info).unwrap_err().contains("needs 4 RGBA bytes"));
+        let oversized = RgbaSheet { size_points: [72.0, 2.0 * MAX_PAGE_POINTS * MAX_USER_UNIT], size_pixels: [1, 1], rgba: vec![0; 4] };
+        assert!(write_rgba_sheets([Ok(oversized)], false, &info).unwrap_err().contains("outside the PDF page dimensions"));
+        let raw_limit = Limits { input_bytes: 3, output_bytes: 1024 };
+        assert!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, raw_limit).unwrap_err().contains("uncompressed raster"));
+
+        let one_image = deflate(&[255], 1024).unwrap().len();
+        let limits = Limits { input_bytes: one_image, output_bytes: 4096 };
+        let refused = write_rgba_sheets_with_limits([Ok(tiny_sheet()), Ok(tiny_sheet())], true, &info, limits).unwrap_err();
+        assert!(refused.starts_with("page 2:") && refused.contains("byte limit"), "{refused}");
+        let output = write_rgba_sheets([Ok(tiny_sheet())], true, &info).unwrap();
+        let exact = Limits { input_bytes: one_image, output_bytes: output.len() };
+        assert_eq!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, exact).unwrap(), output);
+        let too_small = Limits { output_bytes: output.len() - 1, ..exact };
+        assert!(write_rgba_sheets_with_limits([Ok(tiny_sheet())], true, &info, too_small).unwrap_err().contains("output byte limit"));
+
+        let mut produced = 0;
+        let sheets = (0..5).map(|index| {
+            produced += 1;
+            if index == 1 { Err("source sheet was cancelled".into()) } else { Ok(tiny_sheet()) }
+        });
+        assert_eq!(write_rgba_sheets(sheets, false, &info).unwrap_err(), "page 2: source sheet was cancelled");
+        assert_eq!(produced, 2, "the writer did not request anything after the failed sheet");
+    }
 }
