@@ -137,8 +137,14 @@ static void install_callback(void) {
     subprocess.run(["cc", "-shared", "-fPIC", "-o", str(library), str(source), "-lcups"], check=True)
     ipptool = tools / "ipptool"
     ipptool.write_text(
-        '#!/bin/sh\n'
-        'if [ -n "${CUPS_FIXTURE_AUTH_LIBRARY:-}" ]; then export LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY"; fi\n'
+        '#!/bin/bash\n'
+        'if [ -n "${CUPS_FIXTURE_AUTH_LIBRARY:-}" ]; then\n'
+        '  set -o pipefail\n'
+        '  LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY" /usr/bin/ipptool "$@" 2>>"$CUPS_FIXTURE_DIAGNOSTICS" | tee "$CUPS_FIXTURE_REPORT"\n'
+        '  status=$?\n'
+        '  printf "ipptool process status %s\\n" "$status" >>"$CUPS_FIXTURE_DIAGNOSTICS"\n'
+        '  exit "$status"\n'
+        'fi\n'
         'exec /usr/bin/ipptool "$@" 2>>"$CUPS_FIXTURE_DIAGNOSTICS"\n'
     )
     ipptool.chmod(0o700)
@@ -178,12 +184,14 @@ def run_catalog(binary, directory):
         server.authorized = None
         server.challenge = False
         diagnostics = directory / "ipptool-diagnostics"
+        report = directory / "ipptool-report"
         env = {
             "PATH": f"{tools}:/usr/bin:/bin",
             "HOME": str(directory),
             "CUPS_USER": "fixture",
             "CUPS_SERVER": f"{host}:{server.server_port}",
             "CUPS_FIXTURE_DIAGNOSTICS": str(diagnostics),
+            "CUPS_FIXTURE_REPORT": str(report),
             "LC_ALL": "C",
         }
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -215,6 +223,8 @@ def run_catalog(binary, directory):
         print(sanitized.decode(errors="replace").strip())
         if result.returncode != 0:
             print(diagnostics.read_text(errors="replace").replace(server.password.decode(), "[fixture password]"))
+            print(report.read_text(errors="replace").replace(server.password.decode(), "[fixture password]")[:10000])
+            print(f"Fixture observed authenticated transport: {server.authorized!r}")
         assert result.returncode == 0
         assert server.challenge and server.authorized in ("TLSv1.2", "TLSv1.3")
         print(f"Authenticated the IPP request over {server.authorized}")
