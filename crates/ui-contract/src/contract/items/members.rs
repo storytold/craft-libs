@@ -10,7 +10,9 @@ use crate::runtime::access::{self, SetPosition};
 use crate::runtime::env::{ArenaId, Env};
 use crate::style::Flags;
 use craft_behavior::Sense;
-use egui::{Context, Id, Rect, Ui};
+use egui::{Context, Id, Rect, Ui, ViewportId};
+use std::any::Any;
+use std::collections::HashMap;
 
 /// A member with its id, whether it is enabled, its sense and what its run prepared.
 type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, run::MemberPrep<I>);
@@ -53,7 +55,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
             .into_iter()
             .map(|member| {
                 let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
-                let member_id = item_id(id, &key);
+                let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
                 let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
@@ -95,9 +97,86 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
     }
 }
 
-/// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id.
-pub(super) fn item_id<K: std::hash::Hash>(id: Id, key: &K) -> Id {
-    crate::runtime::memory::sub(id, ("key", key_hash(key)))
+/// The id of the item `key` of the collection `id`: a member's owner id in the arena, as a run item's id. A key takes
+/// `("key", hash)` until a key that is not equal to it but hashes the same is asked for in the same pass of the
+/// viewport, or in the next pass. From then on the keys of that hash are listed for the collection, the earlier key
+/// first and the others in the order they came, and the key at place `n` of the list takes `("key", hash)` for `n` 0
+/// and `("key", hash, n)` after, in every later pass, whichever of them the pass shows.
+pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
+    let hash = key_hash(key);
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    // Measuring items must not mark the collection itself as shown.
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
+        if slots.pass != Some((viewport, pass_nr)) {
+            slots.last = std::mem::take(&mut slots.seen);
+            slots.pass = Some((viewport, pass_nr));
+        }
+        slots.slot(hash, key)
+    });
+    if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
+}
+
+/// The item keys of one collection, by key hash: the key that held each hash in this pass and in the pass before, and
+/// the keys of each hash that two unequal keys shared, in the order they met, kept across passes until the collection's
+/// shown state is evicted. Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+#[derive(Clone, Default)]
+struct KeySlots {
+    pass: Option<(ViewportId, u64)>,
+    seen: HashMap<u64, Box<dyn HeldKey>>,
+    last: HashMap<u64, Box<dyn HeldKey>>,
+    shared: HashMap<u64, Vec<Box<dyn HeldKey>>>,
+}
+
+/// An erased key that retains its concrete equality and clone operations.
+trait HeldKey: Any + Send + Sync {
+    fn clone_box(&self) -> Box<dyn HeldKey>;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<K: Clone + Eq + Send + Sync + 'static> HeldKey for K {
+    fn clone_box(&self) -> Box<dyn HeldKey> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl Clone for Box<dyn HeldKey> {
+    fn clone(&self) -> Self {
+        self.as_ref().clone_box()
+    }
+}
+
+impl KeySlots {
+    /// The place of `key` among the keys of its hash in the collection.
+    fn slot<K: Clone + Eq + Send + Sync + 'static>(&mut self, hash: u64, key: &K) -> usize {
+        let same = |held: &dyn HeldKey| held.as_any().downcast_ref::<K>() == Some(key);
+        if let Some(keys) = self.shared.get_mut(&hash) {
+            return keys.iter().position(|held| same(held.as_ref())).unwrap_or_else(|| {
+                keys.push(Box::new(key.clone()));
+                keys.len() - 1
+            });
+        }
+        let holder = self.seen.remove(&hash).or_else(|| self.last.remove(&hash));
+        match holder {
+            None => {
+                self.seen.insert(hash, Box::new(key.clone()));
+                0
+            }
+            Some(first) if same(first.as_ref()) => {
+                self.seen.insert(hash, first);
+                0
+            }
+            Some(first) => {
+                self.shared.insert(hash, vec![first, Box::new(key.clone())]);
+                1
+            }
+        }
+    }
 }
 
 /// The access node of the item `key` of the members collection `id` (a tab strip, a swatch table): the sub-node of its

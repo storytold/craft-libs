@@ -79,7 +79,8 @@ pub enum AltCodeKeys {
     #[default]
     AllDigits,
     /// The keypad digits only, the ones Windows composes codes from. A top-row Alt+digit stays a key press: the app's
-    /// shortcuts can take it, and a focused text field types the digit's own text.
+    /// shortcuts can take it, and a focused text field types the digit's own text. A keypad digit starts or extends a
+    /// code also when a chord of the key target or a capture (`keys::capture`) claims its Alt+digit.
     Keypad,
 }
 

@@ -1,7 +1,9 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
 use craft_host::target::{Backend, WindowChrome};
-use egui::{Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel};
+use egui::{
+    Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
+};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -43,12 +45,17 @@ pub(crate) struct Spec<'a> {
     pub passes_pointer: bool,
     /// The app id the OS window carries (dock icon, Wayland compositor rules); empty carries none.
     pub app_id: &'a str,
+    /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
+    pub x11_type: X11WindowType,
 }
 
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, mut body: impl FnMut(&mut Ui) -> T) -> T {
     let mut builder =
         ViewportBuilder::default().with_title(spec.title).with_resizable(spec.resizable).with_taskbar(spec.taskbar).with_window_level(spec.level);
+    if spec.x11_type != X11WindowType::Normal {
+        builder = builder.with_window_type(spec.x11_type);
+    }
     if spec.hidden {
         builder = builder.with_visible(false);
     }
