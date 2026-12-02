@@ -32,6 +32,9 @@ pub struct NavigationOptions {
     pub touch_gestures: bool,
     /// What a plain and a modified wheel do. `Scroll`.
     pub wheel: WheelScheme,
+    /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
+    /// zooming; a trackpad and motion finer than a notch still zoom. Off.
+    pub ctrl_wheel_sideways: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
     /// How many points a key move of the view steps. [`PageKey::SMALL_STEP`].
@@ -103,6 +106,7 @@ impl Default for NavigationOptions {
             trackpad_rotate: false,
             touch_gestures: true,
             wheel: WheelScheme::default(),
+            ctrl_wheel_sideways: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,
