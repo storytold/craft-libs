@@ -145,6 +145,8 @@ impl Mesh {
     /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
     /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has matching endpoint
     /// positions, UVs and normals in the same polygon, per material in `0..materials.len().max(1)`.
+    /// A polygon is the triangles joined by hidden diagonals at the same end positions, in any
+    /// listing order.
     /// A diagonal whose end positions more than two triangles mark as hidden (coincident
     /// polygons) is drawn.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
@@ -184,44 +186,75 @@ impl Mesh {
                 };
                 // A diagonal at the same positions in more than two triangles (coincident polygons)
                 // cannot be matched to its own polygon, so it stays visible.
+                // Each triangle counts once per position pair.
+                let hidden_diagonals = |t: usize, hidden: u8| {
+                    let mut found: Vec<EdgePositions> = Vec::with_capacity(3);
+                    if let Some(v) = self.indices.get(t * 3..t * 3 + 3) {
+                        for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                            if hidden >> i & 1 != 0
+                                && let Some(diagonal) = diagonal_at(a, b)
+                                && !found.contains(&diagonal)
+                            {
+                                found.push(diagonal);
+                            }
+                        }
+                    }
+                    found
+                };
                 let mut diagonal_uses: std::collections::HashMap<EdgePositions, u32> = std::collections::HashMap::new();
                 for t in self.listed_triangles(m) {
-                    let (Some(v), Some(&hidden)) = (self.indices.get(t * 3..t * 3 + 3), self.diagonals.get(t)) else { continue };
-                    for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
-                        if hidden >> i & 1 != 0
-                            && let Some(diagonal) = diagonal_at(a, b)
-                        {
-                            *diagonal_uses.entry(diagonal).or_default() += 1;
+                    for diagonal in hidden_diagonals(t, self.diagonals.get(t).copied().unwrap_or(0) & 7) {
+                        *diagonal_uses.entry(diagonal).or_default() += 1;
+                    }
+                }
+                // Hidden-edge masks after the coincident-polygon fallback, in listing order.
+                let triangles: Vec<(usize, u8)> = self
+                    .listed_triangles(m)
+                    .filter_map(|t| {
+                        let v = self.indices.get(t * 3..t * 3 + 3)?;
+                        let mut hidden = self.diagonals.get(t).copied().unwrap_or(0) & 7;
+                        for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
+                            if hidden >> i & 1 != 0 && diagonal_at(a, b).is_some_and(|diagonal| diagonal_uses.get(&diagonal).is_some_and(|&n| n > 2))
+                            {
+                                hidden &= !(1 << i);
+                            }
                         }
+                        Some((t, hidden))
+                    })
+                    .collect();
+                // Triangles joined by a hidden diagonal at the same positions form one polygon, in
+                // any listing order (subdivision puts real triangles between a diagonal's halves).
+                let mut parent: Vec<usize> = (0..triangles.len()).collect();
+                let find = |parent: &mut Vec<usize>, mut i: usize| {
+                    while parent[i] != i {
+                        parent[i] = parent[parent[i]];
+                        i = parent[i];
+                    }
+                    i
+                };
+                let mut first_side: std::collections::HashMap<EdgePositions, usize> = std::collections::HashMap::new();
+                for (j, &(t, hidden)) in triangles.iter().enumerate() {
+                    for diagonal in hidden_diagonals(t, hidden) {
+                        let other = *first_side.entry(diagonal).or_insert(j);
+                        let (a, b) = (find(&mut parent, j), find(&mut parent, other));
+                        parent[a.max(b)] = a.min(b);
                     }
                 }
                 let mut incidents: std::collections::HashMap<(u32, u32), u8> = std::collections::HashMap::new();
-                let mut polygon = 0;
-                let mut open_diagonals = std::collections::HashSet::new();
-                for t in self.listed_triangles(m) {
+                for (j, &(t, hidden)) in triangles.iter().enumerate() {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
-                    let mut hidden = self.diagonals.get(t).copied().unwrap_or(0) & 7;
+                    let polygon = find(&mut parent, j);
+                    // A degenerate triangle can map two of its edges to one pair; it counts once.
+                    let mut counted: Vec<(u32, u32)> = Vec::with_capacity(3);
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
-                        if hidden >> i & 1 != 0 && diagonal_at(a, b).is_some_and(|diagonal| diagonal_uses.get(&diagonal).is_some_and(|&n| n > 2)) {
-                            hidden &= !(1 << i);
-                        }
-                    }
-                    if open_diagonals.is_empty() || hidden == 0 {
-                        polygon = t;
-                        open_diagonals.clear();
-                    }
-                    for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
-                        if hidden >> i & 1 != 0
-                            && let Some(diagonal) = diagonal_at(a, b)
-                            && !open_diagonals.remove(&diagonal)
-                        {
-                            open_diagonals.insert(diagonal);
-                        }
                         let key = (a.min(b), a.max(b));
                         let (a, b) = (canonical_vertex(a, polygon), canonical_vertex(b, polygon));
                         let connected = (a.min(b), a.max(b));
-                        let n = incidents.entry(connected).or_default();
-                        *n = n.saturating_add(1);
+                        if !counted.contains(&connected) {
+                            counted.push(connected);
+                            let n = incidents.entry(connected).or_default();
+                            *n = n.saturating_add(1);
+                        }
                         let real = hidden >> i & 1 == 0;
                         let e = *at.entry(key).or_insert_with(|| {
                             edges.push((key, false, connected));
@@ -509,8 +542,9 @@ impl Mesh {
     /// vertex each copy was made from, so per-vertex data held outside the mesh can be extended
     /// to match: copy `i` is vertex `old_count + i`.
     ///
-    /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by vertex index, so a
-    /// hidden diagonal whose endpoints were split on one side is drawn afterwards.
+    /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by endpoint position, UV
+    /// and normal within the same polygon. Tangents are not part of that match, so a hidden
+    /// diagonal whose endpoints were split here stays hidden.
     /// Out-of-range indices, an index buffer length that is not a multiple of 3, or a nonempty
     /// colors array whose length differs from the vertex count leave the topology unchanged, compute
     /// tangents with [`Mesh::compute_tangents`], and return an empty list.
@@ -2859,6 +2893,32 @@ mod tests {
             m.normals[v] = -m.normals[v];
         }
         assert_eq!(m.wire_edges()[0].len(), 6);
+    }
+
+    #[test]
+    fn wire_edges_hide_subdivided_diagonals_with_split_endpoints() {
+        let mut m = quad();
+        m.diagonals = vec![0b100, 0b001];
+        assert_eq!(m.subdivided().wire_edges()[0].len(), 14);
+        m.indices[3] = m.duplicate_vertex(0);
+        m.indices[4] = m.duplicate_vertex(2);
+        let split = m.subdivided();
+        // Real children sit between the halves of each side's diagonal.
+        assert_eq!(split.diagonals, vec![0b100, 0, 0b100, 0, 0b001, 0b001, 0, 0]);
+        assert_eq!(split.wire_edges()[0].len(), 14);
+    }
+
+    #[test]
+    fn wire_edges_count_a_degenerate_triangle_once() {
+        let mut m = quad();
+        // Vertex 2 copies vertex 0, so both hidden edges of the one triangle match (0, 1).
+        m.positions[2] = m.positions[0];
+        m.uvs[2] = m.uvs[0];
+        m.normals[2] = m.normals[0];
+        m.indices = vec![0, 1, 2];
+        m.submeshes[0].count = 3;
+        m.diagonals = vec![0b011];
+        assert_eq!(m.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2)]]);
     }
 
     #[test]
