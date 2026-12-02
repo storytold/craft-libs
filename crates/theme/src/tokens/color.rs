@@ -206,6 +206,8 @@ pub struct StateColors {
     pub disabled_fill: Rgba,
     /// Selected text and table cells: `accent.solid` at 27 %.
     pub text_selection: Rgba,
+    /// Selected text drawn on `text_selection`; follows `text.normal` unless pinned.
+    pub text_selection_ink: Rgba,
     /// Find results: `data.yellow` at 35 %.
     pub r#match: Rgba,
     /// The current find result: `status.warn.solid` at 43 %.
@@ -274,6 +276,9 @@ pub struct DataColors {
     pub clip_caption: Rgba,
     /// The body of a selected caption clip that has no colour label.
     pub clip_caption_selected: Rgba,
+    /// The body of a clip that stands for where a clip sits rather than which clip it is, with no colour label: an
+    /// inspector's lane header, a transition's mini timeline. Follows `surface.raised` unless pinned.
+    pub clip_neutral: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -370,6 +375,7 @@ impl ColorTokens {
                 selected_hover: c,
                 disabled_fill: c,
                 text_selection: c,
+                text_selection_ink: c,
                 r#match: c,
                 match_current: c,
                 stripe: c,
@@ -402,6 +408,7 @@ impl ColorTokens {
                 selection: c,
                 clip_caption: c,
                 clip_caption_selected: c,
+                clip_neutral: c,
             },
             caption: CaptionColors { close_hover: c, close_pressed: c, close_text: c, disc: c, inactive: c, pressed: c },
             edge: EdgeColors { light: c, dark: c },
@@ -601,6 +608,8 @@ color_tokens! {
     StateDisabledFill = "state.disabled_fill" => state.disabled_fill;
     /// `state.text_selection`
     StateTextSelection = "state.text_selection" => state.text_selection;
+    /// `state.text_selection_ink`
+    StateTextSelectionInk = "state.text_selection_ink" => state.text_selection_ink;
     /// `state.match`
     StateMatch = "state.match" => state.r#match;
     /// `state.match_current`
@@ -671,6 +680,8 @@ color_tokens! {
     DataClipCaption = "data.clip_caption" => data.clip_caption;
     /// `data.clip_caption_selected`
     DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
+    /// `data.clip_neutral`
+    DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`

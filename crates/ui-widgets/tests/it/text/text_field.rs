@@ -890,3 +890,34 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }
+
+/// Selected text in a field lies on the theme's selected-text fill, the one the editor, notes and tables read, and the
+/// field's soft accent stays out of it.
+#[trial]
+fn a_fields_selection_paints_the_selected_text_fill() {
+    let fills = Rc::new(Cell::new((craft_theme::Rgba::TRANSPARENT, craft_theme::Rgba::TRANSPARENT)));
+    let seen = fills.clone();
+    let text = Rc::new(RefCell::new(String::from("Selected words")));
+    let mut fixture = Fixture::new(move |ui| {
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let color = &env.tokens.tokens().color;
+        seen.set((color.state.text_selection, color.accent.soft));
+        TextField::new("Text", Bind::bound(&mut *text.borrow_mut())).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND);
+    let (selection, soft) = fills.get();
+    assert_ne!(selection, soft, "the theme tells the two fills apart");
+    let galleys: Vec<_> = fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => Some(text.galley),
+            _ => None,
+        })
+        .collect();
+    let colors: Vec<egui::Color32> =
+        galleys.iter().flat_map(|galley| galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter().map(|v| v.color))).collect();
+    let (selection, soft) = (craft_ui::style::rgba_color(selection), craft_ui::style::rgba_color(soft));
+    assert!(colors.contains(&selection), "the selection lies on state.text_selection {selection:?}");
+    assert!(!colors.contains(&soft), "and not on accent.soft {soft:?}");
+}
