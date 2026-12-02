@@ -2025,6 +2025,25 @@ fn backslashes_in_a_link_round_trip() {
     }
 }
 
+/// A link to a bookmark in the document is written with the `\l` switch, not as a `#name`
+/// address, which Word reads as an outside target (wordcraft#7268), and reads back as the same link.
+#[test]
+fn a_link_to_a_bookmark_is_written_as_a_local_link() {
+    let link = |d: &Document| d.body.iter().find_map(|b| b.as_para()?.runs.iter().find_map(|r| r.props.link.clone()));
+    for target in ["#Cafe", "#Caf\u{e9}", "#\u{65e5}\u{672c}"] {
+        let mut d = import(br#"{\rtf1\ansi{\field{\*\fldinst{HYPERLINK "x"}}{\fldrslt{link}}}\par}"#).unwrap();
+        for b in d.body.iter_mut() {
+            if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+                p.runs.iter_mut().filter(|r| r.props.link.is_some()).for_each(|r| r.props.link = Some(target.into()));
+            }
+        }
+        let exported = export(&d);
+        assert!(exported.contains(r#"HYPERLINK \\l ""#), "{exported}");
+        assert!(!exported.contains(r##"HYPERLINK "#"##), "{exported}");
+        assert_eq!(link(&import(exported.as_bytes()).unwrap()).as_deref(), Some(target), "{exported}");
+    }
+}
+
 #[test]
 fn distributed_alignment_round_trips() {
     let rtf = br"{\rtf1\ansi\pard\qd Distributed\par\pard\qj Justified\par}";

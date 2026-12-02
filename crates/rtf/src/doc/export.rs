@@ -418,8 +418,14 @@ impl Writer {
         match f.link.as_deref().filter(|l| craft_wordmodel::link::is_safe_href(l)) {
             Some(l) => {
                 // In a field's quotes `\\` is one backslash; a quote is stored as `%22`.
-                let target = l.replace('\\', "\\\\").replace('"', "%22");
-                out.push_str(&format!("{{\\field{{\\*\\fldinst{{HYPERLINK \"{}\"}}}}{{\\fldrslt{{{}}}}}}}", esc(&target), body));
+                let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "%22");
+                // A link to a bookmark in this document (`#name`) takes the `\l` switch, as Word
+                // writes it: Word reads a bare `"#name"` as an outside address, not the bookmark.
+                let instr = match l.strip_prefix('#').filter(|a| !a.is_empty()) {
+                    Some(a) => format!("HYPERLINK \\l \"{}\"", quoted(a)),
+                    None => format!("HYPERLINK \"{}\"", quoted(l)),
+                };
+                out.push_str(&format!("{{\\field{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(&instr), body));
             }
             None => out.push_str(&body),
         }
