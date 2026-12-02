@@ -44,6 +44,10 @@ author, source and license. Library code and original assets are under the repos
 
 Original assets are covered by the repository licence.
 
+The generated craft-print acceptance PDFs are original work by craft-libs contributors, under
+MIT OR Apache-2.0. [The generator](crates/print/examples/print_acceptance/fixture.rs) draws
+numbered sheets and a synthetic checkerboard without bundling an image or font.
+
 ## Assets embedded by the optional PDF writer
 
 Krilla 0.8.2 bundles the following Compact ICC Profiles by Clinton Ingram, under CC0-1.0.
