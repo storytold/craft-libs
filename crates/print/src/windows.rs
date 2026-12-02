@@ -16,11 +16,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use winprint::printer::{PrinterDevice, WinPdfPrinter};
 use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
-use winprint::ticket::{FeatureOptionPack as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder};
+use winprint::ticket::{
+    FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
+};
 
 use crate::sheets::{self, Fit, SAME};
 use crate::ticket::{self, Paper};
-use crate::{Cancel, Error, Job, Printer, Scaling, rgb};
+use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -73,6 +75,28 @@ pub(crate) fn two_sided_named(name: &str) -> Option<bool> {
 /// when no queue has that name or its driver can't be read.
 pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name)?.is_xps_driver().ok()
+}
+
+/// The papers of the queue `name`'s driver ([`ticket::paper_catalog`]); none when no queue has
+/// that name or its PrintCapabilities can't be read.
+pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
+    let Ok(devices) = PrinterDevice::all() else { return Vec::new() };
+    let Some(device) = devices.iter().find(|d| d.name() == name) else { return Vec::new() };
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, None)
+    };
+    let Ok(document) = xml.map_err(spool_error).and_then(|xml| PrintCapabilitiesDocument::parse_from_bytes(&xml).map_err(spool_error)) else {
+        return Vec::new();
+    };
+    let capabilities = PrintCapabilities { document };
+    let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
+    ticket::paper_catalog(medias.iter().map(|m| ticket::MediaOffer {
+        width: m.size().width_in_micron(),
+        height: m.size().height_in_micron(),
+        display_name: m.display_name(),
+        standard_name: m.as_predefined_name().map(|n| format!("{n:?}")),
+    }))
 }
 
 #[cfg(test)]
