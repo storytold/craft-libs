@@ -660,7 +660,7 @@ impl CropGuide {
                 };
                 vec![seg([0.0, 0.0], [1.0, 1.0]), seg([1.0, 0.0], [t, t]), seg([0.0, 1.0], [s, s])]
             }
-            Self::GoldenSpiral => vec![golden_spiral()],
+            Self::GoldenSpiral => vec![golden_spiral(w, h)],
         };
         let o = orientation % self.orientations().max(1);
         // (swap x and y, mirror x, mirror y), applied in that order. The spiral's order is the reference
@@ -690,10 +690,21 @@ impl CropGuide {
     }
 }
 
+/// How far, in screen points, a Golden Spiral chord may stray from its arc: a fraction of a pixel even on a high-density
+/// display, so the arcs read as smooth curves.
+const SPIRAL_SAG: f64 = 0.1;
+
+/// The most segments one Golden Spiral arc gets, so a frame zoomed far past the screen keeps a bounded path.
+const SPIRAL_MAX_STEPS: f64 = 1024.0;
+
 /// The golden spiral: quarter arcs through nested golden rectangles, squares cut off the left, top, right and bottom
-/// in turn, winding in towards the lower right. Stretched to the unit square.
-fn golden_spiral() -> Vec<[f64; 2]> {
-    const STEPS: usize = 12;
+/// in turn, winding in towards the lower right. Stretched to the unit square of a `w` x `h` point frame; each arc
+/// gets enough segments for its size on screen that no chord strays more than [`SPIRAL_SAG`] from the curve
+/// (photocraft#17674).
+fn golden_spiral(w: f64, h: f64) -> Vec<[f64; 2]> {
+    // An arc in this phi x 1 space is a quarter ellipse with radii s * w / phi and s * h on screen. A chord over an
+    // angle step d strays at most r * d^2 / 8 from it, r the larger radius.
+    let (sx, sy) = (w / PHI, h);
     // The remaining rectangle [x0, y0, x1, y1] in a phi x 1 space, and the spiral's current point.
     let mut r = [0.0f64, 0.0, PHI, 1.0];
     let mut p = [0.0f64, 1.0];
@@ -731,8 +742,12 @@ fn golden_spiral() -> Vec<[f64; 2]> {
         } else if da < -std::f64::consts::PI {
             da += std::f64::consts::TAU;
         }
-        for k in 1..=STEPS {
-            let a = a0 + da * k as f64 / STEPS as f64;
+        let radius = s * sx.max(sy);
+        let steps = (da.abs() / (8.0 * SPIRAL_SAG / radius).sqrt()).ceil().clamp(2.0, SPIRAL_MAX_STEPS);
+        // In range by the clamp; a NaN (an unbounded frame) takes the most.
+        let steps = if steps.is_nan() { SPIRAL_MAX_STEPS as usize } else { steps as usize };
+        for k in 1..=steps {
+            let a = a0 + da * k as f64 / steps as f64;
             pts.push([centre[0] + s * a.cos(), centre[1] + s * a.sin()]);
         }
         p = end;

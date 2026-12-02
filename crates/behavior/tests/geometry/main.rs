@@ -4,6 +4,7 @@
 mod crop;
 mod crop_grid_cell;
 mod crop_spiral_orientations;
+mod crop_spiral_smooth;
 mod draft;
 mod lock;
 mod marquee;
