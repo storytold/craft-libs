@@ -1097,7 +1097,9 @@ impl Component for TimelineRuler<'_> {
         let row = self.marker_row(cx.style);
         let markers = (row > 0.0).then(|| {
             let rect = cx.rect;
-            let reach = (self.rows_top(cx.style) + cx.style.marker_reach).max(row);
+            // The markers reach over the work-area bar's top edge and no further: under the timeline look the bar shares
+            // the bottom of their row, and the rest of it is the bar's.
+            let reach = self.rows_top(cx.style) + cx.style.marker_reach;
             Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + reach).min(rect.bottom())))
         });
         TimelineRulerResponse {
