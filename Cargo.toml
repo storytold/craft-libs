@@ -176,6 +176,7 @@ craft-macho = { path = "crates/macho" }
 craft-math = { path = "crates/math" }
 # No default features: craft-audio turns on the craft-media modules each of its features needs.
 craft-media = { path = "crates/media", default-features = false }
+craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-graph = { path = "crates/material-graph" }
