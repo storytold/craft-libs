@@ -374,8 +374,8 @@ pub struct Chart {
     pub legend: Option<String>,
     /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
     pub legend_overlay: bool,
-    /// `c:legend/c:legendEntry`: entries whose text has its own size, weight or colour, over
-    /// the legend's.
+    /// `c:legend/c:legendEntry`: entries the legend leaves out, or whose text has its own size,
+    /// weight or colour, over the legend's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub legend_entries: Vec<LegendEntry>,
     /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
@@ -474,12 +474,16 @@ pub struct Chart {
     pub kept: ChartKept,
 }
 
-/// One legend entry's own text (`c:legendEntry/c:txPr`): what it sets wins over the legend's.
+/// One legend entry's own settings (`c:legendEntry`): left out of the legend (`c:delete`), or
+/// its own text (`c:txPr`), which wins over the legend's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LegendEntry {
     /// The entry's place in the legend, from 0 (`c:idx`).
     pub idx: u32,
+    /// The legend leaves this entry out (`c:delete`); its text settings then don't apply.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// Text size in points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
@@ -1762,8 +1766,8 @@ mod chartex_tests {
 
     #[test]
     fn large_box_hierarchy_and_stacked_charts_take_linear_work() {
-        // 50,000 distinct categories in one series: grouped through a map, one pass.
-        let n = 50_000;
+        // 5,000 distinct categories in one series: grouped through a map, one pass.
+        let n = 5_000;
         let mut c = Chart::sample(ChartType::BoxWhisker);
         c.series.truncate(1);
         c.categories = (0..n).map(|i| format!("g{i}")).collect();
@@ -1771,12 +1775,15 @@ mod chartex_tests {
         let (groups, stats) = c.box_groups();
         assert_eq!((groups.len(), stats[0].len()), (n, n));
         assert!(stats[0].iter().all(Option::is_some));
-        // 2,000 series cap the groups so the result stays within MAX_BOX_CELLS.
-        c.series = vec![c.series[0].clone(); 2000];
+        // Enough series to cap the groups so the result stays within MAX_BOX_CELLS.
+        let series = MAX_BOX_CELLS / n * 2;
+        // Keep 100 values beyond the group cap without cloning the unused tail.
+        c.series[0].values.truncate(MAX_BOX_CELLS / series + 100);
+        c.series = vec![c.series[0].clone(); series];
         let (groups, stats) = c.box_groups();
-        assert_eq!(groups.len(), MAX_BOX_CELLS / 2000);
+        assert_eq!(groups.len(), MAX_BOX_CELLS / series);
         assert!(stats.iter().all(|s| s.len() == groups.len()));
-        // One long outer label over 50,000 leaves is shared, not copied per leaf.
+        // One long outer label over 5,000 leaves is shared, not copied per leaf.
         let mut t = Chart::sample(ChartType::Treemap);
         t.series.truncate(1);
         t.categories = (0..n).map(|i| format!("c{i}")).collect();

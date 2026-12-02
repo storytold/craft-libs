@@ -68,7 +68,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/crw-samples
           key: ${{ steps.samples.outputs.cache-primary-key }}
-      - run: cargo test -p craft-crw --release --locked --test samples -- --nocapture
+      - run: cargo test -p craft-crw --release --locked --lib -- integration::samples --nocapture
         env:
           CRAFT_CRW_SAMPLES: ${{ runner.temp }}/crw-samples
           CRAFT_CRW_REQUIRE_SAMPLES: "1"
