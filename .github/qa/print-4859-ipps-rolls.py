@@ -54,10 +54,14 @@ def printer_response(body):
 
 
 class Printer(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.0"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, *_):
         pass
+
+    def handle_expect_100(self):
+        # CUPS sends the IPP body before waiting for a response.
+        return True
 
     def check_auth(self):
         basic = self.headers.get("Authorization", "").removeprefix("Basic ")
