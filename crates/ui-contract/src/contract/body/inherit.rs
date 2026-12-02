@@ -107,6 +107,14 @@ impl BodyHooks<'_> {
         if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
             scoped.measure = Some(wrap.points(scoped.tokens.tokens()));
         }
+        // A container whose content is at least a size role wide (a wide dialog's credit tab) lays its paragraphs and
+        // wrapping rows across that width when it is longer than the line it inherits, in the same pass it widens. A
+        // container that sets its own wrap width keeps to it.
+        if props.wrap_width.is_none()
+            && let (Some(measure), Some(least)) = (scoped.measure, props.least_width)
+        {
+            scoped.measure = Some(measure.max(least.points(scoped.tokens.tokens())));
+        }
     }
 
     /// What the body inherits on top of the line's env: arena, transform, the room it is offered and its scroll axes.
