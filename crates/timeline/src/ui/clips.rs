@@ -409,7 +409,7 @@ impl ClipLook {
             through_mark: cx.color(tokens.color.text.on_strong),
             through_outline: cx.color(tokens.color.surface.canvas),
             cut: cx.color(tokens.color.text.on_strong),
-            dash:(tokens.stroke.dash, tokens.stroke.dash_gap),
+            dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             // As light as the name: the accent would vanish on a clip of the accent's own hue.
             outline: cx.color(tokens.color.text.on_strong),

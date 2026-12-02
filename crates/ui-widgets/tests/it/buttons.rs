@@ -1783,8 +1783,8 @@ fn label_ink(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
 #[trial]
 fn a_muted_ink_button_reads_set_aside_and_still_activates() {
     use craft_theme::{Contrast, Mode};
-    use craft_ui::style::TextInk;
     use craft_ui::buttons::{ButtonFrame, PushButtonLook};
+    use craft_ui::style::TextInk;
     // A ghost face, and an effect slot's dropdown box in an app whose push buttons are filled (FilmCraft).
     for (mode, slot) in [(Mode::Dark, false), (Mode::Light, false), (Mode::Dark, true), (Mode::Light, true)] {
         let at = Rc::new(Cell::new(Id::NULL));

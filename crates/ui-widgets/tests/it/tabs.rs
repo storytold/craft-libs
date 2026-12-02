@@ -333,10 +333,7 @@ fn a_semibold_shown_text_tab_is_the_only_wider_label_and_moves_no_tab() {
     for look in [TextTabLook::Accent, TextTabLook::Strong] {
         let (strong_shown, strong_idle, tabs) = painted(look, 0);
         assert!(strong_shown > regular_shown + 0.1, "the shown label is semibold ({look:?}): {strong_shown} vs {regular_shown}");
-        assert!(
-            (strong_idle - regular_idle).abs() < 0.01,
-            "a label not shown keeps the regular type ({look:?}): {strong_idle} vs {regular_idle}"
-        );
+        assert!((strong_idle - regular_idle).abs() < 0.01, "a label not shown keeps the regular type ({look:?}): {strong_idle} vs {regular_idle}");
         let (_, _, moved) = painted(look, 1);
         assert_eq!(tabs.len(), 3, "the three tabs show");
         for (before, after) in tabs.iter().zip(&moved) {

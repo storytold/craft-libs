@@ -1,7 +1,9 @@
 //! Stories of `PreferencesPage`.
 
 use super::PreferencesLayout;
-use crate::patterns::preferences::{GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec};
+use crate::patterns::preferences::{
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesModel, PreferencesPage, PreferencesState, RowKind, RowSpec,
+};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_theme::Rgba;
 use egui::Ui;

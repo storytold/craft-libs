@@ -814,11 +814,7 @@ impl Panes<'_, '_> {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
-            let lane = if track.kind == TrackKind::Caption {
-                lane.fill(ClipFill::Caption).output_off(track.enabled == Some(false))
-            } else {
-                lane
-            };
+            let lane = if track.kind == TrackKind::Caption { lane.fill(ClipFill::Caption).output_off(track.enabled == Some(false)) } else { lane };
             let lane = lane
                 .panel_key(self.key)
                 .clip_word(if track.kind == TrackKind::Caption { "caption" } else { "clip" })
