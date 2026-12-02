@@ -1,18 +1,19 @@
 //! The Marker dialog: the draft it edits, its result and the dialog itself.
 
+use craft_behavior::IconId;
 use craft_theme::variant::Tone;
-use craft_ui::buttons::Button;
+use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui::contract::{Bind, Props, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::{Field, FieldGroup, Help};
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::open::{OpenRequest, request_open};
-use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui::text::TextField;
 use egui::{Color32, Ui};
 
@@ -25,10 +26,12 @@ use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId, Srgb8};
 use crate::time::Tick;
 use crate::timecode::{TimeFormat, format_time};
-use crate::ui::{TimecodeField, TimelineWords, label_palette};
+use crate::ui::{LabelPalette, TimecodeField, TimelineWords, label_palette};
 
 /// The Comments field's height in lines (EffectCraft `markers_ui.rs:151`).
 const COMMENT_ROWS: usize = 3;
+/// The Review's Notes field's height in lines: FilmCraft's Notes box, about 120 px tall.
+const NOTE_ROWS: usize = 6;
 /// The sixteen label colours. In the colour group's one index space label `n` is member `n` and custom swatch `k` is
 /// member `LABELS + k`.
 const LABELS: u8 = 16;
@@ -113,10 +116,12 @@ pub enum MarkerDialogAction {
 /// field holds text that is not a time, OK is off and Previous and Next keep the dialog open on its marker, the text
 /// still in the field. Result: a [`MarkerDialogResult`].
 ///
-/// With [`MarkerFields::Review`] it adds the owner line, Author, a Range check box (off saves a duration of zero and
-/// keeps the duration shown; checked on a point marker it starts one frame long), the Type group, URL with Open Link
-/// (enabled where the [`link_rule`](Self::link_rule) gives an address; a non-empty URL it refuses shows the
-/// invalid-address line), the custom swatches after the labels with Add Color, and the start time in the title.
+/// With [`MarkerFields::Review`] it shows FilmCraft's arrangement: the start time in the title, the owner line, Name,
+/// Author, Time with the range check box and the duration on its row (off saves a duration of zero and keeps the
+/// duration shown; checked on a point marker it starts one frame long), Notes, and a framed Options group: the colour
+/// swatches with the custom ones after the labels and Add Color under them, then the four types, the Web Link row
+/// holding the URL and Open Link (enabled where the [`link_rule`](Self::link_rule) gives an address; a non-empty URL it
+/// refuses shows the invalid-address line).
 /// Untouched, the draft keeps the marker's own start and duration ticks.
 #[derive(Clone, craft_ui::contract::Pattern)]
 pub struct MarkerDialog {
@@ -382,6 +387,7 @@ impl StackDialog for MarkerDialog {
             unparsed = false;
             let timeline_words = Env::of(ui).words::<TimelineWords>();
             let palette = label_palette(&form.env);
+            let swatches = Swatches { palette: &palette, words: &timeline_words, presets: &presets, customs: &customs, custom_colors };
             FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
                 if let Some(owner) = owner.as_ref().filter(|_| review) {
                     Text::new(owner.clone()).shade(Shade::Muted).show(ui);
@@ -395,83 +401,78 @@ impl StackDialog for MarkerDialog {
                     Field::new(words.author.clone()).show(ui, |ui, _| {
                         keyed(TextField::new(words.author.clone(), Bind::bound(&mut draft.author)).limit(None), fields.author.clone()).show(ui);
                     });
-                }
-                Field::new(words.time.clone()).show(ui, |ui, _| {
-                    let time = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
-                    unparsed |= time.error.is_some();
-                });
-                if review {
-                    // Checking Range on a point marker makes it one frame long at the format's rate; unchecking keeps
-                    // the duration, so checking again gives it back.
-                    let range = keyed(Checkbox::new(Bind::bound(&mut draft.range)).label(words.range.clone()), fields.range.clone()).show(ui);
-                    if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
-                        draft.duration = format.rate.frame_duration();
-                    }
-                }
-                Field::new(words.duration.clone()).show(ui, |ui, _| {
-                    let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(!review || draft.range);
-                    unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
-                });
-                if review {
-                    Field::new(words.kind.clone()).show(ui, |ui, _| {
+                    // The Review's time row: the start, then the range check box and the duration it enables.
+                    Field::new(words.time.clone()).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            let time =
+                                keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                            unparsed |= time.error.is_some();
+                            // Checking the range on a point marker makes it one frame long at the format's rate;
+                            // unchecking keeps the duration, so checking again gives it back.
+                            let range = keyed(Checkbox::new(Bind::bound(&mut draft.range)).label(words.range.clone()), fields.range.clone()).show(ui);
+                            if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
+                                draft.duration = format.rate.frame_duration();
+                            }
+                            let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(draft.range);
+                            unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
+                        });
+                    });
+                    Field::new(words.notes.clone()).show(ui, |ui, _| {
+                        keyed(TextField::new(words.notes.clone(), Bind::bound(&mut draft.comment)).lines(NOTE_ROWS), fields.comment.clone()).show(ui);
+                    });
+                    GroupBox::new(words.options.clone(), None).show(ui, |ui, _| {
+                        Text::new(words.color_caption.clone()).show(ui);
+                        swatches.show(ui, &words.color_caption, draft, true);
+                        Row::new().wrap(true).show(ui, |ui, _| {
+                            if clicked(&keyed(IconButton::new(IconId::new("plus")).label(words.add_color.clone()), fields.add_color.clone()).show(ui))
+                            {
+                                add_color = true;
+                            }
+                        });
+                        // The group holds the type, so its rows read the type it had when the pass began.
+                        let chosen = draft.kind;
                         keyed(RadioGroup::new(words.kind.clone(), Bind::bound(&mut draft.kind)), fields.kind.clone()).show(ui, |ui, _| {
                             let names = [&words.kind_comment, &words.kind_chapter, &words.kind_segmentation, &words.kind_web_link];
                             for (((kind, _), name), key) in KINDS.into_iter().zip(names).zip(fields.kinds.iter()) {
-                                let _ = keyed(Radio::new(kind).label(name.clone()), key.clone()).show(ui);
-                            }
-                        });
-                    });
-                }
-                Field::new(words.comment.clone()).show(ui, |ui, _| {
-                    keyed(TextField::new(words.comment.clone(), Bind::bound(&mut draft.comment)).lines(COMMENT_ROWS), fields.comment.clone())
-                        .show(ui);
-                });
-                // Only a Web Link marker has an address to edit and open.
-                if review && draft.kind == MarkerKind::WebLink {
-                    let address = link_rule.as_ref().and_then(|rule| rule(draft.url.as_str()));
-                    let invalid = address.is_none() && !draft.url.trim().is_empty();
-                    let mut url = Field::new(words.url.clone());
-                    if invalid {
-                        url = url.help(Help::Status(Tone::Bad, words.invalid_url.clone()));
-                    }
-                    url.show(ui, |ui, _| {
-                        keyed(TextField::new(words.url.clone(), Bind::bound(&mut draft.url)), fields.url.clone()).show(ui);
-                    });
-                    // A click arrives in the pass that has the frame's input only, so the request is queued once.
-                    let open = keyed(Button::new(words.open_link.clone()).enabled(address.is_some()), fields.open_link.clone()).show(ui);
-                    if clicked(&open)
-                        && let Some(url) = address
-                    {
-                        request_open(ui.ctx(), OpenRequest::url(url, true));
-                    }
-                }
-                Field::new(words.color.clone()).show(ui, |ui, _| {
-                    let before = chosen_member(draft, custom_colors);
-                    let mut chosen = before;
-                    RadioGroup::new(words.color.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            for n in 0..LABELS {
-                                let label = MarkerColor(n);
-                                let swatch = Swatch::new(timeline_words.label_name(label).to_owned(), srgba(palette.0[usize::from(n)]));
-                                keyed(swatch, presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
-                            }
-                            if review {
-                                for (k, ((name, [r, g, b]), key)) in custom_colors.iter().zip(&customs).enumerate() {
-                                    let member = u16::from(LABELS).saturating_add(u16::try_from(k).unwrap_or(u16::MAX));
-                                    let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b)));
-                                    keyed(swatch, key.clone()).member(member).show(ui);
+                                // Only a Web Link marker has an address to edit and open, on its type's row.
+                                if kind != MarkerKind::WebLink || chosen != MarkerKind::WebLink {
+                                    let _ = keyed(Radio::new(kind).label(name.clone()), key.clone()).show(ui);
+                                    continue;
+                                }
+                                let address = link_rule.as_ref().and_then(|rule| rule(draft.url.as_str()));
+                                Row::new().fill_width().show(ui, |ui, _| {
+                                    let _ = keyed(Radio::new(kind).label(name.clone()), key.clone()).show(ui);
+                                    keyed(TextField::new(words.url.clone(), Bind::bound(&mut draft.url)), fields.url.clone()).show(ui);
+                                    // A click arrives in the pass that has the frame's input only, so the request is
+                                    // queued once.
+                                    let open = IconButton::new(IconId::new("open")).label(words.open_link.clone()).enabled(address.is_some());
+                                    if clicked(&keyed(open, fields.open_link.clone()).show(ui))
+                                        && let Some(url) = address.clone()
+                                    {
+                                        request_open(ui.ctx(), OpenRequest::url(url, true));
+                                    }
+                                });
+                                if address.is_none() && !draft.url.trim().is_empty() {
+                                    Text::new(words.invalid_url.clone()).tone(Tone::Bad).show(ui);
                                 }
                             }
                         });
                     });
-                    // Only a pick changes the colour, so a custom colour the swatches lack stays until one is picked.
-                    if chosen != before {
-                        choose_member(draft, custom_colors, chosen);
-                    }
-                    if review && clicked(&keyed(Button::new(words.add_color.clone()), fields.add_color.clone()).show(ui)) {
-                        add_color = true;
-                    }
-                });
+                } else {
+                    Field::new(words.time.clone()).show(ui, |ui, _| {
+                        let time = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                        unparsed |= time.error.is_some();
+                    });
+                    Field::new(words.duration.clone()).show(ui, |ui, _| {
+                        let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format);
+                        unparsed |= keyed(field, fields.duration.clone()).show(ui).error.is_some();
+                    });
+                    Field::new(words.comment.clone()).show(ui, |ui, _| {
+                        keyed(TextField::new(words.comment.clone(), Bind::bound(&mut draft.comment)).lines(COMMENT_ROWS), fields.comment.clone())
+                            .show(ui);
+                    });
+                    Field::new(words.color.clone()).show(ui, |ui, _| swatches.show(ui, &words.color, draft, false));
+                }
                 if let Some(error) = error {
                     Text::new(error.clone()).tone(Tone::Bad).show(ui);
                 }
@@ -494,6 +495,43 @@ impl StackDialog for MarkerDialog {
             (Some(draft), _) => answer(MarkerDialogAction::Save(self.saved(draft))),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
+        }
+    }
+}
+
+/// The colour swatches of one pass: the label colours, then with the Review fields the custom ones.
+struct Swatches<'s> {
+    palette: &'s LabelPalette,
+    words: &'s TimelineWords,
+    presets: &'s [Option<Arc<str>>],
+    customs: &'s [Option<Arc<str>>],
+    custom_colors: &'s [(Label, Srgb8)],
+}
+
+impl Swatches<'_> {
+    /// The swatches as one radio group named `name`, choosing the draft's colour. With the Review fields they wrap to
+    /// the room and the custom swatches follow the labels.
+    fn show(&self, ui: &mut Ui, name: &Label, draft: &mut MarkerDraft, review: bool) {
+        let before = chosen_member(draft, self.custom_colors);
+        let mut chosen = before;
+        RadioGroup::new(name.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
+            Row::new().wrap(review).show(ui, |ui, _| {
+                for n in 0..LABELS {
+                    let swatch = Swatch::new(self.words.label_name(MarkerColor(n)).to_owned(), srgba(self.palette.0[usize::from(n)]));
+                    keyed(swatch, self.presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
+                }
+                if review {
+                    for (k, ((name, [r, g, b]), key)) in self.custom_colors.iter().zip(self.customs).enumerate() {
+                        let member = u16::from(LABELS).saturating_add(u16::try_from(k).unwrap_or(u16::MAX));
+                        let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b)));
+                        keyed(swatch, key.clone()).member(member).show(ui);
+                    }
+                }
+            });
+        });
+        // Only a pick changes the colour, so a custom colour the swatches lack stays until one is picked.
+        if chosen != before {
+            choose_member(draft, self.custom_colors, chosen);
         }
     }
 }

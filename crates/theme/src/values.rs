@@ -238,6 +238,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfacePage => Same(T::SurfaceCanvas),
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
+        T::SurfaceLane => Same(T::SurfaceSunken),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.

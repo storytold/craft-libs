@@ -102,6 +102,7 @@
         "surface.background": "#000000",
         "surface.canvas": "#1d1d1d",
         "surface.chrome": "#1d1d1d",
+        "surface.lane": "#1d1d1d",
         "surface.panel": "#1d1d1d",
         "surface.sunken": "#0e0e0e",
         "text.faint": "#bbbbbb",

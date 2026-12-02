@@ -1661,3 +1661,19 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
     assert!(row.expand(SLACK).contains_rect(face.picture), "a tall picture lies inside the body: {row:?}, {face:?}");
     assert!(face.picture.height() > 0.0, "a tall picture has room: {face:?}");
 }
+
+/// An access Click on the Mix row's level opens it with the whole value selected, as a click on any inline number
+/// does, so the first typed number replaces the level rather than joining it.
+#[trial]
+fn an_access_click_on_the_mix_level_selects_its_value_for_typing() {
+    let mut panel = panel_with(named(&[(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), Some(-3.0));
+    let level = keyed_target(&panel.fixture, "timeline.mix.volume");
+    panel.fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &level).settle();
+    panel.fixture.type_text("7").settle();
+    panel.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let typed = panel.sequence.borrow().edits.iter().rev().find_map(|edit| match edit {
+        TimelineEdit::MasterVolume(event) => event.value().copied(),
+        _ => None,
+    });
+    assert_eq!(typed, Some(7.0), "the typed number replaced the selected level");
+}

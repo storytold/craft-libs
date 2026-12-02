@@ -341,6 +341,8 @@ pub enum TrackFill {
     Muted,
     /// `accent.solid` on a `line.outline` groove: VectorCraft's.
     Accent,
+    /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
+    Plain,
 }
 
 /// What a modal layer with a scrim (`Backdrop::Scrim`) paints over the window behind it. An app sets it once at its
