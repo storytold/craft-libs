@@ -22,15 +22,23 @@ pub struct HostPolicy {
     pub memory_cap_mb: u32,
     /// True when the engine reports `SIMD128`. Off until the engine passes its conformance tests.
     pub simd128: bool,
+    /// The legacy v1 ABIs this host accepts. Empty by default: an app that never shipped legacy
+    /// plugins refuses them. A legacy module still has to pass the resource, feature and import rules.
+    pub legacy: &'static [LegacyAbi],
 }
 
 impl HostPolicy {
     pub const fn native() -> HostPolicy {
-        HostPolicy { memory_cap_mb: 1024, simd128: false }
+        HostPolicy { memory_cap_mb: 1024, simd128: false, legacy: &[] }
+    }
+
+    /// The same policy, accepting these legacy ABIs.
+    pub const fn with_legacy(self, legacy: &'static [LegacyAbi]) -> HostPolicy {
+        HostPolicy { legacy, ..self }
     }
 
     pub const fn web() -> HostPolicy {
-        HostPolicy { memory_cap_mb: 256, simd128: false }
+        HostPolicy { memory_cap_mb: 256, simd128: false, legacy: &[] }
     }
 }
 
@@ -40,7 +48,7 @@ impl Default for HostPolicy {
     }
 }
 
-/// A v1 plugin ABI that loads through a shim and skips the gate.
+/// A v1 plugin ABI that loads through a shim. It meets the size, feature and import rules but has no manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LegacyAbi {
     Effectcraft,
@@ -135,6 +143,8 @@ pub enum Violation {
     },
     /// Exports from more than one legacy family (`ec_`, `pc_`, `vc_`).
     MixedLegacyPrefixes,
+    /// The module uses a legacy ABI and this host does not accept it.
+    LegacyNotAllowed(LegacyAbi),
 }
 
 impl Violation {
@@ -171,6 +181,9 @@ impl Violation {
             Violation::WrongExportKind { name } => write!(f, "export {name} has the wrong kind"),
             Violation::WrongExportSignature { name, found, expected } => write!(f, "export {name} has signature {found}, expected {expected}"),
             Violation::MixedLegacyPrefixes => f.write_str("exports mix ec_, pc_ and vc_ prefixes"),
+            Violation::LegacyNotAllowed(abi) => {
+                write!(f, "exports use the legacy {} prefix and this host does not accept legacy plugins", abi.export_prefix())
+            }
         };
         f
     }
@@ -521,11 +534,18 @@ pub fn check_package(bytes: &[u8], host: &HostPolicy) -> PolicyReport {
     };
     match legacy_of(&facts) {
         Ok(Some(abi)) => {
-            // A legacy prefix changes the export names the shim wants, not the resource caps or the
-            // feature allow list. The size, memory count, table, function and feature rules still apply.
-            // Imports are refused by the shim itself. A start function runs under the shim's fuel and
-            // wall clock.
+            if !host.legacy.contains(&abi) {
+                report.violations.push(Violation::LegacyNotAllowed(abi));
+                return report;
+            }
+            // A legacy prefix changes the export names the shim wants, not the resource caps, the
+            // feature allow list or the import rule. A legacy module has no imports: the shim
+            // refuses them, and `is_accepted` means the same on this path as on the native one. A
+            // start function runs under the shim's fuel and wall clock.
             report.legacy = Some(abi);
+            for (module, name, _) in &facts.imports {
+                report.violations.push(Violation::ExtraImport { module: (*module).to_owned(), name: (*name).to_owned() });
+            }
             check_resource_caps(&facts, true, &mut report.violations);
             // The feature allow list keeps the answer the same on every engine. A legacy module has no
             // manifest to ask for `simd128`, so it gets the base set.

@@ -13,7 +13,7 @@ fn validator() -> jsonschema::Validator {
 }
 
 fn good() -> Value {
-    serde_json::from_str(include_str!("fixtures/manifest_good.json")).unwrap()
+    serde_json::from_str(include_str!("../fixtures/manifest_good.json")).unwrap()
 }
 
 type Case = (&'static str, Box<dyn Fn(&mut Value)>);
