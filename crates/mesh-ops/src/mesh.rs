@@ -1,11 +1,26 @@
 //! The internal triangle mesh.
 
-use glam::{DVec3, Vec2, Vec3, Vec4};
+use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 
 use crate::{GeomError, Result};
 
 /// An edge by the bits of its two end positions, the lower one first
 type EdgePositions = ([u32; 3], [u32; 3]);
+
+/// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
+/// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
+/// next integer and the f32 just below it is still in the f64 centroid's tile, that value is used,
+/// so its floor (the UV tile) matches the f64 centroid's. [`Mesh::uv_tiles`] and the remapping
+/// callbacks both read this value, so they agree on each triangle's tile.
+fn uv_centroid(uvs: [Vec2; 3]) -> Vec2 {
+    let c = uvs.iter().map(Vec2::as_dvec2).sum::<DVec2>() / 3.0;
+    let narrow = |x: f64| {
+        let n = x as f32;
+        let below = n.next_down();
+        if f64::from(n.floor()) > x.floor() && f64::from(below.floor()) == x.floor() { below } else { n }
+    };
+    Vec2::new(narrow(c.x), narrow(c.y))
+}
 
 /// A contiguous index range drawn with one material.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,10 +101,14 @@ impl Mesh {
         finite.fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
     }
 
-    /// Bounding-sphere radius around the bounds center (at least a small epsilon).
+    /// Bounding-sphere radius around the bounds center, at least 1e-4. Bounds wider than
+    /// `f32::MAX` give `f32::MAX`.
     pub fn radius(&self) -> f32 {
         let (lo, hi) = self.bounds();
-        ((hi - lo).length() * 0.5).max(1e-4)
+        let half = hi * 0.5 - lo * 0.5;
+        let largest = half.abs().max_element();
+        let length = if largest > 1e6 { (half / largest).length() * largest } else { (hi - lo).length() * 0.5 };
+        length.clamp(1e-4, f32::MAX)
     }
 
     /// Vertex indices of triangle `t`.
@@ -303,13 +322,15 @@ impl Mesh {
         Ok(())
     }
 
-    /// Area-weighted smooth normals over the index buffer.
+    /// Area-weighted smooth normals over the index buffer. The face products are summed in `f64`,
+    /// where the cross product of any two `f32` edges neither overflows nor rounds to zero, so
+    /// very small and very large faces keep their normals.
     pub fn compute_normals(&mut self) {
-        let mut normals = vec![Vec3::ZERO; self.positions.len()];
+        let mut normals = vec![DVec3::ZERO; self.positions.len()];
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
-            let face = (*pb - *pa).cross(*pc - *pa);
+            let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
             for v in [a, b, c] {
                 if let Some(x) = normals.get_mut(v) {
                     *x += face;
@@ -317,7 +338,7 @@ impl Mesh {
             }
         }
 
-        self.normals = normals.into_iter().map(|v| v.try_normalize().unwrap_or(Vec3::Y)).collect();
+        self.normals = normals.into_iter().map(|v| v.try_normalize().map_or(Vec3::Y, |n| n.as_vec3())).collect();
     }
 
     /// MikkTSpace tangents with per-corner f64 UV-gradient fallback. A mesh with
@@ -529,7 +550,7 @@ impl Mesh {
         self.listed_triangles(m)
             .filter_map(|t| {
                 let [a, b, c] = self.tri(t)?;
-                let uv = (*self.uvs.get(a)? + *self.uvs.get(b)? + *self.uvs.get(c)?) / 3.0;
+                let uv = uv_centroid([*self.uvs.get(a)?, *self.uvs.get(b)?, *self.uvs.get(c)?]);
                 uv.is_finite().then(|| (uv.x.floor() as i32, uv.y.floor() as i32))
             })
             .collect()
@@ -606,7 +627,7 @@ impl Mesh {
         let mut new_uvs = Vec::new();
         for t in &material_triangles {
             let Some(tri) = self.tri(*t) else { continue };
-            let centroid = tri.iter().map(|v| self.uvs.get(*v).copied().unwrap_or_default()).sum::<Vec2>() / 3.0;
+            let centroid = uv_centroid(tri.map(|v| self.uvs.get(v).copied().unwrap_or_default()));
             for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
                 let uv = f(centroid, self.uvs.get(v).copied().unwrap_or_default());
                 let uv_key = key(uv);
@@ -732,13 +753,32 @@ impl Mesh {
         m
     }
 
-    /// Uniformly scale and translate so the mesh is centered with the given bounding radius.
+    /// Uniformly scale and translate so the mesh is centered with the given bounding radius. A
+    /// radius that is not a finite positive number, or is so large that a corner of the bounds
+    /// would pass `f32::MAX`, leaves the mesh unchanged.
+    /// Centering, radius calculation, and scaling use `f64` before storing the resulting positions.
     pub fn normalize_to(&mut self, radius: f32) {
+        if !(radius.is_finite() && radius > 0.0) {
+            return;
+        }
         let (lo, hi) = self.bounds();
-        let c = (lo + hi) * 0.5;
-        let s = radius / self.radius();
+        let lo = lo.as_dvec3();
+        let hi = hi.as_dvec3();
+        let center = lo * 0.5 + hi * 0.5;
+        let geometric_radius = (hi - lo).length() * 0.5;
+        if geometric_radius == 0.0 {
+            for p in &mut self.positions {
+                *p = (p.as_dvec3() - center).as_vec3();
+            }
+            return;
+        }
+        let scale = f64::from(radius) / geometric_radius;
+        let moved = |p: Vec3| ((p.as_dvec3() - center) * scale).as_vec3();
+        if !(moved(lo.as_vec3()).is_finite() && moved(hi.as_vec3()).is_finite()) {
+            return;
+        }
         for p in &mut self.positions {
-            *p = (*p - c) * s;
+            *p = moved(*p);
         }
     }
 
@@ -2009,6 +2049,76 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn normalization_preserves_small_coordinates_near_the_center() {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for extent in [1.0, f32::MAX] {
+                let near = axis * 1e-8;
+                let mut mesh = Mesh { positions: vec![-axis * extent, axis * extent, Vec3::ZERO, near], ..Mesh::default() };
+                mesh.normalize_to(extent);
+                assert_eq!(mesh.positions[2], Vec3::ZERO);
+                assert_eq!(mesh.positions[3], near, "axis {axis:?}, extent {extent}");
+            }
+        }
+    }
+
+    #[test]
+    fn normals_of_very_small_and_very_large_faces_keep_their_direction() {
+        for edge in [1e-25_f32, 1e25] {
+            let m = Mesh::from_parts(
+                vec![Vec3::ZERO, Vec3::new(0.0, edge, 0.0), Vec3::new(0.0, 0.0, edge)],
+                None,
+                vec![Vec2::ZERO; 3],
+                vec![0, 1, 2],
+                "a",
+            )
+            .unwrap();
+            assert_eq!(m.normals, vec![Vec3::X; 3], "edge {edge:e}");
+        }
+    }
+
+    #[test]
+    fn simple_tangents_survive_uv_products_that_overflow_f32() {
+        // U runs along +Z, which differs from the +Y that a vertex without a UV gradient gets.
+        let uvs = vec![Vec2::ZERO, Vec2::new(0.0, 1e20), Vec2::new(1e20, 0.0)];
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::Y, Vec3::Z], None, uvs, vec![0, 1, 2], "a").unwrap();
+        m.compute_tangents();
+        for t in &m.tangents {
+            assert_eq!(t.truncate(), Vec3::Z, "{t:?}");
+            assert_eq!(t.w.abs(), 1.0, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn uv_centroids_of_large_finite_uvs_stay_finite() {
+        // Three UVs of 1.5e38 sum past f32::MAX; their centroid is 1.5e38.
+        let big = Vec2::splat(1.5e38);
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![big; 3], vec![0, 1, 2], "a").unwrap();
+        assert_eq!(m.uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(i32::MAX, i32::MAX)]);
+        m.map_material_uvs_with(0, |c, _| c);
+        assert_eq!(m.uvs, vec![big; 3]);
+    }
+
+    #[test]
+    fn uv_centroids_just_below_a_tile_boundary_stay_in_that_tile() {
+        // The f64 centroid of these U values is just below 1.0; narrowing it to f32 rounds to 1.0.
+        let us = [2.0f32, 0.500_000_1, 0.499_999_8];
+        assert!(us.iter().map(|&u| f64::from(u)).sum::<f64>() / 3.0 < 1.0);
+        let uvs = us.map(|u| Vec2::new(u, 0.5)).to_vec();
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uvs, vec![0, 1, 2], "a").unwrap();
+        assert_eq!(m.uv_tiles(0).into_iter().collect::<Vec<_>>(), vec![(0, 0)]);
+        m.map_material_uvs_with(0, |c, _| c);
+        assert!(m.uvs.iter().all(|uv| uv.x.floor() == 0.0), "{:?}", m.uvs);
+
+        // Where neighboring f32 values are more than a tile apart, tile discovery and remapping
+        // read the same rounded centroid.
+        let uvs = [16_777_216.0f32, 16_777_218.0, 16_777_218.0].map(|u| Vec2::new(u, 0.5)).to_vec();
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uvs, vec![0, 1, 2], "a").unwrap();
+        let tiles: Vec<_> = m.uv_tiles(0).into_iter().collect();
+        m.map_material_uvs_with(0, |c, _| c);
+        assert_eq!(tiles, vec![(m.uvs[0].x.floor() as i32, 0)]);
+    }
+
     fn quad() -> Mesh {
         Mesh::from_parts(
             vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
@@ -2600,6 +2710,52 @@ mod tests {
         let mut m = quad();
         m.uvs.pop();
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn normalize_handles_large_coordinates_tiny_meshes_and_large_radii() {
+        // A radius that is not a finite positive number leaves the mesh unchanged.
+        let mut m = quad();
+        let before = m.clone();
+        m.normalize_to(f32::NAN);
+        m.normalize_to(-1.0);
+        m.normalize_to(0.0);
+        m.normalize_to(f32::INFINITY);
+        assert_eq!(m, before);
+        // Coordinates near f32::MAX reach a radius without overflowing.
+        let mut wide = quad();
+        wide.positions = vec![Vec3::new(-3e38, -3e38, 0.0), Vec3::new(3e38, -3e38, 0.0), Vec3::new(3e38, 3e38, 0.0), Vec3::new(-3e38, 3e38, 0.0)];
+        wide.normalize_to(2.0);
+        assert!(wide.positions.iter().all(|p| p.is_finite()), "{:?}", wide.positions);
+        let corner = wide.positions[2];
+        assert!((corner.length() - 2.0).abs() < 1e-3, "{corner:?}");
+        // A mesh far smaller than the radius floor keeps its shape.
+        for size in [1e-6f32, 1e-20, 1e-36] {
+            let mut small = quad();
+            for p in &mut small.positions {
+                *p *= size;
+            }
+            small.normalize_to(1.0);
+            assert!(small.positions.iter().all(|p| p.is_finite()), "{size}: {:?}", small.positions);
+            assert!((small.radius() - 1.0).abs() < 1e-4, "{size}: {}", small.radius());
+        }
+        // A scale past f32::MAX still reaches the radius when every corner fits.
+        let mut tiny = crate::primitives::plane(0.002, 2);
+        tiny.normalize_to(1e38);
+        assert!(tiny.positions.iter().all(|p| p.is_finite()), "{:?}", tiny.positions);
+        assert!((tiny.radius() / 1e38 - 1.0).abs() < 1e-4, "{}", tiny.radius());
+        // Subnormal spans and radii keep distinct vertices apart.
+        let mut sub = quad();
+        sub.positions = vec![Vec3::ZERO, Vec3::new(f32::from_bits(1), 0.0, 0.0)];
+        sub.normalize_to(1.0);
+        assert!(sub.positions[0] != sub.positions[1], "{:?}", sub.positions);
+        let mut least = quad();
+        least.normalize_to(f32::from_bits(1));
+        assert!(least.positions[0] != least.positions[2], "{:?}", least.positions);
+        let mut unit = quad();
+        unit.normalize_to(f32::MAX);
+        let corner = unit.positions[2] / f32::MAX;
+        assert!((corner - Vec3::new(1.0, 1.0, 0.0).normalize()).length() < 1e-4, "{:?}", unit.positions);
     }
 
     #[test]

@@ -76,7 +76,8 @@
 //! rule for which keys a command may get, a `visible` rule for which catalog entries the table
 //! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
 //! offers Undo and Redo over the dialog's history or one button that steps the last change
-//! ([`UndoButtons`]).
+//! ([`UndoButtons`]), and whether a chord pressed into a row's shortcut cell is committed at once
+//! or waits there for Accept ([`CellEdit`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -215,6 +216,21 @@ pub enum UndoButtons {
     Toggle,
 }
 
+/// What a chord pressed into a row's shortcut cell in [`Layout::Table`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CellEdit {
+    /// The chord is committed at once, through the conflict mode.
+    #[default]
+    Immediate,
+    /// The chord waits in the cell, with a warning when another command holds it ([`Options::pending_note`] for a
+    /// free one), and the bars offer Accept. Pressing another chord replaces it. Accept, Enter, OK, or moving to
+    /// another row or cell commits it, taking it from its holders (or keeping both with [`ConflictMode::Keep`]);
+    /// Escape and Undo Changes drop it. Enter and Escape are never recorded into the cell, and a chord the command
+    /// can never take (reserved, or refused by [`Options::accept`]) is refused at once.
+    Pending,
+}
+
 /// An app's own Show entry.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -296,6 +312,13 @@ pub enum Layout {
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
 pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String>>;
 
+/// The app's own controls under the set row ([`ShortcutsDialog::under_sets`]).
+type UnderSets<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// The warning, already translated, for a free chord waiting in a shortcut cell ([`CellEdit::Pending`]); `None`
+/// shows none.
+pub type PendingNote = Box<dyn Fn(&CommandDef, &Binding) -> Option<String>>;
+
 /// How the dialog looks and behaves. [`Options::default`] gives the defaults noted on each field;
 /// set fields on it, or with [`Options::with`].
 #[non_exhaustive]
@@ -353,6 +376,13 @@ pub struct Options {
     pub layout: Layout,
     /// [`UndoButtons::History`]: how the footer offers undo.
     pub undo: UndoButtons,
+    /// [`CellEdit::Immediate`]: what a chord pressed into a row's shortcut cell does.
+    pub cell_edit: CellEdit,
+    /// With [`CellEdit::Pending`]: the app's warning for a free chord waiting in a shortcut cell.
+    pub pending_note: Option<PendingNote>,
+    /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
+    /// cell is being edited.
+    pub instructions: Option<String>,
 }
 
 impl Default for Options {
@@ -380,6 +410,9 @@ impl Default for Options {
             accept: None,
             layout: Layout::Table,
             undo: UndoButtons::History,
+            cell_edit: CellEdit::Immediate,
+            pending_note: None,
+            instructions: None,
         }
     }
 }
@@ -442,6 +475,7 @@ pub struct ShortcutsDialog<'a> {
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
     holds: Option<&'a mut HoldSetting>,
+    under_sets: Option<UnderSets<'a>>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
@@ -454,7 +488,15 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// A dialog editing `keymap`; without further builder calls it has no sets and default options.
     pub fn new(keymap: &'a mut Keymap) -> Self {
-        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None }
+        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None, under_sets: None }
+    }
+
+    /// The app's own controls under the set row, drawn by `draw` on each pass of the shortcuts page: a setting about
+    /// the keys that the dialog does not edit itself (one the app reads at its next launch, say). They are not drawn
+    /// on an app tab, during an import review or in [`Layout::CommandLists`]. The app keeps and saves what they change.
+    pub fn under_sets(mut self, draw: impl FnMut(&mut Ui) + 'a) -> Self {
+        self.under_sets = Some(Box::new(draw));
+        self
     }
 
     /// Shows and edits named sets.
@@ -567,8 +609,15 @@ impl<'a> ShortcutsDialog<'a> {
                 &fallback
             }
         };
-        let mut env =
-            Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say, holds: self.holds };
+        let mut env = Env {
+            keymap: self.keymap,
+            sets: self.sets,
+            options,
+            tabs: self.tabs.as_deref_mut().map(pages::shorten),
+            text: say,
+            holds: self.holds,
+            under_sets: self.under_sets.as_deref_mut().map(state::shorten_draw),
+        };
         f(&mut env)
     }
 

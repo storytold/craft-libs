@@ -32,13 +32,14 @@ pub(super) enum TabId {
 }
 
 impl TabId {
-    /// The tabs the strip lists, in order: Recent, the categories and Saved for `RecentPresetsSaved`; the categories
-    /// alone for `Presets`, or one tab of every card (`Category(0)`) when there are none.
-    pub(super) fn shown(tabs: DocumentTabs, categories: usize) -> Vec<TabId> {
+    /// The tabs the strip lists, in order: Recent, the categories and Saved for `RecentPresetsSaved` (Saved second, after
+    /// Recent, when `saved_after_recent`); the categories alone for `Presets`, or one tab of every card (`Category(0)`)
+    /// when there are none.
+    pub(super) fn shown(tabs: DocumentTabs, categories: usize, saved_after_recent: bool) -> Vec<TabId> {
+        let listed = (0..categories).map(TabId::Category);
         match tabs {
-            DocumentTabs::RecentPresetsSaved => {
-                std::iter::once(TabId::Recent).chain((0..categories).map(TabId::Category)).chain(std::iter::once(TabId::Saved)).collect()
-            }
+            DocumentTabs::RecentPresetsSaved if saved_after_recent => [TabId::Recent, TabId::Saved].into_iter().chain(listed).collect(),
+            DocumentTabs::RecentPresetsSaved => std::iter::once(TabId::Recent).chain(listed).chain(std::iter::once(TabId::Saved)).collect(),
             DocumentTabs::Presets => (0..categories.max(1)).map(TabId::Category).collect(),
         }
     }
@@ -68,7 +69,7 @@ impl TabId {
     /// The tab a [`key`](Self::key) names among those [`shown`](Self::shown); `None` for an id no shown tab has, so
     /// `"recent"` and `"saved"` name nothing under `Presets`.
     pub(super) fn from_key<P>(key: &str, tabs: DocumentTabs, categories: &[PresetCategory<P>]) -> Option<TabId> {
-        TabId::shown(tabs, categories.len()).into_iter().find(|tab| tab.key(tabs, categories) == key)
+        TabId::shown(tabs, categories.len(), false).into_iter().find(|tab| tab.key(tabs, categories) == key)
     }
 }
 
@@ -145,7 +146,7 @@ pub(super) fn clipboard_at<S: DocumentSettings>(session: &Session<S>, values: &S
 /// Shows the full-width category strip above the two columns.
 pub(super) fn tabs<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, read: &Read<'_, S>, left: &mut Left<S>) {
     let words = read.words;
-    let tabs = TabId::shown(read.tabs, read.categories.len());
+    let tabs = TabId::shown(read.tabs, read.categories.len(), read.saved_after_recent);
     let source = keyed(&tabs, |tab| *tab);
     let strip = TabStrip::new(words.tabs.clone())
         .kind(TabKind::Text)

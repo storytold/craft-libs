@@ -350,6 +350,48 @@ fn wheel_zoom_keeps_a_point_on_a_wide_page_under_the_pointer() {
 }
 
 #[trial]
+fn a_pinch_with_two_finger_translation_pans_the_zoomed_page_once() {
+    let run = |pan: egui::Vec2| {
+        let start = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 1.0;
+            s.offset = (700.0, 200.0);
+        });
+        let mut navigation = NavigationOptions::default();
+        navigation.touch_gestures = true;
+        navigation.pinch_zooms = true;
+        navigation.animated_zoom = false;
+        let Rig { mut fixture, state, out, .. } = rig_over(UnequalPages(DemoPages::new(2)), start, navigation, true);
+        let at = out.borrow().view.center();
+        // egui starts a touch gesture with the preceding frame's pointer position.
+        fixture.frame(vec![pointer::moved(at)]);
+        let fingers = |phase, center: egui::Pos2, half: f32| {
+            let span = vec2(half, 0.0);
+            [(0, center - span), (1, center + span)]
+                .map(|(id, pos)| egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos, force: None })
+                .into()
+        };
+        let before = state.borrow().zoom;
+        fixture.frame(fingers(egui::TouchPhase::Start, at - pan, 50.0));
+        fixture.frame(fingers(egui::TouchPhase::Move, at, 55.0));
+        fixture.frame(fingers(egui::TouchPhase::End, at, 55.0));
+        let (zoom, offset) = (state.borrow().zoom, state.borrow().offset);
+        assert!(zoom > before, "the fingers changed zoom");
+        fixture.idle(4);
+        let idle = state.borrow().offset;
+        assert!((idle.0 - offset.0).abs() < 0.1 && (idle.1 - offset.1).abs() < 0.1, "idle frames must not reapply the pan");
+        (zoom, offset)
+    };
+
+    let pan = vec2(30.0, -24.0);
+    let (plain_zoom, plain) = run(egui::Vec2::ZERO);
+    let (mixed_zoom, mixed) = run(pan);
+    assert!((plain_zoom - mixed_zoom).abs() < 1e-9, "the two samples have the same pinch");
+    assert!((plain.0 - mixed.0 - f64::from(pan.x)).abs() < 0.1, "horizontal pan: {plain:?} vs {mixed:?}");
+    assert!((plain.1 - mixed.1 - f64::from(pan.y)).abs() < 0.1, "vertical pan: {plain:?} vs {mixed:?}");
+}
+
+#[trial]
 fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
     for zoom in [1.0, 2.0, 4.0] {
         for fraction in [0.1, 0.5, 0.9] {
