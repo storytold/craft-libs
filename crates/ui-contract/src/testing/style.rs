@@ -134,7 +134,7 @@ pub fn paint_frame(
 ) -> (Vec<Shape>, Recorded) {
     let record = RefCell::new(PaintRecord::default());
     let shapes = frames.frame_shapes(|ui| {
-        let draw = Draw::new(ui.painter(), &record, DrawEnv { tokens, direction, ink });
+        let draw = Draw::new(ui.painter(), &record, DrawEnv { tokens, direction, ink, mark: crate::primitives::FlagMark::default() });
         paint(&draw);
     });
     let record = record.into_inner();

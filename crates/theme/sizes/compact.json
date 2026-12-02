@@ -141,6 +141,7 @@
         "tight": 2.0
       },
       "inset": {
+        "fit": 20.0,
         "page_gap": 12.0,
         "page_margin": 24.0,
         "page_side": 56.0,
