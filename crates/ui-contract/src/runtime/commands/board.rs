@@ -713,14 +713,16 @@ impl Board {
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
-    /// is declared inside, after its own.
+    /// is declared inside, after every enclosing instance's own: the keymap ranks by this order, and a panel around the
+    /// focus is nearer than a scope the focused one was only declared inside.
     fn scopes_around(&self, chain: &[Id]) -> Vec<&'static str> {
-        let mut scopes: Vec<&'static str> = Vec::new();
-        for instance in chain.iter().rev().filter_map(|id| self.instances.get(*id)) {
-            let lineage = self.lineage(instance.scope.name());
-            scopes.push(lineage[0]);
-            let parents: Vec<&'static str> = lineage[1..].iter().copied().filter(|scope| !scopes.contains(scope)).collect();
-            scopes.extend(parents);
+        let mut scopes: Vec<&'static str> = chain.iter().rev().filter_map(|id| self.instances.get(*id)).map(|i| i.scope.name()).collect();
+        for own in scopes.clone() {
+            for parent in self.lineage(own).into_iter().skip(1) {
+                if !scopes.contains(&parent) {
+                    scopes.push(parent);
+                }
+            }
         }
         scopes.retain(|scope| !is_app(scope));
         scopes
