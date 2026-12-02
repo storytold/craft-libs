@@ -270,6 +270,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.scalar_rows.clear();
         stage.routed = routed;
         stage.events = batch.events;
+        stage.key_plain = batch.presses.iter().map(|press| (press.place, !press.mods.alt && !press.mods.ctrl && !press.mods.cmd)).collect();
         stage.claimed = claimed;
         stage.activated = activated;
         stage.menu = batch.menu;

@@ -746,6 +746,7 @@ enum Step {
 
 /// The ring's input steps, each with its place among the frame's events.
 fn ring_steps(
+    ctx: &egui::Context,
     intents: &mut crate::runtime::keys::Intents,
     held: Option<Key>,
     arrows: &[Key],
@@ -768,10 +769,7 @@ fn ring_steps(
             Intent::Move(mv, _) => Some(Step::Move(mv)),
             Intent::Release { key, pointer, .. } => Some(Step::Up(key, pointer)),
             Intent::Activate => {
-                let allowed = events.iter().find(|(at, _)| Some(*at) == place).is_none_or(|(_, event)| match event {
-                    egui::Event::Key { modifiers, .. } => !modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd,
-                    _ => true,
-                });
+                let allowed = place.and_then(|place| crate::runtime::keys::key_without_command_mods(ctx, place)).unwrap_or(true);
                 Some(Step::Activate(allowed))
             }
             Intent::Access(request) if request.action == craft_behavior::AccessAction::Click => request.target.map(Step::Click),
@@ -901,9 +899,9 @@ impl Ring<'_> {
     fn pointer_button(&self, cx: &Cx<'_, Self>, memory: &mut RingMemory, at: Pos2, button: egui::PointerButton, pressed: bool) -> bool {
         let enabled = self.enabled_items();
         let rtl = cx.flow.is_rtl();
-        if pressed {
+        if pressed && !self.fresh && button == egui::PointerButton::Primary {
             memory.capture.get_or_insert_with(|| (button, self.item_at(cx, at, &enabled, rtl)));
-        } else if memory.capture.is_some_and(|(held, _)| held == button) {
+        } else if !pressed && memory.capture.is_some_and(|(held, _)| held == button) {
             memory.capture = None;
         }
         self.move_pointer(cx, memory, Some(at), &enabled, rtl);
@@ -1153,7 +1151,8 @@ impl Component for Ring<'_> {
             cx.intents().restore_activation();
         }
         let release = memory.opener.and_then(|key| crate::runtime::keys::release(&cx.core.ctx, key));
-        let mut steps = ring_steps(cx.intents(), memory.opener, &memory.arrows, &events);
+        let ctx = cx.core.ctx.clone();
+        let mut steps = ring_steps(&ctx, cx.intents(), memory.opener, &memory.arrows, &events);
         if self.fresh
             && let Some(key) = memory.opener
             && let Some(release) = &release
@@ -1252,7 +1251,7 @@ impl Component for Ring<'_> {
                     rect: cx.part(part).rect,
                     enabled: cx.resolved.enabled && item.enabled,
                     focusable: cx.resolved.enabled && item.enabled,
-                    clickable: cx.resolved.enabled && item.enabled,
+                    clickable: cx.resolved.enabled && !cx.resolved.read_only && item.enabled,
                     active: cx.resolved.enabled && item.enabled && cx.is_focused() && cx.recall::<RingMemory>().highlight == Some(index),
                     face: None,
                     label: &item.label,

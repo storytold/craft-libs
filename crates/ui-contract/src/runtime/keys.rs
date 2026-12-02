@@ -81,6 +81,13 @@ pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
     current(ctx, |stage| stage.events.clone())
 }
 
+/// Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no
+/// key event has that place. A key step reads its own event's modifiers, so a modifier change later in the pass does
+/// not change it.
+pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
+}
+
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKey {
@@ -362,6 +369,8 @@ struct AltTrack {
 pub(crate) struct Stage {
     batch: Batch,
     events: Vec<(usize, Event)>,
+    /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
+    key_plain: Vec<(usize, bool)>,
     releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
     /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.

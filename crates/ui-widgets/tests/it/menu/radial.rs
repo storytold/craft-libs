@@ -282,6 +282,26 @@ fn accessible_item_clicks_require_an_accepted_activation_but_close_still_closes(
 }
 
 #[trial]
+fn read_only_items_omit_click_actions_but_keep_close() {
+    use craft_ui::testing::access::Declared;
+
+    for read_only in [false, true] {
+        let (mut fixture, state) = opened();
+        state.borrow_mut().read_only = read_only;
+        fixture.settle();
+        let entries = fixture.by_role(Role::MENU_ITEM);
+        assert_eq!(entries.len(), items().len(), "every item remains discoverable");
+        let lock = fixture.by_label("Lock").expect("the disabled item");
+        for entry in entries {
+            let available = !read_only && entry.node != lock.node;
+            assert_eq!(fixture.tree().declares_key(entry.node, Declared::Click), available);
+        }
+        let close = fixture.by_label("Close").expect("the close button remains discoverable");
+        assert!(fixture.tree().declares_key(close.node, Declared::Click), "Close keeps its action");
+    }
+}
+
+#[trial]
 fn a_held_pointer_press_prevents_another_item_from_highlighting_for_enter() {
     for same_pass in [false, true] {
         for release_before_enter in [false, true] {
@@ -306,6 +326,52 @@ fn a_held_pointer_press_prevents_another_item_from_highlighting_for_enter() {
             assert_eq!(state.borrow().closed, 0);
         }
     }
+}
+
+#[trial]
+fn an_unaccepted_pointer_press_does_not_capture_the_keyboard_target() {
+    for same_pass in [false, true] {
+        for button in [egui::PointerButton::Middle, egui::PointerButton::Secondary] {
+            let (mut fixture, state) = opened();
+            let copy = item_center(&fixture, "Copy");
+            let paste = item_center(&fixture, "Paste");
+            let mut events = vec![pointer::moved(copy), egui::Event::PointerButton { pos: copy, button, pressed: true, modifiers: Modifiers::NONE }];
+            if !same_pass {
+                fixture.frame(events);
+                events = Vec::new();
+            }
+            events.push(pointer::moved(paste));
+            if !same_pass {
+                fixture.frame(events);
+                assert!(fixture.frame_shapes().iter().any(|shape| matches!(shape, egui::Shape::Text(text) if text.galley.text() == "Paste")));
+                events = Vec::new();
+            }
+            events.push(key_press(Key::Enter, Modifiers::NONE));
+            fixture.frame(events);
+            fixture.idle(2);
+            assert_eq!(picked(&state), vec!["paste".to_owned()], "button: {button:?}, same pass: {same_pass}");
+            assert!(!is_open(&state));
+            assert_eq!(state.borrow().closed, 0);
+        }
+    }
+}
+
+#[trial]
+fn the_opening_pointer_press_does_not_capture_the_keyboard_target() {
+    let (mut fixture, state) = opened();
+    key(&mut fixture, Key::Escape, Modifiers::NONE);
+    state.borrow_mut().open_on_press = true;
+    fixture.frame(vec![
+        pointer::moved(MIDDLE),
+        egui::Event::PointerButton { pos: MIDDLE, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    state.borrow_mut().open_on_press = false;
+    let paste = item_center(&fixture, "Paste");
+    fixture.frame(vec![pointer::moved(paste), key_press(Key::Enter, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(picked(&state), vec!["paste".to_owned()]);
+    assert!(!is_open(&state));
+    assert_eq!(state.borrow().closed, 1, "only the initial Escape reports a dismissal");
 }
 
 #[trial]
