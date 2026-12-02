@@ -10,7 +10,8 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# acadrust is used unmodified and only on targets supported by its 0.6.6 platform APIs.
-[target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dependencies]
+# acadrust is used unmodified and on every target but FreeBSD aarch64 (#2526). On wasm32 it builds without memory-mapping and
+# the bridge runs in the caller's thread, with no worker process.
+[target.'cfg(not(all(target_os = "freebsd", target_arch = "aarch64")))'.dependencies]
 acadrust = { workspace = true }
 log = { workspace = true }
