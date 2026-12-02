@@ -1609,6 +1609,30 @@ mod eac3_7_1_tests {
         assert!([0, 1, 2, 6, 7].iter().all(|&ch| energy(ch) > 1.0), "the core's speakers keep their places");
     }
 
+    /// In one sample, a complete unit followed by a unit without its rear pair: only the second
+    /// falls back to its core, and the next complete unit has its rear pair again.
+    #[test]
+    fn a_core_only_unit_falls_back_alone_inside_a_mixed_sample() {
+        let (dec3, packets) = seven_one();
+        let core = |p: &Packet| p.data[..crate::ac3::parse_header(&p.data).unwrap().frame_bytes].to_vec();
+        let mut samples: Vec<(Vec<u8>, u32)> = packets[..4].iter().map(|p| (p.data.clone(), 1536)).collect();
+        samples.push(([packets[4].data.clone(), core(&packets[5])].concat(), 3072));
+        samples.extend(packets[6..].iter().map(|p| (p.data.clone(), 1536)));
+        let file = mp4(dec3, &samples);
+        let mut dec = Decoder::from_bytes(&file, Some("mp4"), &DecodeOptions::default()).unwrap();
+        let out = read_all(&mut dec);
+        let reference = reference(&packets);
+        assert!(out.iter().all(|c| c.len() == reference[0].len()), "timing is intact");
+        let unit = |n: usize| n * 1536..(n + 1) * 1536;
+        for ch in 0..8 {
+            assert_eq!(&out[ch][..unit(4).end], &reference[ch][..unit(4).end], "channel {ch} through the complete first unit");
+        }
+        let energy = |ch: usize, n: usize| out[ch][unit(n)].iter().map(|v| v * v).sum::<f32>();
+        assert!([4, 5].iter().all(|&ch| energy(ch, 5) == 0.0), "only the core-only unit has silent rears");
+        assert!([0, 1, 2, 6, 7].iter().all(|&ch| energy(ch, 5) > 1.0), "its core speakers keep their places");
+        assert!([4, 5].iter().all(|&ch| energy(ch, 6) > 1.0), "the next complete unit has its rear pair again");
+    }
+
     /// An MP4 sample may hold several access units (as Matroska groups them); each decodes as 7.1,
     /// including when the first sample is grouped.
     #[test]
