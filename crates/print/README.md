@@ -20,8 +20,10 @@ submits jobs with copies, collation, duplex and color.
   dimensions and labels from a local PPD, media choices from `lpoptions`, and IPP
   media attributes for local queues without a PPD. For a remote queue it can supplement
   `lpoptions` with the installed `ipptool` client over TLS at the scheduler selected by
-  `lpstat -H`. If the tool cannot complete the query, the client-visible choices remain
-  available. `cups::media_catalog_at` queries an explicitly selected IPP endpoint.
+  `lpstat -H`. The catalog uses the credentials libcups can access without interaction.
+  If stock `ipptool` cannot answer an authentication challenge without a terminal, the bounded
+  query leaves the client-visible paper choices available. `cups::media_catalog_at` queries an
+  explicitly selected IPP endpoint.
   The catalog lists fixed choices in points. When structured IPP media describes several
   roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
   can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
