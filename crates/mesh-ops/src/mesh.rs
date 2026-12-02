@@ -715,23 +715,24 @@ impl Mesh {
     }
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count. Returns an error when an index of `other` is out of range or
+    /// this mesh's material count. Returns an error when an index of either mesh is out of range or
     /// a rebased index or submesh range would not fit in `u32`. When only one side has normals, UVs or
     /// tangents for every vertex, the other side gets them (computed normals and tangents, zero
-    /// UVs), so the attribute arrays stay as long as the positions. A side with submeshes and no
-    /// material list gets one unnamed material. The copies and the arrays that grow are reserved
+    /// UVs), so the attribute arrays stay as long as the positions. A side whose normals are
+    /// computed also gets its tangents computed when the result has tangents. A side with
+    /// submeshes and no material list gets one unnamed material when the other side brings
+    /// materials or submeshes; otherwise it keeps its implicit material 0. The copies and the arrays that grow are reserved
     /// before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
     /// normals and tangents ([`Mesh::compute_normals`], [`Mesh::compute_tangents`]) allocates
     /// without reserving. Every error leaves this mesh's contents unchanged; the capacity of an
     /// array reserved before a later reservation failed can be larger.
     ///
     /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
-    /// triangles, and each submesh range must lie inside its own mesh's indices. Diagonal
-    /// entries of a mesh without triangles are dropped.
+    /// triangles, and each submesh range and material must lie inside its own mesh's indices and
+    /// material list (material 0 when the list is empty). A normal, UV or tangent array must be
+    /// empty or hold one entry per vertex. Diagonal entries of a mesh without triangles are
+    /// dropped.
     pub fn append(&mut self, other: &Mesh) -> Result<()> {
-        if let Some(bad) = other.indices.iter().find(|&&i| i as usize >= other.positions.len()) {
-            return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", other.positions.len())));
-        }
         let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
         let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
         // The last vertex index is `vertices - 1`.
@@ -749,10 +750,24 @@ impl Mesh {
         if self.triangle_count().saturating_add(other.triangle_count()) > cap {
             return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
         }
-        // A range past its own indices would list the other side's triangles after the append.
         for (m, side) in [(&*self, "this mesh"), (other, "the appended mesh")] {
+            // An index past its own vertices would point into the other side after the append.
+            if let Some(bad) = m.indices.iter().find(|&&i| i as usize >= m.positions.len()) {
+                return Err(GeomError::Invalid(format!("index {bad} of {side} out of range ({} vertices)", m.positions.len())));
+            }
+            // A range past its own indices would list the other side's triangles after the append.
             if let Some(s) = m.submeshes.iter().find(|s| u64::from(s.start) + u64::from(s.count) > m.indices.len() as u64) {
                 return Err(GeomError::Invalid(format!("submesh {} of {side} is out of range", s.name)));
+            }
+            // A material past its own list would point at the other side's materials after the append.
+            if let Some(s) = m.submeshes.iter().find(|s| s.material >= m.materials.len().max(1)) {
+                return Err(GeomError::Invalid(format!("submesh {} of {side} uses material {}, past its material list", s.name, s.material)));
+            }
+            // Only an omitted attribute array is filled in; one of another length is rejected.
+            for (what, len) in [("normals", m.normals.len()), ("UVs", m.uvs.len()), ("tangents", m.tangents.len())] {
+                if len != 0 && len != m.positions.len() {
+                    return Err(GeomError::Invalid(format!("{side} has {len} {what} for {} vertices", m.positions.len())));
+                }
             }
         }
         let ibase = u32::try_from(self.indices.len()).map_err(|_| too_large("indices"))?;
@@ -760,8 +775,10 @@ impl Mesh {
         u32::try_from(index_count).map_err(|_| too_large("indices"))?;
         // Submeshes of a mesh without a material list use material 0, which gets an unnamed entry
         // so that it stays apart from the other mesh's materials.
+        // A side that is alone in using materials keeps its implicit material 0.
         let unnamed = |m: &Mesh| m.materials.is_empty() && !m.submeshes.is_empty();
-        let (self_unnamed, other_unnamed) = (unnamed(self), unnamed(other));
+        let self_unnamed = unnamed(self) && !(other.materials.is_empty() && other.submeshes.is_empty());
+        let other_unnamed = unnamed(other) && (!self.materials.is_empty() || self_unnamed);
         let mbase = self.materials.len() + usize::from(self_unnamed);
         let mut submeshes = try_with_capacity(other.submeshes.len(), "submeshes")?;
         for s in &other.submeshes {
@@ -798,7 +815,8 @@ impl Mesh {
             if need_uvs && !has_uvs {
                 w.uvs = try_filled(w.positions.len(), Vec2::ZERO, "UVs")?;
             }
-            if need_tangents && !has_tangents {
+            // Tangents kept beside newly computed normals could be parallel to them.
+            if need_tangents && (!has_tangents || !has_normals) {
                 w.compute_tangents();
             }
             Ok(Some(w))
@@ -3324,6 +3342,72 @@ mod tests {
         let before = m.clone();
         assert!(m.append(&long).is_err());
         assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_a_submesh_material_past_its_own_list() {
+        // Material 1 of an empty list would become the appended mesh's first material.
+        let mut past = quad();
+        past.materials.clear();
+        past.submeshes[0].material = 1;
+        let before = past.clone();
+        let mut m = past.clone();
+        assert!(m.append(&quad()).is_err());
+        assert_eq!(m, before);
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&past).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn append_rejects_an_index_past_the_receivers_vertices() {
+        // The index would point at the appended mesh's first vertex after the append.
+        let mut broken = quad();
+        broken.indices[0] = 4;
+        let before = broken.clone();
+        assert!(broken.append(&quad()).is_err());
+        assert_eq!(broken, before);
+    }
+
+    #[test]
+    fn append_rejects_attribute_arrays_of_another_length() {
+        let mut short = quad();
+        short.uvs.pop();
+        let mut m = quad();
+        let before = m.clone();
+        assert!(m.append(&short).is_err());
+        assert_eq!(m, before);
+        let before = short.clone();
+        assert!(short.append(&quad()).is_err());
+        assert_eq!(short, before);
+    }
+
+    #[test]
+    fn append_recomputes_tangents_beside_computed_normals() {
+        // These tangents lie along the normal that append computes for the side.
+        let mut stale = quad();
+        stale.normals.clear();
+        stale.tangents.fill(Vec4::new(0.0, 0.0, 1.0, 1.0));
+        let mut m = quad();
+        m.append(&stale).unwrap();
+        m.validate().unwrap();
+        assert_eq!(m.tangents.len(), 8);
+        for t in &m.tangents[4..] {
+            assert!(t.truncate().dot(m.normals[4]).abs() < 1e-5, "tangent {t}");
+        }
+    }
+
+    #[test]
+    fn append_keeps_an_implicit_material_when_nothing_brings_materials() {
+        let mut unnamed = quad();
+        unnamed.materials.clear();
+        let before = unnamed.clone();
+        unnamed.append(&Mesh::default()).unwrap();
+        assert_eq!(unnamed, before);
+        let mut e = Mesh::default();
+        e.append(&before).unwrap();
+        assert!(e.materials.is_empty());
     }
 
     #[test]
