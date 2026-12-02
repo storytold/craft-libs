@@ -2,7 +2,7 @@
 
 use craft_behavior::{Selection, SelectionChange, SelectionModel};
 use craft_ui::contract::{Bind, DropAt, DropPlace, DropZone, ListDrag, SelectMode};
-use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{PresetBrowser, PresetDrop, PresetEvent, PresetFns, PresetListLook, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
@@ -731,4 +731,48 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         fixture.click(&target).settle();
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
+}
+
+/// The list of `look` over one group holding Alpha and Beta, with the browser's events.
+fn look_rig(look: PresetListLook) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1), PresetRow::item(2, "Beta", 1)]),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_look(look).show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    (fixture, events)
+}
+
+/// Where `text` is painted.
+fn painted(fixture: &Fixture, text: &str) -> Rect {
+    let run = fixture.texts().iter().find(|run| run.text == text);
+    run.map(|run| run.rect).unwrap_or_else(|| panic!("{text} is painted"))
+}
+
+/// `PresetListLook::Names` (an export preset menu): a preset's name stands nearer the row's start than beside a
+/// thumbnail, at its group title's start, the group's title is smaller than the names under it, and a press on the title neither closes the group
+/// nor reports an open change.
+#[trial]
+fn a_names_list_leaves_no_thumbnail_room_and_its_group_titles_stay_open() {
+    let (thumbs, _) = look_rig(PresetListLook::Thumbnails);
+    let (mut names, events) = look_rig(PresetListLook::Names);
+    let (beside, alone) = (painted(&thumbs, "Alpha"), painted(&names, "Alpha"));
+    assert!(alone.left() < beside.left(), "Alpha {alone:?} starts before Alpha beside a thumbnail {beside:?}");
+    let title = painted(&names, "Group");
+    assert!(title.height() < alone.height(), "the group's title {title:?} is smaller than a name {alone:?}");
+    assert!((alone.left() - title.left()).abs() <= 1.0, "Alpha {alone:?} starts where its group's title {title:?} does: no thumbnail room");
+    let head = names.by_label("Group").expect("the group's title is in the tree");
+    names.click(&head).settle();
+    assert!(names.by_label("Alpha").is_some(), "the group stays open");
+    let opened = events.borrow().iter().any(|event| matches!(event, PresetEvent::Open(_)));
+    assert!(!opened, "a press on the title reports no open change");
 }

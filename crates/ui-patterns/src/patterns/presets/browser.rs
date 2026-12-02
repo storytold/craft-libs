@@ -14,7 +14,7 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetListLook, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -354,6 +354,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How large the grid view's tiles are; the list view is the same for both.
     #[prop]
     tiles: PresetTiles,
+    /// How the list view shows its rows: beside thumbnails under folder rows, or as names alone under caption heads.
+    #[prop]
+    list_look: PresetListLook,
     /// Where a card shows that it is chosen under `PresetTiles::Cards`: a ring round its picture, or an outline round
     /// the whole card.
     #[prop]
@@ -463,6 +466,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
+            list_look: PresetListLook::Thumbnails,
             card_mark: CardMark::Picture,
             thumb_range: TileZoom::Ladder,
             default_open: DefaultOpen::All,
@@ -534,6 +538,8 @@ struct Shown<'a, K> {
     at: Vec<usize>,
     open: Vec<bool>,
     tree: bool,
+    /// The groups are caption heads (`PresetListLook::Names`): rows that keys and clicks skip.
+    captions: bool,
     actions: usize,
 }
 
@@ -563,7 +569,7 @@ impl<K: Clone> DisplayOrder<BrowserKey<K>> for Shown<'_, K> {
     }
 
     fn is_section(&self, at: usize) -> bool {
-        self.separated() && at == self.at.len()
+        (self.separated() && at == self.at.len()) || (self.captions && self.row(at).is_some_and(PresetRow::is_group))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -816,6 +822,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reveal,
             cell_shape,
             tiles: tile_size,
+            list_look,
             card_mark,
             thumb_range,
             default_open,
@@ -936,6 +943,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
+                list_look,
                 card_mark,
                 columns,
                 max_rows,
@@ -1062,6 +1070,7 @@ struct ListProps<'p, 'a, K: 'static> {
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
+    list_look: PresetListLook,
     card_mark: CardMark,
     columns: u16,
     max_rows: Option<u16>,
@@ -1104,6 +1113,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         zoom,
         cell_shape,
         tiles: tile_size,
+        list_look,
         card_mark,
         columns,
         max_rows,
@@ -1116,6 +1126,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         ..
     } = &*props;
     let card_mark = *card_mark;
+    // Under `PresetListLook::Names` the list's groups are caption heads, always open.
+    let names = *view == PresetView::List && *list_look == PresetListLook::Names;
     let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, reorder, drop_zone, row_menu, select, drags, group_heads) =
         (*list_id, *view, *zoom, *cell_shape, *tile_size, *columns, *max_rows, *reorder, *drop_zone, *row_menu, *select, *drags, *group_heads);
     let label = label.clone();
@@ -1127,6 +1139,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let mut menu_target = props.menu_target.clone();
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
+    if names {
+        open_flags.fill(true);
+    }
     let mut events: Vec<PresetEvent<K>> = Vec::new();
 
     let query = props.query.clone();
@@ -1134,7 +1149,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let shown = shown_rows(rows, &open_flags, matcher.as_ref());
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
-    let select_groups = props.select_groups && !ruled_heads && select != SelectMode::None;
+    let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
     let shown_selection = Selection::new(
         held.items.iter().cloned().map(BrowserKey::Preset).collect(),
         held.lead.clone().map(BrowserKey::Preset),
@@ -1175,7 +1190,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid {
         let plan = grid_plan(rows, &shown, |at| open_flags[at], counted, select_groups);
-        let tiles = Shown { rows, at: plan.tiles.clone(), open: vec![false; plan.tiles.len()], tree: false, actions: 0 };
+        let tiles = Shown { rows, at: plan.tiles.clone(), open: vec![false; plan.tiles.len()], tree: false, captions: false, actions: 0 };
         // The grid's positions count its group header rows as the list's count its group rows: the shown rows.
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
         let tail: Vec<TailRow<BrowserKey<K>>> =
@@ -1262,12 +1277,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         (out.response.response.clone(), map, Pass { seen: seen(out.response.events), grid: out.events })
     } else {
         let open: Vec<bool> = shown.iter().map(|&at| open_flags[at]).collect();
-        let source_rows = Shown { rows, at: shown.clone(), open, tree: true, actions: actions.len() };
+        let source_rows = Shown { rows, at: shown.clone(), open, tree: !names, captions: names, actions: actions.len() };
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
         let thumb_size = list_thumb(zoom);
         let mut list = List::<BrowserKey<K>>::new(label.clone())
             .id(list_id)
-            .tree(true)
+            .tree(!names)
             .group_heads(group_heads)
             .select(select)
             .arrows_select(false)
@@ -1313,6 +1328,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 };
             };
             let row = &rows[at];
+            if row.is_group() && names {
+                return ListRow::new(row.label.clone()).cells(icx.cells()).caption_head();
+            }
             if row.is_group() {
                 let mut line = ListRow::new(row.label.clone())
                     .cells(icx.cells())
@@ -1329,7 +1347,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 let key = row.key.clone();
                 icx.tip(move |ui| tip(ui, &key));
             }
-            let mut line = ListRow::new(row.label.clone()).cells(icx.cells()).depth(row.depth);
+            // A names list is flat: its presets stand at the start of the row, under their group's caption.
+            let mut line = ListRow::new(row.label.clone()).cells(icx.cells()).depth(if names { 0 } else { row.depth });
             if let Some(key) = &row.automation_key {
                 line = line.automation_key(key.clone());
             }
@@ -1343,8 +1362,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             if let Some(tag) = &row.tag {
                 line = line.trailing(tag.clone());
             }
+            // A names list keeps one line a row: the caption (a preset's format) stands at the row's end.
             if let Some(caption) = &row.caption {
-                line = line.detail(caption.clone());
+                line = if names { line.trailing(caption.clone()) } else { line.detail(caption.clone()) };
             }
             if row.dimmed {
                 line = line.ink(RowInk::Dimmed);
@@ -1357,6 +1377,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             for (icon, name) in &row.trailing {
                 line = line.trailing_icon(icon.clone(), name.clone());
+            }
+            if names {
+                return line;
             }
             let draw = paint(row, icx.row.selected);
             line.thumb_aspect(thumb_size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
@@ -1372,7 +1395,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
     let toggle = |flags: &mut Vec<bool>, events: &mut Vec<PresetEvent<K>>, at: usize, open: Option<bool>| {
-        if ruled_heads {
+        if ruled_heads || names {
             return;
         }
         let open = open.unwrap_or_else(|| !flags[at]);

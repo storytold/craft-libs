@@ -214,7 +214,8 @@ pub enum BoxHandles {
     #[default]
     Standard,
     /// Fine handles, as a video editor's monitor draws them (FilmCraft's): corners at `size.handle.sm`, sides two thirds
-    /// of that, and the reference point a ring of `size.handle.sm` radius crossed by arms that end at the ring.
+    /// of that, and the reference point a ring of `size.handle.sm` radius crossed by arms that end at the ring. The
+    /// corner pins of a `TransformMode::Distort` box keep the standard side.
     Fine,
 }
 
@@ -414,6 +415,9 @@ pub struct TransformBoxStyle {
     pivot_arm: f32,
     /// The side of a side handle; a corner's is the handle look's.
     edge_side: f32,
+    /// The side of a corner pin, a corner of a box in `TransformMode::Distort`: the standard handle's under every
+    /// `BoxHandles`, since a pin is the one thing its box drags.
+    pin_side: f32,
     /// The rotate handle's stem, from the side to the knob's centre.
     rotate_stem: f32,
     /// The radius of the rotate handle's knob.
@@ -755,9 +759,10 @@ impl<'a> TransformBox<'a> {
         self.handle_side.filter(|side| side.is_finite() && *side > 0.0)
     }
 
-    /// The side of a corner or side handle: the host's, else the theme's.
+    /// The side of a corner or side handle: the host's, else the theme's; a corner pin's in `TransformMode::Distort`.
     fn side_of_handles(&self, style: &TransformBoxStyle) -> f32 {
-        self.host_handle_side().unwrap_or(style.handle.side)
+        let theme = if self.rules.mode == TransformMode::Distort { style.pin_side } else { style.handle.side };
+        self.host_handle_side().unwrap_or(theme)
     }
 
     /// The hit radius of a corner or side handle: the theme's, or more for a host's larger handle.
@@ -1586,6 +1591,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
     let overlay = &cx.tokens.color.overlay;
     let (hit, handle) = (&cx.tokens.size.hit, &cx.tokens.size.handle);
     let mut look = cx.handle();
+    let pin_side = look.side;
     let (pivot_radius, pivot_arm, edge_side) = match cx.env::<BoxHandles>() {
         BoxHandles::Fine => {
             look.side = handle.sm;
@@ -1610,6 +1616,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         pivot_radius,
         pivot_arm,
         edge_side,
+        pin_side,
         rotate_stem: handle.md * STEM_IN_HANDLES,
         rotate_knob: handle.sm / 2.0,
         widget: CornerStyle::from_cx(cx),
