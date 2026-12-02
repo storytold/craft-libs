@@ -78,7 +78,7 @@ fn an_ec_prefixed_module_no_longer_skips_the_gate_or_gets_an_800_mb_table() {
     assert_ne!(with_table, text);
     let wasm = wat::parse_str(&with_table).unwrap();
     // The gate still says "legacy", and now lists the table violation, as it does for the renamed control.
-    let report = check_package(&wasm, &HostPolicy::native());
+    let report = check_package(&wasm, &HostPolicy::native().with_legacy(&[craft_plugin_abi::LegacyAbi::Effectcraft]));
     assert!(report.legacy.is_some());
     assert!(report.violations.iter().any(|v| matches!(v, craft_plugin_abi::Violation::TableTooLarge { .. })), "{:?}", report.violations);
     // The shim refuses it before wasmi allocates the table.

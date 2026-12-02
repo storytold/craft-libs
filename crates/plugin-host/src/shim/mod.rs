@@ -176,12 +176,19 @@ pub(crate) fn size_text(bytes: u64) -> String {
 /// The legacy ABI a package's exports name, from the policy gate's detection.
 /// `None` for a craft-abi 1 package, and for one that mixes prefixes.
 pub fn detect(wasm: &[u8]) -> Option<LegacyAbi> {
-    check_package(wasm, &HostPolicy::native()).legacy
+    check_package(wasm, &shim_policy()).legacy
+}
+
+/// The gate policy the shims load under. Which legacy ABIs a host accepts is the host's policy
+/// (`HostPolicy::legacy`), checked when the package is installed. A host that calls a shim has
+/// accepted that ABI, so the shim asks about all three.
+fn shim_policy() -> HostPolicy {
+    HostPolicy::native().with_legacy(&[LegacyAbi::Effectcraft, LegacyAbi::Photocraft, LegacyAbi::Vectorcraft])
 }
 
 /// Detect the ABI of `wasm` and load it with that ABI's own default limits.
 pub fn load_legacy(wasm: &[u8], clock: Arc<dyn Clock>) -> Result<LegacyPlugin> {
-    let report = check_package(wasm, &HostPolicy::native());
+    let report = check_package(wasm, &shim_policy());
     if !report.violations.is_empty() {
         let list = report.violations.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
         return Err(ShimError::Module(format!("the policy gate refuses this legacy package: {list}")));

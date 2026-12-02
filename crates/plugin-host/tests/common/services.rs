@@ -263,7 +263,7 @@ impl Harness {
     ) -> Harness {
         let services = TestServices::new();
         let registry = Arc::new(Registry::new(&NO_BUILTINS));
-        let cfg = ManagerConfig { policy: HostPolicy::native(), trust: Trust::Untrusted, budgets, dispatch: DispatchConfig::default() };
+        let cfg = ManagerConfig { policy: test_policy(), trust: Trust::Untrusted, budgets, dispatch: DispatchConfig::default() };
         let manager = PluginManager::new(engine, cfg, registry.clone(), packages, store.clone(), wrap(services.clone()), clock.clone());
         Harness { manager, registry, services, store, clock }
     }
@@ -275,4 +275,15 @@ impl Harness {
             other => panic!("{id} did not resolve to a dynamic command: {other:?}"),
         }
     }
+}
+
+/// The native policy. With `legacy-v1` the shims are built and the host accepts the legacy ABIs.
+fn test_policy() -> HostPolicy {
+    #[cfg(feature = "legacy-v1")]
+    {
+        use craft_plugin_abi::LegacyAbi;
+        HostPolicy::native().with_legacy(&[LegacyAbi::Effectcraft, LegacyAbi::Photocraft, LegacyAbi::Vectorcraft])
+    }
+    #[cfg(not(feature = "legacy-v1"))]
+    HostPolicy::native()
 }
