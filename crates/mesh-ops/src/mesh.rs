@@ -235,9 +235,9 @@ pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCo
     Ok(out)
 }
 
-fn corner_buffer<T>(n: usize, what: &str) -> Result<Vec<T>> {
+fn corner_buffer<T>(n: usize, what: &'static str) -> Result<Vec<T>> {
     let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("flat {what} of {n} corners: {e}")))?;
+    v.try_reserve_exact(n).map_err(|_| GeomError::OutOfMemory(what))?;
     Ok(v)
 }
 
@@ -663,7 +663,7 @@ impl Mesh {
     /// An index count that is not a multiple of 3, more than [`MAX_TRIANGLES`] triangles, an
     /// index or wire source past the last vertex, or a non-finite position, UV or color is `Invalid`.
     /// UVs, colors, tangents or wire sources that are neither empty nor one per vertex are also
-    /// `Invalid`. Failure to reserve memory for the expanded corner buffers is also `Invalid`.
+    /// `Invalid`. Failure to reserve memory for the expanded corner buffers is `OutOfMemory`.
     /// The mesh stays unchanged on error. Computing the tangents again allocates its working
     /// buffers, and MikkTSpace's, the way [`Mesh::compute_tangents`] does, so a failed allocation
     /// there aborts as it does in [`Mesh::compute_tangents`].
@@ -687,10 +687,7 @@ impl Mesh {
         if corners.source.iter().any(|&source| source as usize >= corners.positions.len()) {
             let mut source_ids = WireSourceMap::default();
             let count = corners.source.len();
-            source_ids
-                .0
-                .try_reserve(count.min(self.positions.len()))
-                .map_err(|e| GeomError::Invalid(format!("flat wire sources of {count} corners: {e}")))?;
+            source_ids.0.try_reserve(count.min(self.positions.len())).map_err(|_| GeomError::OutOfMemory("flat wire sources"))?;
             for source in &mut corners.source {
                 *source = source_ids.remap(*source);
             }
@@ -1323,6 +1320,18 @@ impl Mesh {
         candidates: &[u8],
         candidate_ends: &std::collections::HashSet<WireEnds>,
     ) -> Result<Vec<u8>> {
+        let mut marked_triangles = Vec::new();
+        for (k, t) in triangles.iter().enumerate() {
+            let hidden = self.diagonals.get(k).copied().unwrap_or(0);
+            if [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+                .into_iter()
+                .enumerate()
+                .any(|(i, edge)| hidden >> i & 1 != 0 && candidate_ends.contains(&self.wire_ends(edge)))
+            {
+                try_reserve_in("marked candidate triangles", || marked_triangles.try_reserve(1))?;
+                marked_triangles.push(k);
+            }
+        }
         let mut visible_diagonals = try_zeroed(triangles.len(), "visible diagonals")?;
         let mut vetoed_diagonals = try_zeroed(triangles.len(), "vetoed diagonals")?;
         let mut material_ranges: Vec<Vec<std::ops::Range<usize>>> = try_with_capacity(self.materials.len().max(1), "material ranges")?;
@@ -1345,8 +1354,15 @@ impl Mesh {
                     material.push(range);
                 }
             }
+            let listed_triangles = || {
+                material.iter().flat_map(|range| {
+                    let start = marked_triangles.partition_point(|&k| k < range.start);
+                    let end = marked_triangles.partition_point(|&k| k < range.end);
+                    marked_triangles[start..end].iter().copied()
+                })
+            };
             let mut twins = std::collections::HashMap::<WireEnds, u8>::new();
-            for k in material.iter().cloned().flatten() {
+            for k in listed_triangles() {
                 let t = &triangles[k];
                 let hidden = self.diagonals.get(k).copied().unwrap_or(0);
                 let mut counted = [None; 3];
@@ -1368,7 +1384,7 @@ impl Mesh {
                     }
                 }
             }
-            for k in material.iter().cloned().flatten() {
+            for k in listed_triangles() {
                 let hidden = candidates[k];
                 if hidden == 0 {
                     continue;
@@ -3961,6 +3977,7 @@ mod tests {
         let cases = [
             (&mesh, "diagonal candidates"),
             (&mesh, "candidate edges"),
+            (&mesh, "marked candidate triangles"),
             (&mesh, "visible diagonals"),
             (&mesh, "vetoed diagonals"),
             (&mesh, "material ranges"),
