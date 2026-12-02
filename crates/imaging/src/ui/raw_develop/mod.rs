@@ -31,6 +31,7 @@ use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
+use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _};
@@ -548,7 +549,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let ws = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
-            .own_window(WindowSpec::dialog())
+            // The OS title bar and its window buttons: the dialog's header draws no minimize, maximize or close, so an
+            // inherited integrated frame (Windows) leaves a window that opens as large as the screen no way to shrink it.
+            .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .remember(SaveKey::new("craft_imaging.raw_develop.window"))
             .opened(open)
             .command_scope(RawDevelopCommands::SCOPE)
