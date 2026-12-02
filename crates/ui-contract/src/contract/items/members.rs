@@ -109,7 +109,7 @@ pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(c
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
     let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
-        slots.begin_pass((viewport, pass_nr));
+        slots.count_pass((viewport, pass_nr));
         slots.slot(hash, key)
     });
     if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
@@ -155,7 +155,7 @@ impl Clone for Box<dyn HeldKey> {
 impl KeySlots {
     /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
     /// [`FIRST_KEY_PASSES`] passes did not ask for.
-    fn begin_pass(&mut self, pass: (ViewportId, u64)) {
+    fn count_pass(&mut self, pass: (ViewportId, u64)) {
         if self.pass == Some(pass) {
             return;
         }
