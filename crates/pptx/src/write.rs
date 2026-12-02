@@ -458,7 +458,7 @@ struct NotesMasterWrite {
 fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
     let nm = p.notes_master.as_deref();
     let kept = nm.filter(|m| !m.shapes.is_empty());
-    let has_notes = p.slides.iter().any(|s| !s.notes.is_empty() || s.has_notes_slide);
+    let has_notes = p.slides.iter().any(|s| !s.notes.is_empty() || s.has_notes_slide || s.notes_slide_number);
     if !has_notes && nm.is_none() {
         return None;
     }
@@ -694,13 +694,13 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str) -> Resul
         if let Some(lp) = layout_parts.get(&s.layout) {
             so.rels.add("slideLayout", &craft_opc::relative(&sname, lp), false);
         }
-        if !s.notes.is_empty() || s.has_notes_slide {
+        if !s.notes.is_empty() || s.has_notes_slide || s.notes_slide_number {
             let nname = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             so.rels.add("notesSlide", &craft_opc::relative(&sname, &nname), false);
             let mut no = Out::new(&nname);
             no.rels.add("notesMaster", &craft_opc::relative(&nname, notes_master), false);
             no.rels.add("slide", &craft_opc::relative(&nname, &sname), false);
-            let xml = notes_xml(&mut x, &mut no, &s.notes, s.notes_slide_number.then_some(i + 1));
+            let xml = notes_xml(&mut x, &mut no, &s.notes, s.notes_slide_number.then(|| p.slide_number(i)));
             x.pkg.xml_part(&nname, CT_NOTES, xml);
             x.pkg.rels(&nname, &no.rels);
         }
@@ -857,7 +857,7 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
 
 /// A notes page: the slide image, the notes text and, when `slide_number` is given, the slide
 /// number placeholder (its field shows that number until a reader updates it).
-fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody, slide_number: Option<usize>) -> Vec<u8> {
+fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody, slide_number: Option<u32>) -> Vec<u8> {
     let mut w = Writer::document();
     root_open(&mut w, "p:notes", A::new());
     let img = Shape {
@@ -1378,7 +1378,7 @@ fn app_xml(p: &Presentation, application: &str) -> Vec<u8> {
         .open();
     w.leaf("Application", &[], application);
     w.leaf("Slides", &[], &p.slides.len().to_string());
-    w.leaf("Notes", &[], &p.slides.iter().filter(|s| !s.notes.is_empty() || s.has_notes_slide).count().to_string());
+    w.leaf("Notes", &[], &p.slides.iter().filter(|s| !s.notes.is_empty() || s.has_notes_slide || s.notes_slide_number).count().to_string());
     w.leaf("HiddenSlides", &[], &p.slides.iter().filter(|s| s.hidden).count().to_string());
     if !p.props.company.is_empty() {
         w.leaf("Company", &[], &p.props.company);

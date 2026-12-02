@@ -88,3 +88,15 @@ fn notes_slide_number_survives_a_round_trip() {
     assert!(!plain.slides[0].notes_slide_number);
     assert!(!part(&export(&plain), NOTES).contains("sldNum"), "no placeholder is added");
 }
+
+/// The slide-number field shows the displayed number (`firstSlideNum`), and a slide that asks for
+/// the placeholder gets a notes page even without notes text.
+#[test]
+fn notes_slide_number_follows_first_slide_number() {
+    let mut p = common::deck();
+    p.first_slide_number = 10;
+    Arc::make_mut(&mut p.slides[0]).notes_slide_number = true;
+    let xml = part(&export(&p), NOTES);
+    assert!(xml.contains(r#"type="slidenum""#) && xml.contains("<a:t>10</a:t>"), "{xml}");
+    assert!(import(&export(&p)).slides[0].notes_slide_number);
+}
