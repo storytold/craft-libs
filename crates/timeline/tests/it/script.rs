@@ -32,6 +32,8 @@ struct Setup {
     id: u64,
     anchor: usize,
     takes: Vec<Take>,
+    x: Option<f32>,
+    lane: Option<usize>,
 }
 
 /// An editor the caller keeps open over a row's text: the row, the text and whether it asks for the focus, which it
@@ -61,7 +63,15 @@ impl Doc {
     }
 
     fn setup(mut self, id: u64, anchor: usize, takes: Vec<Take>) -> Doc {
-        self.setups.push(Setup { id, anchor, takes });
+        self.setups.push(Setup { id, anchor, takes, x: None, lane: None });
+        self
+    }
+
+    /// The last setup stands in `lane`, at the stored share `x` of the width when given.
+    fn placed(mut self, lane: usize, x: Option<f32>) -> Doc {
+        if let Some(setup) = self.setups.last_mut() {
+            (setup.lane, setup.x) = (Some(lane), x);
+        }
         self
     }
 }
@@ -131,7 +141,11 @@ fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
                     .takes
                     .iter()
                     .map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks).timing(take.timing));
-                ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
+                let info = ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id)).x(setup.x);
+                match setup.lane {
+                    Some(lane) => info.lane(lane),
+                    None => info,
+                }
             })
             .collect();
         let selection = ScriptSelection::default().rows(doc.selected).take(doc.take);
@@ -250,6 +264,32 @@ fn rows_candles_and_marks_share_one_row_geometry() {
             assert!(line(0).height() > line(1).height(), "the long first row wraps, so its candle is taller than a one-line row's");
         }
     }
+}
+
+/// A setup in a lane stands beside the text column whatever setups come before it: lanes 0 and 1 lie right of the
+/// text, side by side and apart, lane 0 nearer the text, a setup in the same lane further down stands over the first,
+/// and a stored centre still wins over the lane.
+#[trial]
+fn setups_in_lanes_stand_beside_the_text_and_a_stored_x_wins() {
+    let doc = Doc::of(&["One.", "Two.", "Three.", "Four.", "Five.", "Six."])
+        .setup(1, 0, vec![take(1, 0, 1, &[])])
+        .placed(0, None)
+        .setup(2, 2, vec![take(2, 2, 3, &[])])
+        .placed(1, None)
+        .setup(3, 4, vec![take(3, 4, 5, &[])])
+        .placed(0, None);
+    let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    let thumbnail = |setup: u64| must(&fixture, &format!("script.slate.{setup}.thumbnail"));
+    let wrap = must(&fixture, "script.margin.right").center().x;
+    let (first, second, third) = (thumbnail(1), thumbnail(2), thumbnail(3));
+    assert!(first.left() > wrap, "lane 0 stands right of the text column's edge");
+    assert!(second.left() > first.right(), "lane 1 stands right of lane 0, apart from it");
+    assert!(near(third.center().x, first.center().x), "a later setup in lane 0 stands in lane 0, not after the setups before it");
+
+    let stored = Doc::of(&["One.", "Two.", "Three."]).setup(1, 0, vec![take(1, 0, 1, &[])]).placed(0, Some(0.05));
+    let (fixture, _, _) = script(stored, vec2(900.0, 500.0));
+    let placed = must(&fixture, "script.slate.1.thumbnail");
+    assert!(placed.right() < first.left(), "a stored centre near the left edge wins over lane 0");
 }
 
 /// The setups are placed from the wrap margin the room gives, never the live one: a wrap-margin drag moves the page

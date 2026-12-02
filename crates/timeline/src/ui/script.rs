@@ -237,8 +237,12 @@ pub struct ScriptSetupInfo<'a> {
     pub id: u64,
     /// The row whose top the thumbnail and the take numbers sit above.
     pub anchor: usize,
-    /// The setup's centre as a share of the view's width; `None` places it after the setups before it.
+    /// The setup's centre as a share of the view's width; `None` places it in its lane, or else after the setups
+    /// before it.
     pub x: Option<f32>,
+    /// The lane beside the text column a setup with no `x` stands in: lane 0 is next to the text, each further lane
+    /// one setup and one gap to the right. `None` places the setup after the setups before it.
+    pub lane: Option<usize>,
     /// The thumbnail's caption.
     pub caption: Label,
     /// The takes, left to right.
@@ -250,13 +254,20 @@ pub struct ScriptSetupInfo<'a> {
 impl<'a> ScriptSetupInfo<'a> {
     /// Setup `id` anchored on `anchor`, of `takes`, placed after the setups before it.
     pub fn new(id: u64, anchor: usize, takes: Vec<ScriptTakeInfo<'a>>) -> Self {
-        ScriptSetupInfo { id, anchor, x: None, caption: Label::default(), takes, shown: 0 }
+        ScriptSetupInfo { id, anchor, x: None, lane: None, caption: Label::default(), takes, shown: 0 }
     }
 
     /// The centre as a share of the view's width.
     #[must_use]
     pub fn x(mut self, x: Option<f32>) -> Self {
         self.x = x;
+        self
+    }
+
+    /// The lane beside the text column the setup stands in while it has no stored centre.
+    #[must_use]
+    pub fn lane(mut self, lane: usize) -> Self {
+        self.lane = Some(lane);
         self
     }
 
