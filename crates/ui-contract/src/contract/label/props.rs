@@ -192,8 +192,9 @@ impl crate::runtime::env::EnvValue for CaptionColumn {
     }
 }
 
-/// Where a row that shows no caption before its control starts in a form whose labelled rows share a label column: a
-/// check box row (its label after its mark) and a row whose label is hidden. An app sets it once at its root
+/// Where a row that shows no caption before its control starts in a form ([`LabelScheme::Form`]) whose labelled rows
+/// share a label column: a check box row (its label after its mark) and a row whose label is hidden. An inspector's
+/// row whose label is hidden stays in its value column under either. An app sets it once at its root
 /// (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]

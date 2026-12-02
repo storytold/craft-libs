@@ -132,6 +132,30 @@ fn field_trailing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
+/// A lead slot: the animated rows show a glyph-sized button before their label, and every label of their group keeps
+/// one column whether or not its row has one; the group with no lead reserves no slot.
+#[story(Field<'static>, covers = [], drive = Drive::Never, title = "Lead slot before the label")]
+fn field_leading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    use crate::buttons::IconButton;
+    FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (label, key, lead) in [("Scale", "scale", true), ("Tracking", "tracking", false), ("Rotation", "rotation", true)] {
+            let field = Field::new(label).id_salt(key);
+            let field = if lead {
+                field.leading(move |ui, _| {
+                    IconButton::new(IconId::new("list")).label("Animate").show(ui);
+                })
+            } else {
+                field
+            };
+            field.show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(SIZE))).show(ui));
+        }
+    });
+    FieldGroup::new("Layout").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Opacity").id_salt("opacity").show(ui, |ui, _| NumberField::new("Opacity", data.bind("opacity", Some(SIZE))).show(ui));
+    });
+    StoryOutput::default()
+}
+
 /// A glyph label: the icon shows, the text only names the control.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]
 fn field_icon_label(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

@@ -51,11 +51,12 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
 }
 
 /// The rect a hidden label leaves for its control. In a body whose labelled rows share a label column the label
-/// still takes the column, so the control starts in the control column, unless the app starts such rows at the row's
-/// start ([`UncaptionedRows::Start`]); elsewhere, or where the row is too narrow for the column, the control takes the
-/// row.
+/// still takes the column, so the control starts in the control column, unless the app starts a form's such rows at
+/// the row's start ([`UncaptionedRows::Start`]; an inspector's stay in its value column); elsewhere, or where the row
+/// is too narrow for the column, the control takes the row.
 pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, flow: Flow, gap: f32) -> Rect {
-    if input.side.layout != FieldLayout::Beside || env.values.get::<UncaptionedRows>() == UncaptionedRows::Start {
+    let starts = env.values.get::<UncaptionedRows>() == UncaptionedRows::Start && env.values.get::<LabelScheme>() == LabelScheme::Form;
+    if input.side.layout != FieldLayout::Beside || starts {
         return input.row;
     }
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {

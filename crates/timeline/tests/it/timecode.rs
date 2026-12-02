@@ -248,3 +248,35 @@ fn an_active_row_names_the_monitor_it_was_read_from() {
     assert!(painted.iter().any(|text| text == "Duration \u{b7} no sequence"), "nothing read names no monitor: {painted:?}");
     assert!(!painted.iter().any(|text| text.contains("Active Monitor")), "no caption names the Active Monitor: {painted:?}");
 }
+
+/// A one-row panel showing "00:01:02:03", its times sized by `scale`.
+fn one_time(ui: &mut Ui, data: &mut StoryData, scale: craft_timeline::ui::TimecodeScale) -> StoryOutput {
+    let settings = TimecodePanelSettings::new(vec![TimecodeRow::new(TimecodeRowKind::CurrentTime)]);
+    TimecodePanel::new("Timecode", data.bind("settings", settings), TimecodeText::new(|_| "00:01:02:03".to_owned())).scale(scale).show(ui).into()
+}
+
+fn grown_time(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    one_time(ui, data, craft_timeline::ui::TimecodeScale::Grown)
+}
+
+fn filling_time(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    one_time(ui, data, craft_timeline::ui::TimecodeScale::FillWidth)
+}
+
+/// `TimecodeScale::FillWidth`: the first row's time grows past the type roles with the panel's width, inside the panel,
+/// where the grown default stops at the display type.
+#[trial]
+fn a_filling_panel_scales_its_first_time_to_the_panels_width() {
+    let painted = |story: fn(&mut Ui, &mut StoryData) -> StoryOutput, width: f32| {
+        let mut fixture = Fixture::story(&Story::new("timecode panel", story));
+        fixture.room(Vec2::new(width, 600.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "00:01:02:03").map(|run| run.rect).expect("the time")
+    };
+    let grown = painted(grown_time, 900.0);
+    let filled = painted(filling_time, 900.0);
+    let narrower = painted(filling_time, 700.0);
+    assert!(filled.width() > grown.width() + 1.0, "the filling time is wider than the grown one: {filled:?} vs {grown:?}");
+    assert!(filled.width() > narrower.width() + 1.0, "it follows the panel's width: {filled:?} vs {narrower:?}");
+    assert!(filled.left() >= 0.0 && filled.right() <= 900.0, "it stays inside the panel: {filled:?}");
+}

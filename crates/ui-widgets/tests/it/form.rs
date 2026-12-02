@@ -200,3 +200,51 @@ fn a_slider_fields_key_names_its_slider_and_its_parts_compose_from_it() {
         assert_eq!(fixture.tree().role_of(field), Some(Role::SPIN_BUTTON), "the number field is the key's field part");
     }
 }
+
+/// The bounds of the node named `name` in `role`.
+fn bounds_named(fixture: &Fixture, name: &str, role: Role) -> egui::Rect {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(role));
+    key.and_then(|key| tree.bounds_of(key)).unwrap_or_else(|| panic!("no {role:?} named {name}"))
+}
+
+/// A field's lead control stands before its label, and the labels of its group keep one column whether or not their
+/// field has a lead; a group with no lead reserves no slot, so its label starts where the lead does: an inspector's
+/// keyframe toggle column, in both directions.
+#[trial]
+fn a_fields_lead_stands_before_its_label_and_the_groups_labels_line_up() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::LabelScheme;
+    use craft_ui::form::FieldGroup;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(move |ui| {
+            let (mut scale, mut tracking, mut opacity) = (Some(1.0), Some(2.0), Some(3.0));
+            FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Scale")
+                    .leading(|ui, _| {
+                        IconButton::new(IconId::new("list")).label("Animate").show(ui);
+                    })
+                    .show(ui, |ui, _| NumberField::new("Scale", Bind::bound(&mut scale)).show(ui));
+                Field::new("Tracking").show(ui, |ui, _| NumberField::new("Tracking", Bind::bound(&mut tracking)).show(ui));
+            });
+            FieldGroup::new("Layout").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", Bind::bound(&mut opacity)).show(ui));
+            });
+        });
+        fixture.direction(direction).settle();
+        let lead = bounds_named(&fixture, "Animate", Role::BUTTON);
+        let label = |name: &str| bounds_named(&fixture, name, Role::LABEL);
+        let (scale, tracking, opacity) = (label("Scale"), label("Tracking"), label("Opacity"));
+        let rtl = matches!(direction, Direction::Rtl);
+        // Positions along the reading direction: the start edge and the end edge of a rect.
+        let start = |rect: egui::Rect| if rtl { -rect.max.x } else { rect.min.x };
+        let end = |rect: egui::Rect| if rtl { -rect.min.x } else { rect.max.x };
+        assert!(end(lead) <= start(scale), "the lead stands before its label under {direction:?}: {lead:?} {scale:?}");
+        assert!((start(scale) - start(tracking)).abs() < 0.5, "the labels start at one edge under {direction:?}: {scale:?} {tracking:?}");
+        assert!(
+            (start(opacity) - start(lead)).abs() < 0.5 && start(opacity) < start(tracking),
+            "a group with no lead keeps its labels at the row's start under {direction:?}: {opacity:?} {lead:?} {tracking:?}"
+        );
+    }
+}

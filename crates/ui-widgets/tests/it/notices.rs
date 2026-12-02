@@ -8,9 +8,9 @@ use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLay
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::style::TypeRole;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::style::TypeRole;
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};

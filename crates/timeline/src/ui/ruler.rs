@@ -563,12 +563,12 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
-    /// How far below the top the ruler's own rows start. The timeline look's work-area band shares the bottom of the
-    /// marker row, as production's bar ran under its flags, so the markers make the ruler no taller than their row
-    /// less the band; the monitor's rows start under the marker row.
+    /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
+    /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
+    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
     fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
         let row = self.marker_row(style);
-        if self.look == RulerLook::Timeline { (row - style.band).max(0.0) } else { row }
+        if matches!(self.look, RulerLook::Timeline | RulerLook::Monitor) { (row - style.band).max(0.0) } else { row }
     }
 
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
@@ -608,13 +608,8 @@ fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis,
     let top = (tip - style.head_height).max(rect.top());
     // The point's sides run at 45 degrees, so the shoulders stand half the head's width above it.
     let shoulder = (tip - half).max(top);
-    let head = vec![
-        Pos2::new(x - half, top),
-        Pos2::new(x + half, top),
-        Pos2::new(x + half, shoulder),
-        Pos2::new(x, tip),
-        Pos2::new(x - half, shoulder),
-    ];
+    let head =
+        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x + half, shoulder), Pos2::new(x, tip), Pos2::new(x - half, shoulder)];
     draw.fill(&PaintShape::Polygon(head), style.head);
 }
 
