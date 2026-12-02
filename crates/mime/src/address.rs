@@ -71,16 +71,45 @@ impl Parts {
 }
 
 /// `user@host` from the obsolete routed form `@a,@b:user@host`. The route ends at the first colon
-/// outside a domain literal, so an IPv6 literal (`[IPv6:2001:db8::1]`) on either side stays whole.
+/// outside a domain literal, a comment and a quoted string, so an IPv6 literal
+/// (`[IPv6:2001:db8::1]`) on either side stays whole and a comment such as `(via: backup)` on a
+/// route domain does not supply the separator.
 fn without_route(angle: &str) -> &str {
     if !angle.starts_with('@') {
         return angle;
     }
     let mut literal = false;
+    let mut comment = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
     for (i, c) in angle.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && (comment > 0 || quoted) {
+            escaped = true;
+            continue;
+        }
+        if quoted {
+            if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if comment > 0 {
+            match c {
+                '(' => comment = comment.saturating_add(1),
+                ')' => comment = comment.saturating_sub(1),
+                _ => {}
+            }
+            continue;
+        }
         match c {
             '[' => literal = true,
             ']' => literal = false,
+            '(' => comment = 1,
+            '"' => quoted = true,
             ':' if !literal => return angle.get(i + 1..).map_or(angle, str::trim),
             _ => {}
         }
@@ -172,9 +201,28 @@ pub fn parse_address_list(s: &str) -> Vec<Mailbox> {
                 parts.angle = Some((address, parts.text.len()));
             }
             // A domain literal (`[IPv6:2001:db8::1]`) right after the `@`: one unit, colons and all.
+            // Only when it closes: an unterminated `[` is read as ordinary text, so a following
+            // `, ` still separates the next recipient instead of being swallowed into the literal.
             '[' if parts.angle.is_none() && parts.raw.ends_with('@') => {
+                let mut probe = chars.clone();
+                let mut closed = false;
+                while let Some(q) = probe.next() {
+                    match q {
+                        '\\' => {
+                            probe.next();
+                        }
+                        ']' => {
+                            closed = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
                 parts.text.push('[');
                 parts.raw.push('[');
+                if !closed {
+                    continue;
+                }
                 while let Some(q) = chars.next() {
                     if q == '\\' {
                         if let Some(escaped) = chars.next() {
@@ -355,6 +403,11 @@ mod tests {
         assert_eq!(parse_address_list("<@relay.example.org:ada@[IPv6:2001:db8::1]>"), [a("", "ada@[IPv6:2001:db8::1]")]);
         let named = parse_address_list("Ada <ada@[IPv6:2001:db8::1]>");
         assert_eq!(parse_address_list(&format_address_list(&named)), named);
+        // A comment on a route domain may itself hold a colon; the route still ends after it.
+        assert_eq!(parse_address_list("<@relay.example.org (via: backup):ada@example.org>"), [a("", "ada@example.org")]);
+        assert_eq!(parse_address_list("<@relay.example.org (via (fast: lane) backup):ada@example.org>"), [a("", "ada@example.org")]);
+        // An unterminated literal does not swallow the recipients after it.
+        assert_eq!(parse_address_list("ada@[192.0.2.1, bob@example.org"), [a("", "ada@[192.0.2.1"), a("", "bob@example.org")]);
     }
 
     #[test]
