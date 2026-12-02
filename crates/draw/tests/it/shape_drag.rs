@@ -143,6 +143,23 @@ fn a_shift_line_snaps_to_the_axis_or_the_diagonal_and_commits_what_it_proposed()
     assert_eq!(shapes.proposed(), shapes.committed());
 }
 
+/// The Line takes the options' weight as it is, down to 0 (a line only its stroke shows); a negative weight is 0.
+#[trial]
+fn a_line_drag_keeps_a_weight_below_one_and_a_weight_of_zero() {
+    let weight_of = |weight: f64| {
+        let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Line).line_weight(weight));
+        shapes.drag(PRESS, PRESS + Vec2::new(60.0, 0.0), Modifiers::NONE);
+        match shapes.committed() {
+            Some(ShapeGeometry::Line { weight, .. }) => weight,
+            other => panic!("a line: {other:?}"),
+        }
+    };
+    assert_eq!(weight_of(0.0), 0.0, "a weight of 0 draws no bar");
+    assert_eq!(weight_of(0.5), 0.5);
+    assert_eq!(weight_of(-3.0), 0.0);
+    assert_eq!(weight_of(12.0), 12.0);
+}
+
 /// ⇧ squares the box from the drag's shorter side, ⇧⌥ from the press as the centre; an Ellipse becomes a circle.
 #[trial]
 fn shift_squares_the_box_from_the_shorter_side() {
