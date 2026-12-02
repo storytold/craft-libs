@@ -76,7 +76,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             }
             return;
         }
-        if self.source.is_empty() ||(room.x.is_finite() && !self.content_sized(comp) && !comp.measures_items() && !self.header.has_content_columns())
+        if self.source.is_empty() || (room.x.is_finite() && !self.content_sized(comp) && !comp.measures_items() && !self.header.has_content_columns())
         {
             return;
         }

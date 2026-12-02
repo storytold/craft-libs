@@ -885,9 +885,7 @@ impl Component for GraphEditor<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let height = match self.layout {
             GraphLayout::Full => cx.style.plot + cx.style.button,
-            GraphLayout::Inline => {
-                cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls()
-            }
+            GraphLayout::Inline => cx.style.control * inline_plot(cx.value().map_or(GraphMode::Value, |range| range.mode)).controls(),
         };
         Vec2::new(0.0, height)
     }

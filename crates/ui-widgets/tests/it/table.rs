@@ -58,7 +58,8 @@ fn a_numeric_content_column_shows_its_widest_number_whole() {
         let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "+", ColumnWidth::Content).numeric()];
         let keys = [0_usize, 1, 2, 3];
         let source = keyed(&keys, |key: &usize| *key);
-        let _ = Table::new("Counts", columns).show_items(ui, &source, &mut |key, icx| ListRow::new("Someone").cells(icx.cells()).cell(SIZE, NUMBERS[*key]));
+        let _ = Table::new("Counts", columns)
+            .show_items(ui, &source, &mut |key, icx| ListRow::new("Someone").cells(icx.cells()).cell(SIZE, NUMBERS[*key]));
     });
     fixture.in_room(Room::Dialog).settle();
     for number in NUMBERS {
