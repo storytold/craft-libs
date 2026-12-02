@@ -722,7 +722,14 @@ impl FilePanels {
         let inner = &self.inner;
         self.dialogs.cancel_open_if(|ticket| match ticket {
             Ticket::Pick(id) => !lock(inner).wanted(id),
-            Ticket::Alert(id, _) => lock(inner).alerts.abandoned(*id),
+            Ticket::Alert(id, _) => {
+                let mut inner = lock(inner);
+                let gone = inner.alerts.abandoned(*id);
+                if gone {
+                    inner.alerts.closing(*id);
+                }
+                gone
+            }
         });
     }
 
@@ -1092,6 +1099,60 @@ pub(crate) mod service_tests {
         let asked = log.borrow();
         let save_question = MessageButtons::YesNoCancelCustom("Save".into(), "Don't Save".into(), "Cancel".into());
         assert!(matches!(asked.as_slice(), [Request::File(_), Request::Message(m)] if m.buttons == save_question && m.title == "Unsaved changes"));
+    }
+
+    /// A service whose dialogs hold their replies for the trial to send, with native alerts on, and a count of the
+    /// frames it asks for.
+    fn held_service() -> (FileService, FilePanels, Rc<RefCell<Vec<crate::Reply>>>, Arc<std::sync::atomic::AtomicUsize>) {
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = wakes.clone();
+        let (service, mut panels) = FileService::new(Wake::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        panels.backend_problem = || None;
+        lock(&panels.inner).alerts.native = true;
+        lock(&panels.inner).alerts.x11_session = true;
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let kept = replies.clone();
+        panels.dialogs.set_custom(move |_, reply| {
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+        (service, panels, replies, wakes)
+    }
+
+    fn save_dont_save_cancel() -> NativeAlert {
+        use craft_host::{AlertButton, AlertRole};
+        let buttons = vec![
+            AlertButton::new("Save", AlertRole::Default),
+            AlertButton::new("Don't Save", AlertRole::Other),
+            AlertButton::new("Cancel", AlertRole::Cancel),
+        ];
+        NativeAlert::new("Save the changes?", "", buttons)
+    }
+
+    /// An answer to an alert the service gave up on (its prompt stopped asking, so its box was closed) is
+    /// `Unavailable`: a Don't Save that raced the close never reaches a prompt, whether or not the prompt asks again
+    /// before the answer comes in.
+    #[trial]
+    fn an_alert_the_service_gave_up_on_answers_unavailable() {
+        use craft_host::AlertAnswer;
+        for resumed in [false, true] {
+            let (service, mut panels, replies, _) = held_service();
+            let id = service.alert(save_dont_save_cancel()).expect("a native alert");
+            panels.pump(NONE);
+            let reply = replies.borrow_mut().pop().expect("the box is up");
+            for _ in 0..8 {
+                panels.pump(NONE);
+            }
+            assert!(lock(&panels.inner).alerts.abandoned(id), "the service gave up on the alert");
+            if resumed {
+                assert_eq!(service.take_alert(id), None, "the prompt asks again");
+            }
+            reply.send(Answer::Message(MessageResult::Custom("Don't Save".into())));
+            panels.pump(NONE);
+            assert_eq!(service.take_alert(id), Some(AlertAnswer::Unavailable), "asked again before the answer: {resumed}");
+        }
     }
 
     /// With a Wayland parent the prompts stay in the window: an alert asked before the pump that sees the parent

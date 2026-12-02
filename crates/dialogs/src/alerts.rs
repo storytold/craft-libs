@@ -21,6 +21,8 @@ pub(crate) struct Alerts {
     pub(crate) x11_session: bool,
     /// The app window the panels last pumped with is a Wayland one.
     pub(crate) parent_on_wayland: bool,
+    /// Alerts the service closed: their answers no longer count.
+    closed: HashSet<AlertId>,
     next: u64,
     queued: VecDeque<(AlertId, NativeAlert)>,
     answers: HashMap<AlertId, AlertAnswer>,
@@ -91,12 +93,20 @@ impl Alerts {
         None
     }
 
-    /// Keeps `answer` for the asker of `id`, unless nobody waits for it any more.
+    /// Keeps `answer` for the asker of `id`, unless nobody waits for it any more. The answer of an alert the service
+    /// closed, or gave up on because its asker stopped polling, is `Unavailable`: a Don't Save that raced the close never
+    /// reaches a prompt, even one that asks again.
     pub(crate) fn answered(&mut self, id: AlertId, answer: AlertAnswer) {
+        let given_up = self.closed.remove(&id) | self.abandoned(id);
         self.forgotten.remove(&id);
         if self.asked.contains_key(&id) {
-            self.answers.insert(id, answer);
+            self.answers.insert(id, if given_up { AlertAnswer::Unavailable } else { answer });
         }
+    }
+
+    /// Notes that the service is closing the open alert `id`.
+    pub(crate) fn closing(&mut self, id: AlertId) {
+        self.closed.insert(id);
     }
 
     /// Whether the open alert `id` should close: it was forgotten, or its asker stopped polling.
