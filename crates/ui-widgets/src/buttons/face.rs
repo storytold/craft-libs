@@ -629,10 +629,11 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
     Vec2::new(row.x.max(detail.x), row.y + gap + detail.y)
 }
 
-/// `icon` in `color`, unless the spec names a colour of its own.
+/// `icon` in `color`, unless the spec names a colour of its own or asks for the accent ink: an icon that reads as a
+/// state readout (a keyframe at the playhead) keeps the accent in every state of the control around it.
 pub(super) fn tinted<'a>(icon: &IconSpec<'a>, color: StyleColor) -> IconSpec<'a> {
     let icon = icon.clone();
-    if icon.color.is_some() { icon } else { icon.color(color) }
+    if icon.color.is_some() || icon.ink == crate::style::Ink::Accent { icon } else { icon.color(color) }
 }
 
 /// The slots of the parts a face shows, placed in an area by the spec's alignment.

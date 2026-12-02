@@ -152,6 +152,18 @@ pub enum RotateZone {
     Handle,
 }
 
+/// How the enlarged corner of an overflowing text frame (`TransformBox::overflow`) marks the text that does not fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OverflowMark {
+    /// The plus in the handle's rim colour on the handle's fill.
+    #[default]
+    Plus,
+    /// The handle filled in the failure status's solid colour, the plus in the text colour on it: an editor whose
+    /// overflow is a warning at a glance.
+    Alert,
+}
+
 /// How a [`TransformBox`] draws its frame and handles. Every look has the same parts and takes the same presses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -418,6 +430,9 @@ pub struct TransformBoxStyle {
     rotate_knob: f32,
     /// The round widget at a live line's middle: the corner widgets' look.
     widget: CornerStyle,
+    /// The fill and the plus of an [`OverflowMark::Alert`] corner.
+    alert: StyleColor,
+    on_alert: StyleColor,
 }
 
 /// Why the box asks to apply.
@@ -599,6 +614,9 @@ pub struct TransformBox<'a> {
     /// Enlarges corner 2 with the overflow plus (a text frame whose text does not fit).
     #[prop]
     overflow: bool,
+    /// How the overflow corner marks the text that does not fit.
+    #[prop]
+    overflow_mark: OverflowMark,
     /// Whether the arrows the box takes from the canvas's session, while none of its parts has focus, move the whole
     /// box (the default). Off leaves them to the canvas's tool; a focused part still moves by the arrows.
     #[prop]
@@ -668,6 +686,7 @@ impl<'a> TransformBox<'a> {
             inside_moves: true,
             mods: None,
             overflow: false,
+            overflow_mark: OverflowMark::Plus,
             session_arrows: true,
             centre_mark: false,
             look: BoxLook::Standard,
@@ -1299,7 +1318,12 @@ impl TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)), handle);
+                declare(
+                    LINE_END.at(end.index()),
+                    None,
+                    HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)),
+                    handle,
+                );
             }
             return;
         }
@@ -1363,9 +1387,19 @@ impl TransformBox<'_> {
             _ => self.side_of_handles(cx.style),
         };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
-        self.paint_handle_shape(draw, cx, self.handle_shape(at, side), self.rules.allows(part).then(|| BOX.at(part.index())));
-        if enlarged {
-            Handle::plus(draw, look, at, side);
+        let shape = self.handle_shape(at, side);
+        self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| BOX.at(part.index())));
+        if !enlarged {
+            return;
+        }
+        match self.overflow_mark {
+            OverflowMark::Plus => Handle::plus(draw, look, at, side),
+            OverflowMark::Alert => {
+                draw.fill(&shape, cx.style.alert);
+                let mut ink = look.clone();
+                ink.stroke = cx.style.on_alert;
+                Handle::plus(draw, &ink, at, side);
+            }
         }
     }
 
@@ -1593,6 +1627,8 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         rotate_stem: handle.md * STEM_IN_HANDLES,
         rotate_knob: handle.sm / 2.0,
         widget: CornerStyle::from_cx(cx),
+        alert: cx.color(cx.tokens.color.status.bad.solid),
+        on_alert: cx.color(cx.tokens.color.text.on_status),
     }
 }
 
