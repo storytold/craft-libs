@@ -1298,6 +1298,13 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
 /// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before
 /// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
 /// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
+/// Whether `layer`, egui's modal layer as of the last pass, is an overlay layer that this pass shows no modal over:
+/// the overlay showed it last pass and ordered no modal now, so the modal closed in this pass and egui's record of it
+/// is a pass old.
+pub(crate) fn modal_closed_this_pass(ctx: &Context, layer: Layer) -> bool {
+    with_pass(ctx, |pass| pass.modal_order.is_none() && pass.last.iter().any(|entry| !entry.window && entry.layer == layer))
+}
+
 pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
     with_pass(ctx, |pass| {
         let (top, order) = pass.modal_order.as_ref()?;
