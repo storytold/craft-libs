@@ -90,38 +90,66 @@ pub(crate) fn answer(buttons: &MessageButtons, status: Option<i32>, output: &str
 /// `Unavailable`, which nobody reads). With an X11 parent the box becomes a dialog of the parent if it maps within
 /// [`OWN_WITHIN`]; after that it stays a window of its own.
 pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &std::sync::atomic::AtomicBool) -> Answer {
-    use std::io::Read as _;
-    use std::process::{Command, Stdio};
+    let mut command = std::process::Command::new("zenity");
+    command.args(args(m, parent_xid));
+    run_command(command, &m.buttons, parent_xid.and_then(|parent| u32::try_from(parent).ok()), None, closed)
+}
+
+/// [`run`] with the command given (zenity, or a stand-in in a trial), the X11 parent to make the box a dialog of, and
+/// the X display to reach it on (`None`: `DISPLAY`).
+fn run_command(
+    mut command: std::process::Command,
+    buttons: &MessageButtons,
+    parent: Option<u32>,
+    display: Option<&str>,
+    closed: &std::sync::atomic::AtomicBool,
+) -> Answer {
+    use std::process::Stdio;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
+    // With an X11 parent the box shows only as the parent's dialog: the crate watches for its window before zenity
+    // starts, and shows no box when it can't reach the X server to do that.
+    let mut owner = match parent {
+        Some(parent) => match owner::Owner::new(parent, display) {
+            Some(owner) => Some(owner),
+            None => return Answer::Unavailable("no X server to make the box a dialog of the app window".into()),
+        },
+        None => None,
+    };
+    let (output, theirs) = match output::Output::open() {
+        Ok(pair) => pair,
+        Err(e) => return Answer::Unavailable(format!("zenity's output couldn't be set up: {e}")),
+    };
     let started = std::time::Instant::now();
-    let spawned = Command::new("zenity").args(args(m, parent_xid)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let spawned = command.stdin(Stdio::null()).stdout(theirs).stderr(Stdio::null()).spawn();
+    // The command holds zenity's end of the output: without it the output closes when zenity, and anything it left
+    // running, has ended.
+    drop(command);
     let mut child = match spawned {
         Ok(child) => child,
         Err(e) => return Answer::Unavailable(format!("zenity couldn't start: {e}")),
     };
-    // Read on a thread of its own, so a zenity writing much (GLib's debug output) never waits on a full pipe.
-    let reader = child.stdout.take().map(|mut out| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = out.read_to_string(&mut text);
-            text
-        })
-    });
-    let mut owner = parent_xid.and_then(|parent| u32::try_from(parent).ok()).and_then(|parent| owner::Owner::new(parent, child.id()));
+    if let Some(owner) = &mut owner {
+        owner.watch(child.id());
+    }
+    let stop = |child: &mut std::process::Child, output: output::Output, why: &str| {
+        let _ = child.kill();
+        let _ = child.wait();
+        output.stop();
+        Answer::Unavailable(why.into())
+    };
     let status = loop {
         if closed.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Answer::Unavailable("the box was closed by the app".into());
+            return stop(&mut child, output, "the box was closed by the app");
         }
         if let Some(waiting) = &mut owner {
             if waiting.own() {
                 owner = None;
             } else if started.elapsed() > OWN_WITHIN {
-                log::warn!("zenity's box did not map within {OWN_WITHIN:?}: it stays a window of its own");
-                owner = None;
+                // A box that isn't the app window's own could fall behind it while the app waits: the prompt draws
+                // itself instead.
+                return stop(&mut child, output, "zenity's box wasn't a dialog of the app window in time");
             }
         }
         match child.try_wait() {
@@ -130,11 +158,76 @@ pub(crate) fn run(m: &Message, parent_xid: Option<std::ffi::c_ulong>, closed: &s
             Ok(None) if owner.is_some() => std::thread::sleep(Duration::from_millis(1)),
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Answer::Unavailable(format!("zenity couldn't be waited for: {e}")),
+            Err(e) => return stop(&mut child, output, &format!("zenity couldn't be waited for: {e}")),
         }
     };
-    let output = reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
-    answer(&m.buttons, status.code(), &output, started.elapsed() < crate::portal::TOO_QUICK)
+    let at_once = started.elapsed() < crate::portal::TOO_QUICK;
+    if owner.is_some() {
+        // zenity ended before its box was the app window's own: whatever it answered wasn't asked as the app's.
+        output.stop();
+        return Answer::Unavailable("zenity ended before its box was a dialog of the app window".into());
+    }
+    match output.finish(OUTPUT_WITHIN) {
+        Some(text) => answer(buttons, status.code(), &text, at_once),
+        None => Answer::Unavailable("zenity's output didn't close: something it left running holds it".into()),
+    }
+}
+
+/// How long after zenity ends its output may take to close: at once, unless something zenity left running holds it.
+const OUTPUT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// zenity's output, over a socket pair of the crate's own rather than a pipe, so that reading it can be stopped: a
+/// program zenity leaves running could otherwise hold it open, and a reader with it.
+mod output {
+    use std::io::Read as _;
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    pub(super) struct Output {
+        ours: UnixStream,
+        reader: JoinHandle<String>,
+        /// Says when the reader has read to the end of the output.
+        ended: Receiver<()>,
+    }
+
+    impl Output {
+        /// The output, read on a thread of its own (so a zenity writing much, GLib's debug output, never waits on a
+        /// full buffer), and zenity's end of it.
+        pub(super) fn open() -> std::io::Result<(Output, Stdio)> {
+            let (ours, theirs) = UnixStream::pair()?;
+            let mut reading = ours.try_clone()?;
+            let (sent, ended) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut text = String::new();
+                if reading.read_to_string(&mut text).is_ok() {
+                    let _ = sent.send(());
+                }
+                text
+            });
+            Ok((Output { ours, reader, ended }, Stdio::from(std::os::fd::OwnedFd::from(theirs))))
+        }
+
+        /// The whole output, if it closes `within` the time given; `None` if it doesn't, and the reading stops.
+        pub(super) fn finish(self, within: Duration) -> Option<String> {
+            match self.ended.recv_timeout(within) {
+                Ok(()) => self.reader.join().ok(),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                    self.stop();
+                    None
+                }
+            }
+        }
+
+        /// Stops the reading: the reader's read ends at once, and the thread with it.
+        pub(super) fn stop(self) {
+            let _ = self.ours.shutdown(Shutdown::Read);
+            let _ = self.reader.join();
+        }
+    }
 }
 
 /// How long after zenity starts the crate looks for its box to make it the parent's own.
@@ -169,15 +262,21 @@ mod owner {
     }
 
     impl Owner {
-        /// Watches for zenity's window; `None` without an X server to reach.
-        pub(super) fn new(parent: Window, pid: u32) -> Option<Self> {
-            let (connection, screen) = x11rb::connect(None).ok()?;
+        /// Watches the X server on `display` (`None`: `DISPLAY`) for new windows, before zenity starts; `None` without
+        /// an X server to reach.
+        pub(super) fn new(parent: Window, display: Option<&str>) -> Option<Self> {
+            let (connection, screen) = x11rb::connect(display).ok()?;
             let root = connection.setup().roots.get(screen)?.root;
             let atom = |name: &[u8]| connection.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom);
             let atoms = [atom(b"_NET_WM_PID")?, atom(b"_NET_WM_WINDOW_TYPE")?, atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?];
             let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
             connection.change_window_attributes(root, &watch).ok()?.check().ok()?;
-            Some(Owner { connection, root, atoms, parent, pid, windows: Vec::new() })
+            Some(Owner { connection, root, atoms, parent, pid: 0, windows: Vec::new() })
+        }
+
+        /// The process whose window is the box: zenity's, once started.
+        pub(super) fn watch(&mut self, pid: u32) {
+            self.pid = pid;
         }
 
         /// Takes the X events since the last call and gives zenity's windows the hints; answers whether the box is mapped
@@ -272,6 +371,53 @@ pub(crate) mod tests {
             "the extra button after debug output"
         );
         assert_eq!(answer(&save_question(), Some(1), "Don't Save now\n", false), custom("Cancel"), "another label is no answer");
+    }
+
+    /// A stand-in for zenity: `sh -c script` with the box's arguments taken as `$0` and on.
+    fn stand_in(script: &str, first: &std::path::Path) -> std::process::Command {
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg(script).arg(first);
+        command
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("craft-dialogs-trial-{}-{name}", std::process::id()))
+    }
+
+    /// With an X11 parent the box shows only as a dialog of the parent: when the crate can't reach the X server to make
+    /// it one, zenity isn't started and the prompt draws itself, rather than a box of its own that can fall behind the
+    /// app window while the app waits for it.
+    #[trial]
+    fn a_box_that_cant_be_the_windows_own_never_shows() {
+        let started = scratch("started");
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        // A display no X server answers on (`:59000`, a valid number: x11rb adds 6000 to it for TCP).
+        let answer = run_command(stand_in("touch \"$0\"; exit 0", &started), &save_question(), Some(1), Some(":59000"), &closed);
+        let was_started = started.exists();
+        let _ = std::fs::remove_file(&started);
+        assert!(matches!(answer, Answer::Unavailable(_)), "the prompt draws itself: {answer:?}");
+        assert!(!was_started, "no box was started");
+    }
+
+    /// zenity's answer is read whole when zenity ends, and doesn't wait for a program zenity leaves holding its output:
+    /// that answer comes back while the program still runs, and as `Unavailable` (an output that never closed answers
+    /// nothing, and the prompt draws itself).
+    #[trial]
+    fn an_answer_doesnt_wait_for_what_zenity_leaves_holding_its_output() {
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        let unused = scratch("unused");
+        // Past the crate's `TOO_QUICK`, so status 1 is an answer.
+        let answered = run_command(stand_in("printf 'Don'\\''t Save\\n'; sleep 0.5; exit 1", &unused), &save_question(), None, None, &closed);
+        assert_eq!(answered, Answer::Message(MessageResult::Custom("Don't Save".into())), "zenity's own answer");
+        let pid_file = scratch("holder");
+        let script = "sleep 30 & echo $! > \"$0\"; printf 'Don'\\''t Save\\n'; sleep 0.5; exit 1";
+        let answer = run_command(stand_in(script, &pid_file), &save_question(), None, None, &closed);
+        let holder = std::fs::read_to_string(&pid_file).expect("the holder's pid").trim().to_owned();
+        let _ = std::fs::remove_file(&pid_file);
+        let alive = std::process::Command::new("kill").args(["-0", &holder]).status().is_ok_and(|status| status.success());
+        let _ = std::process::Command::new("kill").arg(&holder).status();
+        assert!(alive, "the answer came back while the holder still ran");
+        assert!(matches!(answer, Answer::Unavailable(_)), "an output that never closed answers nothing: {answer:?}");
     }
 
     /// A zenity that ends otherwise (an error status, a signal), or cancels at once (no display: it ends with Cancel's

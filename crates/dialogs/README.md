@@ -112,7 +112,7 @@ self.dialogs.show_pending(Some(frame));
 | --- | --- | --- |
 | Open, Folder | free-standing panel that doesn't block the window | modal owned by the parent |
 | Save | sheet on the parent window | modal owned by the parent |
-| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's box, a dialog of an X11 parent; with a Wayland parent a window of its own, marked modal |
+| Message | sheet on the parent window | Windows: modal owned by the parent. Linux, BSD: zenity's box, a dialog of an X11 parent in an X11 session; in a Wayland session a window of its own, marked modal |
 
 On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
 shows a panel the user can move away from the window, and the window keeps working. A sheet stays
@@ -131,14 +131,17 @@ On Linux and the BSDs the crate runs zenity for a message box itself, with the a
 passes, because rfd takes any text on zenity's output for the extra button's label: with GLib's
 debug output on (`G_MESSAGES_DEBUG`), Escape and even the default button answer the extra button.
 Here the extra button answers only when zenity's last line is its exact label, and a zenity that
-can't start answers `Unavailable`. zenity 4 can't be attached to another program's window (its
-`--attach` does nothing). With an X11 parent the crate watches for zenity's window and gives it,
-before the window manager takes it on, the hints of a dialog of the parent: `WM_TRANSIENT_FOR` and
-the dialog window type. The window manager then places the box over the parent, keeps it there and
+can't start answers `Unavailable`, as does one whose output a program it left running still holds a
+second after it ended. zenity 4 can't be attached to another program's window (its
+`--attach` does nothing). With an X11 parent in an X11 session the crate watches for zenity's
+window from before zenity starts and gives it, before the window manager takes it on, the hints of
+a dialog of the parent: `WM_TRANSIENT_FOR` and the dialog window type. The window manager then places the box over the parent, keeps it there and
 leaves it off the taskbar (GNOME on Xorg did all three, where `WM_TRANSIENT_FOR` alone, or set after
 the box mapped, left zenity's normal window on the screen's centre with a dash entry of its own).
-With a Wayland parent no protocol names another program's window as the parent, so the box is a
-window of its own, marked modal.
+The box shows only as that dialog: when the crate can't reach the X server, when the box isn't the
+parent's dialog within five seconds, or when zenity ends before it was, it answers `Unavailable`.
+In a Wayland session zenity opens on Wayland, XWayland parents included, and no protocol names
+another program's window as the parent, so the box is a window of its own, marked modal.
 
 The framework's prompts ask through `Files::alert`: the service shows each as a message box, one at
 a time behind any dialog asked before it, where zenity is installed, the session is an X11 one with

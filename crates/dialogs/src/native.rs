@@ -213,7 +213,9 @@ fn x11_window<W: HasWindowHandle>(parent: &W) -> Option<std::ffi::c_ulong> {
 /// Linux and the BSDs: the box is zenity's, run by the crate ([`crate::zenity`]) on a worker.
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
 fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Option<&W>, reply: Reply) -> Shown {
-    let parent_xid = parent.and_then(x11_window);
+    // The box can be the parent's dialog only in an X11 session: in a Wayland one zenity opens on Wayland, an XWayland
+    // parent's included, and its box is a window of its own.
+    let parent_xid = parent.and_then(x11_window).filter(|_| crate::alerts::x11_session(|name| std::env::var_os(name)));
     let close = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let closed = Arc::clone(&close);
     if let Some(worker) = worker(reply) {
