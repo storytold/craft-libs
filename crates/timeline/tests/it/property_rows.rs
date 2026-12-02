@@ -494,6 +494,56 @@ fn a_property_rows_key_names_its_keyed_value_widget() {
     let _ = one(&fixture, "fx.effect.motion");
 }
 
+/// A property row whose value is a field that fills its cell (a text field) keeps its name beside it: the field takes
+/// the value column, where the number of the row above starts, not the name's room.
+#[trial]
+fn a_text_field_value_leaves_its_rows_name_showing() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::property(Some(false), None, None, true), "Scale".to_owned())
+                .automation_key("fx.text.scale"),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(false), None, None, true), "Source Text".to_owned())
+                .automation_key("fx.text.source"),
+        ];
+        let selection = Selection::default();
+        let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .show(ui, |ui, key, cell| match (key, cell) {
+                (key, Cell::Value) if key == RowKey::new(1) => {
+                    NumberField::new("Scale", Bind::given(Some(100.0))).automation_key("fx.text.scale").show(ui);
+                }
+                (key, Cell::Value) if key == RowKey::new(2) => {
+                    craft_ui::text::TextField::new("Source Text", Bind::given(String::from("Lower Third"))).automation_key("fx.text.source").show(ui);
+                }
+                _ => {}
+            });
+    });
+    fixture.room(ROOM).settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let number = one(&fixture, "fx.text.scale");
+    let field = one(&fixture, "fx.text.source");
+    let name = one(&fixture, "fx.text.source.name");
+    assert!(
+        name.rect.width() > 0.0 && name.rect.right() <= field.rect.left(),
+        "the name shows before the field: {:?} then {:?}",
+        name.rect,
+        field.rect
+    );
+    assert!(field.rect.left() >= number.rect.left() - 0.5, "the field starts at the value column: {:?} against {:?}", field.rect, number.rect);
+    assert!(
+        field.rect.width() >= number.rect.width() - 0.5,
+        "the field fills its value cell as the number does: {:?} against {:?}",
+        field.rect,
+        number.rect
+    );
+}
+
 /// A keyed property row's keys sit under the row, each keyed by the tail its host names (`<row>.keyframe.<tail>`),
 /// inside the lane keyed `<row>.lane`, left to right in time order; a key without a tail is keyed by its id.
 #[trial]

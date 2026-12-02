@@ -651,8 +651,20 @@ struct Slots {
 
 /// Places the leading icon (or picture) of `side` and the trailing icon of `trail`, a label `text_width` wide and the
 /// chord of `chord` width after the label, with `gap` between them, in `area` by `spec.align`: the leading part at the
-/// reading start, the trailing icon at the reading end.
+/// reading start, the trailing icon after the label. A face aligned to the reading start (a full-width face that names
+/// an item, as a mixer's effect slot) keeps its trailing icon at the reading end, as a dropdown keeps its arrow,
+/// whatever its label's length or with no label shown.
 fn slots(spec: &FaceSpec<'_>, (side, trail): (f32, f32), gap: f32, text_width: f32, chord: Option<f32>, area: Rect, rtl: bool) -> Slots {
+    if spec.align == HAlign::Start && spec.trail.is_some() {
+        let (end, rest) = Flow::new(area, rtl).take_end(trail);
+        let spec = FaceSpec { trail: None, ..*spec };
+        let gaps = if spec.leads() || !spec.label.is_empty() { gap } else { 0.0 };
+        let (_, rest) = rest.take_end(gaps);
+        let (rest, _) = rest.take_start(f32::INFINITY);
+        let mut slots = slots(&spec, (side, 0.0), gap, text_width, chord, rest, rtl);
+        slots.trail = Some(end);
+        return slots;
+    }
     let width = spec.icons_width(side, trail) + gap * spec.gaps() as f32 + text_width + chord.map_or(0.0, |width| width + gap);
     let lead = lead_offset(spec.align, (area.width() - width).max(0.0));
     let (_, mut rest) = Flow::new(area, rtl).take_start(lead);

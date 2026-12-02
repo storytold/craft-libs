@@ -79,6 +79,8 @@ pub struct ResponsePlotStyle {
     hit: f32,
     /// The room between a label and what it names.
     gap: f32,
+    /// A node's ring.
+    marker: MarkerLook,
 }
 
 /// A plot on the sunken surface with a log-frequency or linear grid, its curve sampled per device column into
@@ -288,6 +290,14 @@ fn caption(draw: &Draw<'_>, run: &TextRun<'_>, place: impl FnOnce(Vec2) -> Pos2)
     let _ = draw.text(Rect::from_min_size(place(size), size), run);
 }
 
+/// Where a node at `center` shows its name `size` large: `reach` from the centre, after the ring, or before it where
+/// after it would pass the end of the plot's `area`.
+fn caption_at(center: Pos2, reach: f32, size: Vec2, area: Rect) -> Rect {
+    let after = center.x + reach;
+    let x = if after + size.x <= area.right() { after } else { center.x - reach - size.x };
+    Rect::from_min_size(pos2(x, center.y - size.y / 2.0), size)
+}
+
 impl ResponsePlot<'_> {
     /// The grid, the diagonal and the labels over the sunken surface.
     fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, map: &Mapper) {
@@ -398,6 +408,9 @@ impl Component for ResponsePlot<'_> {
     fn style(cx: &StyleCx<'_>, _: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
         let hit = cx.tokens.size.control.sm;
+        let mut marker = cx.marker();
+        marker.radius = hit / 2.0;
+        marker.ring_width = cx.focus_look().stroke.width;
         ResponsePlotStyle {
             metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height)),
             focus: cx.focus_look(),
@@ -406,6 +419,7 @@ impl Component for ResponsePlot<'_> {
             inset: hit / 2.0,
             hit,
             gap: cx.tokens.space.gap.inline,
+            marker,
         }
     }
 
@@ -451,17 +465,27 @@ impl Component for ResponsePlot<'_> {
             }
         }
         let mut outputs = Vec::new();
+        let reach = style.marker.radius + style.gap;
+        let ink = cx.resolve(&style.caption.color);
         for node in std::mem::take(&mut self.nodes) {
             let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
-            let center = map.point(map.placed(value.value().copied().as_ref().unwrap_or(&ALL_MIXED)));
-            let rect = Rect::from_center_size(center, Vec2::splat(style.hit));
-            let mut handle = PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap);
+            let before = value.value().copied().unwrap_or(ALL_MIXED);
+            let rect = Rect::from_center_size(map.point(map.placed(&before)), Vec2::splat(style.hit));
+            let shown = cx.env.resolve(&name);
+            let mut handle = PlotHandle::new(name, value, map.clone(), fixed_y);
             handle.step = step;
             let handle = match automation_key {
                 Some(script) => handle.automation_key(script),
                 None => handle,
             };
-            outputs.push(ui.child(key, rect, handle));
+            let output = ui.child(key, rect, handle);
+            // The ring and its name are the plot's to paint, inside the plot, at the value the node's pass ended at:
+            // they agree in every pass of a drag, and the node's own rect stays its ring's hit square.
+            let center = map.point(map.placed(output.edit.value().unwrap_or(&before)));
+            let draw = ui.draw();
+            caption(&draw, &label(shown.as_str(), style.caption.role, ink), |size| caption_at(center, reach, size, map.area).min);
+            draw.marker(&style.marker, &Marker::hollow(center).selected(on));
+            outputs.push(output);
         }
         self.outputs = outputs;
     }
@@ -576,7 +600,7 @@ impl Outcome for NodeOutput {
 /// The value of a node whose point is not shown: both axes mixed.
 const ALL_MIXED: [Mixed<f64>; 2] = [Mixed::Mixed, Mixed::Mixed];
 
-/// The style of a node's ring.
+/// The style of a node's hit square.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 struct PlotHandleStyle {
@@ -584,12 +608,10 @@ struct PlotHandleStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    /// The ring.
-    marker: MarkerLook,
 }
 
-/// The ring of one [`PlotNode`], shown by its plot: it holds the node's binding, so each node keeps its own value and
-/// gesture. Not for use on its own.
+/// The hit square of one [`PlotNode`], shown by its plot: it holds the node's binding, so each node keeps its own value
+/// and gesture; the plot paints its ring and name. Not for use on its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(unregistered)]
 struct PlotHandle<'a> {
@@ -597,10 +619,6 @@ struct PlotHandle<'a> {
     common: Common,
     value: Bind<'a, [Mixed<f64>; 2]>,
     map: Mapper,
-    name: Label,
-    caption: TextLook,
-    gap: f32,
-    on: bool,
     fixed_y: bool,
     step: Option<[f64; 2]>,
     wheel: i32,
@@ -608,11 +626,9 @@ struct PlotHandle<'a> {
 }
 
 impl<'a> PlotHandle<'a> {
-    /// The ring named `label` editing `value` over `map`.
-    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool, caption: TextLook, gap: f32) -> Self {
-        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, step: None, wheel: 0, toggled: false }
-            .label(label)
-            .ltr_axis()
+    /// The node named `label` editing `value` over `map`.
+    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, fixed_y: bool) -> Self {
+        PlotHandle { common: Common::new(), value, map, fixed_y, step: None, wheel: 0, toggled: false }.label(label).ltr_axis()
     }
 
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
@@ -664,10 +680,7 @@ impl Component for PlotHandle<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PlotHandleStyleKey) -> PlotHandleStyle {
         let hit = cx.tokens.size.control.sm;
-        let mut marker = cx.marker();
-        marker.radius = hit / 2.0;
-        marker.ring_width = cx.focus_look().stroke.width;
-        PlotHandleStyle { metrics: Metrics::new().min_size(Vec2::splat(hit)), focus: cx.focus_look(), marker }
+        PlotHandleStyle { metrics: Metrics::new().min_size(Vec2::splat(hit)), focus: cx.focus_look() }
     }
 
     fn sense(&self) -> Sense {
@@ -762,21 +775,6 @@ impl Component for PlotHandle<'_> {
             PlotAxis::Linear(_) => words.linear_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
         };
         access.numeric(Numeric::new(x, self.map.x.range()).step(STEP_SHARE).text(text));
-    }
-
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let center = self.map.point(self.map.placed(cx.value().unwrap_or(&ALL_MIXED)));
-        let draw = ui.draw();
-        let name = cx.env.resolve(&self.name);
-        let run = label(name.as_str(), self.caption.role, cx.resolve(&self.caption.color));
-        let reach = cx.style.marker.radius + self.gap;
-        let area = self.map.area;
-        caption(&draw, &run, |size| {
-            let right = center.x + reach;
-            let x = if right + size.x <= area.right() { right } else { center.x - reach - size.x };
-            pos2(x, center.y - size.y / 2.0)
-        });
-        draw.marker(&cx.style.marker, &Marker::hollow(center).selected(self.on));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {

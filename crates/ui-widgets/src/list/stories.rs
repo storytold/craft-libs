@@ -1,8 +1,8 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace,
-    TrailingPart,
+    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize,
+    TrailingFace, TrailingPart,
 };
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;

@@ -67,6 +67,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         size: step.size,
         variant: step.variant,
         selected: common.selected,
+        live: common.live,
         keeps_name: common.keeps_name,
         access_key: common.access_key,
         default_stop: common.default_stop,

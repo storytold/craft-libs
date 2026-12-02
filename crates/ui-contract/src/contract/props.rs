@@ -41,6 +41,19 @@ pub struct Common {
     pub(crate) sizing: Option<Sizing>,
     /// The stable script name of the component's node (`Props::automation_key`).
     pub(crate) automation_key: Option<std::sync::Arc<str>>,
+    /// `Props::live`.
+    pub(crate) live: Live,
+}
+
+/// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
+/// A field-like control's frame draws `Recording` as the failure-colour edge, and its node says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Live {
+    /// Nothing writes the value as it plays.
+    #[default]
+    Idle,
+    /// The value is being written as it plays.
+    Recording,
 }
 
 impl Common {
@@ -67,6 +80,7 @@ impl Common {
             ltr_axis: false,
             sizing: None,
             automation_key: None,
+            live: Live::Idle,
         }
     }
 }
@@ -154,6 +168,12 @@ pub trait Props: Meta + Sized {
     /// Marks the component selected, outside a collection.
     fn selected(mut self, on: bool) -> Self {
         self.common_mut(Internal::new()).selected = Some(on);
+        self
+    }
+
+    /// Whether the component's value is being written live, as it plays (`Live`).
+    fn live(mut self, live: Live) -> Self {
+        self.common_mut(Internal::new()).live = live;
         self
     }
 
@@ -251,6 +271,8 @@ pub struct Resolved<'p> {
     pub variant: Variant,
     /// `Common.selected`.
     pub selected: Option<bool>,
+    /// `Common.live`.
+    pub live: Live,
     /// Read by the label-scope patch: the name stays and the field label describes.
     pub(crate) keeps_name: bool,
     /// `Common.access_key`.
