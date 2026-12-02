@@ -17,6 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(crate) mod crop_grid_cell;
 pub(crate) mod crop_overlay_line_look;
 
 // Real input through the canvas: a frame per event batch, the view and the shown options held by the rig.

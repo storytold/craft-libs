@@ -620,8 +620,8 @@ impl CropGuide {
     }
 
     /// The guide's polylines for a frame `w` x `h` screen points, in its unit square (0..1 along its top edge, 0..1
-    /// down its left edge), so one geometry maps onto an upright or a turned frame. The Grid guide has cells of
-    /// about `grid_step` points and at most `grid_max` lines per axis. `orientation` is taken modulo
+    /// down its left edge), so one geometry maps onto an upright or a turned frame. The Grid guide has square cells of
+    /// `grid_step` points centred in the frame as [`turn_grid`] lays them out, and at most `grid_max` lines per axis. `orientation` is taken modulo
     /// [`orientations`](Self::orientations). Sizes under 1 point or not finite give no lines.
     pub fn guides(self, orientation: u8, w: f64, h: f64, grid_step: f64, grid_max: usize) -> Vec<Vec<Point>> {
         if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 {
@@ -633,19 +633,13 @@ impl CropGuide {
             Self::Thirds => cross(&[1.0 / 3.0, 2.0 / 3.0]),
             Self::GoldenRatio => cross(&[1.0 - INV_PHI, INV_PHI]),
             Self::Grid => {
-                let axis = |len: f64, vertical: bool| -> Vec<Vec<[f64; 2]>> {
-                    // Square cells of about `grid_step` on screen, at most `grid_max` lines per axis.
-                    let n = ((len / grid_step.max(1.0)) as usize).clamp(2, grid_max.max(2));
-                    (1..n)
-                        .map(|i| {
-                            let f = i as f64 / n as f64;
-                            if vertical { seg([f, 0.0], [f, 1.0]) } else { seg([0.0, f], [1.0, f]) }
-                        })
-                        .collect()
-                };
-                let mut v = axis(w, true);
-                v.extend(axis(h, false));
-                v
+                // Square cells of `grid_step` on screen laid out as the turn grid's: counted from the frame's centre,
+                // none on the outline. A frame that would take more than `grid_max` lines on a side gets cells of a
+                // whole number of steps, the same on both axes so they stay square.
+                let step = grid_step.max(1.0);
+                let most = w.max(h) / step / grid_max.max(1) as f64;
+                let step = step * most.ceil().max(1.0);
+                turn_grid(w, h, step, Rect::new(0.0, 0.0, w, h)).into_iter().map(|l| l.into_iter().map(|p| [p.x, p.y]).collect()).collect()
             }
             Self::Diagonal => {
                 // 45 degrees on screen from each corner until the line meets the far edge.

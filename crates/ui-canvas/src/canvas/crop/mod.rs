@@ -80,7 +80,7 @@ pub struct CropStyle {
     arm: f32,
     /// How far the focus line sits outside the frame.
     focus_gap: f32,
-    /// How far the Grid guide's cells are apart.
+    /// The side of the Grid guide's and the turn grid's square cells: 48 points.
     grid_step: f32,
 }
 
@@ -617,7 +617,7 @@ impl Component for CropOverlay<'_> {
             reach,
             arm: tokens.size.icon.sm,
             focus_gap: tokens.stroke.thick,
-            grid_step: tokens.size.handle.md * 2.0,
+            grid_step: tokens.size.handle.md * 6.0,
         }
     }
 
