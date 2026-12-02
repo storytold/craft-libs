@@ -32,6 +32,8 @@ pub(crate) struct ParaInfo {
     pub para: ParaKey,
     /// The paragraph's own pictures, in order (not those of its text boxes).
     pub pics: Vec<Pic>,
+    /// Its list and level, as numbered (`None` without numbering of its own).
+    pub numbering: Option<(u32, u8)>,
 }
 
 /// A picture of a paragraph.
@@ -152,7 +154,7 @@ fn para_info(doc: &Document, p: &Paragraph) -> ParaInfo {
             chars.push((ch, rc.clone()));
         }
     }
-    ParaInfo { chars, para: para_key(&rp, mark_size), pics: pics(doc, p) }
+    ParaInfo { chars, para: para_key(&rp, mark_size), pics: pics(doc, p), numbering: p.props.numbering.map(|n| (n.num, n.level)) }
 }
 
 /// The pictures of paragraph `p` (tracked deletions left out).
@@ -434,7 +436,7 @@ impl HeaderEdit {
         // patches
         let fields = |c: &ResolvedChar| {
             format!(
-                "{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}",
+                "{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{:?}|{}|{:?}",
                 c.font,
                 east(c),
                 c.size,
@@ -443,7 +445,8 @@ impl HeaderEdit {
                 c.underline,
                 c.strike,
                 c.double_strike,
-                color(c.color),
+                // the colour as the model has it: automatic and black write differently
+                c.color,
                 shade(c),
                 c.vert_align
             )
@@ -609,16 +612,25 @@ impl HeaderEdit {
                 "breakSetting" => {
                     // keep with next, keep lines together, page break before, widow and orphan
                     // control, and whether Korean words may break
-                    let flags = |k: &ParaKey| (k.keep_next, k.keep_lines, k.page_break_before, k.widow, k.break_words);
-                    (flags(before) != flags(after)).then(|| {
-                        let b = |v: bool| if v { "1" } else { "0" };
-                        let words = if after.break_words { "BREAK_WORD" } else { "KEEP_WORD" };
-                        let t = set_attr(tag, "keepWithNext", b(after.keep_next));
-                        let t = set_attr(&t, "keepLines", b(after.keep_lines));
-                        let t = set_attr(&t, "pageBreakBefore", b(after.page_break_before));
-                        let t = set_attr(&t, "widowOrphan", b(after.widow));
-                        set_attr(&t, "breakNonLatinWord", words)
-                    })
+                    // (each one that changed: the others stay as the source wrote them, or left out)
+                    let b = |v: bool| if v { "1" } else { "0" };
+                    let mut t = tag.to_string();
+                    if before.keep_next != after.keep_next {
+                        t = set_attr(&t, "keepWithNext", b(after.keep_next));
+                    }
+                    if before.keep_lines != after.keep_lines {
+                        t = set_attr(&t, "keepLines", b(after.keep_lines));
+                    }
+                    if before.page_break_before != after.page_break_before {
+                        t = set_attr(&t, "pageBreakBefore", b(after.page_break_before));
+                    }
+                    if before.widow != after.widow {
+                        t = set_attr(&t, "widowOrphan", b(after.widow));
+                    }
+                    if before.break_words != after.break_words {
+                        t = set_attr(&t, "breakNonLatinWord", if after.break_words { "BREAK_WORD" } else { "KEEP_WORD" });
+                    }
+                    (t != tag).then_some(t)
                 }
                 _ => None,
             };
@@ -784,7 +796,11 @@ impl HeaderEdit {
         if !made.is_empty() {
             self.place_lists(&mut made, &mut edits);
         }
-        Some(apply(&self.text, &edits))
+        let out = apply(&self.text, &edits);
+        Some(crate::write::bind_prefixes(
+            out,
+            &[(self.hh.as_str(), "http://www.hancom.co.kr/hwpml/2011/head"), ("hc", "http://www.hancom.co.kr/hwpml/2011/core")],
+        ))
     }
 
     /// Lists `made` put into the header's refList, each before the first list the format gives
@@ -906,16 +922,26 @@ mod tests {
     fn a_paragraph_variant_carries_its_break_settings() {
         let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:paraProperties itemCnt="1"><hh:paraPr id="1"><hh:align horizontal="LEFT"/><hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
         let doc = craft_wordmodel::Document::from_text("x");
-        let before = crate::write::new::para_key(&doc.styles.resolve_para(&craft_wordmodel::ParaProps::default()), 10.0);
-        let after = crate::write::new::ParaKey { keep_next: true, keep_lines: true, page_break_before: true, widow: true, ..before.clone() };
-        let mut h = HeaderEdit::new(head.to_string());
-        let id = h.para_variant("1", &before, &after).unwrap().0;
-        let out = h.finish().unwrap();
-        let shape = &out[out.find(&format!("<hh:paraPr id=\"{id}\"")).unwrap()..];
-        let setting = &shape[shape.find("<hh:breakSetting").unwrap()..];
-        let setting = &setting[..setting.find("/>").unwrap()];
+        let doc_key = crate::write::new::para_key(&doc.styles.resolve_para(&craft_wordmodel::ParaProps::default()), 10.0);
+        // as the source shape says
+        let before = crate::write::new::ParaKey { keep_next: false, keep_lines: false, page_break_before: false, widow: false, ..doc_key };
+        let setting_of = |after: &crate::write::new::ParaKey| {
+            let mut h = HeaderEdit::new(head.to_string());
+            let id = h.para_variant("1", &before, after).unwrap().0;
+            let out = h.finish().unwrap();
+            let shape = &out[out.find(&format!("<hh:paraPr id=\"{id}\"")).unwrap()..];
+            let setting = &shape[shape.find("<hh:breakSetting").unwrap()..];
+            setting[..setting.find("/>").unwrap()].to_string()
+        };
+        let all =
+            setting_of(&crate::write::new::ParaKey { keep_next: true, keep_lines: true, page_break_before: true, widow: true, ..before.clone() });
         for attr in [r#"keepWithNext="1""#, r#"keepLines="1""#, r#"pageBreakBefore="1""#, r#"widowOrphan="1""#] {
-            assert!(setting.contains(attr), "{attr} in {setting}");
+            assert!(all.contains(attr), "{attr} in {all}");
+        }
+        // one changed: the others as the source wrote them
+        let one = setting_of(&crate::write::new::ParaKey { keep_next: true, ..before.clone() });
+        for attr in [r#"keepWithNext="1""#, r#"keepLines="0""#, r#"pageBreakBefore="0""#, r#"widowOrphan="0""#, r#"breakNonLatinWord="KEEP_WORD""#] {
+            assert!(one.contains(attr), "{attr} in {one}");
         }
     }
 
@@ -989,6 +1015,28 @@ mod tests {
         let out = h.finish().unwrap();
         let shape = &out[out.find(&format!("<hh:charPr id=\"{from_plain}\"")).unwrap()..];
         assert!(shape[..shape.find("</hh:charPr>").unwrap()].contains("<hh:bold"), "{shape}");
+    }
+    /// A change from automatic text colour and one from explicit black, to the same black, are
+    /// different patches: the first writes `textColor`. Before, both colours keyed as black, and
+    /// the first reused the second's variant without the colour.
+    #[test]
+    fn automatic_and_black_text_key_apart() {
+        let head = r##"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:charProperties itemCnt="1"><hh:charPr id="1" height="1000"></hh:charPr></hh:charProperties></hh:refList></hh:head>"##;
+        let doc = craft_wordmodel::Document::from_text("x");
+        let plain = doc.styles.resolve_char(None, &craft_wordmodel::CharProps::default());
+        let black = |size: f32| craft_wordmodel::resolve::ResolvedChar {
+            size,
+            color: craft_wordmodel::TextColor::Rgb(craft_wordmodel::Rgb(0, 0, 0)),
+            ..plain.clone()
+        };
+        let auto10 = craft_wordmodel::resolve::ResolvedChar { size: 10.0, color: craft_wordmodel::TextColor::Auto, ..plain.clone() };
+        let mut h = HeaderEdit::new(head.to_string());
+        let sized = h.char_variant("1", &black(10.0), &black(12.0)).unwrap();
+        let coloured = h.char_variant("1", &auto10, &black(12.0)).unwrap();
+        assert_ne!(sized, coloured);
+        let out = h.finish().unwrap();
+        let shape = &out[out.find(&format!("<hh:charPr id=\"{coloured}\"")).unwrap()..];
+        assert!(shape[..shape.find('>').unwrap()].contains("textColor"), "{shape}");
     }
     /// Two paragraphs of one shape with a margin of one character, at 20 and 10 pt (20 and 10 pt
     /// of margin), both given a 20 pt margin: the second writes its margin, the first needs no

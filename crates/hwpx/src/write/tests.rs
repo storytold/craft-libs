@@ -71,12 +71,13 @@ fn new_hwpx_hangul_takes_the_callers_font() {
             let list = head.iter("hh:fontface").find(|f| f.get("lang") == Some(lang)).expect("the fonts");
             list.iter("hh:font").find(|f| f.get("id") == Some(id)).and_then(|f| f.get("face")).expect("the font").to_string()
         };
-        (face("HANGUL", "hangul"), face("LATIN", "latin"))
+        (face("HANGUL", "hangul"), face("LATIN", "latin"), face("HANJA", "hanja"), face("JAPANESE", "japanese"))
     };
-    let (hangul, latin) = hangul_face(Some(|_| Some("Hangul Stand-in".into())));
+    let (hangul, latin, hanja, japanese) = hangul_face(Some(|_| Some("Hangul Stand-in".into())));
     assert_eq!(hangul, "Hangul Stand-in");
     assert_ne!(latin, hangul, "only the Hangul slot takes it");
-    let (hangul, latin) = hangul_face(None);
+    assert_eq!((hanja.as_str(), japanese.as_str()), (latin.as_str(), latin.as_str()), "hanja and Japanese keep the run's font");
+    let (hangul, latin, _, _) = hangul_face(None);
     assert_eq!(hangul, latin);
 }
 
@@ -504,14 +505,173 @@ fn new_hwpx_writes_offsets_before_their_anchor_as_hancom_does() {
     let (bytes, _) = new_hwpx(&doc).unwrap();
     let sec = xml::parse(zip_part(&bytes, "Contents/section0.xml").as_bytes(), false).unwrap();
     let pos = sec.iter("hp:pos").next().expect("the shape's place");
-    for k in ["horzOffset", "vertOffset"] {
-        assert!(pos.get(k).is_some_and(|v| v.parse::<u32>().is_ok()), "{k} unsigned: {:?}", pos.get(k));
-    }
+    // -20 pt and -30 pt in HWPUNIT, as 32-bit two's complement
+    assert_eq!(pos.get("horzOffset"), Some((-2000i32 as u32).to_string().as_str()));
+    assert_eq!(pos.get("vertOffset"), Some((-3000i32 as u32).to_string().as_str()));
     assert_eq!(pos.get("flowWithText"), Some("0"), "not held at the paragraph's top");
     let back = crate::read(&bytes).unwrap();
     let f = back.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).find_map(|o| match o {
         InlineObject::Shape { float, .. } => Some(float.clone()),
         _ => None,
     });
-    assert!(f.is_some_and(|f| f.x < 0.0 && f.y < 0.0), "read back before its anchor");
+    assert!(f.as_ref().is_some_and(|f| (f.x + 20.0).abs() < 0.01 && (f.y + 30.0).abs() < 0.01), "read back where it was: {f:?}");
+}
+
+/// Characters XML 1.0 has no place for (U+0000 in a title, other C0 controls in text) are left
+/// out of the parts. Before, a NUL in the title went into `content.hpf`, which then didn't parse.
+#[test]
+fn new_hwpx_leaves_out_characters_xml_cannot_hold() {
+    let mut doc = craft_wordmodel::Document::from_text("가\u{1}나");
+    doc.core.title = "제목\u{0}".into();
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    for part in ["Contents/content.hpf", "Contents/section0.xml"] {
+        let xml = zip_part(&bytes, part);
+        assert!(!xml.chars().any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')), "{part}");
+        assert!(xml::parse(xml.as_bytes(), false).is_ok(), "{part} parses");
+    }
+    assert!(crate::read(&bytes).unwrap().core.title.starts_with("제목"));
+}
+
+/// A paragraph that doesn't say whether Hangul words wrap whole (one from another format, or a
+/// new one) is written breaking them between syllables, as the model has it and an app lays it
+/// out; one that says so keeps what it says. Before, unset was written as wrapping whole, and
+/// the document's lines broke otherwise in Hancom than where it was edited.
+#[test]
+fn new_hwpx_writes_hangul_word_wrapping_as_the_model_has_it() {
+    use craft_wordmodel::{CharProps, Paragraph, para_block};
+    let para = |text: &str, keep: Option<bool>| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        p.props.keep_hangul_words = keep;
+        para_block(p)
+    };
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.body = vec![para("비어 있음", None), para("어절", Some(true)), para("글자", Some(false))];
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let back = crate::read(&bytes).unwrap();
+    let keep: Vec<Option<bool>> = back.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.keep_hangul_words).collect();
+    assert_eq!(keep, [Some(false), Some(true), Some(false)]);
+}
+
+/// A mirrored picture is written mirrored by its drawing matrices as well as its hp:flip, as
+/// Hancom's viewer mirrors it only by the matrices (2026-11-25): the scale matrix is negative on
+/// that axis and the translation moves it back by its width. Before, only hp:flip said so.
+#[test]
+fn new_hwpx_mirrors_a_picture_in_its_matrices() {
+    use craft_wordmodel::{
+        CharProps, InlineObject, Paragraph,
+        para::{Float, Wrap},
+        para_block,
+    };
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(1u32.to_be_bytes());
+    png.extend(1u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0]);
+    let mut float = Float { wrap: Wrap::InFrontOfText, ..Float::default() };
+    float.set_spin(craft_wordmodel::geom::Spin::new(0.0, true, false));
+    let pic =
+        InlineObject::Image { media: "p.png".into(), w: 40.0, h: 20.0, alt: String::new(), float, crop: [0.0; 4], fx: Default::default(), ole: None };
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.media.insert("p.png".into(), std::sync::Arc::new(png));
+    let mut p = Paragraph::with_text("x", CharProps::default());
+    p.insert_object(0, pic, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let sec = xml::parse(zip_part(&bytes, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let pic = sec.iter("hp:pic").next().expect("the picture");
+    assert_eq!(pic.find("hp:flip").and_then(|f| f.get("horizontal")), Some("1"));
+    let ri = pic.find("hp:renderingInfo").expect("renderingInfo");
+    let num = |m: &str, k: &str| -> f64 { ri.find(m).and_then(|e| e.get(k)).and_then(|v| v.parse().ok()).unwrap_or(f64::NAN) };
+    assert!(num("hc:scaMatrix", "e1") < 0.0, "scaled by -1 across");
+    assert!(num("hc:scaMatrix", "e5") > 0.0, "not down");
+    assert_eq!(num("hc:transMatrix", "e3"), 4000.0, "moved back by its width");
+    let back = crate::read(&bytes).unwrap();
+    let flipped = back.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).find_map(|o| match o {
+        InlineObject::Image { float, .. } => Some(float.flip_h),
+        _ => None,
+    });
+    assert!(flipped.is_some(), "read back");
+}
+
+/// A turned group is written upright and reported. Written turned (as a picture is), Hancom's
+/// viewer turned its frame but stretched its members into it unturned (2026-11-25).
+#[test]
+fn new_hwpx_writes_a_turned_group_upright_and_says_so() {
+    use craft_wordmodel::{
+        CharProps, InlineObject, Paragraph,
+        para::{Float, GroupChild, ShapeKind, Wrap},
+        para_block,
+    };
+    let rect = InlineObject::Shape {
+        kind: ShapeKind::Rectangle,
+        w: 40.0,
+        h: 20.0,
+        fill: None,
+        stroke: Some(craft_wordmodel::props::Rgb(0, 0, 0)),
+        stroke_width: 1.0,
+        float: Float::default(),
+        story: None,
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    let mut float = Float { wrap: Wrap::InFrontOfText, ..Float::default() };
+    float.set_spin(craft_wordmodel::geom::Spin::new(90.0, false, false));
+    let group = InlineObject::Group {
+        w: 80.0,
+        h: 20.0,
+        float,
+        ch_w: 80.0,
+        ch_h: 20.0,
+        children: vec![GroupChild { x: 0.0, y: 0.0, obj: rect.clone() }, GroupChild { x: 40.0, y: 0.0, obj: rect }],
+        canvas: None,
+    };
+    let mut doc = craft_wordmodel::Document::from_text("");
+    let mut p = Paragraph::with_text("x", CharProps::default());
+    p.insert_object(0, group, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let (bytes, report) = new_hwpx(&doc).unwrap();
+    assert!(report.skipped.iter().any(|s| s.contains("turned groups")), "{report:?}");
+    let sec = xml::parse(zip_part(&bytes, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let c = sec.iter("hp:container").next().expect("the group");
+    assert_eq!(c.find("hp:rotationInfo").and_then(|r| r.get("angle")), Some("0"), "upright");
+    let sz = c.find("hp:sz").expect("its size");
+    assert_eq!((sz.get("width"), sz.get("height")), (Some("8000"), Some("2000")), "its own size, not a turned box");
+}
+
+/// A memo's time is written as the instant it names: with an offset, moved to UTC; without one,
+/// taken as UTC. Before, the offset was dropped (09:00 at +09:00 written as 09:00 UTC).
+#[test]
+fn memo_times_take_their_offset() {
+    let at = super::new::filetime;
+    assert_eq!(at("2025-01-02T03:04:05+09:00"), at("2025-01-01T18:04:05Z"));
+    assert_eq!(at("2025-01-01T18:04:05"), at("2025-01-01T18:04:05Z"), "no offset: UTC");
+    assert!(at("2025-01-01T18:04:05.5Z") > at("2025-01-01T18:04:05Z"), "fractions of a second count");
+    assert_eq!(at("1601-01-01T00:00:00Z"), Some(0));
+    assert_eq!(at("no date"), None);
+}
+
+/// With even and odd headers on, a section's default header is written for odd pages only, as
+/// the model shows it (even pages without a header of their own show none). Before, it was
+/// written for both.
+#[test]
+fn new_hwpx_writes_a_default_header_for_odd_pages_with_even_and_odd_headers() {
+    use craft_wordmodel::{CharProps, Paragraph, PartKind, para_block};
+    let mut doc = craft_wordmodel::Document::from_text("본문");
+    let id = doc.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("머리말", CharProps::default()))]);
+    doc.last_section.headers.default = Some(id);
+    doc.settings.even_odd_headers = true;
+    let (bytes, _) = new_hwpx(&doc).unwrap();
+    let sec = xml::parse(zip_part(&bytes, "Contents/section0.xml").as_bytes(), false).unwrap();
+    let header = sec.iter("hp:header").next().expect("the header");
+    assert_eq!(header.get("applyPageType"), Some("ODD"));
+}
+
+/// A border of width 0, which the model draws (at the thinnest width), is written as a line,
+/// not as none. Before, only borders taking room were written.
+#[test]
+fn a_drawn_border_of_width_zero_is_written() {
+    let b = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::Single, width: 0.0, ..Default::default() };
+    assert_ne!(super::new::side(Some(b)).0, "NONE");
+    let none = craft_wordmodel::props::Border { style: craft_wordmodel::props::BorderStyle::None, width: 1.0, ..Default::default() };
+    assert_eq!(super::new::side(Some(none)).0, "NONE");
 }

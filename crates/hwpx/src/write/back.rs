@@ -1023,6 +1023,10 @@ impl Job<'_> {
     fn restyle_para(&mut self, m: Mark) {
         let Some(st) = self.style.as_mut() else { return };
         let (Some(b), Some(a)) = (st.before.paras.get(&m), st.after.paras.get(&m)) else { return };
+        if b.numbering != a.numbering {
+            // a paragraph put in another list or at another level isn't written yet: said so
+            self.report.skipped.push("a paragraph's list or list level: not written".into());
+        }
         if b.para == a.para {
             return;
         }
@@ -1288,6 +1292,10 @@ impl Job<'_> {
             return Some(if self.pictures { self.table_pictures(xml, media) } else { xml });
         };
         let data = doc.media.get(media)?;
+        if crate::write::new::image_kind(data).is_none() {
+            self.report.skipped.push("a picture in a format other than PNG, JPEG, GIF, BMP, WMF, EMF, WebP or TIFF: not written".into());
+            return None;
+        }
         let item = format!("image{}", self.next_image);
         let (xml, ext, mime, left_out) = crate::write::new::picture_alone(doc, o, &item, 1000 + self.media.len())?;
         self.report.skipped.extend(left_out);
@@ -1332,6 +1340,10 @@ impl Job<'_> {
         if !self.pictures {
             return self.skip(m, "a picture was added, changed or removed; pictures are not written to this format yet");
         }
+        if b.pics.len().max(a.pics.len()) > MAX_MATCHED_PICTURES {
+            // past what is matched one against another: not written rather than half written
+            return self.skip(m, "a paragraph of more than 256 pictures changed; its picture edits are not written");
+        }
         let (before, after) = (b.pics.clone(), a.pics.clone());
         let Some(sec) = self.sections.get(m.1) else { return };
         let Some(&p) = sec.paras.get(m.2) else { return };
@@ -1344,6 +1356,8 @@ impl Job<'_> {
         let pairs: Vec<(Option<usize>, Option<usize>)> =
             if before.len() == after.len() { (0..before.len()).map(|k| (Some(k), Some(k))).collect() } else { match_pictures(&before, &after) };
         let mut edits: Vec<Edit> = Vec::new();
+        // pictures opening an empty paragraph at its start, ahead of edits made before
+        let mut front: Vec<Edit> = Vec::new();
         let mut moved = false;
         // the last picture kept: where it ends, and the text before it now
         let mut kept: Option<(usize, usize)> = None;
@@ -1383,6 +1397,8 @@ impl Job<'_> {
                     let (at, cpr) = new_run_place(sec, p, at_start);
                     let run = format!("<{pfx}:run charPrIDRef=\"{cpr}\">{}</{pfx}:run>", sec.fragment(&xml), pfx = sec.pfx);
                     match open_empty(sec, p) {
+                        // (one at the start goes before the paragraph's new text: see `merge_opened_tags`)
+                        Some((s, close)) if at_start => front.push((s, s + 2, format!(">{run}{close}"))),
                         Some((s, close)) => edits.push((s, s + 2, format!(">{run}{close}"))),
                         None => edits.push((at, at, run)),
                     }
@@ -1394,12 +1410,13 @@ impl Job<'_> {
             self.skip(m, "a picture added inside a line was put at the end of its paragraph");
         }
         let Some(sec) = self.sections.get(m.1) else { return };
-        if !edits.is_empty()
+        if (!edits.is_empty() || !front.is_empty())
             && let Some(seg) = sec.kids(p, Some("linesegarray")).first().and_then(|&s| sec.node(s))
         {
             edits.push((seg.start, seg.end, String::new())); // Hancom lays the lines out again
         }
         if let Some(e) = self.edits.get_mut(m.1) {
+            e.splice(0..0, front);
             e.extend(edits);
         }
     }
@@ -1449,8 +1466,11 @@ impl Job<'_> {
 /// The run children that are pictures, drawings or groups: what `restyle`'s pictures are.
 const DRAWING_TAGS: [&str; 11] = ["pic", "rect", "ellipse", "line", "arc", "polygon", "curve", "container", "connectLine", "ole", "textart"];
 
+/// Most pictures of a paragraph matched one against another on a save.
+const MAX_MATCHED_PICTURES: usize = 256;
+
 fn match_pictures(before: &[crate::write::restyle::Pic], after: &[crate::write::restyle::Pic]) -> Vec<(Option<usize>, Option<usize>)> {
-    let (n, m) = (before.len().min(256), after.len().min(256));
+    let (n, m) = (before.len().min(MAX_MATCHED_PICTURES), after.len().min(MAX_MATCHED_PICTURES));
     let same = |i: usize, j: usize| before.get(i).zip(after.get(j)).is_some_and(|(x, y)| x.data == y.data);
     // longest common subsequence of the images
     let mut t = vec![vec![0usize; m + 1]; n + 1];
@@ -1544,6 +1564,18 @@ fn word_char(c: char) -> bool {
 }
 
 /// A copied paragraph start tag for a new paragraph: no page or column break, the usual id.
+/// The length of `name = "1"` (either quote, spaces around `=`) at the start of `rest`, if that
+/// is how it starts.
+fn set_flag_len(rest: &str, name: &str) -> Option<usize> {
+    let after = rest.strip_prefix(name)?;
+    let eq = after.trim_start().strip_prefix('=')?;
+    let value = eq.trim_start();
+    let q = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let inner = value.get(1..)?;
+    inner.strip_prefix('1')?.strip_prefix(q)?;
+    Some(rest.len() - inner.len() + 2)
+}
+
 fn new_start_tag(tag: &str) -> String {
     let mut out = String::with_capacity(tag.len());
     let mut i = 0;
@@ -1561,9 +1593,14 @@ fn new_start_tag(tag: &str) -> String {
                 }
                 continue;
             }
-            if let Some(name) = ["pageBreak", "columnBreak"].iter().find(|n| rest.starts_with(&format!("{n}=\"1\""))) {
-                out.push_str(&format!("{name}=\"0\""));
-                i += name.len() + 4;
+            // a break set however the attribute is written (`pageBreak = '1'`) is cleared,
+            // its spelling kept
+            if let Some(len) = ["pageBreak", "columnBreak"].iter().find_map(|n| set_flag_len(rest, n)) {
+                let flag = rest.get(..len).unwrap_or("");
+                out.push_str(flag.get(..len - 2).unwrap_or(""));
+                out.push('0');
+                out.push_str(flag.get(len - 1..).unwrap_or(""));
+                i += len;
                 continue;
             }
             if let Some(v) = rest.strip_prefix("id=\"")
@@ -1601,6 +1638,61 @@ pub(crate) fn apply(text: &str, edits: &[Edit]) -> String {
     out
 }
 
+/// `doc` with each block that appears more than once in it (a block copied by sharing it, as
+/// `Arc::clone` does) made a block of its own; `None` when no block is shared. Paragraphs are
+/// known by their address while lined up with the file ([`crate::write::marks`]), so a shared
+/// copy read as the block it was copied from, and was neither matched nor written.
+fn unshared(doc: &Document) -> Option<Document> {
+    use craft_wordmodel::{Block, Blocks};
+    use std::sync::Arc;
+    const DEPTH: usize = 32;
+    fn shares(blocks: &Blocks, seen: &mut HashSet<*const Block>, depth: usize) -> bool {
+        let mut any = false;
+        for b in blocks {
+            any |= !seen.insert(Arc::as_ptr(b));
+            if let Block::Table(t) = &**b
+                && depth < DEPTH
+            {
+                for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
+                    any |= shares(&c.blocks, seen, depth + 1);
+                }
+            }
+        }
+        any
+    }
+    fn unshare(blocks: &mut Blocks, seen: &mut HashSet<*const Block>, depth: usize) {
+        for b in blocks.iter_mut() {
+            if !seen.insert(Arc::as_ptr(b)) {
+                *b = Arc::new((**b).clone());
+                seen.insert(Arc::as_ptr(b));
+            }
+            if matches!(&**b, Block::Table(_))
+                && depth < DEPTH
+                && let Block::Table(t) = Arc::make_mut(b)
+            {
+                for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    unshare(&mut c.blocks, seen, depth + 1);
+                }
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut any = shares(&doc.body, &mut seen, 0);
+    for p in doc.parts.values() {
+        any |= shares(&p.blocks, &mut seen, 0);
+    }
+    if !any {
+        return None;
+    }
+    let mut copy = doc.clone();
+    let mut seen = HashSet::new();
+    unshare(&mut copy.body, &mut seen, 0);
+    for p in copy.parts.values_mut() {
+        unshare(&mut p.blocks, &mut seen, 0);
+    }
+    Some(copy)
+}
+
 /// The document read again from the original and the edited one, with their marks.
 pub(crate) struct Docs<'d> {
     pub before: &'d Document,
@@ -1622,6 +1714,8 @@ pub(crate) fn write_back(original: &[u8], doc: &Document, hangul_font: HangulFon
     }
     let header = pkg.header_name.as_deref().and_then(|h| pkg.read(h)).map(|h| String::from_utf8_lossy(h).into_owned());
     let (before, origins) = crate::read::read_with_origins(&pkg)?;
+    let owned = unshared(doc);
+    let doc = owned.as_ref().unwrap_or(doc);
     let (before_marks, after_marks) = crate::write::marks::mark(&before, &origins, doc);
     let docs = Docs { before: &before, before_marks: &before_marks, after: doc, after_marks: &after_marks, hangul_font };
     let mut plan = plan(&pkg, texts.clone(), header, &docs, true, true, true)?;
@@ -1946,9 +2040,48 @@ fn finish_sections(secs: &[Section], edits: &[Vec<Edit>], report: &mut SaveRepor
                 }
             }
         }
-        sections.push(Some(apply(&sec.text, &edits)));
+        merge_opened_tags(&sec.text, &mut edits);
+        sections.push(Some(crate::write::bind_prefixes(apply(&sec.text, &edits), &[("hc", C_NS)])));
     }
     sections
+}
+
+/// Edits that each open the same empty paragraph tag (its "/>" becoming ">" + content + its end
+/// tag: new text, an added picture) become one, their contents in the order made, and a new start
+/// tag for that paragraph (another shape) stops before its "/>". Apart, `apply` kept the first
+/// and dropped the others, and their text or pictures were lost.
+fn merge_opened_tags(text: &str, edits: &mut Vec<Edit>) {
+    let opens = |e: &Edit| e.1 == e.0 + 2 && text.get(e.0..e.1) == Some("/>") && e.2.starts_with('>') && e.2.contains("</");
+    let starts: Vec<usize> = edits.iter().filter(|e| opens(e)).map(|e| e.0).collect();
+    if starts.is_empty() {
+        return;
+    }
+    let mut merged: Vec<Edit> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &at in &starts {
+        if !seen.insert(at) {
+            continue;
+        }
+        let mut close = String::new();
+        let mut body = String::new();
+        for e in edits.iter().filter(|e| e.0 == at && opens(e)) {
+            let cut = e.2.rfind("</").unwrap_or(e.2.len());
+            body.push_str(e.2.get(1..cut).unwrap_or(""));
+            close = e.2.get(cut..).unwrap_or("").to_string();
+        }
+        merged.push((at, at + 2, format!(">{body}{close}")));
+    }
+    edits.retain(|e| !opens(e));
+    for e in edits.iter_mut() {
+        // a start tag rewritten whole up to the "/>" of a tag being opened
+        if seen.contains(&e.1.wrapping_sub(2)) && e.0 < e.1 - 2 && e.2.ends_with("/>") {
+            e.1 -= 2;
+            e.2.truncate(e.2.len() - 2);
+            let trimmed = e.2.trim_end().len();
+            e.2.truncate(trimmed);
+        }
+    }
+    edits.extend(merged);
 }
 
 /// The paragraphs of comments deleted whole (none of their paragraphs is in the edited

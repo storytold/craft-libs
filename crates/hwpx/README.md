@@ -25,6 +25,8 @@ assert!(back.body.iter().filter_map(|b| b.as_para()).any(|p| p.text == "한글 �
 ```
 
 - `sniff(bytes)`, `read(bytes)`, `write(doc)`, `write_with(doc, &WriteOptions)`,
+  `write_reported(doc, &WriteOptions)` (the bytes and a `SaveReport`: what was written, what was
+  left out, for an app to show),
   `set_application_name(name)`.
 - `owpml::read(header, sections, binaries)`: a document another Hangul format rebuilt as OWPML
   element trees (`owpml::Element`), read as an HWPX package's parts are. No file is kept for
