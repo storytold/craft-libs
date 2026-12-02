@@ -2,19 +2,10 @@
 
 use egui::{Color32, Rect, Shape, pos2};
 
-/// An accent glow rising from the bottom edge of a toolbar group or inspector section.
-///
-/// This is painting only: it adds no widget, hit target, layout space, or application state.
-/// Reserve a `Shape::Noop` before drawing the group's controls and replace it afterward with
-/// this shape so it stays behind text. The caller supplies hover strength (usually egui's
-/// `animate_bool_responsive`), color, clipping and motion preference. Stable group IDs keep
-/// animations independent of translated headings. Hover should include the group's children
-/// but respect popup/layer occlusion, e.g. `ui.rect_contains_pointer(group_rect)`.
-///
-/// `height` is bounded to the rectangle's height and at most 4096 logical points. Strength is
-/// clamped to 0..1 and multiplies the supplied color's alpha. Non-finite/empty geometry or
-/// non-positive strength/height produces `Shape::Noop`. The glow remains inside `rect`, fading
-/// at its sides as well as upward, so it cannot cover neighbouring groups or leak past a panel.
+/// Paint-only bottom-edge accent glow for a hover-highlighted group.
+/// Drive `strength` with `cx.anim_bool` and `spec::HOVER` so the motion
+/// policy applies. Height is capped at the rect height and 4096 points.
+/// Invalid geometry, or non-positive strength or height, yields `Shape::Noop`.
 pub fn edge_glow(rect: Rect, color: Color32, strength: f32, height: f32) -> Shape {
     if !rect.is_finite()
         || rect.width() <= 0.0
