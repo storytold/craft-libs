@@ -170,12 +170,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
             let (_, built) = self.built(layout, place.rect, place.offset);
-            let found = built.into_iter().filter(|&at| self.source.enabled(at)).find_map(|at| {
-                let item = super::members::item_hash(&cx.core.ctx, cx.core.id, &self.source.key(at));
-                self.header
-                    .toggle_columns()
-                    .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(item, column))) == part)
-                    .map(|(column, toggle)| (at, column, toggle))
+            // Section stops have no toggle cells, and the keys are read without recording them.
+            let (source, header) = (&*self.source, &self.header);
+            let found = super::members::with_item_hashes(&cx.core.ctx, cx.core.id, |hash| {
+                built.into_iter().filter(|&at| source.enabled(at) && !source.section_stop(at)).find_map(|at| {
+                    let item = hash(&source.key(at));
+                    header
+                        .toggle_columns()
+                        .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(item, column))) == part)
+                        .map(|(column, toggle)| (at, column, toggle))
+                })
             });
             if let Some((at, column, toggle)) = found {
                 self.flip_toggle(cx, at, column, toggle);
