@@ -142,6 +142,7 @@ space.gap.item = 8
 space.gap.section = 12
 space.gap.card_column = 12
 space.gap.card_row = 18
+space.gap.wide_tab = 30
 space.pad.control = 6
 space.pad.regular = 8
 space.pad.dialog = 8

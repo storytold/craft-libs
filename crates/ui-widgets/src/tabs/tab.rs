@@ -99,6 +99,8 @@ struct Sizes {
     label_line: f32,
     detail_line: f32,
     underline_gap: f32,
+    /// How far the shown label's underline runs on past the label's end, into the tail.
+    underline_run: f32,
     /// The height of the selected tab's indicator bar.
     indicator: f32,
     text_only: bool,
@@ -233,6 +235,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     shown_weight: super::ShownWeight,
+    /// The room after the label, in a strip of text tabs.
+    #[style_key]
+    #[prop]
+    spacing: super::TabSpacing,
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
@@ -280,6 +286,7 @@ impl<'a> Tab<'a> {
             large: false,
             panel_look: PanelTabLook::Plain,
             shown_weight: super::ShownWeight::Regular,
+            spacing: super::TabSpacing::Standard,
             detail: None,
             icon: None,
             modified: false,
@@ -522,11 +529,16 @@ impl Component for Tab<'_> {
             gap: space.gap.inline,
             icon: size.icon.sm,
             close_box: size.icon.md,
-            // Large text tabs stand further apart.
-            tail: if text_only && !ribbon { space.gap.section + if key.large { space.gap.item } else { 0.0 } } else { 0.0 },
+            // Large text tabs stand further apart; a wide strip's further still.
+            tail: match (text_only && !ribbon, key.spacing) {
+                (false, _) => 0.0,
+                (true, super::TabSpacing::Wide) => space.gap.wide_tab,
+                (true, _) => space.gap.section + if key.large { space.gap.item } else { 0.0 },
+            },
             label_line: line(role),
             detail_line: line(TypeRole::Caption),
             underline_gap: space.gap.tight,
+            underline_run: if key.spacing == super::TabSpacing::Wide { space.gap.item } else { 0.0 },
             indicator: stroke.thick,
             text_only,
             // A strip that slides its underline paints the one underline itself.
@@ -690,7 +702,11 @@ impl Component for Tab<'_> {
         }
         if sizes.underlined && selected {
             let y = placed.label.bottom() + sizes.underline_gap;
-            let line = PaintShape::Path(vec![Pos2::new(placed.label.left(), y), Pos2::new(placed.label.right(), y)]);
+            // A wide strip's underline runs on past the label's end, at the reading end.
+            let run = sizes.underline_run.min(sizes.tail);
+            let (left, right) =
+                if cx.flow.is_rtl() { (placed.label.left() - run, placed.label.right()) } else { (placed.label.left(), placed.label.right() + run) };
+            let line = PaintShape::Path(vec![Pos2::new(left, y), Pos2::new(right, y)]);
             draw.stroke(&line, StrokeWidth::Thick, style.underline);
         }
         let role = if selected { style.label.role } else { style.idle_role };

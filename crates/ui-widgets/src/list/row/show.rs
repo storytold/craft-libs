@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, Draw, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, Draw, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -75,6 +75,8 @@ impl Component for ListRow<'_> {
         let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
+        // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
+        let (fill, card_fill) = if card { (Stateful::new(c(clear)), Some(fill)) } else { (fill, None) };
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if key.layer {
             surface = surface.border(Stateful::new(c(clear)).when(Flags::SELECTED, c(selected_outline(cx))), tokens.stroke.thin);
@@ -137,6 +139,7 @@ impl Component for ListRow<'_> {
 
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
+            card_fill,
             sizes,
         }
     }
@@ -150,7 +153,7 @@ impl Component for ListRow<'_> {
         if self.spacer {
             return Vec2::ZERO;
         }
-        let above = if self.space_above { sizes.gap_row } else { 0.0 };
+        let above = self.room_above(sizes);
         let height = sizes.height(self.thumb, self.thumb_scale, self.detail_line());
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
@@ -618,7 +621,13 @@ impl Component for ListRow<'_> {
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
             return;
         }
-        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(&style.surface.fill).egui().into());
+        let fill = style.card_fill.as_ref().unwrap_or(&style.surface.fill);
+        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(fill).egui().into());
+        if let Some(card) = &style.card_fill {
+            // The card under the room it keeps above itself, with the row's corners.
+            let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
+            ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
+        }
         let widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;

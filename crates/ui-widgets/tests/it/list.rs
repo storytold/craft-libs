@@ -2950,3 +2950,62 @@ fn a_job_card_stands_its_bar_between_the_name_and_the_status() {
     let (line, card) = (gap(ProgressLayout::Line), gap(ProgressLayout::Card));
     assert!(card > line + 2.0, "the card's bar parts its name from its status: {card} against {line}");
 }
+
+/// A row's growing label field (one line, up to eight) whose text wraps at the row's width measures its wrapped lines:
+/// text that wraps onto two lines makes the row about a line taller than a short text does.
+#[trial]
+fn a_wrapping_label_field_measures_its_wrapped_lines() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::text::TextField;
+    let height = |text: &'static str| {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Caption text", craft_ui::contract::Bind::given(text.to_owned())).lines(1).max_lines(8);
+            ListRow::new(text).label_field(field, |_| {}).show(ui);
+        });
+        fixture.room(Vec2::new(220.0, 400.0)).settle();
+        let row = fixture.by_role(craft_ui::contract::Role::LIST_ITEM).first().map(|node| node.rect).expect("the row");
+        let line = fixture.texts().iter().map(|run| run.rect.height()).fold(0.0_f32, f32::max);
+        (row.height(), line)
+    };
+    let (short, line) = height("Hello");
+    let (two, _) = height("The quick brown fox jumps over the lazy dog");
+    assert!(two > short + 0.75 * line, "the wrapped field is a line taller: {two} against {short}, a line {line}");
+}
+
+/// Two job cards one under the other stand apart: each card's painted fill ends above the next card's, with the
+/// panel showing between them.
+#[trial]
+fn job_cards_stand_apart() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::ProgressLayout;
+    let mut fixture = Fixture::new(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ListRow::new("Render").detail("Done").progress(1.0).progress_layout(ProgressLayout::Card).show(ui);
+        ListRow::new("Export").detail("40 %").progress(0.4).progress_layout(ProgressLayout::Card).show(ui);
+    });
+    fixture.settle();
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (first, second) = (text("Render"), text("Export"));
+    let mut fills = Vec::new();
+    fn rect_fills(shapes: &[egui::Shape], out: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 => out.push(rect.rect),
+                egui::Shape::Vec(inner) => rect_fills(inner, out),
+                _ => {}
+            }
+        }
+    }
+    rect_fills(&fixture.frame_shapes(), &mut fills);
+    // The widest fill under each name is its card.
+    let card = |name: egui::Rect| {
+        fills
+            .iter()
+            .filter(|fill| fill.contains(name.center()))
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .copied()
+            .expect("a card under the name")
+    };
+    let (upper, lower) = (card(first), card(second));
+    assert!(upper.bottom() + 1.0 < lower.top(), "the cards stand apart: {upper:?} over {lower:?}");
+}

@@ -230,6 +230,15 @@ pub fn move_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragU
     let moved = moving_panels(layout, unit);
     let one = |action: Action<P>| Ok(vec![action]);
     match to {
+        // A panel docked as a tab of the group it is already in, at no tab in particular, keeps its place there.
+        DockTo::Tabs { ref anchor, before: None }
+            if matches!(unit, DragUnit::Panel(_))
+                && anchor != panel
+                && layout.place(panel).is_some()
+                && layout.place(panel) == layout.place(anchor) =>
+        {
+            Ok(Vec::new())
+        }
         DockTo::Tabs { anchor, before } => one(beside(unit, anchor, DockPlacement::tab(before))),
         DockTo::Beside { anchor, side } => {
             let placement = DockPlacement::for_zone(layout, &anchor, side)?;

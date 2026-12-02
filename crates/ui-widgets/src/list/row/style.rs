@@ -52,6 +52,9 @@ pub struct ListRowStyle {
     pub(super) thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.
     pub(super) separator: SeparatorRule,
+    /// A job card's fill ([`ProgressLayout::Card`](super::ProgressLayout::Card)), which it paints under the room it
+    /// keeps above itself; `None` for every other row, whose surface is its fill.
+    pub(super) card_fill: Option<Stateful<StyleColor>>,
     pub(super) sizes: Sizes,
 }
 
