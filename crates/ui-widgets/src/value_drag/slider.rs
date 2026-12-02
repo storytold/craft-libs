@@ -181,7 +181,7 @@ pub enum SliderThumb {
     /// A pointer under the track, as colour channel sliders draw it: a track face shows as a colour band
     /// (`size.ramp.bar`) over the pointer, not at the groove's thickness.
     Triangle,
-    /// A rectangular cap across the track with a centre line, from the slider thumb tokens; accent while held.
+    /// A rectangular cap lying across the track, a tab in every theme, with a centre line; accent while held.
     Cap,
 }
 
@@ -333,8 +333,7 @@ impl Component for Slider<'_> {
         let (knob, thumb) = if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::OverPicture {
             (track::dot(cx), Vec2::splat(cx.tokens.size.handle.md))
         } else if key.thumb == SliderThumb::Cap {
-            let cap = if key.axis == Axis::X { Vec2::new(control.icon, cx.glyph()) } else { Vec2::new(cx.glyph(), control.icon) };
-            (track::knob(cx), cap)
+            (track::knob(cx), track::tab_size(cx, key.axis))
         } else {
             (track::knob(cx), track::knob_size(cx, key.axis))
         };

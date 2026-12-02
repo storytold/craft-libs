@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuItem, ValueMark};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, ValueMark};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -601,4 +601,41 @@ fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_
     assert!(context.is_empty(), "hidden, a context menu row shows no shortcut: {context:?}");
     assert!(submenu.is_empty(), "nor does its submenu's: {submenu:?}");
     assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
+}
+
+/// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
+/// root value `icons`.
+fn label_starts(icons: MenuIcons) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(icons);
+            },
+            |ui| {
+                let opener = Button::new("File").show(ui);
+                Menu::new("File menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("New").icon(craft_behavior::IconId::new("image")).show(ui);
+                    MenuItem::new("Rulers").check(true).show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("File").expect("the opener");
+    fixture.click(&opener).settle();
+    let start = |text: &str| run(&fixture, text).unwrap_or_else(|| panic!("the label {text} shows")).left();
+    (start("New"), start("Rulers"))
+}
+
+/// An app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's) reserves no icon column: a row's labels start
+/// nearer the menu's edge than with icons shown, and a checked row keeps its mark column, so its label still starts
+/// after the mark, where the icon row's does.
+#[trial]
+fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
+    let (new_shown, rulers_shown) = label_starts(MenuIcons::Shown);
+    let (new_hidden, rulers_hidden) = label_starts(MenuIcons::Hidden);
+    assert!(new_hidden < new_shown, "hidden, the icon column is gone: {new_hidden} against {new_shown}");
+    assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
+    assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
 }

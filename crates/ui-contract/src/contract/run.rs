@@ -522,6 +522,7 @@ pub(crate) trait Erased {
     fn peek_value(&mut self, ctx: &Context, id: Id, command: Option<&ResolvedCommand>) -> bool;
     fn bind_key(&mut self, id: Id) -> Option<BindKey>;
     fn fills(&self) -> Option<craft_behavior::Axis>;
+    fn height_follows_width(&self) -> bool;
     fn cut_first(&self) -> bool;
     /// What `C::measure` gives for the shown value.
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs);
@@ -1852,6 +1853,16 @@ fn measure_step(
     // A component on a layer or in a window of its own takes no room in the parent's flow: the parent neither sizes it
     // nor counts it among the children that share its room. Its host sizes it in its own `Ui`.
     let size = if t.in_flow() { t.sized(ui, &begun.place, id, size) } else { size };
+    // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
+    // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
+    // axes takes its height from the fill.
+    let fills_width_only = t.fills() == Some(craft_behavior::Axis::X) && begun.common.sizing != Some(super::Sizing::Fill);
+    let follows = shape == ShapeKind::Leaf && fills_width_only && t.height_follows_width();
+    let size = if follows && size.x > 0.0 && (size.x - measured.x).abs() > 0.5 {
+        Vec2::new(size.x, ask(&mut *t, Proposal::Width(size.x), room, extent).0.y)
+    } else {
+        size
+    };
     match shrink {
         Some(crate::layout::Shrink::Count(row)) if shape == ShapeKind::Leaf => {
             // The `Ideal` size in no room, and the least width at which its content shows whole.
@@ -2019,6 +2030,15 @@ pub(super) fn measure_shape(
         None => place.clone(),
     };
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
+    // A body's least is its content at its leaves' least, as a shrinking row's least sweep measures it: a field that
+    // fills its room counts at its least width, not at the room.
+    let env = match proposal {
+        Proposal::Min if t.shape() != ShapeKind::Leaf => env.derive_local(|scoped| {
+            scoped.least = true;
+            scoped.unbounded.0 = true;
+        }),
+        _ => env,
+    };
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
     let common = t.common().clone();
     let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));

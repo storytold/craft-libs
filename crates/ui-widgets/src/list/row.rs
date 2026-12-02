@@ -251,17 +251,43 @@ type LeadPaintFn<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 pub struct LeadColumn<'a> {
     widest: Label,
     lines: Vec<LeadLine<'a>>,
+    align: LeadAlign,
+    /// The lines stand at the slot's start: a column led by a time ([`LeadColumn::time`]).
+    at_start: bool,
+}
+
+/// Where a row with a lead column places its lead lines and its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LeadAlign {
+    /// The lead lines centred on the row as a block, a text line at the slot's end as a column of numbers, and the
+    /// label centred.
+    #[default]
+    Center,
+    /// The lead lines from the row's top, a text line at the slot's start, and the label at the top beside the first
+    /// line: an item whose number heads a stack of fields (FilmCraft's caption rows).
+    Top,
 }
 
 enum LeadLine<'a> {
     Text(Label),
+    /// A time, in the mono role and the accent's ink.
+    Time(Label),
     Field(Hosted<'a>),
 }
 
 impl LeadColumn<'_> {
+    /// The top of the column's lines in `row`: centred as a block `height` high, or `pad` below its top.
+    fn top(&self, row: Rect, height: f32, pad: f32) -> f32 {
+        match self.align {
+            LeadAlign::Center => row.center().y - height / 2.0,
+            LeadAlign::Top => row.top() + pad,
+        }
+    }
+
     fn line_heights(&self, text_height: f32) -> impl Iterator<Item = f32> + '_ {
         self.lines.iter().map(move |line| match line {
-            LeadLine::Text(_) => text_height,
+            LeadLine::Text(_) | LeadLine::Time(_) => text_height,
             LeadLine::Field(field) => field.size.map_or(0.0, |size| size.ideal.y),
         })
     }
@@ -270,7 +296,29 @@ impl LeadColumn<'_> {
 impl<'a> LeadColumn<'a> {
     /// A column whose slot is as wide as `widest` measures.
     pub fn new(widest: impl Into<Label>) -> Self {
-        Self { widest: widest.into(), lines: Vec::new() }
+        Self { widest: widest.into(), lines: Vec::new(), align: LeadAlign::Center, at_start: false }
+    }
+
+    /// Where the row places its lead lines and its label ([`LeadAlign`]).
+    #[must_use]
+    pub fn align(mut self, align: LeadAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// A line holding a time (a timecode): in the mono role and the accent's ink, as time values read elsewhere. A
+    /// column with a time reads from the slot's start, its other lines (what the time is on: a track) under it, and
+    /// `widest` measures in the mono role.
+    #[must_use]
+    pub fn time(mut self, time: impl Into<Label>) -> Self {
+        self.lines.push(LeadLine::Time(time.into()));
+        self.at_start = true;
+        self
+    }
+
+    /// The role `widest` measures in: the mono role for a column with a time, else the row's lead role.
+    pub(super) fn widest_role(&self, lead_role: TypeRole) -> TypeRole {
+        if self.at_start { TypeRole::Mono } else { lead_role }
     }
 
     /// A line of text in the lead role.

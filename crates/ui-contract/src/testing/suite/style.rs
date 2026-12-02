@@ -117,7 +117,7 @@ fn listed_variants_differ_from_the_default(subject: &Subject) -> Result<(), Stri
 /// props, scope and bound command or from its `flags()`, and those its input, value, popup and shape add.
 fn reachable(subject: &Subject) -> Flags {
     let probe = subject.probe;
-    let mut flags = Flags::READ_ONLY | Flags::SELECTED | Flags::CHECKED | Flags::BUSY | Flags::EMPHASIZED;
+    let mut flags = Flags::READ_ONLY | Flags::SELECTED | Flags::CHECKED | Flags::BUSY | Flags::EMPHASIZED | Flags::RECORDING;
     if !matches!(probe.input, Input::Display) {
         flags |= Flags::FOCUSED | Flags::FOCUS_VISIBLE;
     }

@@ -637,6 +637,30 @@ fn an_empty_tables_content_column_shows_its_whole_header() {
     assert!(header.width() >= painted.rect.width(), "the column {header:?} holds its label {:?}", painted.rect);
 }
 
+/// A table of `Fill` columns in a body sized from its content (a dialog sized from its content) takes its columns at
+/// their content's width: the body is as wide as the widest row, so no path is elided, and the columns still fill.
+#[trial]
+fn a_content_sized_body_holding_a_fill_column_table_is_as_wide_as_its_widest_row() {
+    use craft_ui::contract::{Props as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Stack;
+    const PATH: &str = "/media/projects/wedding/footage/day two/ceremony/camera b/clip_0042.mov";
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
+            let columns = vec![ColumnSpec::new(NAME, "File Path", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "Status", ColumnWidth::fill(1.0))];
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| {
+                ListRow::new(if *key == 0 { PATH } else { "a.mov" }).cells(icx.cells()).cell(SIZE, "Missing")
+            });
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let painted = fixture.texts().iter().find(|text| text.text == PATH).map(|text| text.rect);
+    let painted = painted.expect("the long path is painted whole, not elided");
+    let path = column_rect(&fixture, "File Path");
+    assert!(path.width() >= painted.width(), "the path column {path:?} holds the widest path {painted:?}");
+    assert!(table_rect(&fixture).right() >= column_rect(&fixture, "Status").right() - 0.5, "the columns stay inside the table");
+}
+
 fn column_rect(fixture: &Fixture, label: &str) -> Rect {
     fixture
         .by_role(Role::COLUMN_HEADER)

@@ -741,7 +741,7 @@ fn a_range_checked_on_a_point_marker_starts_one_frame_long() {
     let rate = FrameRate::FPS_119_88;
     let point = Marker { id: MarkerId(1), start: secs(1.0), ..Marker::default() };
     let mut dialog = dialog(review(&point, TimeFormat::timecode(rate)));
-    dialog.press("Range");
+    dialog.press(MarkerWords::default().range.as_str());
     let saved = dialog.saved();
     assert!(saved.range, "the range is checked");
     assert_eq!(saved.duration, rate.frame_duration(), "one frame at the format's rate");
@@ -756,20 +756,20 @@ fn a_review_dialog_saves_a_point_when_range_is_off_and_gives_the_duration_back_w
     let span = Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() };
 
     let mut off = dialog(review(&span, format));
-    off.press("Range");
+    off.press(MarkerWords::default().range.as_str());
     let saved = off.saved();
     assert!(!saved.range && saved.duration == Tick::ZERO, "range off saves a point: {saved:?}");
 
     let mut again = dialog(review(&span, format));
-    again.press("Range");
-    again.press("Range");
+    again.press(MarkerWords::default().range.as_str());
+    again.press(MarkerWords::default().range.as_str());
     let saved = again.saved();
     assert!(saved.range && saved.duration == span.duration, "checked again, the duration is back: {saved:?}");
 
     let url = "https://example.com/cut";
     let draft = MarkerDraft { kind: MarkerKind::WebLink, url: url.into(), ..MarkerDialog::new(&span, format).draft_value().clone() };
     let mut kind = dialog(review(&span, format).draft(draft));
-    kind.press("Chapter");
+    kind.press(MarkerWords::default().kind_chapter.as_str());
     let saved = kind.saved();
     assert!(saved.kind == MarkerKind::Chapter && saved.url == url, "the type changed and the URL stayed: {saved:?}");
 }

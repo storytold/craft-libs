@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
+use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
@@ -78,8 +78,12 @@ impl Component for ListRow<'_> {
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
         let (fill, card_fill) = if card { (Stateful::new(c(clear)), Some(fill)) } else { (fill, None) };
         let mut surface = SurfaceLook::new(fill).radius(radius);
-        if key.layer {
-            surface = surface.border(Stateful::new(c(clear)).when(Flags::SELECTED, c(selected_outline(cx))), tokens.stroke.thin);
+        if form == RowForm::List {
+            // The collection's current item is framed in the accent, as a grid's current tile is; a selected layer row
+            // is outlined where its fill alone does not show.
+            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.solid));
+            let edge = if key.layer { edge.when(Flags::SELECTED, c(selected_outline(cx))) } else { edge };
+            surface = surface.border(edge, tokens.stroke.thin);
         }
         if form == RowForm::Option {
             let edge = Stateful::new(c(clear)).when(Flags::SELECTED, c(colors.accent.text)).when(Flags::LEAD, c(colors.line.control_edge));
@@ -137,6 +141,7 @@ impl Component for ListRow<'_> {
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
+            time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
             card_fill,
@@ -197,7 +202,7 @@ impl Component for ListRow<'_> {
         let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
         let text = label_height + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
         let lead_height = self.lead.as_ref().map_or(0.0, |column| {
-            let line = cx.layout(&lead_run(&column.widest, self.lead_role)).size().y;
+            let line = cx.layout(&lead_run(&column.widest, column.widest_role(self.lead_role))).size().y;
             column.line_heights(line).sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32
         });
         let height = if self.lines.is_some() || self.progress.is_some() || !self.below.is_empty() || self.label_field.is_some() {
@@ -772,7 +777,7 @@ impl ListRow<'_> {
         bounds.is_positive().then_some(bounds)
     }
 
-    /// Paints the lead column in its slot: its lines, centred on the row as a block, or the lead picture.
+    /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let rtl = cx.env.direction().is_rtl();
         let rect = cx.rect;
@@ -784,17 +789,25 @@ impl ListRow<'_> {
             }
             return;
         };
-        let text_height = ui.draw().layout(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+        let text_height = ui.draw().layout(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
         let heights: Vec<_> = column.line_heights(text_height).collect();
         let height = heights.iter().sum::<f32>() + gap_row * column.lines.len().saturating_sub(1) as f32;
-        let mut top = rect.center().y - height / 2.0;
+        let mut top = column.top(rect, height, cx.style.sizes.gap / 2.0);
+        // A page number stands at the slot's end so the labels after it line up; a time and what it is on, and a
+        // top-aligned column's lines, read from the slot's start.
+        let at_left = (column.at_start || column.align == LeadAlign::Top) != rtl;
         for (at, (line, line_height)) in column.lines.iter_mut().zip(heights).enumerate() {
+            let time = matches!(line, LeadLine::Time(_));
             match line {
-                LeadLine::Text(text) => {
+                LeadLine::Text(text) | LeadLine::Time(text) => {
                     let draw = ui.draw();
-                    let run = lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color));
+                    let run = if time {
+                        lead_run(text, TypeRole::Mono).color(cx.style.time)
+                    } else {
+                        lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color))
+                    };
                     let shown = draw.layout(&run, slot.width());
-                    let x = if rtl { slot.left() } else { slot.right() - shown.size().x };
+                    let x = if at_left { slot.left() } else { slot.right() - shown.size().x };
                     draw.galley(Pos2::new(x, top + (line_height - shown.size().y) / 2.0), &shown);
                 }
                 LeadLine::Field(field) => {
@@ -929,7 +942,7 @@ impl ListRow<'_> {
         {
             let lead = self.lead.as_ref().and_then(|column| {
                 column.lines.iter().find_map(|line| match line {
-                    LeadLine::Text(text) => Some(cx.env.resolve(text).as_str().to_owned()),
+                    LeadLine::Text(text) | LeadLine::Time(text) => Some(cx.env.resolve(text).as_str().to_owned()),
                     LeadLine::Field(_) => None,
                 })
             });
@@ -987,13 +1000,13 @@ impl ListRow<'_> {
     fn declare_lead_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
             let sizes = cx.style.sizes;
-            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+            let line_height = cx.layout_at(&lead_run(&column.widest, column.widest_role(self.lead_role)), f32::INFINITY).size().y;
             let heights: Vec<_> = column.line_heights(line_height).collect();
             let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
             let mut top = rect.center().y - total / 2.0;
             let mut previous_field_bottom = rect.top();
             for (at, line) in column.lines.iter().enumerate() {
-                if matches!(line, LeadLine::Text(_)) {
+                if matches!(line, LeadLine::Text(_) | LeadLine::Time(_)) {
                     let mut next_top = top + heights[at] + sizes.gap_row;
                     let mut bottom = rect.bottom();
                     for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {

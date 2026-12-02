@@ -251,6 +251,24 @@ impl crate::runtime::env::EnvValue for ContextMenuShortcuts {
     }
 }
 
+/// Whether menu rows show icons. An app sets it once at its root (`RootEnv::values`); it holds for every menu (a menu
+/// bar's, a button's, a context menu's) and their submenus. Marks and swatches stay: they carry state, not decoration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum MenuIcons {
+    /// A row shows its own icon, or the one its bound command names.
+    #[default]
+    Shown,
+    /// No row shows an icon and no level reserves an icon column: text-only menus. FilmCraft's, as production drew them.
+    Hidden,
+}
+
+impl crate::runtime::env::EnvValue for MenuIcons {
+    fn root() -> Self {
+        MenuIcons::Shown
+    }
+}
+
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
 /// A row bound to a command takes its label, shortcut, enabled and checked state from the command and fires it as a
 /// menu row.
@@ -406,8 +424,9 @@ impl<'a> MenuItem<'a> {
         }
     }
 
-    fn lead_icon(&self, command: Option<&ResolvedCommand>) -> Option<IconSpec<'_>> {
-        if self.no_icon {
+    /// The icon before the label: none for a `no_icon` row or in an app whose menus show none (`MenuIcons::Hidden`).
+    fn lead_icon(&self, command: Option<&ResolvedCommand>, icons: MenuIcons) -> Option<IconSpec<'_>> {
+        if self.no_icon || icons == MenuIcons::Hidden {
             return None;
         }
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
@@ -437,18 +456,20 @@ impl<'a> MenuItem<'a> {
     /// when hidden, or when the row's level is a context menu whose shortcuts the app hides
     /// ([`ContextMenuShortcuts::Hidden`]); else the bound command's chord, and nothing for a row with no command or
     /// no chord.
-    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Kbd> {
+    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle) -> Option<Kbd> {
         if level.shortcuts_hidden() {
             return None;
         }
-        match &self.shortcut {
+        // The shortcut reads at the label's size, as a native menu's does.
+        let keys = match &self.shortcut {
             MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
             MenuShortcut::Hidden => None,
             MenuShortcut::Command => match (&self.command_ref, command) {
                 (Some(reference), Some(resolved)) if resolved.chord.is_some() => Some(Kbd::command(reference.clone())),
                 _ => None,
             },
-        }
+        };
+        keys.map(|keys| keys.text_role(style.text.role))
     }
 
     /// The shortcut text the caller set.
@@ -494,11 +515,18 @@ impl<'a> MenuItem<'a> {
 
     /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
     /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
-    fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
+    fn lead_columns(
+        &self,
+        ctx: &Context,
+        (side, gap): (f32, f32),
+        command: Option<&ResolvedCommand>,
+        level: &MenuLevel,
+        icons: MenuIcons,
+    ) -> (f32, f32) {
         let own = |on: bool| if on { side + gap } else { 0.0 };
         let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
         let marked = self.mark(command, level).is_some() || self.swatch.is_some();
-        (shared(&MARKS, own(marked)), shared(&ICONS, own(self.lead_icon(command).is_some())))
+        (shared(&MARKS, own(marked)), shared(&ICONS, own(self.lead_icon(command, icons).is_some())))
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -513,12 +541,12 @@ impl<'a> MenuItem<'a> {
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
         let side = cx.icon();
         let command = cx.command();
-        let (mark, icon) = self.lead_columns(cx.ui.ctx(), side, cx.gap(), command, level);
+        let (mark, icon) = self.lead_columns(cx.ui.ctx(), (side, cx.gap()), command, level, cx.env.get::<MenuIcons>());
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
         let trail = if self.submenu {
             side
         } else {
-            self.keys(command, level).map_or(0.0, |keys| {
+            self.keys(command, level, cx.style).map_or(0.0, |keys| {
                 let least = cx.proposal == Proposal::Min;
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
@@ -744,7 +772,8 @@ impl Component for MenuItem<'_> {
         let (rtl, side, gap) = (cx.flow.is_rtl(), cx.style.icon.side, cx.style.metrics.gap);
         let level = cx.env.get::<MenuLevel>();
         let command = cx.command.as_deref();
-        let (mark_column, icon_column) = self.lead_columns(&cx.core.ctx, side, gap, command, &level);
+        let icons = cx.env.get::<MenuIcons>();
+        let (mark_column, icon_column) = self.lead_columns(&cx.core.ctx, (side, gap), command, &level, icons);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
         let mark = self.mark(command, &level);
         let draw = ui.draw();
@@ -773,7 +802,7 @@ impl Component for MenuItem<'_> {
             }
         }
         if columns.icon > 0.0
-            && let Some(icon) = self.lead_icon(command)
+            && let Some(icon) = self.lead_icon(command, icons)
         {
             let slot = Flow::new(placed.icon, rtl).take_start(side).0;
             let icon = if icon.color.is_some() { icon } else { icon.color(ink) };
@@ -811,7 +840,7 @@ impl Component for MenuItem<'_> {
             let slot = Flow::new(placed.trail, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
-            && let Some(keys) = self.keys(command, &level)
+            && let Some(keys) = self.keys(command, &level, cx.style)
         {
             ui.face(SHORTCUT, keys);
         }

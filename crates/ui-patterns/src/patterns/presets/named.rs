@@ -235,8 +235,9 @@ enum Ask {
 /// - **Files.** `files` adds its Load, Replace and Save entries.
 /// - **Style.** `Buttons` (the default) puts the file entries and New… as buttons after the picker, with Rename… and
 ///   Delete as the picker's context menu; `Menu` puts them all in one "Manage presets" menu; `Icons` puts Save and
-///   Delete icon buttons, then the file entries, after the picker, with the prompt on its own line under the row and
-///   Rename… as the picker's context menu.
+///   Delete icon buttons, then the file entries, after the picker, with Rename… as the picker's context menu and the
+///   prompt on its own line under the row: the field, its placeholder naming it, and Save (OK for a rename), with
+///   Escape to close it.
 /// - **Keys.** F2 on the picker renames a user preset ([`NamedPresetCommands`] has the keys).
 #[must_use = "show the row with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -319,9 +320,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));
             }
             let naming = body.memory::<Option<Draft<K>>>();
-            let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key };
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
+            let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key, own_line: below };
             Row::new().wrap(true).show(ui, |ui, row| {
                 let mut field: Option<Response> = None;
                 // The row's body runs more than once in a pass: each run shows its own copy of the picker.
@@ -439,9 +440,11 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     }
                 }
             });
-            // The field's body stacks its children, so this row sits on its own line under the picker's row.
+            // The field's body stacks its children, so this row sits on its own line under the picker's row. The line
+            // is one unwrapped row across the width: the name field takes the room Save leaves, never below its least,
+            // where a wrapping row would give the field the whole line and set Save under it.
             if below && naming.is_some() {
-                let _ = Row::new().wrap(true).show(ui, |ui, _| {
+                let _ = Row::new().fill_width().show(ui, |ui, _| {
                     if let Some(draft) = naming.as_mut()
                         && prompt.show(ui, draft, &mut events)
                     {
@@ -493,6 +496,9 @@ struct Prompt<'p, 'c, K> {
     common: &'p CommonWords,
     /// The row's key for a part, when the row has a key.
     key: &'p dyn Fn(&str) -> Option<Arc<str>>,
+    /// The prompt has its own line under the row (`NamedPresetStyle::Icons`): the field names itself by its
+    /// placeholder, with no label beside it, the commit button of a new preset says Save, and Escape is its cancel.
+    own_line: bool,
 }
 
 impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_, K> {
@@ -503,8 +509,9 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
         let fallback = draft.target.is_none().then_some(self.suggestion);
         let target_label = draft.target.as_ref().and_then(|key| self.rows.iter().find(|row| row.key == *key)).map(|row| row.label.as_str());
         let naming = Naming { check_name: self.check_name, fallback, own: target_label, taken: &words.name_taken, invalid: &words.name_invalid };
-        let edit = Field::new(words.name.clone())
-            .id_salt("name")
+        let field = Field::new(words.name.clone()).id_salt("name");
+        let field = if self.own_line { field.layout(FieldLayout::Inside) } else { field };
+        let edit = field
             .show(ui, |ui, _| {
                 let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| {
                     match naming.problem(&effective_name(text, naming.fallback)) {
@@ -512,7 +519,9 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
                         None => Validity::Ok,
                     }
                 });
-                keyed(TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits(), (self.key)("name")).show(ui)
+                let text = TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits();
+                let text = if self.own_line { text.placeholder(words.preset_name.clone()) } else { text };
+                keyed(text, (self.key)("name")).show(ui)
             })
             .inner;
         let (mut submitted, mut escaped) = (false, false);
@@ -525,8 +534,10 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
             }
             (submitted, escaped) = (edit.submitted, edit.escaped);
         }
-        let ok = clicked(&keyed(Button::new(self.common.ok.clone()).id_salt("ok").variant(Variant::PRIMARY), (self.key)("ok")).show(ui));
-        let cancel = clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
+        let commit = if self.own_line && draft.target.is_none() { words.save.clone() } else { self.common.ok.clone() };
+        let ok = clicked(&keyed(Button::new(commit).id_salt("ok").variant(Variant::PRIMARY), (self.key)("ok")).show(ui));
+        // On its own line the prompt is the field and its commit button, so both fit beside each other: Escape closes it.
+        let cancel = !self.own_line && clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
         let name = effective_name(&draft.text, fallback);
         if cancel || escaped {
             return true;
