@@ -69,17 +69,38 @@ pub fn env_from(w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 3]) -> EnvImage {
 /// Radiance integrated over the sphere: bilinear lookups on a 512 × 256 grid, each times its
 /// solid angle. The same grid for every level keeps coarse levels comparable with the source.
 pub fn energy(env: &EnvImage) -> [f64; 3] {
-    let (w, h) = (512usize, 256usize);
-    let mut e = [0.0f64; 3];
-    for y in 0..h {
-        let v = (y as f64 + 0.5) / h as f64;
-        let dw = (std::f64::consts::TAU / w as f64) * (std::f64::consts::PI / h as f64) * (std::f64::consts::PI * v).sin();
-        for x in 0..w {
-            let p = env.sample(craft_pbr::dir_of((x as f32 + 0.5) / w as f32, v as f32)).unwrap();
-            for c in 0..3 {
-                e[c] += f64::from(p[c]) * dw;
+    EnergyGrid::new().energy(env)
+}
+
+/// Reuse only the measurement directions and solid angles, never sampled radiance.
+struct EnergyGrid {
+    rows: Vec<(f64, Vec<[f32; 3]>)>,
+}
+
+impl EnergyGrid {
+    fn new() -> Self {
+        let (w, h) = (512usize, 256usize);
+        let rows = (0..h)
+            .map(|y| {
+                let v = (y as f64 + 0.5) / h as f64;
+                let dw = (std::f64::consts::TAU / w as f64) * (std::f64::consts::PI / h as f64) * (std::f64::consts::PI * v).sin();
+                let directions = (0..w).map(|x| craft_pbr::dir_of((x as f32 + 0.5) / w as f32, v as f32)).collect();
+                (dw, directions)
+            })
+            .collect();
+        Self { rows }
+    }
+
+    fn energy(&self, env: &EnvImage) -> [f64; 3] {
+        let mut e = [0.0f64; 3];
+        for (dw, directions) in &self.rows {
+            for &direction in directions {
+                let p = env.sample(direction).unwrap();
+                for c in 0..3 {
+                    e[c] += f64::from(p[c]) * dw;
+                }
             }
         }
+        e
     }
-    e
 }
