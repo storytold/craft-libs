@@ -212,6 +212,7 @@ size.window.cascade = 32
 size.pane.least = 40
 size.pane.gap = 2
 size.dock.column = 340
+size.drop.ghost = 120
 size.dialog.least = 380
 size.dialog.wrap = 440
 size.dialog.button = 84
