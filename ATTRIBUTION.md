@@ -1,5 +1,21 @@
 # Attribution
 
+## Vendored bzip2 decoder
+
+`vendor/bzip2-rs` contains the production Rust modules and licence texts of
+crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
+The source hashes, scope and local borrowed-slice adapter are recorded in
+`vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
+
+## Full-block bzip2 regression inputs
+
+`crates/zip/tests/fixtures/bzip2/full-block-{1,9}.bz2` are original synthetic
+byte streams, licensed MIT OR Apache-2.0 with this repository. The committed
+`generate_fixtures.py` creates deterministic xorshift bytes from seed `0x2721`
+and compresses them with Python's standard-library `bz2` at levels 1 and 9.
+`reference-receipt.json` records compressed and plaintext SHA-256 hashes.
+The input contains no documents, third-party assets or personal data.
+
 Third-party assets bundled in this repository (fonts, icons, images, test data), each with its
 author, source and license. Library code and original assets are under the repository license
 (MIT OR Apache-2.0, see [NOTICE](NOTICE)).
