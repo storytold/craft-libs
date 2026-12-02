@@ -253,6 +253,29 @@ fn the_caps_switcher_shows_the_current_name_in_capitals_and_opens_the_same_list(
     assert!(shows(&fixture, "Reset Workspace"), "the header menu has the workspace commands");
 }
 
+/// A titled built-in (its name in the interface language) shows its title on the face and in the list, and a pick of it
+/// is reported by its id; a saved workspace shows its name.
+#[trial]
+fn the_switcher_shows_a_built_ins_title_and_reports_its_id() {
+    let set = WorkspaceSet::new(vec![
+        NamedWorkspace::new("editing", "Editing", Workspace::<u32>::default()).titled("編集"),
+        NamedWorkspace::new("color", "Color", Workspace::default()).titled("カラー"),
+    ]);
+    let switched: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = Rc::clone(&switched);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().extend(WorkspaceSwitcher::new(&set).kind(SwitcherKind::Caps).show(ui).switched);
+    });
+    fixture.settle();
+    assert!(shows(&fixture, "編集") && !shows(&fixture, "EDITING"), "the face shows the current workspace's title");
+    let switcher = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&switcher).settle();
+    assert!(fixture.by_label("Color").is_none(), "the list shows titles, not names");
+    let color = fixture.by_label("カラー").expect("the list offers Color by its title");
+    fixture.click(&color).settle();
+    assert_eq!(*switched.borrow(), ["color"], "the pick is reported by its id");
+}
+
 /// A switcher over more workspaces than its list has room for ends its list on a whole row and scrolls the rest,
 /// and its header menu button still opens the workspace commands.
 /// A set ordered by name (`WorkspaceOrder::ByName`) lists its workspaces by name in the switcher too, saved and built-in
