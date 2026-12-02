@@ -23,19 +23,23 @@ fn cached_field_breaks_survive_edited_saves() {
     }
 }
 
+/// U+2011 and U+00AD are the non-breaking and optional hyphens (`w:noBreakHyphen`,
+/// `w:softHyphen`) only without a symbol font: with one they are that font's characters.
 #[test]
 fn cached_field_symbols_keep_their_own_font_through_edited_saves() {
-    let mut doc = read_result(r#"<w:sym w:font="Synthetic Symbols" w:char="F041"/>"#);
-    let p = doc.body[0].as_para().unwrap();
-    let text = p.plain_text();
-    let font = p.props_of_char(0).sym_font.clone();
-    assert!(font.is_some());
-    for _ in 0..2 {
-        doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().insert_text(0, "Edit. ", &Default::default()).unwrap();
-        doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    for code in ["F041", "2011", "00AD"] {
+        let mut doc = read_result(&format!(r#"<w:sym w:font="Synthetic Symbols" w:char="{code}"/>"#));
         let p = doc.body[0].as_para().unwrap();
-        assert_eq!(p.plain_text(), text);
-        assert!(matches!(p.objects.as_slice(), [InlineObject::Field { .. }]));
-        assert_eq!(p.props_of_char(0).sym_font, font);
+        let text = p.plain_text();
+        let font = p.props_of_char(0).sym_font.clone();
+        assert!(font.is_some(), "{code}");
+        for _ in 0..2 {
+            doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().insert_text(0, "Edit. ", &Default::default()).unwrap();
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            let p = doc.body[0].as_para().unwrap();
+            assert_eq!(p.plain_text(), text, "{code}");
+            assert!(matches!(p.objects.as_slice(), [InlineObject::Field { .. }]), "{code}");
+            assert_eq!(p.props_of_char(0).sym_font, font, "{code}");
+        }
     }
 }
