@@ -84,7 +84,7 @@ Result (pass, fail, blocked, or unsupported):
 | Windows PostScript | To check | To check | To check | To check | To check | To check | To check |
 | Windows network, secure release, label and plotter | To check | To check | To check | To check | To check | To check | To check |
 | macOS CUPS driverless, PPD and authenticated queues | To check | To check | To check | To check | To check | To check | To check |
-| Linux CUPS native and Flatpak, with and without CUPS CLI | To check | To check | To check | To check | To check | To check | To check |
+| Linux CUPS native and Flatpak, with and without CUPS CLI | To check | Virtual queue captured a preselected range | Virtual queue captured 104 pages; plotter and images to check | Virtual queue captured colour; grayscale to check | Both copy orders passed on the virtual queue | Library refusal and log observed; app to check | Pre-send cancel observed; running job to check |
 | Browser dialog and Save as PDF | Browser-managed | To check | To check | Browser-managed | Browser-managed | To check | Browser-managed |
 
 For secure release, confirm the queue holds the job until authentication. For Flatpak,
@@ -130,6 +130,25 @@ for the private socket. Both invocations also tried `::1:631` after reading the 
 localhost printer URI. The PPD was available over HTTP on the private socket itself.
 On the shared catalog candidate, both `media_catalog` and its explicit IPP counterpart
 reported A4 as the default and Letter at 612 × 792 pt. [Ubuntu catalog probe](https://github.com/storytold/vectorcraft/actions/runs/46970123364)
+
+#### Ubuntu 24.04 CUPS virtual queue, 2026-12-02
+
+Library candidate `fa63a22393bb03f40e33accbffa67c51465ee327` ran on CUPS 2.4.7 with
+Ubuntu's Generic PDF Printer. The queue defaulted to A4 and each submitted job
+requested Letter. Poppler verified Letter geometry, colour, registration marks and
+scale on every captured page.
+
+| Case | Captured result |
+|---|---|
+| `baseline` | 4 pages, IDs 1–4 |
+| `range` | 2 preselected pages, IDs 2 and 4 |
+| `large` | 104 pages, IDs 1–104 |
+| `collated` | 8 pages, IDs 1, 2, 3, 4, 1, 2, 3, 4 |
+| `uncollated` | 8 pages, IDs 1, 1, 2, 2, 3, 3, 4, 4 |
+| `cancel`, `error` | Cancelled before send and nonexistent queue refused. Neither case added a job or produced a capture. |
+
+The artifact contains the five PDFs, verifier logs and SHA-256 manifest. The private
+scheduler shut down normally. [Ubuntu QA run](https://github.com/storytold/vectorcraft/actions/runs/46971356196) · [Capture artifact](https://github.com/storytold/vectorcraft/actions/runs/46971356196/artifacts/15654609783)
 
 ### Windows v4 virtual queue, 2026-12-02
 
