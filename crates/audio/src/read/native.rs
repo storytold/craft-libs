@@ -9,7 +9,7 @@
 //! §4) are applied, and so are an MP3's encoder delay and padding from its LAME tag, so a file
 //! decodes to exactly its presentation length.
 
-use super::aiff::{self, AiffParse};
+use super::aiff;
 use super::id3v2_len;
 use super::source::{Src, io_error};
 use super::wav::{self, WavParse};
@@ -49,6 +49,8 @@ enum Packets<'a> {
         /// Frames every packet decodes to, when the codec says: then a packet's place on the
         /// decoded timeline is its index, whatever the sample table's durations claim.
         per_packet: Option<u64>,
+        /// Decoded packet starts for AC-3, whose MP4 samples can group different numbers of syncframes.
+        ac3_timing: Option<Ac3Mp4Timing>,
     },
     /// Matroska is read packet by packet, which carries each block's `DiscardPadding`.
     Mkv {
@@ -135,7 +137,12 @@ impl Packets<'_> {
             found
         }
         match self {
-            Packets::Mp4 { file, track, next, timescale, rate, per_packet, .. } => {
+            Packets::Mp4 { file, track, next, timescale, rate, per_packet, ac3_timing, .. } => {
+                if let Some(timing) = ac3_timing {
+                    // Short E-AC-3 frames can reuse exponents from any earlier primary frame.
+                    *next = if timing.has_short_frames { 0 } else { timing.starts.partition_point(|&start| start <= frame).saturating_sub(1) };
+                    return Ok(timing.starts[*next]);
+                }
                 let samples = file.tracks.get(*track).map(|t| t.samples.as_slice()).unwrap_or_default();
                 if let Some(n) = per_packet.filter(|&n| n > 0) {
                     let i = (frame / n).min((samples.len() as u64).saturating_sub(1));
@@ -568,8 +575,8 @@ fn open_wav<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
 
 fn open_aiff<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
     match aiff::parse(src) {
-        Ok(AiffParse::Native(l)) => pcm_track(src, Container::Aiff, l.info, l.kind, l.data_start, l.data_len),
-        Ok(AiffParse::Foreign) => None,
+        Ok(Some(l)) => pcm_track(src, Container::Aiff, l.info, l.kind, l.data_start, l.data_len),
+        Ok(None) => None,
         Err(e) => Some(Err(e)),
     }
 }
@@ -795,6 +802,68 @@ fn audio_track(kinds: impl Iterator<Item = bool>, n: Option<usize>) -> Option<Re
     Some(audio.get(n).copied().ok_or_else(|| AudioError::Unsupported(format!("no audio track {n}: the file has {}", audio.len()))))
 }
 
+struct Ac3Mp4Timing {
+    starts: Vec<u64>,
+    frames: u64,
+    has_short_frames: bool,
+}
+
+/// Count primary syncframes from their headers. Dependent E-AC-3 streams add channels at
+/// the same time. If a packet cannot be timed, keep the existing container fallback.
+fn ac3_mp4_timing(src: &Src<'_>, samples: &[isobmff::Sample], timescale: u32, rate: u32) -> Result<Option<Ac3Mp4Timing>> {
+    use craft_media::ByteSource;
+    let Some(last) = samples.last() else { return Ok(None) };
+    let mut starts = Vec::new();
+    starts.try_reserve_exact(samples.len()).map_err(|_| AudioError::TooLarge("AC-3 packet index".into()))?;
+    let mut frames = 0;
+    let mut ticks = 0;
+    let mut remaining = src.size();
+    let mut has_short_frames = false;
+    for sample in samples {
+        // Charge each reference, even when two samples cover the same bytes.
+        let size = u64::from(sample.size);
+        let Some(rest) = remaining.checked_sub(size) else { return Ok(None) };
+        remaining = rest;
+        starts.push(frames);
+        ticks += u64::from(sample.duration);
+        let mut offset = sample.offset;
+        let end = offset + size; // checked against the source length in open_mp4
+        let mut headers = 0;
+        while offset < end {
+            // Bound the work per packet even for a chain of dependent-only syncframes.
+            if end - offset < 8 || headers >= 4096 {
+                return Ok(None);
+            }
+            let mut bytes = [0; 8];
+            src.read_at(offset, &mut bytes).map_err(io_error)?;
+            let Ok(h) = ac3::parse_header(&bytes) else { return Ok(None) };
+            if h.sample_rate != rate || h.frame_bytes < bytes.len() || h.frame_bytes as u64 > end - offset {
+                return Ok(None);
+            }
+            if h.is_primary() {
+                has_short_frames |= h.blocks < 6;
+                frames += h.samples() as u64;
+            }
+            offset += h.frame_bytes as u64;
+            headers += 1;
+        }
+    }
+    if frames == 0 {
+        return Ok(None);
+    }
+    // A shorter final sample may trim encoder padding. Trust that end only if the sample
+    // table also places the start of the final packet correctly, within one timescale tick.
+    let scale = u64::from(timescale);
+    let rate = u64::from(rate);
+    let last_start = starts.last().copied().unwrap_or(0);
+    let timed_start = rescale(ticks - u64::from(last.duration), scale, rate);
+    let timed_end = rescale(ticks, scale, rate);
+    if timed_start.abs_diff(last_start) <= rate.div_ceil(scale.max(1)) && timed_end > last_start {
+        frames = frames.min(timed_end);
+    }
+    Ok(Some(Ac3Mp4Timing { starts, frames, has_short_frames }))
+}
+
 /// An MP4 / QuickTime file's audio track, if its codec is native. Samples that claim to lie
 /// beyond the end of the file are refused rather than read leniently.
 fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Option<Result<Native<'a>>> {
@@ -863,7 +932,17 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let adts = adts_counts.iter().any(|&c| c > 0);
     let per_packet = probe.frames_per_packet().map(|n| n as u64).filter(|_| !adts);
     let mut length_known = true;
-    if let Some(n) = probe.frames_per_packet().map(|n| n as u64) {
+    let ac3_timing = if matches!(params.codec, CodecId::Ac3 | CodecId::Eac3) {
+        match ac3_mp4_timing(src, &t.samples, timescale, rate) {
+            Ok(timing) => timing,
+            Err(e) => return Some(Err(e)),
+        }
+    } else {
+        None
+    };
+    if let Some(timing) = &ac3_timing {
+        stored = timing.frames.saturating_sub(skip);
+    } else if let Some(n) = probe.frames_per_packet().map(|n| n as u64) {
         let one_each = (t.samples.len() as u64).saturating_mul(n).saturating_sub(skip);
         // The samples read ahead are the first ones unless one could not be read. The track's last
         // sample is left out: its duration may trim any number of its frames.
@@ -880,9 +959,10 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
             length_known = limit.is_some();
         }
     }
-    let frames = if stored > 0 { limit.map_or(stored, |l| l.min(stored)) } else { limit.unwrap_or(0) };
-    let limit = (stored > 0).then_some(frames).or(limit);
-    let packets = Packets::Mp4 { file: Box::new(file), src: src.clone(), track, next: 0, timescale, rate, per_packet };
+    // A verified AC-3 duration can be zero after the edit skips the whole track.
+    let limit = if stored > 0 || ac3_timing.is_some() { Some(limit.map_or(stored, |l| l.min(stored))) } else { limit };
+    let frames = limit.unwrap_or(0);
+    let packets = Packets::Mp4 { file: Box::new(file), src: src.clone(), track, next: 0, timescale, rate, per_packet, ac3_timing };
     native(container, packets, &params, &lookahead, skip, limit, length_known.then_some(frames)).map(Ok)
 }
 
@@ -1477,6 +1557,128 @@ mod adts_tests {
 mod ac3_tests {
     use crate::ac3::tests::single_block_eac3;
     use crate::{DecodeOptions, Decoder};
+
+    #[test]
+    fn mp4_ac3_timing_falls_back_when_samples_exceed_the_source_size() {
+        let packet = single_block_eac3(true);
+        let header = crate::ac3::parse_header(&packet).unwrap();
+        let sample = craft_media::isobmff::Sample { size: packet.len() as u32, duration: header.samples() as u32, ..Default::default() };
+        let src = super::Src::Slice(&packet);
+        let rate = header.sample_rate;
+
+        // One sample uses the entire budget. A second reference to the same bytes exceeds it.
+        let exact = super::ac3_mp4_timing(&src, &[sample], rate, rate).unwrap().unwrap();
+        assert_eq!((exact.starts, exact.frames), (vec![0], u64::from(sample.duration)));
+        assert!(super::ac3_mp4_timing(&src, &[sample, sample], rate, rate).unwrap().is_none());
+    }
+
+    #[cfg(all(feature = "ac3-encode", feature = "eac3-encode"))]
+    #[test]
+    fn mp4_ac3_grouped_syncframes_keep_duration_and_seek() {
+        use crate::ac3::encoder::{Codec, CodingMode, Config, Encoder};
+        use craft_media::isobmff::{Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+
+        for codec in [Codec::Ac3, Codec::Eac3] {
+            let rate = 48_000;
+            let mut enc = Encoder::new(Config { codec, sample_rate: rate, bitrate_kbps: 192, mode: CodingMode::Mono, lfe: false }).unwrap();
+            let signal: Vec<_> = (0..24_000).map(|i| 0.2 * (i as f32 * 0.071).sin()).collect();
+            let mut packets = enc.push(&[&signal]).unwrap();
+            packets.extend(enc.finish().unwrap().packets);
+            let (fourcc, config) = match codec {
+                Codec::Ac3 => (*b"ac-3", CodecConfig::Ac3 { dac3: enc.codec_configuration() }),
+                Codec::Eac3 => (*b"ec-3", CodecConfig::Eac3 { dec3: enc.codec_configuration() }),
+            };
+            // Grouping starts after the decoder's lookahead, so the first packets alone cannot give the length.
+            let groups = [1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 2];
+            let unit = crate::ac3::parse_header(&packets[0].data).unwrap().samples() as u32;
+            for underreported in [true, false] {
+                let mut writer = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+                let entry = SampleEntry::audio(FourCc(fourcc), config.clone(), 1, f64::from(rate), 16);
+                let track = writer.add_track(TrackConfig::new(entry, rate)).unwrap();
+                let trim = if underreported { 0 } else { 123 };
+                let mut pos = 0;
+                for (i, &count) in groups.iter().enumerate() {
+                    let data: Vec<_> = packets[pos..pos + count].iter().flat_map(|p| p.data.iter().copied()).collect();
+                    pos += count;
+                    let duration = if underreported { unit } else { unit * count as u32 - if i + 1 == groups.len() { trim } else { 0 } };
+                    writer.write_sample(track, WriteSample { data: &data, duration, composition_offset: 0, is_sync: true }).unwrap();
+                }
+                let file = writer.finish().unwrap().into_inner();
+                let expected = pos * unit as usize - trim as usize;
+                let (info, full) = crate::decode(&file, None).unwrap();
+                assert_eq!(info.frames, expected as u64);
+                assert_eq!(full.frames(), expected);
+                let mut reader = Decoder::from_bytes(&file, None, &DecodeOptions::default()).unwrap();
+                let at = expected - 100;
+                assert_eq!(reader.seek(at as u64).unwrap(), at as u64);
+                assert_eq!(reader.next_block().unwrap().unwrap().channels[0], full.channels[0][at..]);
+            }
+        }
+    }
+
+    #[cfg(feature = "eac3-encode")]
+    mod eac3_mp4 {
+        use super::*;
+        use crate::ac3::encoder::{Codec, CodingMode, Config, Encoder};
+        use craft_media::isobmff::{Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+
+        fn packet(mode: CodingMode, lfe: bool) -> Result<(Vec<u8>, TrackConfig), Box<dyn std::error::Error>> {
+            let cfg = Config { codec: Codec::Eac3, sample_rate: 48_000, bitrate_kbps: 640, mode, lfe };
+            let mut enc = Encoder::new(cfg)?;
+            let entry = SampleEntry::audio(
+                FourCc(*b"ec-3"),
+                CodecConfig::Eac3 { dec3: enc.codec_configuration() },
+                cfg.channels() as u32,
+                f64::from(cfg.sample_rate),
+                16,
+            );
+            let data = enc.push(&vec![&[0.0; 3072][..]; cfg.channels()])?.into_iter().next().ok_or("expected an encoded E-AC-3 packet")?.data;
+            Ok((data, TrackConfig::new(entry, cfg.sample_rate)))
+        }
+
+        fn mux(track: TrackConfig, packets: &[&[u8]]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut writer = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4))?;
+            let track = writer.add_track(track)?;
+            for &data in packets {
+                let duration = crate::ac3::parse_header(data)?.samples() as u32;
+                writer.write_sample(track, WriteSample { data, duration, composition_offset: 0, is_sync: true })?;
+            }
+            Ok(writer.finish()?.into_inner())
+        }
+
+        #[test]
+        fn dependent_only_audio_reports_an_error_while_a_fully_trimmed_track_is_empty() {
+            let (data, mut track) = packet(CodingMode::Surround71, true).unwrap();
+            let primary = crate::ac3::parse_header(&data).unwrap();
+            let dependent = &data[primary.frame_bytes..];
+            let file = mux(track.clone(), &[dependent]).unwrap();
+            let mut reader = Decoder::from_bytes(&file, None, &DecodeOptions::default()).unwrap();
+            assert!(matches!(reader.next_block(), Err(crate::AudioError::Malformed(_))));
+
+            track.media_start = Some(primary.samples() as i64);
+            let file = mux(track, &[&data]).unwrap();
+            let mut reader = Decoder::from_bytes(&file, None, &DecodeOptions::default()).unwrap();
+            assert!(reader.next_block().unwrap().is_none());
+        }
+
+        #[test]
+        fn seeking_past_late_short_frames_matches_linear_decoding() {
+            let (long, track) = packet(CodingMode::Mono, false).unwrap();
+            let provider = single_block_eac3(true);
+            let reused = single_block_eac3(false);
+            let mut packets = vec![long.as_slice(); crate::track::LOOKAHEAD_PACKETS];
+            packets.push(&provider);
+            packets.extend([reused.as_slice(); 12]);
+            let file = mux(track, &packets).unwrap();
+            let (_, linear) = crate::decode(&file, None).unwrap();
+            let at = linear.frames() - 100;
+            let expected = &linear.channels[0][at..];
+            assert!(expected.iter().any(|s| s.abs() > 1e-5));
+            let mut reader = Decoder::from_bytes(&file, None, &DecodeOptions::default()).unwrap();
+            reader.seek(at as u64).unwrap();
+            assert_eq!(reader.next_block().unwrap().unwrap().channels[0], expected);
+        }
+    }
 
     /// One-block E-AC-3 syncframes may reuse exponents sent long before a seek target.
     #[test]

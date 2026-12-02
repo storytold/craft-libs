@@ -58,6 +58,9 @@ pub struct SelectStyle {
     muted: TextLook,
     /// The least width of the box: `size.length.short` for a quiet select, none for a field.
     least_width: f32,
+    /// The width of one number cell at the control's size (`size.length.number`), which a
+    /// [`number_cell`](Select::number_cell) box takes.
+    cell: f32,
 }
 
 /// How a select's closed box looks and how wide it is.
@@ -109,8 +112,9 @@ impl<'a> HeaderMenu<'a> {
 /// the field, open or closed, one entry a notch; from a value that is none of them, forward lands on the first and back
 /// on the last. The field is as wide as its widest entry, placeholder or mixed word, at least a field length, so it
 /// keeps its width whichever is shown. A content-sized select fits that widest face, up to a field length; a longer one
-/// elides. A wheel run is one edit gesture, committed when the wheel gesture ends; over the open list it takes over the
-/// entry the keys previewed.
+/// elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number field is. A wheel run is
+/// one edit gesture, committed when the wheel gesture ends; over the open list it takes over the entry the keys
+/// previewed.
 ///
 /// The face shows the picked entry's [closed label](Entry::closed_label) where it has one; the list, type-ahead and
 /// the accessible value keep the full label. A [`picture`](Select::picture) draws each entry's thumbnail in its row
@@ -164,6 +168,11 @@ pub struct Select<'a, T: Value + 'static> {
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     header_menu: Option<HeaderMenu<'a>>,
+    /// The closed box is one number cell wide (`size.length.number` at the control's size), as a number field is, so it
+    /// lines up with the number fields of its column; a longer face elides. It takes the place of the width the look
+    /// and `Sizing::Content` give.
+    #[prop(flag)]
+    number_cell: bool,
     /// How the closed box looks and how wide it is.
     #[style_key]
     #[prop]
@@ -190,6 +199,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             picture_aspect: ThumbAspect::SQUARE,
             preview: false,
             header_menu: None,
+            number_cell: false,
             look: SelectLook::Field,
         }
         .label(label)
@@ -322,6 +332,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             muted: TextLook::new(TypeRole::Body, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
             least_width,
+            cell: cx.control().number,
         }
     }
 
@@ -331,7 +342,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The widest face of an entry (its closed label, or its picture), the placeholder and the mixed word, so the field
-    /// keeps its size whichever is shown; a quiet select's face as it shows now. At least the least width.
+    /// keeps its size whichever is shown; a quiet select's face as it shows now. At least the least width; a number
+    /// cell's width with [`number_cell`](Select::number_cell).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
@@ -345,7 +357,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let texts = entries.chain(unlisted.map(|text| (text, !muted))).chain(std::iter::once((&mixed, false)));
             texts.map(face).fold(Vec2::ZERO, Vec2::max)
         };
-        Vec2::new(size.x.max(cx.style.least_width), size.y)
+        let width = if self.number_cell { cx.style.cell } else { size.x.max(cx.style.least_width) };
+        Vec2::new(width, size.y)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, T>> {

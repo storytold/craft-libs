@@ -239,6 +239,7 @@ craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
+craft-media-catalog = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -679,6 +680,8 @@ media-mxf = ["media", "craft-media/mxf"]
 media-ogg = ["media", "craft-media/ogg"]
 media-serde = ["media", "craft-media/serde"]
 media-vmd = ["media", "craft-media/vmd"]
+
+media-catalog = ["dep:craft-media-catalog"]
 
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
