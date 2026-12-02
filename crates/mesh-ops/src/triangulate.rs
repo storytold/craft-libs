@@ -638,7 +638,23 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
         let (ray, back) = if side > 0.0 { (q[1] >= mp[1], cross(pp, mp, q)) } else { (q[1] <= mp[1], cross(mp, pp, q)) };
         ray && back >= 0.0 && cross(pa, pb, q) >= 0.0
     };
-    let mut best_ang = f64::INFINITY;
+    // Every candidate lies on P's side of the ray, so `q` turns less from the ray than `c` when
+    // `c` lies to the left of M-`q` above the ray and to its right below it, by the exact sign of
+    // [`cross`]. On one line through M, a candidate along the ray turns less than one against
+    // it, and of two candidates in one direction the closer one comes first.
+    let toward = |q: P| [q[0].total_cmp(&mp[0]), q[1].total_cmp(&mp[1])];
+    let before = |q: P, c: P| {
+        let s = cross(mp, q, c);
+        if s != 0.0 {
+            return if side > 0.0 { s > 0.0 } else { s < 0.0 };
+        }
+        if toward(q) != toward(c) {
+            return q[0] > mp[0];
+        }
+        let (dq, dc) = ([(q[0] - mp[0]).abs(), (q[1] - mp[1]).abs()], [(c[0] - mp[0]).abs(), (c[1] - mp[1]).abs()]);
+        dq[0] < dc[0] || (dq[0] == dc[0] && dq[1] < dc[1])
+    };
+    let mut best: Option<P> = None;
     // When P lies on the ray, the triangle collapses to a segment of the ray and nothing between
     // M and P blocks the view: every point of the line would pass the three tests, those behind M
     // included.
@@ -651,14 +667,9 @@ fn bridge(pts: &[P], ring: &mut Vec<usize>, h: &[usize], work: &mut Work) -> Res
         let prev = pts[ring[(k + n - 1) % n]];
         let next = pts[ring[(k + 1) % n]];
         let reflex = cross(prev, q, next) <= 0.0;
-        if reflex && in_view(q) {
-            let ang = (q[1] - mp[1]).abs().atan2(q[0] - mp[0]);
-            let d = (q[0] - mp[0]).hypot(q[1] - mp[1]);
-            let cd = (pts[cand.1][0] - mp[0]).hypot(pts[cand.1][1] - mp[1]);
-            if ang < best_ang || (ang == best_ang && d < cd) {
-                best_ang = ang;
-                cand = (k, v);
-            }
+        if reflex && in_view(q) && best.is_none_or(|c| before(q, c)) {
+            best = Some(q);
+            cand = (k, v);
         }
     }
     // When the ring visits P more than once (another bridge ends there), splice the hole in at
@@ -1153,5 +1164,28 @@ mod tests {
         let mut ring = vec![0, 1, 2];
         assert!(matches!(bridge(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &mut ring, &[], &mut work), Err(GeomError::Invalid(_))));
         assert!(ear_clip(&[], vec![], &mut work).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_bridge_follows_the_exact_angle_when_atan2_ties() {
+        // From the hole's vertex (2, 6), (9, 5) turns less from the ray than (4, 5.5). At an x
+        // scale of 2^-100, atan2 returns the same angle for both, and a bridge to (4, 5.5) would
+        // cross the outer edge (0, 6.25)-(9, 5).
+        let s = 2f64.powi(-100);
+        let scale = |c: &[[f64; 2]]| c.iter().map(|p| [p[0] * s, p[1]]).collect::<Vec<P>>();
+        let outer = scale(&[[0.0, 6.25], [9.0, 5.0], [3.0, 5.75], [4.0, 5.5], [11.0, 0.0], [10.0, 8.0], [0.0, 8.0]]);
+        let hole = scale(&[[1.0, 6.5], [1.0, 7.0], [2.0, 6.0]]);
+        let tris = triangulate(&outer, &[&hole], &Limits::default()).unwrap();
+        let pts: Vec<P> = outer.iter().chain(&hole).copied().collect();
+        let n = outer.len();
+        for t in &tris {
+            for k in 0..3 {
+                let (a, b) = (pts[t[k] as usize], pts[t[(k + 1) % 3] as usize]);
+                for e in 0..n {
+                    assert!(!segments_cross(a, b, outer[e], outer[(e + 1) % n]), "triangle edge {a:?}-{b:?} crosses outer edge {e}");
+                }
+            }
+        }
+        assert_eq!(area_of(&pts, &tris).abs(), (signed_area(&outer).abs() - signed_area(&hole).abs()) * 0.5);
     }
 }
