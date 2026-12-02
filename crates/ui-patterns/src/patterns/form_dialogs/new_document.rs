@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::form::{read_bind, write_bind};
 use super::{FormCx, FormDialog, HostRequests};
-use crate::contract::{Bind, NoValue, Outcome, Remember as _, SaveKey, Scroll, ShowContainer as _};
+use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Remember as _, SaveKey, Scroll, ShowContainer as _};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 
 use crate::dialog::{
@@ -25,6 +25,7 @@ use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, Prese
 
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::overlay::CloseReason;
+use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
 
 use craft_theme::Srgba;
@@ -85,7 +86,11 @@ craft_ui::words! {
         /// `{name}` is the working profile's name.
         working_profile: template "newDocument.workingProfile" = "Working: {name}";
         working: "newDocument.working" = "Working";
+        /// The Color Profile entry of [`NewDocumentDialog::unmanaged_profile`]: no profile is embedded.
+        dont_color_manage: "newDocument.dontColorManage" = "Don't Color Manage";
         background: "newDocument.background" = "Background Contents";
+        /// The disclosure under Background Contents that holds Color Profile and Pixel Aspect Ratio.
+        advanced_options: "newDocument.advancedOptions" = "Advanced Options";
         white: "newDocument.white" = "White";
         black: "newDocument.black" = "Black";
         background_color: "newDocument.backgroundColor" = "Background Color";
@@ -109,7 +114,7 @@ craft_ui::words! {
         depth_1: "newDocument.depth1" = "1 bit";
         depth_8: "newDocument.depth8" = "8 bit";
         depth_16: "newDocument.depth16" = "16 bit";
-        depth_32: "newDocument.depth32" = "32 bit (float)";
+        depth_32: "newDocument.depth32" = "32 bit";
         orientation: "newDocument.orientation" = "Orientation";
         pixel_aspect: "newDocument.pixelAspect" = "Pixel Aspect Ratio";
         square_pixels: "newDocument.pixelAspectSquare" = "Square Pixels";
@@ -122,6 +127,8 @@ craft_ui::words! {
         dvcpro_hd_1080: "newDocument.pixelAspectDvcproHd1080" = "DVCPRO HD 1080 (1.5)";
         /// `{n}` is how many cards the open tab lists.
         presets_heading: template "newDocument.presetsHeading" = "Blank Document Presets ({n})";
+        /// Recent's heading with [`NewDocumentDialog::recent_items`]: `{n}` is how many cards it lists.
+        recent_heading: template "newDocument.recentHeading" = "Your Recent Items ({n})";
         preset_details: "newDocument.presetDetails" = "Preset Details";
         default_size: "newDocument.defaultSizePlain" = "Default Size";
         /// `{app}` is the application's name.
@@ -138,9 +145,11 @@ craft_ui::words! {
 /// What the columns read besides the session: the setup, the categories, the remembered lists, the words and the units.
 struct Read<'a, S: DocumentSettings> {
     setup: &'a S::Setup,
+    saved_after_recent: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
     library: &'a PresetLibrary<S>,
+    recent_items: bool,
     words: &'a NewDocumentWords,
     preset_words: &'a NewDocumentPresetWords,
     library_words: &'a LibraryWords,
@@ -166,8 +175,11 @@ struct Bound<'a, S: DocumentSettings> {
 struct Shared<'a, S: DocumentSettings> {
     bound: Bound<'a, S>,
     setup: &'a S::Setup,
+    saved_after_recent: bool,
+    grey_create_on_empty_saved: bool,
     categories: &'a [PresetCategory<S::Preset>],
     recents: &'a [S],
+    recent_items: bool,
     words: &'a NewDocumentWords,
     preset_words: &'a NewDocumentPresetWords,
     library_words: &'a LibraryWords,
@@ -328,8 +340,17 @@ impl<S: DocumentSettings> Outcome for NewDocumentOutput<S> {
     }
 }
 
-/// Leave most of the dialog to the presets and keep the details column at a consistent share of the width.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
+/// The presets take the width the details column leaves; the details keep their width as the dialog resizes.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Fixed(DETAILS_WIDTH)];
+
+/// The width of the details column, in points.
+const DETAILS_WIDTH: f32 = 310.0;
+
+/// The size the dialog opens at until the user resizes it, in points: 3:2.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
+
+/// The least size the user can resize the dialog to, in points.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(900.0, 530.0);
 
 /// The body of the dialog: the columns, then what they asked for.
 fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut S, shared: &Shared<'_, S>) -> bool {
@@ -360,9 +381,11 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
 
     let read = Read {
         setup,
+        saved_after_recent: shared.saved_after_recent,
         categories: shared.categories,
         recents: &recents,
         library: &library,
+        recent_items: shared.recent_items,
         words,
         preset_words: shared.preset_words,
         library_words: shared.library_words,
@@ -379,11 +402,12 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
     let mut right = Right::default();
     cards::tabs(ui, &session, &read, &mut left);
     Divider::horizontal().show(ui);
-    Grid::new(&COLUMNS).fill().show(ui, |ui, _| {
-        Stack::new().fill().show(ui, |ui, _| {
+    Grid::new(&COLUMNS).fill().gap(Gap::Section).show(ui, |ui, _| {
+        // The cards scroll in a sunken pane, so the part that scrolls reads apart from the details beside it.
+        Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
             cards::show(ui, &session, values, &read, &mut left);
         });
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
             details::show(ui, &mut session, values, &read, &mut answers, &mut right);
         });
     });
@@ -431,6 +455,8 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
             session.name_tried = true;
         }
     }
+    // Check the same usable presets the Saved tab displays, after applying saves and deletes.
+    let empty_saved = shared.grey_create_on_empty_saved && session.tab == TabId::Saved && !library.items().iter().any(|item| item.value.fits());
     if changed {
         match bound.saved {
             Some(cell) => *cell.borrow_mut() = library,
@@ -447,21 +473,26 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
         cell.borrow_mut().clone_from(&session.memory);
     }
     *form.memory::<Session<S>>() = session;
-    true
+    !empty_saved
 }
 
 /// File > New: category tabs over a grid of preset cards, a details column and Create and Close.
 ///
-/// - Tabs: Recent, the categories and Saved. Recent lists the clipboard's image size first when the app gives one,
-///   then the recent documents kept under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet among them. Saved lists the user's presets in a list
-///   whose Delete key removes the picked ones, with "No saved presets yet." when there are none.
+/// - Tabs: Recent, the categories and Saved. [`saved_after_recent`](NewDocumentDialog::saved_after_recent) lists Saved
+///   second. Recent lists the clipboard's image size first when the app gives one, then the recent documents kept
+///   under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet
+///   among them. With [`recent_items`](NewDocumentDialog::recent_items), defaults only appear when there are no
+///   recent documents, and "Your Recent Items (n)" shows four cards to a row. Delete removes the picked saved presets.
+///   When none are shown, Saved says "No saved presets yet." and
+///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create.
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
 /// - Details: Name with the Save Document Preset icon, Width and Height with their units, Orientation, Artboards,
-///   Resolution, Color Mode, Depth, Color Profile, Pixel Aspect Ratio (the built-in ratios, then the app's
-///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)) and Background Contents. Bitmap takes only 1
-///   bit and offers no Transparent background ([`DocumentOptions::fitted`]).
+///   Resolution, Color Mode, Depth, Background Contents, then an Advanced Options disclosure (open by default)
+///   holding Color Profile and Pixel Aspect Ratio (the built-in ratios, then the app's
+///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)). Bitmap takes only 1 bit and offers no
+///   Transparent background ([`DocumentOptions::fitted`]).
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
@@ -504,10 +535,20 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// Binds the shown tab's id (`recent`, `saved` or a category's id) to `tab`.
     #[prop]
     tab: Option<Bind<'a, String>>,
+    /// Recent is headed "Your Recent Items (n)" over four cards to a row, and lists the app's default sizes only while
+    /// there are no recent documents.
+    #[prop]
+    recent_items: bool,
     /// Keeps what the details rows keep (`DocumentSettings::Memory`) in `memory`, in place of the dialog's session, so
     /// a host that sets the settings from outside the dialog (`DocumentSettings::note_set`) keeps it with them.
     #[prop]
     memory: Option<&'a mut S::Memory>,
+    /// Lists Saved second, right after Recent, instead of after the categories.
+    #[prop]
+    saved_after_recent: bool,
+    /// Disables Create, including its Enter shortcut, when the Saved tab shows no presets.
+    #[prop]
+    grey_create_on_empty_saved: bool,
     /// Keeps the dialog's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -541,7 +582,10 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             saved: None,
             recent: None,
             tab: None,
+            recent_items: false,
             memory: None,
+            saved_after_recent: false,
+            grey_create_on_empty_saved: false,
             remember: None,
             answers: Vec::new(),
             opening: None,
@@ -586,6 +630,13 @@ impl<'a> NewDocumentDialog<'a, DocumentOptions> {
         self
     }
 
+    /// Lists "Don't Color Manage" second under Color Profile, right after the working space, in every mode: picking it
+    /// sets the profile to this id (the app's name for an untagged document). A mode change keeps it.
+    pub fn unmanaged_profile(mut self, id: impl Into<String>) -> Self {
+        self.setup.unmanaged_profile = Some(id.into());
+        self
+    }
+
     /// The app's own pixel aspect ratios as `(id, name)`, listed after the built-in ones ([`PIXEL_ASPECTS`]); the
     /// names are the user's and are not translated.
     pub fn custom_pixel_aspects(mut self, aspects: Vec<(String, String)>) -> Self {
@@ -611,7 +662,10 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut saved,
             recent: mut recent_bound,
             mut tab,
+            recent_items,
             memory,
+            saved_after_recent,
+            grey_create_on_empty_saved,
             remember,
             answers,
             opening,
@@ -639,8 +693,11 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         let shared = Shared {
             bound: Bound { saved: saved_cell.as_ref(), tab: tab_cell.as_ref(), memory: memory_cell.as_ref(), events: &events, actions: &actions },
             setup: &setup,
+            saved_after_recent,
+            grey_create_on_empty_saved,
             categories: &categories,
             recents: &recent,
+            recent_items,
             words: &words,
             preset_words: &preset_words,
             library_words: &library_words,
@@ -667,9 +724,13 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
         if let Some(opening) = opening {
             dialog = dialog.opening(opening);
         }
-        if let Some(key) = remember {
-            dialog = dialog.shaped(move |dialog| dialog.remember(key));
-        }
+        dialog = dialog.shaped(move |dialog| {
+            let dialog = dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE));
+            match remember {
+                Some(key) => dialog.remember(key),
+                None => dialog,
+            }
+        });
         let shown = dialog.show(ui, |ui, form, values| body(ui, form, values, &shared));
         let events = events.into_inner();
         if !events.is_empty()

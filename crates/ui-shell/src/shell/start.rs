@@ -5,7 +5,7 @@
 pub(crate) mod stories;
 
 use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
-use super::recent_list::{RecentList, recent_body};
+use super::recent_list::{RecentList, RecentRemove, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
 use crate::buttons::{Button, ControlPlace, Link};
@@ -29,7 +29,7 @@ use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
-use crate::tile_grid::{CaptionPlace, CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
@@ -582,6 +582,8 @@ pub(super) struct Page<'p> {
     pub(super) open_label: Option<&'p Label>,
     /// PdfCraft's section look (`StartScreen::heading_sections`).
     pub(super) heading_sections: bool,
+    /// When a recent row shows its remove button.
+    pub(super) remove: RecentRemove,
 }
 
 impl<'p> Page<'p> {
@@ -646,7 +648,7 @@ impl<'p> Page<'p> {
             .aspect(f32::from(self.picture.0) / f32::from(self.picture.1));
         let grid = match self.card_zoom {
             Some(zoom) => grid.zoom(GridZoom::Fixed(f64::from(zoom))),
-            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).fill_row(),
+            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).column_rule(ColumnRule::FillRow),
         };
         grid.sizing(Sizing::FillWidth).natural_height(true)
     }
@@ -760,6 +762,7 @@ impl StartScreen<'_> {
             new_label: new_label.as_ref(),
             open_label: open_label.as_ref(),
             heading_sections,
+            remove: RecentRemove::Revealed,
             actions: &actions,
         };
         let view = RefCell::new(view);
@@ -1153,10 +1156,12 @@ fn greeting_body(
     if !templates.is_empty() {
         templates_grid(page, ui, templates);
     }
-    if let Some(label) = more_templates
-        && clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))
-    {
-        page.push(StartAction::MoreTemplates);
+    if let Some(label) = more_templates {
+        // The theme holds link text to the text minimum on the panel surface, not on the surround.
+        let panel = Stack::new().id_salt("more-templates-panel").surface(SurfaceKind::Panel).pad(Pad::Control);
+        if panel.show(ui, |ui, _| clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))).inner == Some(true) {
+            page.push(StartAction::MoreTemplates);
+        }
     }
     let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now);
     if let Some((thumbnails, source)) = page.thumbnails {
@@ -1212,7 +1217,8 @@ fn column_heading(page: &Page<'_>, ui: &mut Ui, title: Option<&Label>, subtitle:
 
 /// The links of a Column page under their heading, each centred: the call to action ([`StartLink::primary`]) as a
 /// pill with its icon, the others as links without their icons, each run of them in rows `size.page.link` high a
-/// page link gap apart. A URL opens in the browser (the URL is its tooltip); a command fires as a pointer activation.
+/// page link gap apart, on the panel surface. A URL opens in the browser (the URL is its tooltip); a command fires as a
+/// pointer activation.
 fn column_links(page: &Page<'_>, ui: &mut Ui, title: Option<&Label>, links: &[StartLink]) {
     if links.is_empty() {
         return;
@@ -1227,7 +1233,9 @@ fn column_links(page: &Page<'_>, ui: &mut Ui, title: Option<&Label>, links: &[St
             if run[0].primary {
                 column_link(ui, cx, at, &run[0]);
             } else {
-                let _ = Stack::new().gap(Gap::PageLink).fill_width().show(ui, |ui, cx| {
+                // The theme holds link text to the text minimum on the panel surface, not on the page.
+                let panel = Stack::new().id_salt(("start-link-panel", at)).surface(SurfaceKind::Panel).pad(Pad::Control).gap(Gap::PageLink);
+                let _ = panel.fill_width().show(ui, |ui, cx| {
                     for (offset, link) in run.iter().enumerate() {
                         column_link(ui, cx, at + offset, link);
                     }
@@ -1286,9 +1294,16 @@ fn new_and_open(page: &Page<'_>, ui: &mut Ui, sizing: Sizing) {
     }
 }
 
-/// The links, one under another: a URL opens through its `Link` (the URL is its tooltip), a command fires as a
-/// pointer activation.
+/// The links, one under another on the panel surface: a URL opens through its `Link` (the URL is its tooltip), a
+/// command fires as a pointer activation.
 fn link_items(ui: &mut Ui, links: &[StartLink], home: bool) {
+    // The theme holds link text to the text minimum on the panel surface, not on the surround.
+    let panel = Stack::new().id_salt("start-link-panel").surface(SurfaceKind::Panel).pad(Pad::Control).gap(Gap::Tight);
+    let _ = panel.show(ui, |ui, _| link_rows(ui, links, home));
+}
+
+/// The rows of `link_items`.
+fn link_rows(ui: &mut Ui, links: &[StartLink], home: bool) {
     for (at, link) in links.iter().enumerate() {
         match &link.target {
             StartLinkTarget::Url(url) => {
