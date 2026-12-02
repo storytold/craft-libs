@@ -249,7 +249,8 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     }
     // Keep no record of theme colours that would name other colours once saved: without a theme
     // colour scheme they show their fixed colours, and the save writes a theme of its own; a
-    // nested document's would name its container's colours, unless the two resolve alike.
+    // nested document's, at any depth, would name the outermost document's colours, unless the two
+    // resolve alike.
     // Their colours are saved as shown, as before.
     let other = r.chunks.nesting > 0 && r.chunks.theme != r.pc.theme_key();
     r.pc.drop_color_sources = r.pc.theme_colors.is_empty() || other;

@@ -443,3 +443,26 @@ fn word_2003_xml_gets_the_colours_shown() {
     let Some(TextColor::Rgb(c)) = shown(&d)[0].1 else { panic!("a colour") };
     assert_eq!(run.path(&["w:rPr", "w:color"]).and_then(|e| e.attr("w:val")), Some(c.hex().as_str()));
 }
+
+/// A nested document in a nested document compares its theme with the outer document's, which
+/// finally holds its content, not its container's: under its container's theme but not the outer
+/// one's it keeps the colours it shows, as fixed colours, and under the outer one's it keeps its
+/// references, whatever its container's theme. Shown as on its own, before and after a save.
+#[test]
+fn a_nested_document_compares_its_theme_with_the_outer_documents_at_every_depth() {
+    let innermost = r#"<w:p><w:r><w:rPr><w:color w:val="A1B2C3" w:themeColor="accent1" w:themeShade="BF"/></w:rPr><w:t>Innermost</w:t></w:r></w:p>"#;
+    let container = r#"<w:p><w:r><w:t>Container</w:t></w:r></w:p><w:altChunk r:id="rChunk"/><w:sectPr/>"#;
+    let outer = r#"<w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:altChunk r:id="rChunk"/><w:sectPr/>"#;
+    // The outer document's first accent is 336699 ([`theme`]).
+    for (middle, inner, keeps) in [("993366", "993366", false), ("993366", "336699", true), ("336699", "336699", true)] {
+        let leaf = package_with(innermost, STYLES, Some(&theme_with(inner)), "", None);
+        let chunk = package_with(container, STYLES, Some(&theme_with(middle)), "", Some(&leaf));
+        let d = craft_docx::read(&package_with(outer, STYLES, Some(&theme()), "", Some(&chunk))).unwrap();
+        let colour = |d: &Document| d.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "Innermost").map(|p| p.runs[0].props.color);
+        let alone = colour(&craft_docx::read(&leaf).unwrap());
+        assert_eq!(colour(&d), alone, "shown as on its own, in {middle} in 336699");
+        let out = craft_docx::write(&d).unwrap();
+        assert_eq!(saved(&out, "Innermost", "w:color").contains_key("w:themeColor"), keeps, "its reference, under {inner} in {middle} in 336699");
+        assert_eq!(colour(&craft_docx::read(&out).unwrap()), alone, "saved and read again, under {inner} in {middle} in 336699");
+    }
+}
