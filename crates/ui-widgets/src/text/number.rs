@@ -224,8 +224,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_arrows: StepArrows,
     #[style_key]
     status_zoom: bool,
-    /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline` and arrows from
-    /// the end; `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
+    /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
+    /// end and an Enter that leaves the edit (as a hot number does); `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
     #[style_key]
     #[prop(name = "look")]
     field_look: super::FieldLook,
@@ -425,15 +425,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
-    /// An Enter that applies the value, and Escape, end the edit and give up the focus: a readout the user types one
-    /// value into and goes back to what they were doing (a mixer strip's pan), as a timecode field does. A typed text
-    /// that is no value keeps the draft and the focus.
-    #[must_use]
-    pub fn enter_leaves(mut self) -> Self {
-        self.options.enter_leaves = true;
-        self
-    }
-
     /// The whole value is selected when the field takes focus, so typing replaces it, as a value field in a photo
     /// editor's sliders behaves. Focus by key or request selects it at once; a pointer press keeps the caret or range
     /// it makes, and a plain click selects the whole value once it is released, as an address bar does.
@@ -511,6 +502,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
+        self.options.enter_leaves |= inline;
         self.precision = env.get();
         if let Some(lengths) = self.lengths {
             self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
@@ -1153,7 +1145,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
-        while let Some((mv, mods)) = cx.intents().take_move() {
+        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
                 continue;
             }
@@ -1162,9 +1154,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NavMove::Down => (-1, key_scale(mods, fine_shows)),
                 NavMove::PageUp => (1, LARGE_STEPS),
                 NavMove::PageDown => (-1, LARGE_STEPS),
-                // AccessKit Increment and Decrement: the text keeps the horizontal arrows, so only those arrive.
-                NavMove::Forward => (1, 1.0),
-                NavMove::Back => (-1, 1.0),
+                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
+                // AccessKit Increment and Decrement step here.
+                NavMove::Forward if !keyed => (1, 1.0),
+                NavMove::Back if !keyed => (-1, 1.0),
                 _ => continue,
             };
             self.step_by(cx, notches, scale);
