@@ -103,6 +103,33 @@ impl<T: Value> Outcome for FlyoutOutput<T> {
 #[derive(Clone, Copy, Default)]
 struct Held(bool);
 
+/// A pair must start on the active tool; selecting an inactive slot on its first click is not enough.
+#[derive(Clone, Copy, Default)]
+struct DoubleOpen(bool);
+
+impl DoubleOpen {
+    fn opens(&mut self, phase: PressPhase, plain: bool, eligible: bool) -> bool {
+        match phase {
+            PressPhase::Down { start, .. } => {
+                let first_active = self.0;
+                let primary = start.button == PointerButton::Primary;
+                self.0 = primary && plain && start.clicks == 1 && eligible;
+                primary && plain && start.clicks == 2 && eligible && first_active
+            }
+            PressPhase::Cancel { .. } | PressPhase::DragStart { .. } | PressPhase::Release { click: false, .. } => {
+                self.0 = false;
+                false
+            }
+            _ => {
+                if !plain {
+                    self.0 = false;
+                }
+                false
+            }
+        }
+    }
+}
+
 /// What the parts step resolved for the tools this pass.
 struct Laid {
     resolved: Vec<Option<Arc<ResolvedCommand>>>,
@@ -135,6 +162,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     common: Common,
     tools: &'a [RailTool<T>],
     shown: &'a T,
+    /// Opens a flyout on an ordinary double-click whose first press was already selected.
+    /// Off by default; existing click, hold, context and double-click output are unchanged.
+    #[prop]
+    double_click_opens: bool,
     /// Whether holding the press also selects the shown tool.
     #[prop]
     hold_selects: bool,
@@ -196,6 +227,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             common: Common::new(),
             tools,
             shown,
+            double_click_opens: false,
             hold_selects: true,
             opens: Side::End,
             edit: None,
@@ -347,6 +379,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let Some(laid) = &self.laid else { return };
         let shown_at = laid.shown;
         let enabled = self.lead(laid).is_some_and(|resolved| resolved.enabled);
+        let phase = cx.press().phase;
+        let plain = cx.press().mods.is_none();
+        let eligible = self.double_click_opens && enabled && cx.resolved.selected == Some(true);
+        let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
         let alt = self.has_flyout() && cx.activation().is_some_and(|activation| !activation.by_key && activation.mods.alt);
         let stepped = if alt {
             let len = self.tools.len();
@@ -369,7 +405,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            if (away || reveal) && !menu.is_open(cx) {
+            if (away || reveal || double_open) && !menu.is_open(cx) {
                 menu.open(cx);
             }
             open = menu.is_open(cx);
