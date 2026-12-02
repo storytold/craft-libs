@@ -69,9 +69,17 @@ fn heif_signature_identifies_still_images_not_other_iso_bmff_formats() {
     }
     let mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isommp41";
     let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
-    for bytes in [mp4, avif] {
-        assert_ne!(super::detect("artwork", bytes), Some(Format::Heif));
-    }
+    assert_ne!(super::detect("artwork", mp4), Some(Format::Heif));
+    assert_eq!(super::detect("artwork", avif), Some(Format::Avif));
+
+    let mut late_brand = [0; 68];
+    late_brand[..12].copy_from_slice(b"\0\0\0\x44ftypmif1");
+    late_brand[64..68].copy_from_slice(b"avif");
+    assert_eq!(super::detect("artwork.heic", &late_brand), Some(Format::Avif));
+
+    // An AVIF-looking brand beyond the declared box does not override HEIF.
+    late_brand[..4].copy_from_slice(&64u32.to_be_bytes());
+    assert_eq!(super::detect("artwork", &late_brand), Some(Format::Heif));
 }
 
 #[test]
