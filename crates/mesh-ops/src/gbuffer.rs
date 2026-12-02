@@ -144,7 +144,7 @@ enum Contact {
     /// tolerance, outside them in `f64`.
     Outside,
     /// Every triangle holds the center on its boundary; their wedges are in the band's list,
-    /// which [`wedges_meet`] checks once the band's triangles are written.
+    /// which [`wedges_meet_with`] checks once the band's triangles are written.
     Boundary,
     /// The texel already counts as an overlap.
     Counted,
@@ -152,13 +152,18 @@ enum Contact {
 
 #[cfg(test)]
 thread_local! {
-    /// Wedge pairs [`wedges_meet`] has compared, for tests that bound the work.
+    /// Wedge pairs [`wedges_meet_with`] has compared, for tests that bound the work.
     static WEDGE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Returns true when no two of `wedges` overlap (see [`wedges_overlap`]), and false when two do.
+#[cfg(test)]
+fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool> {
+    wedges_meet_with(wedges, scratch, &|_| None)
+}
+
+/// Returns true when no two of `wedges` overlap, and false when two do.
 ///
-/// Two wedges are compared once directly. Otherwise, the wedges are sorted by start angle in
+/// Two wedges are compared once directly. Otherwise, ordinary wedges are sorted by start angle in
 /// `-PI..PI`, then sweep, then the start as given, then position. The scan repeats that order
 /// one turn later without adding a turn to the sort keys.
 /// Starts in `-PI..PI` are used as given, and ends are compared as exact sums of start, turn
@@ -166,9 +171,11 @@ thread_local! {
 /// reaches furthest if it differs from the previous wedge, at most four overlap checks per
 /// input wedge across both turns. The answer does not depend on input order, and N wedges take
 /// O(N log N) work. Wedges without a sweep overlap no other wedge and are left out of the scan.
+/// Collapsed corners sharing a rounded start are ordered by their exact starting and ending
+/// rays. Their endpoints are compared by orientation when testing overlap and updating reach.
 ///
 /// Returns an error when `scratch` cannot grow.
-fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool> {
+fn wedges_meet_with(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>, corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>) -> Result<bool> {
     let tau = std::f64::consts::TAU;
     scratch.clear();
     if wedges.len() < 2 {
@@ -177,11 +184,11 @@ fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool
     if let [a, b] = wedges {
         #[cfg(test)]
         WEDGE_VISITS.with(|c| c.set(c.get() + 1));
-        return Ok(!wedges_overlap(*a, *b));
+        return Ok(!wedges_overlap_with(*a, *b, corner));
     }
     scratch.try_reserve(wedges.len()).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
     for (k, w) in wedges.iter().enumerate() {
-        if w.1 > 0.0 {
+        if wedge_sweep(*w) > 0.0 {
             scratch.push((wedge_start(w.0), k));
         }
     }
@@ -189,7 +196,11 @@ fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool
     let raw = |k: usize| wedges.get(k).copied().unwrap_or((0.0, 0.0));
     scratch.sort_unstable_by(|a, b| {
         let (wa, wb) = (raw(a.1), raw(b.1));
-        a.0.total_cmp(&b.0).then(wa.1.total_cmp(&wb.1)).then(wa.0.total_cmp(&wb.0)).then(a.1.cmp(&b.1))
+        a.0.total_cmp(&b.0)
+            .then_with(|| collapsed_cmp(wa, wb, false, corner).unwrap_or_else(|| wedge_sweep(wa).total_cmp(&wedge_sweep(wb))))
+            .then_with(|| collapsed_cmp(wa, wb, true, corner).unwrap_or(std::cmp::Ordering::Equal))
+            .then(wa.0.total_cmp(&wb.0))
+            .then(a.1.cmp(&b.1))
     });
     let mut prev: Option<usize> = None;
     let mut reach: Option<([f64; 3], usize)> = None;
@@ -202,13 +213,16 @@ fn wedges_meet(wedges: &[Wedge], scratch: &mut Vec<(f64, usize)>) -> Result<bool
                 }
                 #[cfg(test)]
                 WEDGE_VISITS.with(|c| c.set(c.get() + 1));
-                if wedges.get(other).is_some_and(|&o| wedges_overlap(o, w)) {
+                if wedges.get(other).is_some_and(|&o| wedges_overlap_with(o, w, corner)) {
                     return Ok(false);
                 }
             }
             prev = Some(k);
-            let end = [start, turn, w.1];
-            if reach.is_none_or(|r| wedge_angle_cmp(end, r.0).is_gt()) {
+            let end = [start, turn, wedge_sweep(w)];
+            if reach.is_none_or(|r| {
+                let exact = if start == r.0[0] && turn == r.0[1] { collapsed_cmp(w, raw(r.1), true, corner) } else { None };
+                exact.unwrap_or_else(|| wedge_angle_cmp(end, r.0)).is_gt()
+            }) {
                 reach = Some((end, k));
             }
         }
@@ -293,7 +307,7 @@ fn wedge_angle_sign_exact<const N: usize>(terms: [f64; N]) -> std::cmp::Ordering
 /// Adds the wedge of a boundary hit on texel `i` to a band's list. A wedge without a sweep
 /// overlaps no other wedge, so it is left out.
 fn push_wedge(wedges: &mut Vec<(usize, Wedge)>, i: usize, wedge: Wedge) -> Result<()> {
-    if wedge.1 <= 0.0 {
+    if wedge_sweep(wedge) <= 0.0 {
         return Ok(());
     }
     wedges.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
@@ -301,11 +315,20 @@ fn push_wedge(wedges: &mut Vec<(usize, Wedge)>, i: usize, wedge: Wedge) -> Resul
     Ok(())
 }
 
-/// Checks the wedges of each texel in the Boundary state with [`wedges_meet`], marks each texel
-/// whose wedges overlap as counted, and returns how many it marked. Afterwards `wedges` holds
-/// only the wedges of texels still in the Boundary state. `group` and `scratch` are working
-/// space.
+#[cfg(test)]
 fn settle(wedges: &mut Vec<(usize, Wedge)>, contact: &mut [Contact], group: &mut Vec<Wedge>, scratch: &mut Vec<(f64, usize)>) -> Result<u32> {
+    settle_with(wedges, contact, group, scratch, &|_| None)
+}
+
+/// Checks each boundary texel's wedges, marks overlaps as counted, and returns their count.
+/// Afterwards `wedges` holds only texels still in the Boundary state.
+fn settle_with(
+    wedges: &mut Vec<(usize, Wedge)>,
+    contact: &mut [Contact],
+    group: &mut Vec<Wedge>,
+    scratch: &mut Vec<(f64, usize)>,
+    corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>,
+) -> Result<u32> {
     wedges.sort_unstable_by_key(|&(i, _)| i);
     let mut overlaps = 0;
     for run in wedges.chunk_by(|a, b| a.0 == b.0) {
@@ -315,12 +338,12 @@ fn settle(wedges: &mut Vec<(usize, Wedge)>, contact: &mut [Contact], group: &mut
             continue;
         }
         let meet = if let [(_, a), (_, b)] = run {
-            wedges_meet(&[*a, *b], scratch)?
+            wedges_meet_with(&[*a, *b], scratch, corner)?
         } else {
             group.clear();
             group.try_reserve(run.len()).map_err(|e| GeomError::Invalid(format!("G-buffer wedges: {e}")))?;
             group.extend(run.iter().map(|&(_, w)| w));
-            wedges_meet(group, scratch)?
+            wedges_meet_with(group, scratch, corner)?
         };
         if !meet {
             overlaps += 1;
@@ -382,8 +405,51 @@ pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
 }
 
 /// The angular wedge (start angle, counterclockwise sweep, radians) a triangle covers around a
-/// texel center on its boundary: a half-plane on an edge, the corner's angle on a corner.
+/// texel center on its boundary. A negative sweep encodes a collapsed corner as
+/// `-(3 * triangle + corner + 1)`; its endpoints are read from the mesh.
 type Wedge = (f64, f64);
+
+fn wedge_sweep(w: Wedge) -> f64 {
+    if w.1 < 0.0 { f64::MIN_POSITIVE } else { w.1 }
+}
+
+fn collapsed_corner(wedge: Wedge, mesh: &Mesh, size: DVec2) -> Option<[DVec2; 3]> {
+    if wedge.1 >= 0.0 {
+        return None;
+    }
+    let key = (-wedge.1 - 1.0) as usize;
+    let vertices = mesh.tri(key / 3)?;
+    let k = key % 3;
+    Some([
+        mesh.uvs.get(vertices[k])?.as_dvec2() * size,
+        mesh.uvs.get(vertices[(k + 1) % 3])?.as_dvec2() * size,
+        mesh.uvs.get(vertices[(k + 2) % 3])?.as_dvec2() * size,
+    ])
+}
+
+/// Orders the exact starting or ending rays of two collapsed corners in one angle cell.
+fn collapsed_cmp(a: Wedge, b: Wedge, end: bool, corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>) -> Option<std::cmp::Ordering> {
+    if a.1 >= 0.0 || b.1 >= 0.0 || wedge_start(a.0) != wedge_start(b.0) {
+        return None;
+    }
+    let ([v, aq, ar], [_, bq, br]) = (corner(a)?, corner(b)?);
+    let endpoint = |q, r| if (orientation(v, q, r) > 0.0) == end { r } else { q };
+    Some(orientation(v, endpoint(aq, ar), endpoint(bq, br)).partial_cmp(&0.0)?.reverse())
+}
+
+/// Tests collapsed corners with exact orientations and other wedges with angular tolerance.
+fn wedges_overlap_with(a: Wedge, b: Wedge, corner: &impl Fn(Wedge) -> Option<[DVec2; 3]>) -> bool {
+    if a.1 < 0.0
+        && b.1 < 0.0
+        && wedge_start(a.0) == wedge_start(b.0)
+        && let (Some([v, aq, ar]), Some([_, bq, br])) = (corner(a), corner(b))
+    {
+        let ordered = |q, r| if orientation(v, q, r) > 0.0 { (q, r) } else { (r, q) };
+        let ((a0, a1), (b0, b1)) = (ordered(aq, ar), ordered(bq, br));
+        return orientation(v, a0, b1) > 0.0 && orientation(v, b0, a1) > 0.0;
+    }
+    wedges_overlap((a.0, wedge_sweep(a)), (b.0, wedge_sweep(b)))
+}
 
 fn angle(v: DVec2) -> f64 {
     v.y.atan2(v.x)
@@ -404,8 +470,8 @@ fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
     let (from_a, from_b) = ((b - a).rem_euclid(std::f64::consts::TAU), (a - b).rem_euclid(std::f64::consts::TAU));
     let pick_a = if from_a == from_b { orientation(v, q, r) >= 0.0 } else { from_a < from_b };
     let (start, sweep) = if pick_a { (a, from_a) } else { (b, from_b) };
-    // Edge directions of a corner with a nonzero area can round to one angle. Its wedge keeps
-    // the smallest positive sweep, so stacked copies of it still compare as equal wedges.
+    // A nonzero corner whose directions round to one angle gets a positive sweep marker.
+    // The rasterizer replaces the marker with a reference to the corner's exact endpoints.
     if sweep == 0.0 && orientation(v, q, r) != 0.0 { (start, f64::MIN_POSITIVE) } else { (start, sweep) }
 }
 
@@ -544,6 +610,7 @@ impl UvGBuffer {
                 let (mut group, mut scratch) = (Vec::new(), Vec::new());
                 let mut settle_at = SETTLE_AT;
                 let row0 = bi as u32 * BAND;
+                let corner = |wedge| collapsed_corner(wedge, mesh, size);
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
                     (Some(&s), Some(&e)) => bins.get(s..e).unwrap_or(&[]),
@@ -735,14 +802,18 @@ impl UvGBuffer {
                                 }
                                 continue;
                             }
+                            let indexed_corner = |v, q, r, k: u32| {
+                                let wedge = corner_wedge(v, q, r);
+                                if wedge.1 == f64::MIN_POSITIVE { (wedge.0, -(3.0 * f64::from(t) + f64::from(k) + 1.0)) } else { wedge }
+                            };
                             let hit = match side.map(|v| v <= 0.0) {
                                 [false, false, false] => None,
                                 [true, false, false] => Some(edge_wedge(qb, qc, qa)),
                                 [false, true, false] => Some(edge_wedge(qc, qa, qb)),
                                 [false, false, true] => Some(edge_wedge(qa, qb, qc)),
-                                [true, true, false] => Some(corner_wedge(qc, qa, qb)),
-                                [true, false, true] => Some(corner_wedge(qb, qc, qa)),
-                                _ => Some(corner_wedge(qa, qb, qc)),
+                                [true, true, false] => Some(indexed_corner(qc, qa, qb, 2)),
+                                [true, false, true] => Some(indexed_corner(qb, qc, qa, 1)),
+                                _ => Some(indexed_corner(qa, qb, qc, 0)),
                             };
                             if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i)) {
                                 if *slot == NO_TRI || *seen == Contact::Outside {
@@ -770,14 +841,14 @@ impl UvGBuffer {
                     if wedges.len() >= settle_at {
                         // Texels whose wedges already overlap drop them, so stacked copies do
                         // not keep a wedge per copy.
-                        overlaps += settle(&mut wedges, &mut contact, &mut group, &mut scratch)?;
+                        overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut scratch, &corner)?;
                         settle_at = wedges.len().saturating_mul(2).max(SETTLE_AT);
                     }
                 }
                 // Each texel still in the Boundary state counts once when two of its wedges
                 // overlap. Each texel's wedges are checked in one sorted order, so the count is
                 // exact and does not depend on the triangle order.
-                overlaps += settle(&mut wedges, &mut contact, &mut group, &mut scratch)?;
+                overlaps += settle_with(&mut wedges, &mut contact, &mut group, &mut scratch, &corner)?;
                 Ok(overlaps)
             })
             .try_reduce(|| 0, |a, b| Ok(a + b))?;
@@ -1609,6 +1680,67 @@ mod tests {
         indices.extend([0, 30, 31]);
         let m = Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv, indices, "m").unwrap();
         assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
+    }
+
+    fn collapsed_corner_mesh(indices: Vec<u32>, directions: u32) -> Mesh {
+        let mut uv = vec![Vec2::splat(0.5)];
+        uv.extend((0..directions).map(|k| {
+            let x = 2.0_f32.powi(60 + k as i32);
+            Vec2::new(x, 2.0 * x)
+        }));
+        Mesh::from_parts(vec![Vec3::ZERO; uv.len()], None, uv, indices, "m").unwrap()
+    }
+
+    #[test]
+    fn distinct_corners_with_one_rounded_angle_do_not_overlap() {
+        // The four rays have strictly decreasing exact angles and one rounded angle.
+        let m = collapsed_corner_mesh(vec![0, 1, 2, 0, 3, 4], 4);
+        let v = m.uvs[0].as_dvec2();
+        for pair in m.uvs[1..].windows(2) {
+            let (q, r) = (pair[0].as_dvec2(), pair[1].as_dvec2());
+            assert!(orientation(v, q, r) < 0.0);
+            assert_eq!(angle(q - v), angle(r - v));
+        }
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+    }
+
+    #[test]
+    fn identical_stacked_corners_with_one_rounded_angle_overlap() {
+        for indices in [vec![0, 1, 2, 0, 1, 2], vec![0, 1, 2, 0, 2, 1]] {
+            let m = collapsed_corner_mesh(indices, 2);
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        }
+    }
+
+    #[test]
+    fn intersecting_corners_with_one_rounded_angle_overlap() {
+        let m = collapsed_corner_mesh(vec![0, 1, 3, 0, 2, 4], 4);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+    }
+
+    #[test]
+    fn collapsed_corner_scanning_keeps_exact_order_and_bounded_work() {
+        let mut indices: Vec<_> = (0..16).rev().flat_map(|k| [0, 2 * k + 1, 2 * k + 2]).collect();
+        let m = collapsed_corner_mesh(indices.clone(), 32);
+        let corner = |wedge| collapsed_corner(wedge, &m, DVec2::ONE);
+        let mut wedges: Vec<_> = (0..16).map(|t| (angle(m.uvs[1].as_dvec2()), -(3.0 * f64::from(t) + 1.0))).collect();
+        for _ in 0..wedges.len() {
+            WEDGE_VISITS.with(|c| c.set(0));
+            assert!(wedges_meet_with(&wedges, &mut Vec::new(), &corner).unwrap());
+            assert!(WEDGE_VISITS.with(|c| c.get()) <= 4 * wedges.len() as u64);
+            wedges.rotate_left(1);
+        }
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        // A wider corner intersects two of the disjoint corners.
+        indices.extend([0, 10, 13]);
+        let m = collapsed_corner_mesh(indices, 32);
+        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
+        assert_eq!(std::mem::size_of::<Wedge>(), 16);
+        assert_eq!(std::mem::size_of::<(usize, Wedge)>(), std::mem::size_of::<usize>() + 16);
     }
 
     #[test]
