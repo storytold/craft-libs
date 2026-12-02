@@ -450,7 +450,8 @@ impl Bvh {
     /// and `v` are the exact values rounded once to `f32`. Exact comparisons run on at most
     /// [`MAX_NEAREST_CONTENDERS`] triangles per query: when more triangles than that lie within
     /// the `f64` rounding error of the nearest distance, the result is the nearest triangle by
-    /// `f64` squared distance, with `t`, `u` and `v` computed in `f64`.
+    /// `f64` squared distance, with `t`, `u` and `v` computed in `f64`; it is still returned
+    /// only when its exact distance is below `max_dist`.
     pub fn nearest(&self, p: Vec3, max_dist: f32, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         if max_dist.is_nan() || max_dist <= 0.0 {
             return None;
@@ -488,17 +489,17 @@ impl Bvh {
                     let Some(estimate) = closest_on_triangle(pd, tri) else { continue };
                     let estimate = Some(estimate).filter(|(q, u, v)| q.is_finite() && u.is_finite() && v.is_finite());
                     let corners = tri.map(|v| v.as_dvec3());
-                    if let Some((q, u, v)) = estimate {
-                        let dd = (q - pd).length_squared();
-                        if dd < fallback_d2 {
-                            fallback_d2 = dd;
-                            fallback = Some(Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 });
-                        }
-                    }
                     let weights = estimate.map_or((0.0, 0.0), |(_, u, v)| (u, v));
                     let (lo, hi) = estimate_bounds(pd, corners, weights, bound);
                     if lo >= cutoff || lo > bound {
                         continue;
+                    }
+                    if let Some((q, u, v)) = estimate {
+                        let dd = (q - pd).length_squared();
+                        if dd < fallback_d2 {
+                            fallback_d2 = dd;
+                            fallback = Some((i, hi, Hit { t: dd.sqrt() as f32, tri: orig, u: u as f32, v: v as f32 }));
+                        }
                     }
                     bound = bound.min(hi);
                     if count == MAX_NEAREST_CONTENDERS {
@@ -534,7 +535,10 @@ impl Bvh {
         if dropped <= bound {
             #[cfg(test)]
             NEAREST_FALLBACKS.with(|n| n.set(n.get() + 1));
-            return fallback.filter(|hit| hit.t.is_finite());
+            // The f64 estimate can lie off the triangle, so an uncertain cutoff is checked exactly.
+            let (i, hi, hit) = fallback?;
+            let inside = hi < cutoff || closest_on_triangle_exact(pd, self.tris.get(i)?.map(|v| v.as_dvec3())).within(cutoff);
+            return Some(hit).filter(|hit| inside && hit.t.is_finite());
         }
         let count = retain_contenders(&mut contenders[..count], bound);
         let contenders = contenders.get(..count)?;
@@ -558,14 +562,12 @@ impl Bvh {
         {
             return Some(Hit { t, tri: orig, u, v }).filter(|hit| hit.t.is_finite());
         }
-        let one = TriangleExpansion::scalar(1.0);
-        let limit = TriangleExpansion::scalar(cutoff);
         let mut best: Option<(u32, ExactNearest)> = None;
         for &(i, orig, ..) in contenders {
             let exact = closest_on_triangle_exact(pd, corners(i)?);
             let nearer = match &best {
                 Some((_, incumbent)) => TriangleExpansion::product_difference_sign(&exact.n, &incumbent.d, &incumbent.n, &exact.d) < 0.0,
-                None => cutoff == f64::INFINITY || TriangleExpansion::product_difference_sign(&exact.n, &one, &limit, &exact.d) < 0.0,
+                None => exact.within(cutoff),
             };
             if nearer {
                 best = Some((orig, exact));
@@ -1063,6 +1065,14 @@ struct ExactNearest {
     w1: TriangleExpansion,
     w2: TriangleExpansion,
     wd: TriangleExpansion,
+}
+
+impl ExactNearest {
+    /// Whether the squared distance is below `cutoff`, a square of an `f32` that is not NaN.
+    fn within(&self, cutoff: f64) -> bool {
+        cutoff == f64::INFINITY
+            || TriangleExpansion::product_difference_sign(&self.n, &TriangleExpansion::scalar(1.0), &TriangleExpansion::scalar(cutoff), &self.d) < 0.0
+    }
 }
 
 /// Ericson's Voronoi region tests on exact floating-point expansions of finite `f32` inputs
@@ -2228,6 +2238,19 @@ mod tests {
         assert_eq!(hit.map(|h| h.tri), Some(count as u32 - 1));
         assert_eq!(NEAREST_FALLBACKS.with(std::cell::Cell::get), 0);
         assert_nearest_matches_visited_exact(&bvh, p, f32::INFINITY);
+    }
+
+    #[test]
+    fn nearest_point_past_the_cap_keeps_the_cutoff() {
+        // Every point of the triangle is farther than 1 from the query, while the f64 estimate
+        // is a point off the triangle about 0.707 away.
+        let h = 2.0_f32.powi(52);
+        let positions = vec![Vec3::new(h, -0.75 * h, 0.0), Vec3::new(1.0, 1.9375 * h, 0.0), Vec3::new(1.0, -1.875 * h, 0.0)];
+        let p = Vec3::new(-(2.0_f32.powi(-52)), -32.0, 0.0);
+        for count in [1, MAX_NEAREST_CONTENDERS + 1] {
+            let bvh = Bvh::new(&Mesh { positions: positions.clone(), indices: [0, 1, 2].repeat(count), ..Mesh::default() });
+            assert!(bvh.nearest(p, 1.0, &|_| true).is_none(), "count = {count}");
+        }
     }
 
     #[test]
