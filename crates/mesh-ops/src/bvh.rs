@@ -736,8 +736,6 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64, f64)
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         return at(along(b, c, d4 - d3, d5 - d6), 1.0 - w, w);
     }
-    let denom = 1.0 / (va + vb + vc);
-    let (v, w) = (vb * denom, vc * denom);
     // Project p onto the plane instead of rebuilding a + ab v + ac w, whose rounding moves a
     // point that lies on the plane off it. A point whose height above the plane is 0 stays p.
     // When the rounding of the height (b - a) × (c - a) · (p - a) could be as large as the height
@@ -749,6 +747,17 @@ fn closest_on_triangle(p: DVec3, t: &[Vec3; 3]) -> Option<(DVec3, f64, f64, f64)
         DVec3::new(abs_ab.y * abs_ac.z + abs_ab.z * abs_ac.y, abs_ab.z * abs_ac.x + abs_ab.x * abs_ac.z, abs_ab.x * abs_ac.y + abs_ab.y * abs_ac.x)
             .dot(ap.abs());
     let plain = n.dot(ap);
+    // On a triangle whose area is below 2^-13 of |ab| |ac|, the dot-product differences vb and vc
+    // cancel to rounding noise, so the weights solve ab v + ac w + n s = ap by Cramer's rule
+    // instead. The triple products lose the in-plane offset of a point far off the plane, so the
+    // other triangles keep the dot-product weights.
+    let face = n.length_squared();
+    let (v, w) = if n.length() < ab.length() * ac.length() / 8192.0 {
+        (ap.cross(ac).dot(n) / face, ab.cross(ap).dot(n) / face)
+    } else {
+        let denom = 1.0 / (va + vb + vc);
+        (vb * denom, vc * denom)
+    };
     let (h, n) = if permanent == 0.0 {
         (plain, n)
     } else if let Some(h) = certain(plain, permanent) {
@@ -1224,6 +1233,31 @@ mod tests {
         // The midpoint of an edge is exact in f32 and is found at exactly zero.
         let mid = (b + c) * 0.5;
         assert_eq!(bvh.nearest(mid, 0.0, &|_| true).map(|h| h.t), Some(0.0));
+    }
+
+    #[test]
+    fn weights_inside_a_thin_triangle_rebuild_the_projected_point() {
+        let e = 3.0 * 2f32.powi(-28);
+        let t = [Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, e, 0.0)];
+        let p = DVec3::new(0.75, 0.25 * f64::from(e), 1.0);
+        let (q, v, w, dd) = closest_on_triangle(p, &t).unwrap();
+        let [a, b, c] = t.map(|x| x.as_dvec3());
+        let rebuilt = a + (b - a) * v + (c - a) * w;
+        assert_eq!(dd, 1.0);
+        assert!((v - 0.5).abs() < 1e-6 && (w - 0.25).abs() < 1e-6, "{v} {w}");
+        assert!((rebuilt - q).length() < 1e-12, "{rebuilt:?} {q:?}");
+    }
+
+    #[test]
+    fn weights_for_a_distant_point_do_not_depend_on_the_rounded_projection() {
+        let t = [Vec3::new(0.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 2.0)];
+        let h = 2f64.powi(53) - 2f64.powi(29);
+        let (_, v, w, _) = closest_on_triangle(DVec3::new(h, -h, 0.5), &t).unwrap();
+        assert_eq!((v, w), (0.25, 0.25));
+        let t = [Vec3::new(0.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 3.0)];
+        let h = 2f64.powi(52);
+        let (_, v, w, _) = closest_on_triangle(DVec3::new(h, -h, 1.875), &t).unwrap();
+        assert_eq!((v, w), (0.25, 0.625));
     }
 
     #[test]
