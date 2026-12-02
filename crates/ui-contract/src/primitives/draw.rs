@@ -473,9 +473,11 @@ impl<'a> Draw<'a> {
         let side = rect.width().min(rect.height());
         let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
         match icon.source {
-            super::IconSource::Swatch(swatch) => {
-                // The icon's `None` is its own empty swatch (a mixed or theme-decided colour), so it keeps the dash.
-                self.swatch_well(square, CornerRadius::ZERO, swatch.map_or(WellFill::Mixed, WellFill::Color));
+            super::IconSource::Swatch(_) | super::IconSource::NoColorSwatch => {
+                // The mixed or theme-decided colour keeps its dash.
+                let fill =
+                    if let super::IconSource::Swatch(color) = icon.source { color.map_or(WellFill::Mixed, WellFill::Color) } else { WellFill::None };
+                self.swatch_well(square, CornerRadius::ZERO, fill);
                 self.paint(&PaintShape::Rect(square, CornerRadius::ZERO), None, Some(Stroke::new(self.width(StrokeWidth::Thin), color)));
                 return;
             }

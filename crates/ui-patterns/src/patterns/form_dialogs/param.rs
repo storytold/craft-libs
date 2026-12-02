@@ -7,6 +7,7 @@ mod parse;
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
 use crate::patterns::blend_keys::BlendKeyEntry;
+use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, ListingRequest, PathKind};
 use crate::text::StepArrows;
@@ -636,6 +637,8 @@ pub(crate) struct RowOptions {
     disabled_reasons: Vec<(String, Label)>,
     /// The description of an option of a choice or radio row, by option id ([`Param::option_description`]).
     option_descriptions: Vec<(String, Label)>,
+    /// The icon of a choice row's option, by option id ([`Param::option_icon`]).
+    option_icons: Vec<(String, IconSpec<'static>)>,
     /// The row's select has a search field.
     searchable: bool,
     /// The indexes of the options a choice row draws a separator before ([`Param::separated_at`]).
@@ -948,7 +951,14 @@ impl Param {
     /// Shows `text` as the description of the option `id` of a choice or radio row.
     #[must_use]
     pub fn option_description(mut self, id: impl Into<String>, text: impl Into<Label>) -> Self {
-        keyed_text(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        keyed_value(&mut self.options.get_or_insert_default().option_descriptions, id.into(), text.into());
+        self
+    }
+
+    /// Shows `icon` before the label of the choice option `id`. The icon does not change the option's stored value.
+    #[must_use]
+    pub fn option_icon(mut self, id: impl Into<String>, icon: impl Into<IconSpec<'static>>) -> Self {
+        keyed_value(&mut self.options.get_or_insert_default().option_icons, id.into(), icon.into());
         self
     }
 
@@ -961,7 +971,7 @@ impl Param {
         if !options.disabled_options.contains(&id) {
             options.disabled_options.push(id.clone());
         }
-        keyed_text(&mut options.disabled_reasons, id, reason.into());
+        keyed_value(&mut options.disabled_reasons, id, reason.into());
         self
     }
 
@@ -990,6 +1000,10 @@ impl Param {
     /// The description of the option `id` of a choice or radio row ([`option_description`](Param::option_description)).
     pub(crate) fn option_description_text(&self, id: &str) -> Option<&Label> {
         self.options.as_deref()?.option_descriptions.iter().find(|(held, _)| held == id).map(|(_, text)| text)
+    }
+
+    pub(crate) fn icon_of_option(&self, id: &str) -> Option<&IconSpec<'static>> {
+        self.options.as_deref()?.option_icons.iter().find(|(held, _)| held == id).map(|(_, icon)| icon)
     }
 
     /// Why the option `id` is disabled, while it is ([`disabled_option`](Param::disabled_option)).
@@ -1852,10 +1866,10 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         .collect()
 }
 
-/// Sets `text` as the one text of `id` in `texts`.
-fn keyed_text(texts: &mut Vec<(String, Label)>, id: String, text: Label) {
-    texts.retain(|(held, _)| *held != id);
-    texts.push((id, text));
+/// Replaces the decoration stored for the option `id`.
+fn keyed_value<T>(values: &mut Vec<(String, T)>, id: String, value: T) {
+    values.retain(|(held, _)| *held != id);
+    values.push((id, value));
 }
 
 /// Fills the keys `params` have defaults for and `fields` lack, and takes the opening snapshot.
