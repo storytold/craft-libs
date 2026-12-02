@@ -578,7 +578,11 @@ fn cap_legend(say: &Say, key: Key, platform: Platform) -> String {
 /// The holder's label, with its scope when that is not Application.
 fn holder_text(say: &Say, keymap: &Keymap, h: &KeyHolder) -> String {
     let label = say.label_of(keymap, &h.holder.command);
-    if h.scope.is_app() { label } else { say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(&h.scope).as_str())]) }
+    if h.scope.is_app() {
+        label
+    } else {
+        say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(keymap.scopes(), &h.scope).as_str())])
+    }
 }
 
 /// Every cap of the layout with its colour, legend and name for `mods`.

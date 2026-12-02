@@ -98,6 +98,8 @@ craft_ui::words! {
         take_scroll_thumb: "script.takeScrollThumb" = "Visible take columns";
         scene_tip: "script.sceneTip" = "Double-click to edit Scene";
         page_tip: "script.pageTip" = "Double-click to edit Page";
+        /// A candle row of a take being timed: `{n}` is the row's number, from 1.
+        time_row: template "script.timeRow" = "Record script mark on row {n}";
         edit_line: "script.editLine" = "Edit script line";
         edit_scene: "script.editScene" = "Edit scene label";
         edit_page: "script.editPage" = "Edit page label";
@@ -179,12 +181,23 @@ pub struct ScriptTakeInfo<'a> {
     pub marks: &'a [ScriptMarkInfo],
     /// The take's number, shown in its box under the thumbnail.
     pub number: Label,
+    /// The take's rows are being timed against its playing source: each candle row is a button that times its row
+    /// ([`ScriptEvent::TimeRow`]), a click on the row's mark included, and the take's ends and marks neither drag nor
+    /// open.
+    pub timing: bool,
 }
 
 impl<'a> ScriptTakeInfo<'a> {
     /// Take `id` over `first ..= last`, numbered `number`, in the panel surface with no marks.
     pub fn new(id: u64, first: usize, last: usize, number: impl Into<Label>) -> Self {
-        ScriptTakeInfo { id, first, last, color: None, row_colors: &[], offscreen: &[], marks: &[], number: number.into() }
+        ScriptTakeInfo { id, first, last, color: None, row_colors: &[], offscreen: &[], marks: &[], number: number.into(), timing: false }
+    }
+
+    /// Whether the take's rows are being timed: its candle rows time their row on a click.
+    #[must_use]
+    pub fn timing(mut self, timing: bool) -> Self {
+        self.timing = timing;
+        self
     }
 
     /// The candle's colour.
@@ -224,8 +237,12 @@ pub struct ScriptSetupInfo<'a> {
     pub id: u64,
     /// The row whose top the thumbnail and the take numbers sit above.
     pub anchor: usize,
-    /// The setup's centre as a share of the view's width; `None` places it after the setups before it.
+    /// The setup's centre as a share of the view's width; `None` places it in its lane, or else after the setups
+    /// before it.
     pub x: Option<f32>,
+    /// The lane beside the text column a setup with no `x` stands in: lane 0 is next to the text, each further lane
+    /// one setup and one gap to the right. `None` places the setup after the setups before it.
+    pub lane: Option<usize>,
     /// The thumbnail's caption.
     pub caption: Label,
     /// The takes, left to right.
@@ -237,13 +254,20 @@ pub struct ScriptSetupInfo<'a> {
 impl<'a> ScriptSetupInfo<'a> {
     /// Setup `id` anchored on `anchor`, of `takes`, placed after the setups before it.
     pub fn new(id: u64, anchor: usize, takes: Vec<ScriptTakeInfo<'a>>) -> Self {
-        ScriptSetupInfo { id, anchor, x: None, caption: Label::default(), takes, shown: 0 }
+        ScriptSetupInfo { id, anchor, x: None, lane: None, caption: Label::default(), takes, shown: 0 }
     }
 
     /// The centre as a share of the view's width.
     #[must_use]
     pub fn x(mut self, x: Option<f32>) -> Self {
         self.x = x;
+        self
+    }
+
+    /// The lane beside the text column the setup stands in while it has no stored centre.
+    #[must_use]
+    pub fn lane(mut self, lane: usize) -> Self {
+        self.lane = Some(lane);
         self
     }
 
@@ -464,6 +488,14 @@ pub enum ScriptEvent {
         /// Shift at the press.
         extend: bool,
     },
+    /// A click on `row` of a take whose rows are being timed ([`ScriptTakeInfo::timing`]), on the row's mark included.
+    #[non_exhaustive]
+    TimeRow {
+        /// The take.
+        take: u64,
+        /// The row clicked.
+        row: usize,
+    },
     /// A double click on a take's candle without Shift.
     #[non_exhaustive]
     OpenTake {
@@ -672,6 +704,8 @@ enum Kind {
     Candle {
         take: u64,
         row: usize,
+        /// The take's rows are being timed.
+        timing: bool,
     },
     Edge {
         take: u64,
@@ -989,11 +1023,17 @@ impl<'a> LinedScript<'a> {
                 let Some(rect) = geometry.candle_rect(column, row).map(|rect| rect.intersect(body)).filter(|rect| rect.is_positive()) else {
                     continue;
                 };
-                cx.part(CANDLE.at(index), rect)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
-                    .priority(HitPriority::new(HitLevel::Edge, 0))
-                    .pointer_only(POINTER_ONLY);
-                parts.push((CANDLE.at(index), Kind::Candle { take: span.take, row }));
+                // A row being timed is one click: it neither drags nor sweeps a lasso.
+                let sense = if take.timing { Sense::CLICK | Sense::CONTEXT_CLICK } else { Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK };
+                let part = cx.part(CANDLE.at(index), rect).sense(sense).priority(HitPriority::new(HitLevel::Edge, 0)).pointer_only(POINTER_ONLY);
+                if take.timing {
+                    part.tooltip(words.time_row.fill(&[("n", (row + 1).to_string().as_str())]));
+                }
+                parts.push((CANDLE.at(index), Kind::Candle { take: span.take, row, timing: take.timing }));
+            }
+            // A take being timed has no ends or marks to press: its rows, the marks' included, take the click.
+            if take.timing {
+                continue;
             }
             // A take's ends lie over everything else, a thumbnail that covers them included, as production's end grips
             // take a press there.
@@ -1038,7 +1078,7 @@ impl<'a> LinedScript<'a> {
     fn target(&self, kind: Kind, rows: usize) -> Option<ScriptTarget> {
         match kind {
             Kind::Row(row) | Kind::Scene(row) | Kind::Page(row) => (row < rows).then_some(ScriptTarget::Row(row)),
-            Kind::Candle { take, row } => (row < rows).then_some(ScriptTarget::Take { take, row }),
+            Kind::Candle { take, row, .. } => (row < rows).then_some(ScriptTarget::Take { take, row }),
             Kind::Mark { take, mark } => Some(ScriptTarget::Mark { take, mark }),
             Kind::Setup(setup) => Some(ScriptTarget::Setup(setup)),
             Kind::Body | Kind::Edge { .. } | Kind::Margin { .. } => None,
@@ -1070,7 +1110,7 @@ impl<'a> LinedScript<'a> {
                     });
                 }
             }
-            Kind::Candle { take, row } if double && !mods.shift && row <= last => events.push(ScriptEvent::OpenTake { take, row }),
+            Kind::Candle { take, row, timing: false } if double && !mods.shift && row <= last => events.push(ScriptEvent::OpenTake { take, row }),
             Kind::Mark { take, mark } if double => events.push(ScriptEvent::OpenMark { take, mark }),
             Kind::Setup(setup) if double && !mods.shift => events.push(ScriptEvent::OpenSetup { setup }),
             _ => {}
@@ -1085,7 +1125,8 @@ impl<'a> LinedScript<'a> {
         let extend = held.mods.shift;
         match held.kind {
             Kind::Body => events.push(ScriptEvent::ClearRows),
-            Kind::Candle { take, row } if row < rows => events.push(ScriptEvent::ClickTake { take, row, extend }),
+            Kind::Candle { take, row, timing: true } if row < rows => events.push(ScriptEvent::TimeRow { take, row }),
+            Kind::Candle { take, row, timing: false } if row < rows => events.push(ScriptEvent::ClickTake { take, row, extend }),
             Kind::Edge { take, top } => events.push(ScriptEvent::ClickEdge { take, top, extend }),
             Kind::Mark { take, mark } => events.push(ScriptEvent::ClickMark { take, mark, extend }),
             Kind::Setup(setup) => events.push(ScriptEvent::ClickSetup { setup }),
@@ -1098,7 +1139,8 @@ impl<'a> LinedScript<'a> {
         match kind {
             Kind::Body => events.push(ScriptEvent::ClearRows),
             Kind::Row(row) | Kind::Scene(row) | Kind::Page(row) if row < rows => events.push(ScriptEvent::SelectRows { anchor: row, focus: row }),
-            Kind::Candle { take, row } if row < rows => events.push(ScriptEvent::ClickTake { take, row, extend: false }),
+            Kind::Candle { take, row, timing: true } if row < rows => events.push(ScriptEvent::TimeRow { take, row }),
+            Kind::Candle { take, row, timing: false } if row < rows => events.push(ScriptEvent::ClickTake { take, row, extend: false }),
             Kind::Edge { take, top } => events.push(ScriptEvent::ClickEdge { take, top, extend: false }),
             Kind::Mark { take, mark } => events.push(ScriptEvent::ClickMark { take, mark, extend: false }),
             Kind::Setup(setup) => events.push(ScriptEvent::ClickSetup { setup }),
@@ -1749,10 +1791,11 @@ impl Component for LinedScript<'_> {
                     let Some(info) = self.rows.get(row) else { continue };
                     (Role::BUTTON, words.page.fill(&[("n", info.page.unwrap_or_default())]), format!("page.{}", info.id))
                 }
-                Kind::Candle { take, row } => {
+                Kind::Candle { take, row, timing } => {
                     let Some(id) = line(row) else { continue };
                     let node = access.node(*part, Role::BUTTON);
-                    node.name = Name::Text(words.candle.as_str().to_owned());
+                    let name = if timing { words.time_row.fill(&[("n", (row + 1).to_string().as_str())]) } else { words.candle.as_str().to_owned() };
+                    node.name = Name::Text(name);
                     whole_key(node, own, &format!("take.{take}.line.{id}"));
                     continue;
                 }

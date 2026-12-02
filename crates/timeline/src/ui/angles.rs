@@ -55,6 +55,19 @@ craft_ui::words! {
     }
 }
 
+/// A secondary activation of an [`AngleGrid`] cell ([`AngleGridOutput::secondary`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AngleSecondary {
+    /// The cell, by its place in the cells.
+    pub cell: usize,
+    /// The modifiers held: for a secondary click, those of its press (Control for a macOS Control-click); none for
+    /// the Menu key or the access tree's action.
+    pub mods: craft_keymap::Mods,
+    /// Whether it was a secondary click, not the Menu key or the access tree's secondary action.
+    pub pointer: bool,
+}
+
 /// The style of an angle grid.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -83,6 +96,10 @@ pub struct AngleGridOutput {
     pub response: Response,
     /// The cell pressed, by its place in the cells, with the modifiers held.
     pub pressed: Option<(usize, craft_keymap::Mods)>,
+    /// The cell given a secondary activation: a secondary click on it (macOS delivers a Control-click as one, with
+    /// Control held), the Menu key or Shift+F10 while it has focus, or the access tree's secondary action on its node.
+    /// A host gives it its own meaning, beside a press.
+    pub secondary: Option<AngleSecondary>,
     /// The pager's step.
     pub page: Option<PagerStep>,
 }
@@ -101,7 +118,8 @@ impl Outcome for AngleGridOutput {
 }
 
 /// One letterboxed picture split into press cells with captions; the active cell is outlined warn (bad while recording),
-/// arrows rove the cells, and Enter presses the focused one.
+/// arrows rove the cells, Enter presses the focused one, and a secondary click, the Menu key or the access tree's
+/// secondary action reports the cell as [`AngleGridOutput::secondary`].
 #[must_use = "show the grid with `show`"]
 #[derive(Pattern, Props)]
 pub struct AngleGrid<'a> {
@@ -179,6 +197,7 @@ impl<'a> AngleGrid<'a> {
                 recording,
                 page: pager.map_or(0, |p| p.0),
                 pressed: None,
+                secondary: None,
                 plate: size,
             }
             .label(label.clone());
@@ -205,8 +224,9 @@ impl<'a> AngleGrid<'a> {
             }
             (out, page)
         });
-        let (out, page) = shown.inner.unwrap_or_else(|| (AngleGridOutput { response: shown.output.clone(), pressed: None, page: None }, None));
-        AngleGridOutput { response: out.response, pressed: out.pressed, page }
+        let (out, page) =
+            shown.inner.unwrap_or_else(|| (AngleGridOutput { response: shown.output.clone(), pressed: None, secondary: None, page: None }, None));
+        AngleGridOutput { response: out.response, pressed: out.pressed, secondary: out.secondary, page }
     }
 }
 
@@ -224,6 +244,7 @@ struct AngleCells<'a> {
     recording: bool,
     page: usize,
     pressed: Option<(usize, craft_keymap::Mods)>,
+    secondary: Option<AngleSecondary>,
     /// The size of the Record chip, whose plate the cells paint under it.
     plate: Option<Vec2>,
 }
@@ -239,8 +260,20 @@ fn picture_rect(rect: Rect, picture: Option<(TextureId, Vec2)>) -> Rect {
 impl AngleCells<'_> {
     fn sample() -> Self {
         let cells = Cow::Owned(vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
-        Self { common: Common::new(), cells, cols: 2, rows: 1, picture: None, active: None, recording: false, page: 0, pressed: None, plate: None }
-            .label("Angles")
+        Self {
+            common: Common::new(),
+            cells,
+            cols: 2,
+            rows: 1,
+            picture: None,
+            active: None,
+            recording: false,
+            page: 0,
+            pressed: None,
+            secondary: None,
+            plate: None,
+        }
+        .label("Angles")
     }
 
     fn cell_rect(&self, rect: Rect, i: usize, rtl: bool) -> Rect {
@@ -291,7 +324,10 @@ impl Component for AngleCells<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         for (i, cell) in self.cells.iter().take(self.count()).enumerate() {
-            let part = cx.part(CELL.at(i as u64), self.cell_rect(rect, i, cx.flow.is_rtl())).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            let part = cx
+                .part(CELL.at(i as u64), self.cell_rect(rect, i, cx.flow.is_rtl()))
+                .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::FOCUS)
+                .focusable();
             if let Some(tip) = &cell.tooltip {
                 part.tooltip(tip.clone());
             }
@@ -305,7 +341,9 @@ impl Component for AngleCells<'_> {
         // Activation and pointer releases belong to this pass; a second pass has no repeated input.
         self.pressed = (0..self.count()).find_map(|i| {
             let part = CELL.at(i as u64);
-            cx.part_activated(part).map(|source| {
+            // The cells sense a secondary click for their secondary activation; only a primary click presses.
+            let secondary = matches!(cx.part(part).press.phase, craft_behavior::PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Secondary);
+            cx.part_activated(part).filter(|source| !(secondary && *source == FireSource::Pointer)).map(|source| {
                 let mods = match source {
                     FireSource::Pointer => cx.part(part).press.mods,
                     FireSource::Key => cx.activation().map_or(craft_keymap::Mods::NONE, |a| a.mods),
@@ -314,6 +352,17 @@ impl Component for AngleCells<'_> {
                 (i, mods)
             })
         });
+        // Every cell answers its own secondary request, so each pass that shows the cells asks each one.
+        self.secondary = None;
+        for i in 0..self.count() {
+            let part = CELL.at(i as u64);
+            if let Some((_, pointer)) = cx.part_context_menu(part)
+                && self.secondary.is_none()
+            {
+                let mods = if pointer { cx.part(part).press.mods } else { craft_keymap::Mods::NONE };
+                self.secondary = Some(AngleSecondary { cell: i, mods, pointer });
+            }
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -369,6 +418,6 @@ impl Component for AngleCells<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> AngleGridOutput {
-        AngleGridOutput { response: cx.response.clone(), pressed: self.pressed, page: None }
+        AngleGridOutput { response: cx.response.clone(), pressed: self.pressed, secondary: self.secondary, page: None }
     }
 }

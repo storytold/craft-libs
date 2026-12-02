@@ -51,3 +51,50 @@ fn angle_grid_arrows_move_over_cells_and_enter_presses_the_focused_one() {
     fixture.click_at(rect.min + rect.size() * 0.75);
     assert_eq!(presses.borrow().last().map(|press| press.0), Some(3));
 }
+
+/// A secondary click on a cell (macOS delivers a Control-click as one) and the access tree's secondary action on a
+/// cell's node report the cell as a secondary activation, not a press; a primary click stays a press.
+#[trial]
+fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::pointer;
+    type Seen = (Vec<usize>, Vec<(usize, bool, bool)>);
+    let seen: Rc<RefCell<Seen>> = Rc::default();
+    let sink = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
+        let output = AngleGrid::new("Angles", &cells, 2, 2).show(ui);
+        let mut seen = sink.borrow_mut();
+        seen.0.extend(output.pressed.map(|press| press.0));
+        // Off macOS the keymap represents Control as the platform command key.
+        seen.1.extend(output.secondary.map(|s| (s.cell, s.pointer, s.mods.ctrl || s.mods.cmd)));
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial reruns the pass");
+        }
+    });
+    fixture.settle();
+    let at = fixture.by_label("B").expect("the second cell's node").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.frame(Vec::new());
+    assert_eq!(seen.borrow().1, vec![(1, true, false)], "a secondary click on the second cell is its secondary activation, once");
+    assert!(seen.borrow().0.is_empty(), "a secondary click presses no cell");
+    let third = fixture.by_label("C").expect("the third cell's node");
+    fixture.access(AccessActionKind::ShowContextMenu, &third).settle();
+    assert_eq!(seen.borrow().1[1], (2, false, false), "the access tree's secondary action on the third cell reports it");
+    let first = fixture.by_label("A").expect("the first cell's node").center();
+    fixture.hold(Modifiers::CTRL);
+    fixture.frame(vec![pointer::moved(first)]);
+    // As macOS delivers a Control-click: a secondary press and release with Control held.
+    let control = |pressed| egui::Event::PointerButton { pos: first, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::CTRL };
+    fixture.frame(vec![control(true)]);
+    fixture.frame(vec![control(false)]);
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(Vec::new());
+    assert_eq!(seen.borrow().1.get(2).copied(), Some((0, true, true)), "a Control-click's secondary activation holds Control");
+    let third = fixture.by_label("C").expect("the third cell's node");
+    fixture.click(&third);
+    assert_eq!(seen.borrow().0, vec![2], "a primary click is a press");
+    assert_eq!(seen.borrow().1.len(), 3, "and no secondary activation");
+}
