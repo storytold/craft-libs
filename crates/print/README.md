@@ -87,6 +87,14 @@ submits jobs with copies, collation, duplex and color.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
+`nearest_paper_size(sizes, size)` is for an app's Print dialog and its paper list, on every
+platform: the paper whose size is nearest a page's, or a driver's default paper's, within
+`PAPER_SIZE_EPSILON` (5 points a side, Adobe's tolerance, which CUPS also allows a PPD paper for a
+media name), either way round, where none is exactly that size. A label cropped out of a larger
+sheet then gets the 4 × 6 in stock, and a driver's default measured in millimetres keeps its name
+(storytold/pdfcraft#8620). The paper a job is sent on is still chosen from the driver's own list
+to 0.25 mm, above.
+
 Windows jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal

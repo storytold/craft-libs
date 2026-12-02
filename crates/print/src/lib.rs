@@ -104,6 +104,38 @@ pub enum Scaling {
     ShrinkToFit,
 }
 
+/// How far a side of a page or of a driver's paper may be from a paper size and still be
+/// matched to it where no size matches exactly: Adobe's 5 points, which CUPS also allows a PPD
+/// paper for a media name. A page cropped to a label out of a larger sheet (150.9 × 101.2 mm,
+/// 1.1 and 4.3 pt from 4 × 6 in) and a driver that measures its 4 × 6 in stock in millimetres
+/// (102 × 152 mm, 1.1 pt off) are within it; the nearest two usual sizes, A6 and the 4 × 6 in
+/// label, are 9 pt apart, so no standard size is mistaken for another (storytold/pdfcraft#8620).
+pub const PAPER_SIZE_EPSILON: f64 = 5.0;
+
+/// The index of the size in `sizes` nearest `size` (both in points, either way round) with each
+/// side within [`PAPER_SIZE_EPSILON`]; on a tie the first, and `None` for a size near none of
+/// them or with a side that is not a finite number. For a Print dialog matching a page, or a
+/// driver's default paper, to a paper when none is exactly its size: the app passes the sizes of
+/// its whole paper list, standard sheets and the driver's papers together, so the nearest of all
+/// of them wins. The paper a Windows job is sent on is still the driver's own option for the
+/// sheet's size, to a quarter of a millimetre; this names and chooses a paper, it never writes
+/// the ticket.
+pub fn nearest_paper_size(sizes: impl IntoIterator<Item = (f64, f64)>, size: (f64, f64)) -> Option<usize> {
+    if !size.0.is_finite() || !size.1.is_finite() {
+        return None;
+    }
+    let size = (size.0.min(size.1), size.0.max(size.1));
+    sizes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let (dw, dh) = ((p.0.min(p.1) - size.0).abs(), (p.0.max(p.1) - size.1).abs());
+            (dw <= PAPER_SIZE_EPSILON && dh <= PAPER_SIZE_EPSILON).then_some((dw + dh, i))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+}
+
 /// The settings of one print job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
