@@ -353,7 +353,7 @@ impl Reader<'_> {
         for i in pending {
             let s = &sheet.styles[i];
             let level = |n: Option<craft_wordmodel::props::NumRef>| {
-                n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, &s.id))
+                n.filter(|n| n.level == props::LEVEL_UNSET).map(|n| props::unset_level(sheet, numbering, n.num, &s.id, false))
             };
             let own = level(s.para.numbering);
             let old = level(s.para_change.as_ref().and_then(|c| c.old.numbering));
@@ -366,7 +366,7 @@ impl Reader<'_> {
             }
         }
         if let Some(n) = sheet.default_para.numbering.filter(|n| n.level == props::LEVEL_UNSET) {
-            let level = props::unset_level(sheet, numbering, n.num, "");
+            let level = props::unset_level(sheet, numbering, n.num, "", false);
             sheet.default_para.numbering = Some(craft_wordmodel::props::NumRef { level, ..n });
         }
     }

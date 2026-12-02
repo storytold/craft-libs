@@ -4302,6 +4302,7 @@ fn a_list_without_a_level_takes_the_level_from_the_based_on_style() {
         <w:style w:type="paragraph" w:styleId="Orphan"><w:name w:val="Orphan"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="LinkedBase"><w:name w:val="LinkedBase"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="11"/></w:numPr></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="LinkedChild"><w:name w:val="LinkedChild"/><w:basedOn w:val="LinkedBase"/><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Changed"><w:name w:val="Changed"/><w:pPr><w:numPr><w:ilvl w:val="4"/><w:numId w:val="7"/></w:numPr><w:pPrChange w:id="1" w:author="A" w:date="2026-10-01T00:00:00Z"><w:pPr><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr></w:pPrChange></w:pPr></w:style>
         </w:styles>"#
     );
     let lvl = |i: u8, style: &str| {
@@ -4325,6 +4326,8 @@ fn a_list_without_a_level_takes_the_level_from_the_based_on_style() {
     assert_eq!(num(&d, "Linked"), Some((9, 3)), "the level linked to the style wins over the based-on one");
     assert_eq!(num(&d, "Orphan"), Some((9, 0)), "no level anywhere: level 0");
     assert_eq!(num(&d, "LinkedChild"), Some((9, 4)), "the level the based-on style's link gives it, on another list");
+    let old = d.styles.get("Changed").and_then(|s| s.para_change.as_ref()).and_then(|c| c.old.numbering);
+    assert_eq!(old.map(|n| (n.num, n.level)), Some((9, 0)), "old properties don't inherit the style's current level");
     let p = paras(&d);
     assert_eq!(p[0].props.numbering.map(|n| (n.num, n.level)), Some((9, 2)), "a paragraph's own list, its style's level");
     assert_eq!(d.styles.resolve_para(&p[1].props).numbering.map(|n| (n.num, n.level)), Some((9, 3)));

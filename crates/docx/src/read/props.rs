@@ -153,17 +153,20 @@ pub(crate) fn resolve_level_only(sheet: &craft_wordmodel::styles::StyleSheet, p:
 
 /// The level of list `num` for a `numPr` that names no level, in a paragraph or style whose style
 /// is `style`: the level linked to that style or one it is based on (`w:lvl/w:pStyle`, ECMA-376
-/// §17.9.23), else the nearest level the based-on chain gives, else 0.
+/// §17.9.23), else the nearest level the based-on chain gives, else 0. A style's own properties
+/// (`inherits_from_style` false) inherit only from the styles it is based on, not its current level.
 pub(crate) fn unset_level(
     sheet: &craft_wordmodel::styles::StyleSheet,
     numbering: &craft_wordmodel::numbering::Numbering,
     num: u32,
     style: &str,
+    inherits_from_style: bool,
 ) -> u8 {
     let chain = sheet.chain(style);
     let linked =
         chain.iter().rev().find_map(|s| (0..9u8).find(|&i| numbering.level(num, i).is_some_and(|l| l.style.as_deref() == Some(s.id.as_str()))));
-    let inherited = || chain.iter().rev().filter_map(|s| s.para.numbering).map(|n| n.level).find(|l| *l != LEVEL_UNSET);
+    let ancestors = if inherits_from_style { &chain[..] } else { chain.split_last().map_or(&[][..], |(_, rest)| rest) };
+    let inherited = || ancestors.iter().rev().filter_map(|s| s.para.numbering).map(|n| n.level).find(|l| *l != LEVEL_UNSET);
     linked.or_else(inherited).unwrap_or(0)
 }
 
@@ -175,7 +178,7 @@ pub(crate) fn resolve_unset_level(
     style: &str,
 ) {
     if let Some(n) = p.numbering.filter(|n| n.level == LEVEL_UNSET) {
-        let level = unset_level(sheet, numbering, n.num, p.style.as_deref().unwrap_or(style));
+        let level = unset_level(sheet, numbering, n.num, p.style.as_deref().unwrap_or(style), true);
         p.numbering = Some(NumRef { level, ..n });
     }
 }
