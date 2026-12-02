@@ -59,15 +59,12 @@ class Printer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        if self.path != "/printers/roll" or len(body) < 8 or body[2:4] != b"\x00\x0b":
-            self.send_error(400)
-            return
-        if b"media-size-supported" not in body or body[-1:] != b"\x03":
-            self.send_error(400)
-            return
+    def handle_expect_100(self):
+        # CUPS writes its IPP body before awaiting a final response. A rejected
+        # credential challenge closes the connection without reading that body.
+        return self.check_auth()
 
+    def check_auth(self):
         basic = self.headers.get("Authorization", "").removeprefix("Basic ")
         if basic:
             try:
@@ -76,12 +73,27 @@ class Printer(http.server.BaseHTTPRequestHandler):
                 given = b""
         else:
             given = b""
-        if not hmac.compare_digest(given, self.server.password):
-            self.server.challenge = True
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Private IPPS fixture"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if hmac.compare_digest(given, self.server.password):
+            return True
+
+        self.server.challenge = True
+        self.close_connection = True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Private IPPS fixture"')
+        self.send_header("Connection", "close")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def do_POST(self):
+        if not self.check_auth():
+            return
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path != "/printers/roll" or len(body) < 8 or body[2:4] != b"\x00\x0b":
+            self.send_error(400, "Expected Get-Printer-Attributes for the fixture queue")
+            return
+        if b"media-size-supported" not in body or body[-1:] != b"\x03":
+            self.send_error(400, "Expected a metadata-only request for media sizes")
             return
 
         self.server.authorized = self.connection.version()
