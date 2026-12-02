@@ -725,8 +725,9 @@ impl Mesh {
     }
 
     /// Append `other`, offsetting indices; its submeshes keep their material indices shifted by
-    /// this mesh's material count. Returns an error when an index of either mesh is out of range or
-    /// a rebased index or submesh range would not fit in `u32`. When both sides have vertices and
+    /// this mesh's material count. Returns an error when an index of `other` or this mesh's first
+    /// index is out of range or a rebased index or submesh range would not fit in `u32`.
+    /// When both sides have vertices and
     /// only one side has normals, UVs or tangents for every vertex, the other side gets them
     /// (computed normals and tangents, zero UVs), so the attribute arrays stay as long as the
     /// positions. A side whose normals are computed also gets its tangents computed when the
@@ -738,10 +739,13 @@ impl Mesh {
     /// array reserved before a later reservation failed can be larger.
     ///
     /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
-    /// triangles, and each submesh range and material must lie inside its own mesh's indices and
-    /// material list (material 0 when the list is empty). A normal, UV or tangent array must be
-    /// empty or hold one entry per vertex. Diagonal entries of a mesh without triangles are
-    /// dropped.
+    /// triangles. Every submesh of `other` and only the first submesh of this mesh are checked
+    /// for a range and material inside their own mesh's indices and material list (material 0
+    /// when the list is empty). This mesh's remaining indices and submeshes must already be valid;
+    /// call [`Mesh::validate`] to check them all. Validation takes constant time for this mesh
+    /// and time proportional to the indices and submeshes of `other`.
+    /// A normal, UV or tangent array must be empty or hold one entry per vertex.
+    /// Diagonal entries of a mesh without triangles are dropped.
     pub fn append(&mut self, other: &Mesh) -> Result<()> {
         let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
         let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
@@ -760,17 +764,21 @@ impl Mesh {
         if self.triangle_count().saturating_add(other.triangle_count()) > cap {
             return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
         }
-        for (m, side) in [(&*self, "this mesh"), (other, "the appended mesh")] {
+        for (m, side, limit) in [(&*self, "this mesh", 1), (other, "the appended mesh", usize::MAX)] {
             // An index past its own vertices would point into the other side after the append.
-            if let Some(bad) = m.indices.iter().find(|&&i| i as usize >= m.positions.len()) {
+            if let Some(bad) = m.indices.iter().take(limit).find(|&&i| {
+                #[cfg(test)]
+                tests::APPEND_INDICES_SCANNED.with(|count| count.set(count.get() + 1));
+                i as usize >= m.positions.len()
+            }) {
                 return Err(GeomError::Invalid(format!("index {bad} of {side} out of range ({} vertices)", m.positions.len())));
             }
             // A range past its own indices would list the other side's triangles after the append.
-            if let Some(s) = m.submeshes.iter().find(|s| u64::from(s.start) + u64::from(s.count) > m.indices.len() as u64) {
+            if let Some(s) = m.submeshes.iter().take(limit).find(|s| u64::from(s.start) + u64::from(s.count) > m.indices.len() as u64) {
                 return Err(GeomError::Invalid(format!("submesh {} of {side} is out of range", s.name)));
             }
             // A material past its own list would point at the other side's materials after the append.
-            if let Some(s) = m.submeshes.iter().find(|s| s.material >= m.materials.len().max(1)) {
+            if let Some(s) = m.submeshes.iter().take(limit).find(|s| s.material >= m.materials.len().max(1)) {
                 return Err(GeomError::Invalid(format!("submesh {} of {side} uses material {}, past its material list", s.name, s.material)));
             }
             // Only an omitted attribute array is filled in; one of another length is rejected.
@@ -2377,6 +2385,7 @@ mod tests {
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
         /// A smaller triangle cap for [`Mesh::append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
         pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
@@ -3254,6 +3263,24 @@ mod tests {
         a.validate().unwrap();
         a.colors.pop();
         assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn append_scans_only_other_indices_and_the_receivers_first_index() {
+        let part = quad();
+        let mut m = part.clone();
+        for _ in 0..128 {
+            APPEND_INDICES_SCANNED.with(|count| count.set(0));
+            m.append(&part).unwrap();
+            assert_eq!(APPEND_INDICES_SCANNED.with(|count| count.get()), part.indices.len() + 1);
+        }
+        m.validate().unwrap();
+
+        let mut broken = m.clone();
+        *broken.indices.last_mut().unwrap() = broken.positions.len() as u32;
+        let before = m.clone();
+        assert!(m.append(&broken).is_err());
+        assert_eq!(m, before);
     }
 
     #[test]
