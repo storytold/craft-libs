@@ -1740,7 +1740,9 @@ mod tests {
         let m = collapsed_corner_mesh(indices, 32);
         assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
         assert_eq!(std::mem::size_of::<Wedge>(), 16);
-        assert_eq!(std::mem::size_of::<(usize, Wedge)>(), std::mem::size_of::<usize>() + 16);
+        // The index is padded up to the wedge's alignment (4 bytes on wasm32).
+        let index = std::mem::size_of::<usize>().next_multiple_of(std::mem::align_of::<Wedge>());
+        assert_eq!(std::mem::size_of::<(usize, Wedge)>(), index + 16);
     }
 
     #[test]
