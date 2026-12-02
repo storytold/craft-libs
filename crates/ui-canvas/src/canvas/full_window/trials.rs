@@ -110,7 +110,9 @@ fn a_last_side_column_fills_the_room_a_wider_footer_leaves() {
     fixture.window(WIDE_WINDOW).settle();
     let first = fixture.by_label("OK").expect("OK is shown").rect;
     let last = fixture.by_label("Load Settings from a File").expect("the last button is shown").rect;
+    let canvas = fixture.by_label("Canvas").expect("the body is shown").rect;
     let filled = column.get();
+    assert!(filled.min.x > canvas.max.x, "the column stays beside the body: {filled:?} {canvas:?}");
     let row = first.union(last);
     assert!(filled.min.x <= row.min.x + 0.5 && filled.max.x >= row.max.x - 0.5, "the column spans the footer's button row: {filled:?} {row:?}");
 
