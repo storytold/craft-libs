@@ -212,6 +212,10 @@ impl ScrollBarLook {
     pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
         self.grips = (ends == super::ZoomEnds::Grips)
             .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        // Each grip is as wide as the bar is thick, so a thumb with grips is at least two grips long: both ends show.
+        if self.grips.is_some() {
+            self.min_thumb = self.min_thumb.max(2.0 * self.thickness);
+        }
         self
     }
 }
