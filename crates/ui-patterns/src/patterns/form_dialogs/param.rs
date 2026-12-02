@@ -698,6 +698,10 @@ pub(crate) enum Head {
     Check,
     /// A divider line over the rows, with no title.
     Rule,
+    /// The rows in a frame (the frame surface's border and corners), the title at the frame's top inside it.
+    Frame,
+    /// Nothing: the rows stand as the form's own, after the section before them ends.
+    End,
 }
 
 impl RowOptions {
@@ -1148,6 +1152,23 @@ impl Param {
     pub fn separator(key: impl Into<String>) -> Self {
         let mut head = Self::new(key, "", ParamKind::Section);
         head.options.get_or_insert_default().head = Head::Rule;
+        head
+    }
+
+    /// A framed group: the rows that follow, up to the next section, stand in a frame drawn from the frame surface's
+    /// border and corner tokens, with `label` as the frame's title inside its top (production's group boxes in
+    /// FilmCraft's multi-camera dialogs). An empty `label` draws the frame with no title.
+    pub fn framed(label: impl Into<Label>) -> Self {
+        let mut head = Self::section(label);
+        head.options.get_or_insert_default().head = Head::Frame;
+        head
+    }
+
+    /// Ends the section before it: the rows that follow, up to the next section, stand as the form's own rows, with
+    /// no title, line or frame (the rows after a [`Param::framed`] group). `key` tells two of them in one form apart.
+    pub fn section_end(key: impl Into<String>) -> Self {
+        let mut head = Self::new(key, "", ParamKind::Section);
+        head.options.get_or_insert_default().head = Head::End;
         head
     }
 

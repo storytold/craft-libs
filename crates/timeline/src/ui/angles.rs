@@ -152,6 +152,23 @@ impl<'a> AngleGrid<'a> {
         let words = Env::of(ui).words::<AngleWords>();
         let mut record = record;
         let shown = Stack::new().fill().show(ui, |ui, _| {
+            // A small flat chip in the view's corner on the captions' plate, inset as their chips are: off the angles'
+            // pictures where the grid letterboxes, legible over angle 1 where it does not.
+            let mut button = record.as_mut().map(|bind| {
+                let text = if recording { words.recording.clone() } else { words.record.clone() };
+                let button = ToggleButton::new(text, bind.reborrowed())
+                    .icon(IconSpec::svg(IconId::new("circle_filled")))
+                    .meaning(SwitchMeaning::Record)
+                    .active_look(ActiveLook::Ink)
+                    .variant(Variant::GHOST)
+                    .size(ControlSize::Sm)
+                    .tooltip(words.record_toggle.clone());
+                match &automation_key {
+                    Some(key) => button.automation_key(part_key(key, "record")),
+                    None => button,
+                }
+            });
+            let size = button.as_mut().map(|button| button.measure_in(ui, craft_behavior::Proposal::Ideal));
             let mut leaf = AngleCells {
                 common: Common::new(),
                 cells: Cow::Borrowed(cells),
@@ -162,29 +179,16 @@ impl<'a> AngleGrid<'a> {
                 recording,
                 page: pager.map_or(0, |p| p.0),
                 pressed: None,
+                plate: size,
             }
             .label(label.clone());
             if let Some(key) = &automation_key {
                 leaf = leaf.automation_key(Arc::clone(key));
             }
             let out = leaf.show(ui);
-            if let Some(bind) = record.as_mut() {
-                let text = if recording { words.recording.clone() } else { words.record.clone() };
-                // A small flat chip in the view's corner, inset as the captions' chips are, so it stands off the angles'
-                // pictures where the grid letterboxes.
-                let mut button = ToggleButton::new(text, bind.reborrowed())
-                    .icon(IconSpec::svg(IconId::new("circle_filled")))
-                    .meaning(SwitchMeaning::Record)
-                    .active_look(ActiveLook::Ink)
-                    .variant(Variant::GHOST)
-                    .size(ControlSize::Sm)
-                    .tooltip(words.record_toggle.clone());
-                if let Some(key) = &automation_key {
-                    button = button.automation_key(part_key(key, "record"));
-                }
+            if let (Some(button), Some(size)) = (button, size) {
                 let margin = Env::of(ui).tokens.space.gap.tight;
                 let rect = out.response.rect.shrink(margin);
-                let size = button.measure_in(ui, craft_behavior::Proposal::Ideal);
                 let x = if ui.style().right_to_left { rect.right() - size.x } else { rect.left() };
                 button.show_at(ui, Rect::from_min_size(pos2(x, rect.top()), size));
             }
@@ -220,6 +224,8 @@ struct AngleCells<'a> {
     recording: bool,
     page: usize,
     pressed: Option<(usize, craft_keymap::Mods)>,
+    /// The size of the Record chip, whose plate the cells paint under it.
+    plate: Option<Vec2>,
 }
 
 const CELL: PartKey = PartKey::new("angle");
@@ -233,7 +239,8 @@ fn picture_rect(rect: Rect, picture: Option<(TextureId, Vec2)>) -> Rect {
 impl AngleCells<'_> {
     fn sample() -> Self {
         let cells = Cow::Owned(vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
-        Self { common: Common::new(), cells, cols: 2, rows: 1, picture: None, active: None, recording: false, page: 0, pressed: None }.label("Angles")
+        Self { common: Common::new(), cells, cols: 2, rows: 1, picture: None, active: None, recording: false, page: 0, pressed: None, plate: None }
+            .label("Angles")
     }
 
     fn cell_rect(&self, rect: Rect, i: usize, rtl: bool) -> Rect {
@@ -343,6 +350,12 @@ impl Component for AngleCells<'_> {
             );
             draw.fill(&PaintShape::Rect(chip, cx.style.radius), cx.style.chip);
             draw.galley(chip.min + Vec2::splat(cx.style.chip_padding), &layout);
+        }
+        // The Record chip stands on the captions' plate, in the view's top start corner, over the picture or the panel.
+        if let Some(size) = self.plate {
+            let inner = rect.shrink(cx.style.chip_margin);
+            let x = if cx.flow.is_rtl() { inner.right() - size.x } else { inner.left() };
+            draw.fill(&PaintShape::Rect(Rect::from_min_size(pos2(x, inner.top()), size), cx.style.radius), cx.style.chip);
         }
     }
 

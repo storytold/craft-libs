@@ -298,9 +298,12 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
         _ => Tone::Neutral,
     };
     // A job is a card: its name, its bar, then its status.
-    let mut row = ListRow::new(name).detail(detail).detail_tone(tone);
+    let mut row = ListRow::new(name.clone()).detail(detail).detail_tone(tone);
     if style == RenderQueueStyle::Jobs {
         row = row.strong(true).progress_layout(ProgressLayout::Card);
+    } else {
+        // A queue item's name wraps inside the column, as its buttons stand on their own line under it.
+        row = row.label_field(Text::new(name), |_| {});
     }
     if let Some(key) = &row_key {
         row = row.automation_key(key.clone());
@@ -446,7 +449,8 @@ impl<'a> RenderQueueList<'a> {
                     list = list.automation_key(key.clone());
                 }
                 if style == RenderQueueStyle::Queue {
-                    list = list.reorder(ReorderRule::new());
+                    // The queue's items take the list's alternate rows, so each reads as its own block.
+                    list = list.reorder(ReorderRule::new()).striped(true);
                 }
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
                     let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
