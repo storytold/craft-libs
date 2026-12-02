@@ -53,6 +53,14 @@ pub(crate) struct Preedit {
     pub text: String,
 }
 
+impl Preedit {
+    /// Character `at` of the text shown with the composing text in it, in the draft: a position inside the composing
+    /// text goes to its place.
+    pub(crate) fn draft_at(&self, at: usize) -> usize {
+        if at > self.at { at.saturating_sub(self.text.chars().count()).max(self.at) } else { at }
+    }
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -75,6 +83,9 @@ pub(crate) struct TextState {
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
+    pub access_edits: Option<Arc<crate::runtime::access::text::AccessEdits>>,
+    /// `access_edits` as it was when the current edit run started, restored when the run is rejected.
+    pub access_start: Option<Arc<crate::runtime::access::text::AccessEdits>>,
     pub caret: Option<usize>,
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
@@ -204,6 +215,8 @@ pub(crate) struct AdapterOut {
 pub(crate) struct Rows {
     pub lines: Vec<Line>,
     starts: Vec<usize>,
+    /// The text the rows were laid out over: the text AccessKit last read.
+    text: String,
 }
 
 impl Rows {
@@ -219,7 +232,17 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts }
+        Rows { lines, starts, text: text.to_owned() }
+    }
+
+    /// The character index of `pos` in the text the rows were laid out over.
+    pub(crate) fn reported_chars(&self, pos: TextPos) -> usize {
+        self.chars(&self.text, pos)
+    }
+
+    /// The text the rows were laid out over.
+    pub(crate) fn reported_text(&self) -> &str {
+        &self.text
     }
 
     /// The position of character `chars` of `text`.
@@ -328,7 +351,8 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
 
 /// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
 fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
-    let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
+    let len = text.chars().count();
+    let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
     text.replace_range(start..end, insert);
     lo + insert.chars().count()
@@ -340,24 +364,19 @@ fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (u
     text_edit::select(ctx, widget, caret, caret);
 }
 
-/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
-fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
-    let ctx = input.ctx;
+/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
+/// after it. A widget with no selection takes `insert` at the end of the text.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+    let end = text.chars().count();
+    let mut text = text.to_owned();
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    text
+}
+
+/// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
+pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
     let mut changed = false;
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
-    if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
-        let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
-        replace_selection(ctx, widget, text, (at, at), &preedit);
-        changed = true;
-    }
-    if let Some(insert) = &input.options.replace_selection {
-        replace_selection(ctx, widget, text, selection(text), insert);
-        changed = true;
-    }
-    let edits = ime::take(ctx, widget, input.read_only);
-    if !input.focused {
-        return changed;
-    }
     for edit in edits {
         match edit {
             EditorInput::Preedit { text: composing, .. } => {
@@ -415,6 +434,28 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             _ => {}
         }
     }
+    changed
+}
+
+/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
+fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
+    let ctx = input.ctx;
+    let mut changed = false;
+    let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
+    if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
+        let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
+        replace_selection(ctx, widget, text, (at, at), &preedit);
+        changed = true;
+    }
+    if let Some(insert) = &input.options.replace_selection {
+        replace_selection(ctx, widget, text, selection(text), insert);
+        changed = true;
+    }
+    let edits = ime::take(ctx, widget, input.read_only);
+    if !input.focused {
+        return changed;
+    }
+    changed |= apply_ime(ctx, state, text, widget, edits);
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
@@ -426,7 +467,9 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                 if a != b {
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
+                    let before = text.clone();
                     replace_selection(ctx, widget, text, (lo, hi), "");
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
             }
@@ -439,12 +482,18 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             }
             EditCommand::Paste => {
                 if let Some(pasted) = keys::pasted_text(ctx, input.id) {
-                    if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
-                        replace_selection(ctx, widget, text, (0, text.chars().count()), pasted.trim());
+                    let before = text.clone();
+                    let (range, pasted) = if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
+                        ((0, text.chars().count()), pasted.trim().to_owned())
                     } else {
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
-                        replace_selection(ctx, widget, text, selection(text), &pasted);
-                    }
+                        (selection(text), pasted)
+                    };
+                    let inserted = pasted.chars().count();
+                    replace_selection(ctx, widget, text, range, &pasted);
+                    let end = before.chars().count();
+                    let (lo, hi) = (range.0.min(range.1).min(end), range.0.max(range.1).min(end));
+                    record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
                     changed = true;
                 }
             }
@@ -644,6 +693,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         let text_env = super::text::TextEnv { tokens: &env.tokens, direction: env.direction, ink: input.ink, fonts: crate::fonts::stack_facts(ctx) };
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
+    let before_widget = display.clone();
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -680,6 +730,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
+    record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
     if let Some((caret, anchor)) = kept
@@ -832,4 +883,18 @@ fn line_break(submit_key: SubmitKey) -> egui::Modifiers {
         SubmitKey::Enter => egui::Modifiers::SHIFT,
         SubmitKey::CommandEnter => egui::Modifiers::NONE,
     }
+}
+
+/// Adds the widget's own typed `changes` (characters) to the mapping from the reported text; does nothing while a
+/// composition is open.
+fn record_access_edits(ctx: &egui::Context, owner: egui::Id, state: &mut TextState, before: &str, after: &str, changes: &[(usize, usize, usize)]) {
+    if changes.is_empty() || state.preedit.is_some() {
+        return;
+    }
+    let Some(report) = crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(owner)) else { return };
+    let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
+    let changes: Vec<_> =
+        changes.iter().map(|&(start, removed, inserted)| crate::runtime::access::text::Splice::replacement(start, removed, inserted)).collect();
+    saved.record(&report, before, after, &changes);
+    state.access_edits = Some(Arc::new(saved));
 }
