@@ -545,6 +545,46 @@ fn a_hidden_window_closes_with_its_draft_committed_after_one_restored_pass() {
     }
 }
 
+/// A window that loses focus and is asked to close in the same input frame, as a close button pressed on an inactive
+/// window or a close from the taskbar can: the app's unsaved-changes check sees the field's draft committed, never
+/// the value from before it.
+#[trial]
+fn a_close_with_a_window_blur_in_one_frame_sees_the_committed_draft() {
+    let draft = Draft::default();
+    let (held, before_commit) = (Cell::new(0), Cell::new(0));
+    let mut show = |ui: &mut Ui| {
+        if root_close_requested(ui.ctx()) {
+            if draft.commits.borrow().is_empty() {
+                before_commit.set(before_commit.get() + 1);
+            } else {
+                hold_close(ui.ctx());
+                held.set(held.get() + 1);
+            }
+        }
+        draft.show(ui);
+    };
+    let windows = Windows::new();
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    request(&windows.ctx, FocusTarget::Id(draft.id.get().expect("the field showed")));
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    windows.frame(vec![Event::Text(DRAFT.into())], Vec::new(), &mut show);
+    windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert!(draft.uncommitted(), "the typed text is a draft before the close");
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    windows.frame(vec![Event::WindowFocused(false)], Vec::new(), &mut show);
+    windows.root_info(ViewportInfo::default());
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    assert_eq!(before_commit.get(), 0, "the close never reached the app before the draft committed");
+    assert_eq!(*draft.commits.borrow(), [DRAFT], "the close committed the draft once, despite the blur");
+    assert_eq!(held.get(), 1, "the app saw the committed draft and held the close once");
+}
+
 /// The text the platform's paste event carries.
 const PASTED: &str = "pasted words";
 

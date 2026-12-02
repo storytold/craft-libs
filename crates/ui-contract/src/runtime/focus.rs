@@ -1143,6 +1143,11 @@ pub(crate) fn commit_focused(ctx: &Context) {
     });
 }
 
+/// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
+pub(crate) fn commit_asked(ctx: &Context) -> bool {
+    with(ctx, |state| state.press.commit_asked)
+}
+
 /// Whether a commit asked for outside a pass still waits for the next pass to apply it.
 pub(crate) fn commit_pending(ctx: &Context) -> bool {
     with(ctx, |state| state.commit_requested)
@@ -1166,6 +1171,7 @@ fn commit_focused_stop(state: &mut State) {
     let focused = state.stop_of_focus().filter(|rec| rec.stop.text).map(|rec| rec.stop.id);
     if let Some(id) = focused.or_else(|| state.drafts.first().or(state.last_drafts.first()).copied()) {
         state.press.commit_now = Some(id);
+        state.press.commit_asked = true;
     }
 }
 

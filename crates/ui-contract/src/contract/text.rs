@@ -595,7 +595,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     }
     // A window deactivation is no edit's end: the draft stays for the next Enter or a press elsewhere.
     let window_blur = was_focused && crate::runtime::pointer::with_pass_raw(&ctx, |pointer| pointer.focus_lost);
-    let commit_now = (commit_now || (was_focused && left_for_part)) && !window_blur;
+    // A close, chord or drop that asked for the commit reads the committed value next, so a blur in its pass keeps it.
+    let asked = commit_now && crate::runtime::focus::commit_asked(&ctx);
+    let commit_now = asked || ((commit_now || (was_focused && left_for_part)) && !window_blur);
     // Focus back from the edit menu finds the selection the part held for it, which the adapter put back.
     let back_from_menu = menu_held && state.held_selection.is_none();
     // A caller can request focus after showing the field. Retry the selection in the next pass so that focus gain
