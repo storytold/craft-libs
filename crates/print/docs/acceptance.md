@@ -39,7 +39,7 @@ cargo run -p craft-print --example print_acceptance -- fixture baseline source.p
 | `gray` | Four pages with both swatches visibly present and neutral gray. Compare with `baseline` on the same queue. Repeat with the driver dialog and choose Colour there to probe private driver settings overriding the job request. |
 | `collated`, `uncollated` | Eight printed faces, in groups 1, 2, 3, 4, 1, 2, 3, 4 and 1, 1, 2, 2, 3, 3, 4, 4 respectively. |
 | `large` | Exactly 104 ordered IDs and no blank pages. |
-| `plotter`, `fit` | One ID on a 24 × 36 in page containing a 4096 × 4096 px image. For `plotter`, measure the exact sheet size and inspect all image tiles. For `fit`, use smaller paper, then verify the marks and the entire image fit proportionally inside the printable area. |
+| `plotter`, `fit` | One ID on a 24 × 36 in page containing a 4096 × 4096 px image. For `plotter`, measure the exact sheet size and inspect all image tiles. For `fit`, use a queue whose largest supported paper is smaller, then verify the marks and the entire image fit proportionally inside the printable area. |
 | `error` | Supply a deliberately nonexistent queue. The library must reject it and give an error. When verifying an app, also capture the user-visible error and the corresponding log entry. |
 | `cancel` | A real queue name, a cancellation result and no entry with the run's title in the queue or spooler history. This case cancels before submission. Verify cancellation of an app's running job independently where supported. |
 
@@ -79,7 +79,7 @@ Result (pass, fail, blocked, or unsupported):
 
 | Queue type | Duplex edges | Ranges | Large / image / plotter | Colour and gray | Copies and collate | Error shown and logged | Cancel |
 |---|---|---|---|---|---|---|---|
-| Windows v4 XPS including Microsoft Print to PDF | To check on hardware | To check | To check | To check | To check | To check | To check |
+| Windows v4 XPS including Microsoft Print to PDF | Virtual driver refused; hardware to check | Preselected PDF captured; app range to check | 104 pages and exact 24 × 36 in captured; physical output to check | Virtual colour captured; grayscale refused; hardware to check | Virtual collated capture passed, uncollated failed; hardware to check | Library refusal seen; app and log to check | Pre-send cancel observed; running job to check |
 | Windows v3 GDI/PCL including Konica Minolta Universal PCL | To check | To check | To check | To check | To check | To check | To check |
 | Windows PostScript | To check | To check | To check | To check | To check | To check | To check |
 | Windows network, secure release, label and plotter | To check | To check | To check | To check | To check | To check | To check |
@@ -92,3 +92,30 @@ record whether enumeration and submission work in the installed app, with its ac
 socket permission and bundled tools. Without `lp`, record the refusal and the app's
 feedback. In the browser run the app's normal Print path and verify the resulting
 Save as PDF capture and any error feedback.
+
+### Windows v4 virtual queue, 2026-12-02
+
+Library revision `18ef25250134ae260d7d5073a320d1c762daaa7b`, Windows 11 Pro build 26200,
+Microsoft Print To PDF driver v4 version 10.0.26100.4484 (`xps_driver = Some(true)`).
+The temporary queue `Craft Print Acceptance 4859` used that inbox driver and a Local Port
+named with an absolute PDF output path on the test VM. Queue defaults were Letter, colour,
+and simplex. Each counted PDF was written by the queue and opened by the verifier.
+
+| Case | Pages in → output | Result |
+|---|---|---|
+| `baseline` | 4 → 4, IDs 1–4 with colour marks | Pass |
+| `first-three`, `third`, `last-two` | 3 → 3, 1 → 1, 2 → 2. Captured IDs 1–3, 3, 3–4 respectively. | Pass on v4 |
+| `range` | 2 preselected pages → 2, IDs 2 and 4 | Pass for shared transport |
+| `large` | 104 → 104, IDs 1 through 104 in order | Pass |
+| `plotter` | 1 → 1 at 1728 × 2592 pt. Page ID, marks and large-image samples verified. | Pass |
+| `fit` | 1 → 1 at 1728 × 2592 pt. Driver selected matching paper despite the Letter default. | Smaller-paper fit still to check |
+| `collated` | 4 × 2 → 8, IDs 1, 2, 3, 4, 1, 2, 3, 4 | Pass |
+| `uncollated` | 4 × 2 → 8. Expected 1, 1, 2, 2, 3, 3, 4, 4. Captured 1, 2, 3, 4, 1, 2, 3, 4. The spooler reported success. | Fail on this driver |
+| `gray`, `long-edge`, `short-edge` | Requested printer settings were refused by craft-print's driver ticket validation. | Unsupported on this queue |
+| `error` | 4 → no capture. The library identified the nonexistent queue and suggested refreshing the printer list. | Library refusal observed |
+| `cancel` | 4 → no capture. The library reported cancel before submission, and the isolated queue had zero active jobs. | Pre-send cancel observed |
+
+SHA-256 of the `large` capture is
+`6e4f39e5b190550c8e2e119f4b0c629ba2943b3407059ebcdc6c816ef0580acd`.
+SHA-256 of the `uncollated` capture is
+`035184574a77172da431b9922f68c7fc3020bd3e2fa54232bc92aca37395a2b6`.

@@ -5,7 +5,6 @@ mod fixture;
 
 use std::error::Error;
 use std::io::Write as _;
-use std::path::Path;
 
 use craft_print::{Cancel, Duplex, Job, Scaling};
 
@@ -26,7 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         [fixture, case, path] if fixture == "fixture" => {
             let case = Case::parse(case)?;
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(Path::new(path))?;
+            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
             out.write_all(&case.pdf())?;
             println!("{path}: {:?}", case.pages);
         }

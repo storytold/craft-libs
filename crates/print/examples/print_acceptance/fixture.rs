@@ -70,7 +70,7 @@ fn large_image() -> Vec<u8> {
     let mut bytes = vec![0; SIDE * SIDE / 8];
     for (row, pixels) in bytes.chunks_exact_mut(SIDE / 8).enumerate() {
         for (col, value) in pixels.iter_mut().enumerate() {
-            if (row / 512 + col / 64) % 2 == 0 {
+            if (row / 512 + col / 64).is_multiple_of(2) {
                 *value = u8::MAX;
             }
         }

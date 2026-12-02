@@ -83,13 +83,14 @@ def main():
             subprocess.run(
                 ["pdftoppm", "-r", "36", str(args.pdf.resolve()), str(root / "page")],
                 check=True,
+                timeout=180,
             )
             pages = sorted(root.glob("page-*.ppm"), key=lambda path: int(path.stem.split("-")[-1]))
             if len(pages) != len(args.pages):
                 raise ValueError(f"expected {len(args.pages)} pages, found {len(pages)}")
             for page, expected in zip(pages, args.pages):
                 verify_page(page, expected, args.plotter, args.gray)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{args.pdf}: {error}\n")
     print(f"{args.pdf}: verified {len(args.pages)} page(s), IDs {args.pages}")
 
