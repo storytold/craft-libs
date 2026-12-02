@@ -68,7 +68,7 @@ impl Preview {
         let mut streams = HashMap::new();
         let root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
         let mut embedded = HashMap::new();
-        let document = read::document(&root, options, report, Some(&streams), |index, id, desc| {
+        let document = read::document(&root, options, report, Some(&streams), None, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
                 && let Some(e) = cf.entry(entry)
             {

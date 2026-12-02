@@ -778,3 +778,124 @@ fn preview_retains_embedded_source_with_incomplete_descriptor() {
     assert!(preview.is_embedded(0));
     assert!(preview.pcm(0).is_none());
 }
+
+/// Independently specified AAF MobID fields and MXF ST 330 bytes, including
+/// nonzero instance bytes. The two mono files belong to the same editorial master.
+fn turnover_audio_id(channel: u8) -> ([u8; 32], [u8; 32]) {
+    let label = [6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 32, 19, 0, 1, channel];
+    let mut aaf = [0; 32];
+    aaf[..16].copy_from_slice(&label);
+    aaf[16..].copy_from_slice(&[4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16]);
+    let mut mxf = [0; 32];
+    mxf[..16].copy_from_slice(&label);
+    mxf[16..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    (aaf, mxf)
+}
+
+#[test]
+fn legacy_material_label_is_normalized_only_for_the_legacy_creation_method() {
+    let (mut aaf, mut canonical) = turnover_audio_id(1);
+    aaf[24..].copy_from_slice(&[6, 14, 43, 52, 0x7f, 0x7f, 42, 128]);
+    canonical[24..].copy_from_slice(&aaf[24..]);
+    assert_eq!(read::package_umid(aaf), canonical);
+    aaf[11] = 0;
+    canonical[11] = 0;
+    canonical[16..].rotate_left(8);
+    assert_eq!(read::package_umid(aaf), canonical);
+}
+
+fn audio_turnover() -> Vec<u8> {
+    let rate = FrameRate::FPS_24;
+    let names = ["left.mxf", "right.mxf"];
+    let mut doc = Document::default();
+    let mut tracks = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut mono = source("dialogue", name, CKind::Sound, rate, 24, None);
+        mono.channels = 1;
+        mono.file_channels = 1;
+        doc.sources.push(mono);
+        tracks.push(track(CKind::Sound, name, i as u32 + 1, vec![clip(rate, i, 0, 1, name)]));
+    }
+    doc.compositions.push(composition("Turnover", rate, tracks));
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mobs = objs_mut(content, pid::MOBS);
+    let mut replacements = std::collections::HashMap::new();
+    for mob in mobs.iter_mut().filter(|m| m.class == cls::SOURCE_MOB) {
+        let name = mob.string(pid::MOB_NAME).unwrap();
+        let i = names.iter().position(|n| *n == name).unwrap();
+        let (aaf, _) = turnover_audio_id(i as u8 + 1);
+        replacements.insert(mob.mob_id(pid::MOB_ID).unwrap(), aaf);
+        mob.set(pid::MOB_ID, Value::Data(aaf.to_vec()));
+    }
+    let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    for slot in objs_mut(master, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        let id = replacements[&segment.mob_id(pid::SOURCE_ID).unwrap()];
+        segment.set(pid::SOURCE_ID, Value::Data(id.to_vec()));
+    }
+    store::write(&root, craft_cfb::Version::V4).unwrap()
+}
+
+#[test]
+fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
+    use craft_media::mxf::{self, OpAtomPcm, OperationalPattern, PackageIds, TrackKind, Umid};
+
+    let dir = tempfile::tempdir().unwrap();
+    let aaf = audio_turnover();
+    let read = read_with_file_references(&aaf, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(read.document, read_clean(&aaf));
+    assert_eq!(read.file_references.len(), 2);
+    let left = dir.path().join("left.mxf");
+    let right = dir.path().join("right.mxf");
+    let moved = dir.path().join("stage-rename.mxf");
+    let ids = PackageIds::from_seed("turnover", "dialogue");
+    for (i, path) in [&left, &right].into_iter().enumerate() {
+        let (_, uid) = turnover_audio_id(i as u8 + 1);
+        let opts = OpAtomPcm {
+            sample_rate: 48_000,
+            bits: 24,
+            channels: 1,
+            edit_rate: None,
+            ids: PackageIds { file: Umid(uid), ..ids.clone() },
+            timecode: None,
+        };
+        std::fs::write(path, mxf::write_opatom_pcm(&opts, &vec![i as i32; 2_000]).unwrap()).unwrap();
+    }
+    let matches = |path: &std::path::Path, reference: FileReference| {
+        let bytes = std::fs::read(path).unwrap();
+        let file = mxf::open(&bytes[..]).unwrap();
+        assert_eq!(file.operational_pattern, OperationalPattern::Atom);
+        assert_eq!(file.material_package_uid, Some(ids.material.0));
+        assert_eq!(reference.source_slot, 1);
+        assert_ne!(file.tracks[0].track_id, reference.source_slot);
+        assert!(file.op_atom_track_by_package(&ids.material.0, TrackKind::Sound).is_none());
+        assert!(file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Picture).is_none());
+        file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Sound).is_some()
+    };
+    let lookup = |suffix: &str| {
+        let i = read.document.sources.iter().position(|s| s.path.as_deref().is_some_and(|p| p.ends_with(suffix))).unwrap();
+        read.file_references[&i]
+    };
+    let first = lookup("left.mxf");
+    let second = lookup("right.mxf");
+    assert!(matches(&left, first) && matches(&right, second));
+    std::fs::rename(&left, &moved).unwrap();
+    std::fs::copy(&right, &left).unwrap();
+    assert!(matches(&moved, first));
+    assert!(!matches(&left, first));
+    assert!(matches(&left, second));
+}
+
+#[test]
+fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
+    let bytes = audio_turnover();
+    let result = turnover::read(&bytes, None).unwrap();
+    let references = read_with_file_references(&bytes, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    for (i, src) in result.sources.iter().enumerate() {
+        assert_eq!(src.reference, references.file_references[&i]);
+        assert_eq!(src.reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    assert!(store::read_limited(&bytes, craft_cfb::Limits::default(), 1).is_err());
+}

@@ -1958,7 +1958,9 @@ version = "0.1.0"
 dependencies = [
  "craft-audio",
  "craft-cfb",
+ "craft-media",
  "craft-timeline",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
