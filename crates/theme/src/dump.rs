@@ -129,6 +129,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         bar,
         panel_header,
         popup_min,
+        popover_max,
         thumb: thumbs,
         handle,
         hit,
@@ -173,6 +174,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     }
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
+    out.line("size.popover_max", len(*popover_max));
     let ThumbSizes { sm, md, lg, card, sample } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));

@@ -104,6 +104,7 @@
         "x": 24.0,
         "y": 27.0
       },
+      "popover_max": 340.0,
       "popup_min": 240.0,
       "rail": {
         "button": 36.0,

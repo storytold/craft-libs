@@ -68,7 +68,7 @@ impl Outcome for PopoverOutput {
 /// - Focus moves into the popover on open, to [`initial_focus`](Popover::initial_focus) or the first stop.
 /// - Popups opened from the body (selects, menus, other popovers) belong to the popover: a press in one is not
 ///   outside, and a close closes them.
-/// - Size: fits the body; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
+/// - Size: fits the body, up to a [most width](Popover::max_width) where it names one; a [resizable](Popover::resizable) popover saves the size the user leaves it at under
 ///   [`remember`](Popover::remember).
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
@@ -114,6 +114,14 @@ impl<'a> Popover<'a> {
     #[must_use]
     pub fn opened_by(self, opener: &Response) -> Self {
         self.overlay(|overlay| overlay.opened_by(opener, Trigger::Manual))
+    }
+
+    /// The most width the popover takes, from a size role ([`LeastWidth::Popover`](crate::contract::LeastWidth) for
+    /// `size.popover_max`): its content is offered no more room across, so a long line elides or wraps to it instead
+    /// of widening the popover. A popover that sets none is as wide as its content.
+    #[must_use]
+    pub fn max_width(self, role: crate::contract::LeastWidth) -> Self {
+        self.overlay(|overlay| overlay.most_width(role))
     }
 
     /// Whether edge grips resize the popover. The size the user leaves it at is saved under
