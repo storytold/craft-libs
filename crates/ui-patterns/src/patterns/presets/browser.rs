@@ -403,6 +403,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
+    /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
+    /// still keep their old names. The host remains responsible for identity uniqueness.
+    #[prop]
+    allow_empty_inline_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
@@ -483,6 +487,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tools_at_start: false,
             band: None,
             row_menu: PresetRowMenu::Standard,
+            allow_empty_inline_rename: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -833,6 +838,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tools_at_start,
             mut band,
             row_menu,
+            allow_empty_inline_rename,
             row_items,
             drags,
             group_heads,
@@ -944,6 +950,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 drop_zone,
                 actions: &actions,
                 row_menu,
+                allow_empty_inline_rename,
                 drags,
                 group_heads,
                 host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
@@ -1068,6 +1075,7 @@ struct ListProps<'p, 'a, K: 'static> {
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
+    allow_empty_inline_rename: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
@@ -1459,9 +1467,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     if let (true, Some(rename)) = (ended, edit.value())
                         && let Some(key) = rename.key.preset::<K>()
                     {
-                        let text = rename.name.trim();
-                        let changed = row_of(key).is_some_and(|at| rows[at].label != text);
-                        if changed && !text.is_empty() {
+                        if let Some(text) = row_of(key)
+                            .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
+                        {
                             events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                         }
                     }
@@ -1537,4 +1545,10 @@ fn grid_group_row<'s, K>(shown: &'s [usize], rows: &[PresetRow<K>], group: usize
 /// The id of the browser's list, derived from the browser's id.
 fn rows_id(scope: Id) -> Id {
     scope.with("browser-rows")
+}
+
+/// Preserve the normal trimmed-name policy while allowing only an explicitly opted-in, exactly empty edit.
+fn inline_name<'a>(previous: &str, typed: &'a str, allow_empty: bool) -> Option<&'a str> {
+    let text = typed.trim();
+    (previous != text && (!text.is_empty() || (allow_empty && typed.is_empty()))).then_some(text)
 }
