@@ -1237,6 +1237,10 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
 /// column's width and the others reuse their records; else the first sweep stands, and each held child keeps the record
 /// it made at its own width, which is the column's. It records which (`sub(id, "column")`): the real run gives the held
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
+///
+/// A kept transcript that gave this pass the column's record with a second sweep gave it the held children's records
+/// from that sweep, at the column's width, and a held child that reuses one in the first sweep reports no width
+/// narrower than the column. The column then sweeps again as the transcript did.
 // PLAN: the second sweep's need is decided once for the column, not per held container at body/hooks.rs's reuse
 // rule: a container that reused its content-sized record there would be laid out across in the real run under records
 // not made across.
@@ -1256,6 +1260,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         let column = across.then(|| ColumnSweep::Column(id, flow_room(ui, env).x));
         return sweep(ui, column, &mut body);
     }
+    let kept_again = layout_memory::kept_measured(&ctx, key).is_some_and(|kept| kept.took.x > 0.0);
     let (inner, rect, again) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
         let env = column_env(Some(ColumnSweep::Count(id)));
@@ -1271,7 +1276,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let again = narrowest < rect.width() - 0.5 || laid_out;
+        let again = narrowest < rect.width() - 0.5 || laid_out || kept_again;
         ((inner, rect, again), again)
     });
     let column = rect.width();

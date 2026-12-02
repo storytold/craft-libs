@@ -1158,7 +1158,9 @@ impl BodyHooks<'_> {
         let ctx = at.ui.ctx();
         let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, ctx, id, at.scx.tokens));
         let room = self.keyed_room();
-        let record = |key: Id, took: Vec2| layout_memory::emit_record(ctx, key, layout_memory::Measured::new(room, took));
+        let wide = self.wide();
+        let record =
+            |key: Id, took: Vec2| layout_memory::emit_record(ctx, key, layout_memory::Measured { wide, ..layout_memory::Measured::new(room, took) });
         record(id, self.body_size.unwrap_or(Vec2::ZERO));
         if let Some(first) = self.first_line {
             record(sub(id, "first"), Vec2::new(0.0, first));

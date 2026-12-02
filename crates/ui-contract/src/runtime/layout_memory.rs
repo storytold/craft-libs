@@ -59,11 +59,15 @@ pub(crate) struct Measured {
     /// The other inputs the measure read, as a fingerprint: the shared column widths its rows were given (0 for none).
     /// [`emit_record`] sets it.
     pub inputs: u64,
+    /// Whether the measure laid the body out across its room (`MeasureKey::wide`) rather than at its content. A held
+    /// container measures content-sized in its column's first sweep and across the column in the second, in rooms that
+    /// can differ by less than the tolerance: the two are different measures.
+    pub wide: bool,
 }
 
 impl Measured {
     pub(crate) fn new(room: Vec2, took: Vec2) -> Measured {
-        Measured { room, took, inputs: 0 }
+        Measured { room, took, inputs: 0, wide: false }
     }
 
     /// Whether this record serves a run offered `now` along one axis, where it was offered `was` and what it measures
@@ -695,12 +699,13 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     });
 }
 
-/// The body whose kept transcript gave `last` to this pass, when a run of the pass found, at the same room and inputs,
-/// something else (`now`): that transcript changed.
+/// The body whose kept transcript gave `last` to this pass, when a run of the pass found, at the same room and inputs
+/// and laid out the same way (`Measured::wide`), something else (`now`): that transcript changed.
 fn kept_differs(last: &Found, now: &Recorded, pass: u64, tolerance: f32) -> Option<Id> {
     let Found { pass: at, recorded: was, kept: Some(from) } = last else { return None };
     let measures = |was: &Measured, now: &Measured, others_differ: bool| {
         was.inputs == now.inputs
+            && was.wide == now.wide
             && (was.room - now.room).abs().max_elem() <= tolerance
             && ((was.took - now.took).abs().max_elem() > tolerance || others_differ)
     };
@@ -1058,6 +1063,16 @@ pub(crate) fn measured(ctx: &Context, id: Id) -> Option<Measured> {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
     with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && !memory.probing()) {
+        Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
+        _ => None,
+    })
+}
+
+/// What a kept transcript gave this pass under `id`, while no run of this pass has recorded it since; `None` otherwise.
+pub(crate) fn kept_measured(ctx: &Context, id: Id) -> Option<Measured> {
+    let moment = Moment::of(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && found.kept.is_some() && !memory.probing()) {
         Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
         _ => None,
     })
