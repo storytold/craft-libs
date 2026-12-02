@@ -5166,6 +5166,33 @@ mod field_markers {
         }
     }
 
+    /// A field begun before a control showing its placeholder can end inside the control, or
+    /// begin in it and end after it: the placeholder text is still the text the control shows,
+    /// and the document reads back from a save as it was first read.
+    #[test]
+    fn a_placeholder_control_crossing_a_field_keeps_its_placeholder_text() {
+        let control = |content: &str| {
+            format!(
+                r#"<w:sdt><w:sdtPr><w:alias w:val="Box"/><w:tag w:val="box"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+            )
+        };
+        let (link, quote) = (complex(r#"HYPERLINK \l "target""#), complex("QUOTE x"));
+        for body in [
+            format!("{link}{}", control(&format!("{}{END}", t("In")))),
+            format!("{link}{}{}{}", t("A"), control(&format!("{}{END}{}", t("In"), t("Mid"))), t("Out")),
+            format!("{quote}{}{}{}", t("A"), control(&format!("{}{END}{}", t("In"), t("Mid"))), t("Out")),
+            format!("{link}{}{}{END}", control(&format!("{}{END}{quote}{}", t("In"), t("x"))), t("y")),
+            format!("{}{}{END}", control(&format!("{quote}{}", t("In"))), t("Out")),
+        ] {
+            let doc = read_body(&format!("<w:p>{body}</w:p>"));
+            let found = controls(doc.body[0].as_para().unwrap());
+            assert_eq!(found.len(), 1, "{body}");
+            assert!(found.iter().all(|(showing, placeholder, text)| *showing && !text.is_empty() && placeholder == text), "{body}: {found:?}");
+            let again = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            assert_eq!(doc.body, again.body, "{body}");
+        }
+    }
+
     #[test]
     fn legacy_form_ancestors_keep_their_definition_and_markers() {
         let mut doc = read_body(

@@ -115,52 +115,55 @@ impl Reader<'_> {
     }
 
     /// An inline content control (`w:sdt`). Its start and end go where its content goes, into
-    /// the paragraph or into the result of the field buffering it, so the control keeps it.
+    /// the paragraph or into the result of the field buffering it, so the control keeps it. A
+    /// field can begin or end inside the control, moving its start or content out of the result
+    /// it was read into, so its placeholder text waits for the paragraph
+    /// ([`Self::placeholders_shown`]).
     fn read_inline_control(&mut self, sc: &mut StoryCtx, pb: &mut PB, k: &El, rels: &Rels, ctx: &RunCtx, depth: usize) {
         let Some(content) = k.child("w:sdtContent") else { return };
         let mut control = crate::read::sdt::sdt_pr(k.child("w:sdtPr"), false);
         control.end_pr_xml = crate::read::sdt::sdt_end_pr(k.child("w:sdtEndPr"));
         control.run_props = k.child("w:sdtPr").and_then(|pr| pr.child("w:rPr")).map(|r| self.pc.rpr(r));
-        let placeholder = control.showing_placeholder;
         // The markers take the formatting of the content's first run (typing at the start of the
         // content continues it).
         let props = content.find("w:rPr").map(|p| self.run_props(p, ctx)).unwrap_or_else(|| self.run_props_none(ctx));
-        let buffer = Self::marker_field(sc).and_then(|i| sc.fields.get(i).map(|f| (i, f.buf.len())));
-        let (at, index) = (pb.text.len(), pb.objects.len());
         self.emit_marker(sc, pb, InlineObject::ControlStart { control: Box::new(control) }, &props);
         self.read_inline_children(sc, pb, content, rels, ctx, depth + 1);
-        let end_props = if let Some((field, start)) = buffer {
-            if let Some(f) = sc.fields.get_mut(field) {
-                if placeholder {
-                    let shown: String = f
-                        .buf
-                        .iter()
-                        .skip(start + 1)
-                        .filter_map(|(item, _)| match item {
-                            Item::Text(text) => Some(text.as_str()),
-                            Item::Obj(_) => None,
-                        })
-                        .collect();
-                    if let Some((Item::Obj(o), _)) = f.buf.get_mut(start)
-                        && let InlineObject::ControlStart { control } = o.as_mut()
-                    {
-                        control.placeholder_text = placeholder_of(&shown);
+        // The end takes the formatting of what comes before it where it goes: the result of the
+        // field buffering markers now, or the paragraph.
+        let before = match Self::marker_field(sc) {
+            Some(field) => sc.fields.get(field).and_then(|f| f.buf.last()).map(|(_, p)| p.clone()),
+            None => pb.runs.last().map(|r| r.props.clone()),
+        };
+        self.emit_marker(sc, pb, InlineObject::ControlEnd, &before.unwrap_or(props));
+    }
+
+    /// Give each inline content control showing its placeholder the text it shows, once the
+    /// paragraph is read: the text between its start and its end (as the content's runs give it,
+    /// a compact field's result left out).
+    pub(super) fn placeholders_shown(pb: &mut PB) {
+        let width = craft_wordmodel::para::OBJ.len_utf8();
+        let (mut open, mut shown) = (Vec::new(), Vec::new());
+        let objects = pb.text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(at, _)| at);
+        for (index, (at, o)) in objects.zip(&pb.objects).enumerate() {
+            match o {
+                InlineObject::ControlStart { control } if !control.block => open.push((index, at + width)),
+                InlineObject::ControlEnd => {
+                    if let Some((start, from)) = open.pop() {
+                        let text: String = pb.text.get(from..at).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ).collect();
+                        shown.push((start, text));
                     }
                 }
-                f.buf.last().map(|(_, p)| p.clone()).unwrap_or_else(|| props.clone())
-            } else {
-                props.clone()
+                _ => {}
             }
-        } else {
-            if placeholder {
-                let shown: String = pb.text.get(at..).unwrap_or("").chars().filter(|c| *c != craft_wordmodel::para::OBJ).collect();
-                if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(index) {
-                    control.placeholder_text = placeholder_of(&shown);
-                }
+        }
+        for (index, text) in shown {
+            if let Some(InlineObject::ControlStart { control }) = pb.objects.get_mut(index)
+                && control.showing_placeholder
+            {
+                control.placeholder_text = placeholder_of(&text);
             }
-            pb.runs.last().map(|r| r.props.clone()).unwrap_or_else(|| props.clone())
-        };
-        self.emit_marker(sc, pb, InlineObject::ControlEnd, &end_props);
+        }
     }
 
     fn run_props(&mut self, rpr: &El, ctx: &RunCtx) -> CharProps {
