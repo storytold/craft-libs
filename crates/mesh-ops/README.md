@@ -57,8 +57,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   close to zero for its rounding error, so the edge-function signs that decide whether the ray
   crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are
-  checked again in double precision. Nearest-point queries keep squared distances in double
-  precision, skip triangles with no area, and find nothing for a negative distance.
+  checked again in double precision. Nearest-point queries skip triangles with no area and find
+  nothing for a negative distance or for a distance that rounds to infinity. They decide the
+  nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
+  most `MAX_NEAREST_CONTENDERS` (64) triangles exactly per query; past that, the result comes
+  from double-precision squared distances.
 - **Camera.** `OrbitCamera` and `Ray` give an orbit view and picking rays. `frame` fits a square
   viewport and returns nothing: whenever framing fails, it leaves the camera unchanged without
   reporting it. `frame_with_aspect` fits a width-to-height aspect greater than 0.0001 and returns
