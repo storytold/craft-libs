@@ -160,6 +160,18 @@ fn select_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Select::new("Workspace", data.bind("caption", 0u8), &entries).size(ControlSize::Sm).look(SelectLook::Caption).show(ui).into()
 }
 
+/// The mark look: the caption text with a workspaces glyph after it in place of the chevron, on no box.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("mark", 0u8), &entries)
+        .size(ControlSize::Sm)
+        .look(SelectLook::Mark)
+        .mark(IconSpec::svg(IconId::new("workspaces")))
+        .show(ui)
+        .into()
+}
+
 #[story(Select<'static, u8>, covers = [Open], drive = Drive::Custom(open_listbox))]
 fn select_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = modes();

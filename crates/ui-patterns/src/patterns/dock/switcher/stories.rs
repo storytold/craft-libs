@@ -41,6 +41,15 @@ fn workspace_switcher_caps(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     WorkspaceSwitcher::new(&set).kind(SwitcherKind::Caps).show(ui).into()
 }
 
+/// The caps switcher as a label: the current name upper-cased with the workspaces glyph after it, on no box.
+#[story(WorkspaceSwitcher<'static, u32>, covers = [], drive = Drive::Never)]
+fn workspace_switcher_caps_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let editing = NamedWorkspace::new("editing", "Editing", Workspace::<u32>::default());
+    let color = NamedWorkspace::new("color", "Color", Workspace::<u32>::default());
+    let set = WorkspaceSet::new(vec![editing, color]);
+    WorkspaceSwitcher::new(&set).kind(SwitcherKind::CapsMark).actions(SwitcherActions::Inline).show(ui).into()
+}
+
 /// A quiet switcher, as wide as the current workspace's name, beside a longer one: it sits on the panel surface with
 /// no edge until it has focus.
 #[story(WorkspaceSwitcher<'static, u32>, covers = [], drive = Drive::Never)]

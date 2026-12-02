@@ -1422,6 +1422,39 @@ fn labelled_targets_keep_their_key_and_name_and_the_name_column_follows_the_swit
     assert!(header.left() >= target.rect.right() - 0.5, "the name column follows the targeting switch: {header:?} against {:?}", target.rect);
 }
 
+/// Under the labelled layout each pane's first line holds only its own tracks' switches: the video pane declares no
+/// empty Mute and Solo cells, so its name column begins where the audio pane's Mute does, and both panes' lanes still
+/// begin at one x.
+#[trial]
+fn a_labelled_pane_lines_up_only_its_own_switches() {
+    let mut panel = panel();
+    let shown = panel.sequence.clone();
+    panel.fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(HeaderLayout::LabelTarget);
+            },
+            |ui| show(&shown, ui),
+        );
+    });
+    panel.fixture.room(PANEL_ROOM);
+    panel.fixture.settle();
+    let (v1, a1) = (panel.row("V1"), panel.row("A1"));
+    let mute = panel.in_row("Mute Track", a1);
+    let tree = panel.fixture.tree();
+    let name = tree
+        .keys()
+        .into_iter()
+        .filter(|node| tree.name_of(*node) == Some("V1"))
+        .filter_map(|node| panel.fixture.target(node))
+        .map(|node| node.rect)
+        .find(|rect| rect.width() < v1.width() && v1.contains(rect.center()) && rect.left() > panel.in_row("Toggle track targeting", v1).rect.right())
+        .expect("V1's name column has its node");
+    assert!(name.left() <= mute.rect.left() + 0.5, "V1's name column begins where A1's Mute does: {name:?} against {:?}", mute.rect);
+    assert!((panel.shown_row(V1).lane_left - panel.shown_row(A1).lane_left).abs() < 0.01, "both panes' lanes begin at one x");
+}
+
 /// The labelled headers fit their widest name with its digits as the widest digit: renumbering a track leaves the lanes
 /// where they were, so a sequence opened with other track numbers keeps the fit of the one it replaced.
 #[trial]

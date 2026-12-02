@@ -50,6 +50,18 @@ fn left_on_the_selected_timecode_starts_from_its_last_digit() {
     assert!(edited != start() && edited > Tick::from_seconds_f64(1.0), "Backspace took a digit of the frames, not nothing at the start");
 }
 
+/// AccessKit's click on the field enters the edit as a pointer click does: the time is selected, so typing replaces it.
+#[trial]
+fn an_access_click_enters_the_edit_with_the_time_selected() {
+    let mut fixture = fixture();
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &target).settle();
+    fixture.type_text("300");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(time(&mut fixture) > Tick::from_seconds_f64(2.5), "the typed time replaced the selected one: {:?}", time(&mut fixture));
+}
+
 /// A window in the background that a host drives (a control channel) has the focus only on the frames that carry the
 /// input: the click's whole-time selection and the edit survive the frames between, so Left still starts from the last
 /// digit, Delete takes that digit, and a click then typing still replaces the whole time.

@@ -241,7 +241,9 @@ pub enum ListManagerLayout {
     #[default]
     Side,
     /// The list across the dialog, the name box under it with the rename action beside it, and the other actions and
-    /// Close in the dialog's foot (a video editor's Edit Workspaces).
+    /// Close in the dialog's foot (a video editor's Edit Workspaces). The name box shows only where an action takes a
+    /// typed name (rename, `OnNewName`, `OnValidName`) or the host adds a field; actions on the picked entry alone
+    /// leave the list and the foot (a video editor's Manage Guides).
     Stacked,
 }
 
@@ -791,6 +793,11 @@ impl<'a> ListManager<'a> {
         // maps each footer button to its action.
         let inline_rename = if stacked { actions.iter().position(|action| action.id == ListManagerChoice::RENAME) } else { None };
         let footer_actions: Vec<usize> = (0..actions.len()).filter(|at| Some(*at) != inline_rename).collect();
+        // Stacked, the name box shows only where an action takes a typed name (Rename, Create); actions on the picked
+        // entry alone leave the list and the foot.
+        let names = inline_rename.is_some()
+            || field.borrow().is_some()
+            || actions.iter().any(|action| matches!(action.enabled, ActionEnabled::OnNewName | ActionEnabled::OnValidName));
 
         let mut buttons: Vec<FooterButton> = footer_actions
             .iter()
@@ -875,7 +882,7 @@ impl<'a> ListManager<'a> {
                     }
                 })
                 .footer(|ui, _| {
-                    if stacked {
+                    if stacked && names {
                         // The name box under the list, with the rename action beside it.
                         let mut text = text.borrow_mut();
                         Field::new(name_label.clone()).show(ui, |ui, _| {

@@ -5,7 +5,7 @@ use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, RowRun};
+use super::{LabelUnderline, ListRow, ProgressLayout, RowRun};
 use crate::buttons::IconButton;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
@@ -244,7 +244,10 @@ impl ListRow<'_> {
                 }
             }
         }
-        top += self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        top += self.label_height(sizes);
+        if self.progress_layout == ProgressLayout::Card {
+            top += self.progress_line(sizes);
+        }
         if let Some(detail) = self.detail.as_ref().filter(|_| !self.heading) {
             let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
             draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
