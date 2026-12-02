@@ -16,39 +16,33 @@ const MEDIA_REQUEST: &str = r#"
 }
 "#;
 
-// Ask the CUPS client to apply its own TLS and authentication policy. The URI identifies
-// only the scheduler and queue. Direct TLS is preferred; both forms require encryption.
-enum Tls {
-    Direct,
-    Upgrade,
-}
-
-fn media_command(server: &Server, destination: &Destination, request_file: &Path, tls: Tls) -> Option<Command> {
+// The ipps scheme fails closed even when ipptool was built without TLS. In those
+// builds the -E upgrade flag only warns, so never construct an ipp:// fallback.
+fn media_command(program: &Path, server: &Server, destination: &Destination, request_file: &Path) -> Option<Command> {
     if matches!(server, Server::Unix(_)) {
         return None;
     }
     let path = destination_path(destination).ok()?;
-    let (scheme, flag) = match tls {
-        Tls::Direct => ("ipps", "-S"),
-        Tls::Upgrade => ("ipp", "-E"),
-    };
-    let uri = format!("{scheme}://{}{path}", server.authority());
-    let mut command = Command::new("ipptool");
-    command.args([flag, "-T", "2", "-t", "-v", &uri]).arg(request_file).env("LC_ALL", "C");
+    let uri = format!("ipps://{}{path}", server.authority());
+    let mut command = Command::new(program);
+    command.args(["-S", "-T", "2", "-t", "-v", &uri]).arg(request_file).env("LC_ALL", "C");
     Some(command)
 }
 
 #[cfg(unix)]
 pub(super) fn remote_media(server: &Server, destination: &Destination) -> Option<MediaCatalog> {
+    remote_media_with(Path::new("ipptool"), server, destination)
+}
+
+#[cfg(unix)]
+fn remote_media_with(program: &Path, server: &Server, destination: &Destination) -> Option<MediaCatalog> {
     use std::io::Write as _;
 
     let mut request = tempfile::NamedTempFile::new().ok()?;
     request.write_all(MEDIA_REQUEST.as_bytes()).ok()?;
-    [Tls::Direct, Tls::Upgrade].into_iter().find_map(|tls| {
-        let mut command = media_command(server, destination, request.path(), tls)?;
-        let (output, status) = crate::output_within_status(&mut command, super::DISCOVERY_TIMEOUT, &crate::Clock::REAL).ok()?;
-        catalog_from_output(status, &output)
-    })
+    let mut command = media_command(program, server, destination, request.path())?;
+    let (output, status) = crate::output_within_status(&mut command, super::DISCOVERY_TIMEOUT, &crate::Clock::REAL).ok()?;
+    catalog_from_output(status, &output)
 }
 
 fn catalog_from_output(status: std::process::ExitStatus, output: &[u8]) -> Option<MediaCatalog> {
