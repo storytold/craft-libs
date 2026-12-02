@@ -1,6 +1,7 @@
 //! Sections: captions, footers, panel headers, reorderable sections and section stacks.
 
 pub(crate) mod caption;
+pub(crate) mod closed;
 pub(crate) mod footer_keys;
 pub(crate) mod footer_order;
 pub(crate) mod footer_row;

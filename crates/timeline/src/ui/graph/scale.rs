@@ -23,9 +23,8 @@ pub struct GraphScaleStyle {
     end: TextLook,
     /// The inks of the dimensions in order, as the graph draws its curves (`GraphInks`).
     dimensions: [StyleColor; 4],
-    /// The heights of an inline value graph and an inline speed graph, so the scale stands as high as its graph.
-    row: f32,
-    row_short: f32,
+    /// The control height, which the graph beside the scale counts its height in (`inline_plot`).
+    control: f32,
     /// Between the legend's names.
     gap: f32,
 }
@@ -92,8 +91,7 @@ impl Component for GraphScale {
             name: TextLook::new(TypeRole::Body, Stateful::new(cx.color(c.text.normal))),
             end: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.muted))),
             dimensions: dimension_inks(cx),
-            row: tokens.size.plot.row,
-            row_short: tokens.size.plot.row_short,
+            control: cx.control().height,
             gap: tokens.space.gap.inline,
         }
     }
@@ -117,7 +115,7 @@ impl Component for GraphScale {
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        Vec2::new(width, if self.mode == GraphMode::Speed { style.row_short } else { style.row })
+        Vec2::new(width, style.control * super::inline_plot(self.mode).controls())
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

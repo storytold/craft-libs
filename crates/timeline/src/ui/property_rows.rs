@@ -1075,8 +1075,9 @@ impl Component for RowItem<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let row = self.row();
+        // A selected row fills its list cell; the lane beside it keeps its keys' own marks, as the separator does.
         if self.info.selected {
-            draw.fill(&PaintShape::Rect(row, CornerRadius::ZERO), style.selected);
+            draw.fill(&PaintShape::Rect(self.cell(&LIST).unwrap_or(row), CornerRadius::ZERO), style.selected);
         }
         if self.info.separator_above {
             draw.fill(&PaintShape::Rect(self.separator(style.rule), CornerRadius::ZERO), style.accent);
