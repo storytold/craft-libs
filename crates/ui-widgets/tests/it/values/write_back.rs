@@ -122,3 +122,27 @@ fn typed_slider_value_keeps_precision_independent_of_step() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!((value.get() - 36.1231_f64).abs() < 0.00001, "typed value: {}", value.get());
 }
+
+#[trial]
+fn exact_slider_fields_keep_distinct_sub_epsilon_float_edits() {
+    use craft_ui::form::SliderField;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::testing::Fixture;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(0.1234567_f32));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = f64::from(held.get());
+        SliderField::new("Exact density", Bind::bound(&mut now), 0.0..=1.0).round_trip_f32(true).show(ui);
+        held.set(now as f32);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let field = fields.first().expect("the exact numeric child");
+    fixture.click(field).key(Key::A, Modifiers::COMMAND).type_text("0.1234568").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 0.1234568_f32);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 0.1234568_f32, "the host's identical f32 echo keeps the edit");
+}

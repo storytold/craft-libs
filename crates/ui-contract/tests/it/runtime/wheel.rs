@@ -182,6 +182,17 @@ fn a_wheel_that_zooms_carries_its_lines_and_the_gesture_gathers_them() {
     assert!(folded.len() == 1 && folded[0].zoom > 1.0, "a pinch step: {folded:?}");
     assert!(near(folded[0].zoom_lines, Vec2::new(0.0, 0.4)) && near(folded[0].zoom_gathered, Vec2::new(0.0, 0.4)), "a new gesture: {folded:?}");
 
+    // Opposing fine steps carry their metadata to the zoom taker even when every delta cancels.
+    for fold in [false, true] {
+        fixture.root(RootEnv::default().ctrl_wheel_pinch(fold));
+        fixture.advance(1.0);
+        let reversed = step(&mut fixture, vec![ctrl_lines(0.5), ctrl_lines(-0.5)]);
+        assert!(
+            reversed.len() == 1 && reversed[0].zoom_fine && reversed[0].zoom_lines == Vec2::ZERO && reversed[0].zoom == 1.0,
+            "fold={fold}: a canceled fine pass still reaches the zoom taker: {reversed:?}"
+        );
+    }
+
     // A native pinch and a wheel without the modifier carry none.
     fixture.advance(1.0);
     let native = step(&mut fixture, vec![Event::Zoom(1.1)]);
