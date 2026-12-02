@@ -551,12 +551,9 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     } else {
         shared(ctx, |shared| shared.tool_windows.clone())
     };
-    let owner = tool_window_owner(current, &windows);
-    let tools: Vec<_> = windows
-        .iter()
-        .filter(|(_, tool)| tool_window_owner(*tool, &windows) == owner && overlay::modal_viewport(ctx, *tool).is_none())
-        .map(|(_, tool)| *tool)
-        .collect();
+    let (owner, tools) = tool_window_targets(current, &windows, |tool| {
+        PerViewport::<Record>::with(ctx, tool, |record| record.hidden) || overlay::modal_viewport(ctx, tool).is_some()
+    });
     if let Some(viewport) = next_tool_window(owner, current, &tools, forward) {
         PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
         act(ctx, viewport, WindowAction::Focus);
@@ -571,15 +568,38 @@ pub(crate) fn tool_window_owner(mut viewport: ViewportId, windows: &[(ViewportId
     viewport
 }
 
+/// The document window that `current` belongs to, and the tool windows that Ctrl+F6 moves through from it. Ownership
+/// follows every open link in `windows`, hidden tool windows included; `skip` leaves a window out of the targets only.
+pub(crate) fn tool_window_targets(
+    current: ViewportId,
+    windows: &[(ViewportId, ViewportId)],
+    skip: impl Fn(ViewportId) -> bool,
+) -> (ViewportId, Vec<ViewportId>) {
+    let owner = tool_window_owner(current, windows);
+    let tools = windows.iter().filter(|(_, tool)| tool_window_owner(*tool, windows) == owner && !skip(*tool)).map(|(_, tool)| *tool).collect();
+    (owner, tools)
+}
+
+/// Records each `(owner, tool, hidden)` as an open tool window and returns the links [`tool_windows_in`] collects.
+#[cfg(feature = "suite")]
+pub(crate) fn tool_window_links(ctx: &Context, tools: &[(ViewportId, ViewportId, bool)]) -> Vec<(ViewportId, ViewportId)> {
+    for (owner, tool, hidden) in tools {
+        PerViewport::<Record>::with(ctx, *tool, |record| {
+            record.kind = Some(WindowKind::Tool);
+            record.owner = Some(*owner);
+            record.hidden = *hidden;
+        });
+    }
+    let shown: Vec<_> = tools.iter().map(|(_, tool, _)| *tool).collect();
+    tool_windows_in(ctx, &shown)
+}
+
 fn tool_windows_in(ctx: &Context, shown: &[ViewportId]) -> Vec<(ViewportId, ViewportId)> {
     shown
         .iter()
         .filter_map(|viewport| {
             PerViewport::<Record>::with(ctx, *viewport, |record| {
-                record
-                    .owner
-                    .filter(|_| record.kind == Some(WindowKind::Tool) && record.opener.is_none() && !record.hidden)
-                    .map(|owner| (owner, *viewport))
+                record.owner.filter(|_| record.kind == Some(WindowKind::Tool) && record.opener.is_none()).map(|owner| (owner, *viewport))
             })
         })
         .collect()

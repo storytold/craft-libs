@@ -144,6 +144,26 @@ fn nested_tool_windows_cycle_with_their_owning_document() {
 
 #[cfg(feature = "suite")]
 #[crate::testing::trial]
+fn a_hidden_tool_window_still_links_its_nested_tool_window_to_the_document() {
+    use egui::ViewportId;
+
+    let document = ViewportId::from_hash_of("document");
+    let palette = ViewportId::from_hash_of("hidden palette");
+    let nested = ViewportId::from_hash_of("shown tool");
+    let ctx = egui::Context::default();
+    let windows = crate::runtime::windows::tool_window_links(&ctx, &[(document, palette, true), (palette, nested, false)]);
+    assert_eq!(windows, [(document, palette), (palette, nested)]);
+    use crate::runtime::windows::tool_window_targets as targets;
+    let hidden = |tool| tool == palette;
+    // The palette is hidden: the shown tool window still belongs to the document, and only it is a target.
+    assert_eq!(targets(document, &windows, hidden), (document, vec![nested]));
+    assert_eq!(targets(nested, &windows, hidden), (document, vec![nested]));
+    // With both shown, both are targets of the document.
+    assert_eq!(targets(document, &windows, |_| false), (document, vec![palette, nested]));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn a_tool_window_saved_at_a_tiles_size_reopens_within_its_limits_and_owner() {
     use craft_host::target::WindowKind;
     use egui::vec2;
