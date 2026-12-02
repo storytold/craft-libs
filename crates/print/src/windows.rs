@@ -385,6 +385,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         if updated.is_none() && !edits.is_empty() {
             updated = Some(read.update(&edits)?);
         }
+        let spool_pdf = crate::font_names::spool_copy(updated.as_deref().unwrap_or(pdf));
         // The last point before anything reaches the spooler. Until then the job may wait on a
         // driver (a sleeping printer can hold one for long), its own or another job's holding the
         // provider, and a job cancelled meanwhile stops here and is never sent. winprint converts
@@ -398,7 +399,7 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         cancel.start_sending()?;
         // Written once sending: a cancelled job leaves no copy of the document behind.
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
-        file.write_all(updated.as_deref().unwrap_or(pdf)).map_err(written)?;
+        file.write_all(&spool_pdf).map_err(written)?;
         drop(file);
         let printer = WinPdfPrinter::new(device);
         let jobs = jobs as usize;

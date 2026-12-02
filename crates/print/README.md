@@ -91,6 +91,10 @@ Windows jobs briefly use a file in a private temporary folder (random name, this
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
 package statuses are errors, including failures received after every sheet was processed.
+Before writing that file, the Windows PDF path gives embedded TrueType and OpenType fonts
+distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
+(storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
+Encrypted PDFs and font programs that cannot be rewritten keep their original names.
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in

@@ -3927,6 +3927,7 @@ version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-host",
+ "craft-pdf 0.1.0",
  "craft-theme",
  "craft-ui",
  "craft-winprint-gdi",
@@ -3937,6 +3938,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "skrifa 0.47.0",
  "tempfile",
  "wasm-bindgen",
  "web-sys",
