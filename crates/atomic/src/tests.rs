@@ -605,6 +605,39 @@ fn hidden_and_system_attributes_are_kept() {
     assert_no_temp(&d.0);
 }
 
+/// A file downloaded from the internet stays marked as such when it is saved: the replaced file's
+/// `Zone.Identifier` stream is kept. A file without one does not gain one, nor does a new file.
+#[cfg(windows)]
+#[test]
+fn a_replaced_files_zone_identifier_is_kept() {
+    let d = TempDir::new("zone");
+    let zone = |p: &Path| {
+        let mut stream = p.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        PathBuf::from(stream)
+    };
+    let marked = d.0.join("downloaded.pdf");
+    std::fs::write(&marked, ORIGINAL).unwrap();
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/sample.pdf\r\n";
+    if let Err(e) = std::fs::write(zone(&marked), mark) {
+        eprintln!("skipped: the temporary folder's volume has no alternate data streams ({e})");
+        return;
+    }
+    atomic_write(&marked, b"new").unwrap();
+    assert_eq!(std::fs::read(&marked).unwrap(), b"new");
+    assert_eq!(std::fs::read(zone(&marked)).ok().as_deref(), Some(&mark[..]), "the saved file keeps its zone");
+
+    let local = d.0.join("local.pdf");
+    std::fs::write(&local, ORIGINAL).unwrap();
+    atomic_write(&local, b"new").unwrap();
+    assert!(std::fs::metadata(zone(&local)).is_err(), "a file without a zone gains none");
+
+    let fresh = d.0.join("new.pdf");
+    atomic_write(&fresh, b"new").unwrap();
+    assert!(std::fs::metadata(zone(&fresh)).is_err(), "a new file has no zone");
+    assert_no_temp(&d.0);
+}
+
 #[cfg(target_arch = "wasm32")]
 #[test]
 fn wasm_atomic_write_returns_unsupported() {
