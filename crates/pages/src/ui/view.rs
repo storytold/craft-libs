@@ -272,7 +272,7 @@ pub struct PlacedPage {
     pub scale: f64,
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
-    /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback.
+    /// What the page's picture shows this pass; `Missing` during the geometry-only pre-draw callback or on discarded passes.
     pub picture: TextureState,
     /// The source's document and page revision when `picture` is ready; `None` for a stand-in or an unknown stamp.
     pub picture_revision: Option<PageRevision>,
@@ -1176,9 +1176,6 @@ fn run_pass(
     let tool_view = before(ui, &PageBody { rect: inputs.body_rect(cx.rect), pages: &preliminary, view: shown, pass: pass.as_ref() })
         .filter(|view| Some(*view) != pass.as_ref().and_then(|p| p.view));
     let pre_shapes = slot.take_after(ui.ctx());
-    if ui.ctx().will_discard() {
-        return None;
-    }
     if let Some(view) = tool_view {
         space.set_view(view);
         shown = space.view;
@@ -1189,6 +1186,7 @@ fn run_pass(
         }
         want = Frame::of(&geo).offset_of(view.center, vw, vh);
     }
+    let discarded = craft_ui::runtime::frame::will_rerun(ui.ctx());
 
     with_canvas_space(ui, space, |ui| {
         // The pasteboard and the pictures are drawn through the view the canvas shows; a zoom still
@@ -1210,41 +1208,6 @@ fn run_pass(
             (Some(&first), Some(&last)) => first..last + 1,
             _ => 0..0,
         };
-        // Each page's picture state is asked of the page store before the pages are listed, once per page per pass,
-        // then the pages near what shows (ahead of the travel) and the pages the app keeps, at their side in this
-        // layout. Sharp renders of the page store wait while a pointer zoom runs.
-        let ctx = ui.ctx().clone();
-        let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
-        thumbs.hold(pointer_zoom);
-        let ppp = ctx.pixels_per_point();
-        let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::for_cell(side, ppp), priority);
-        let pages: Vec<PlacedPage> = rows
-            .iter()
-            .map(|&page| {
-                let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
-                let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-                let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
-                let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
-                let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
-                placed.picture_revision = picture_revision;
-                placed
-            })
-            .collect();
-        let near = near_pages(&drawn, state.continuous, &visible, count, &build.layout_options(&state), travel);
-        let kept = keep.iter().copied().filter(|page| *page < count && !rows.contains(page) && !near.contains(page));
-        for page in near.iter().copied().chain(kept) {
-            let size = drawn.layout.rects[page].size();
-            ask(page, size.width.max(size.height) as f32, Priority::NEAR);
-        }
-
-        let frames: Vec<PageFrame> =
-            rows.iter().map(|&p| PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p))).fill(paper)).collect();
-        let border = if state.page_gaps { border } else { PageBorder::None };
-        let pasteboard = Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect);
-        // The scroll bars read their drag before the pictures show, so a drag holds the part in view in its own pass; they
-        // paint where they always did, over the pictures: their shapes are lifted out of the paint list here and put back
-        // in a slot reserved after the pictures.
-        let slot = PaintSlot::reserve(&ui.painter_at(cx.rect));
         // The bars edit the view the state keeps, the canvas's settled one: the view on screen is pixel aligned, and a
         // drag handed it back would differ from the drag's own value and cancel it.
         let mut document = drawn_frame.document(&drawn);
@@ -1278,35 +1241,125 @@ fn run_pass(
             let fraction = if row.overflow > 0.0 { ((top - row.start) / row.overflow).clamp(0.0, 1.0) } else { 0.0 };
             (row, fraction, top)
         };
-        let bars = CanvasScrollbars::new(words.scroll_bars.clone(), Bind::given(bar_view), DocRect::from_origin_size(Point::ZERO, document));
-        // The tip names the page at the top of the view the thumb moved to: the bars ask for it once they know the move.
-        let format = env.format();
-        let (top_lo, top_hi) = geo.y_range(vh);
-        let tip = |moved: &CanvasView| {
-            let top = drawn_frame.offset_of(moved.center, vw, vh).1.clamp(top_lo, top_hi);
-            let page = if state.continuous {
-                page_on_line(&geo.layout, top)
-            } else if discrete {
-                destination(moved).0.page
-            } else {
-                state.current
+        let show_bars = |ui: &mut Ui| {
+            let bars = CanvasScrollbars::new(words.scroll_bars.clone(), Bind::given(bar_view), DocRect::from_origin_size(Point::ZERO, document));
+            // The tip names the page at the top of the view the thumb moved to: the bars ask for it once they know the move.
+            let format = env.format();
+            let (top_lo, top_hi) = geo.y_range(vh);
+            let tip = |moved: &CanvasView| {
+                let top = drawn_frame.offset_of(moved.center, vw, vh).1.clamp(top_lo, top_hi);
+                let page = if state.continuous {
+                    page_on_line(&geo.layout, top)
+                } else if discrete {
+                    destination(moved).0.page
+                } else {
+                    state.current
+                };
+                let (label, total) = (source.page_label(page), format.integer(count as u64));
+                Label::from(words.page_of.fill(&[("page", label.as_str()), ("count", total.as_str())]))
             };
-            let (label, total) = (source.page_label(page), format.integer(count as u64));
-            Label::from(words.page_of.fill(&[("page", label.as_str()), ("count", total.as_str())]))
+            let bars = if count > 0 { bars.tip(&tip) } else { bars };
+            let bars = if floating_scrollbars { bars.floating() } else { bars };
+            // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
+            // decides, as the bars measure it.
+            let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
+            let bars = if x_lo >= x_hi { bars.bars(ShownBars::Vertical) } else { bars };
+            // Full screen's edge-to-edge view (`PageView::fill_screen`) has no scroll bars: nothing is drawn and nothing takes a press
+            // along the window's edges.
+            if build.fill_screen {
+                drop(bars);
+                None
+            } else {
+                bars.show_at(ui, cx.rect).view.value().cloned()
+            }
         };
-        let bars = if count > 0 { bars.tip(&tip) } else { bars };
-        let bars = if floating_scrollbars { bars.floating() } else { bars };
-        // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
-        // decides, as the bars measure it.
-        let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);
-        let bars = if x_lo >= x_hi { bars.bars(ShownBars::Vertical) } else { bars };
-        // Full screen's edge-to-edge view (`PageView::fill_screen`) has no scroll bars: nothing is drawn and nothing takes a press
-        // along the window's edges.
-        let bar_moved = if build.fill_screen {
-            drop(bars);
-            None
+        let show_pasteboard = |ui: &mut Ui| {
+            let frames: Vec<PageFrame> =
+                rows.iter().map(|&p| PageFrame::new(drawn_frame.document_rect(&band_rect(&drawn.layout, p))).fill(paper)).collect();
+            let border = if state.page_gaps { border } else { PageBorder::None };
+            Pasteboard::new(words.pasteboard.clone(), &frames).border(border).show_at(ui, cx.rect)
+        };
+
+        let (pages, pasteboard, bar_moved, textures, resident) = if discarded {
+            // A discarded pass never paints: skip picture requests, cache retention, and `PagePictures`,
+            // while keeping pasteboard, scroll bars, `body`, and `Pending::finish` so the pass's input is not lost.
+            let pages: Vec<PlacedPage> = rows
+                .iter()
+                .map(|&page| {
+                    let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
+                    let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
+                    PlacedPage::new(page, rect, drawn.scale * ratio, band)
+                })
+                .collect();
+            let pasteboard = show_pasteboard(ui);
+            let bar_moved = show_bars(ui);
+            (pages, Some(pasteboard), bar_moved, TextureStatistics::default(), 0)
         } else {
-            bars.show_at(ui, cx.rect).view.value().cloned()
+            // Each page's picture state is asked of the page store before the pages are listed, once per page per pass,
+            // then the pages near what shows (ahead of the travel) and the pages the app keeps, at their side in this
+            // layout. Sharp renders of the page store wait while a pointer zoom runs.
+            let ctx = ui.ctx().clone();
+            let (thumbs, details) = page_stores(&ctx, cx.id, picture_options(&ctx));
+            thumbs.hold(pointer_zoom);
+            let ppp = ctx.pixels_per_point();
+            let ask = |page: usize, side: f32, priority: Priority| thumbs.state(&ctx, source, &page, &ThumbRequest::for_cell(side, ppp), priority);
+            let pages: Vec<PlacedPage> = rows
+                .iter()
+                .map(|&page| {
+                    let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
+                    let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
+                    let picture = ask(page, rect.width().max(rect.height()), Priority::VISIBLE);
+                    let picture_revision = matches!(picture, TextureState::Ready(_)).then(|| source.page_revision(page)).flatten();
+                    let mut placed = PlacedPage::new(page, rect, drawn.scale * ratio, band).showing(picture);
+                    placed.picture_revision = picture_revision;
+                    placed
+                })
+                .collect();
+            let near = near_pages(&drawn, state.continuous, &visible, count, &build.layout_options(&state), travel);
+            let kept = keep.iter().copied().filter(|page| *page < count && !rows.contains(page) && !near.contains(page));
+            for page in near.iter().copied().chain(kept) {
+                let size = drawn.layout.rects[page].size();
+                ask(page, size.width.max(size.height) as f32, Priority::NEAR);
+            }
+
+            let pasteboard = show_pasteboard(ui);
+            // The scroll bars read their drag before the pictures show, so a drag holds the part in view in its own pass; they
+            // paint where they always did, over the pictures: their shapes are lifted out of the paint list here and put back
+            // in a slot reserved after the pictures.
+            let slot = PaintSlot::reserve(&ui.painter_at(cx.rect));
+            let bar_moved = show_bars(ui);
+            let bar_shapes = slot.take_after(&ctx);
+
+            // The part in view waits while the view zooms or moves.
+            let pictures = PagePictures::new(source, &pages, cx.id, paper)
+                .label(words.text.clone())
+                .hold_detail(pointer_zoom || travel != 0.0 || bar_moved.is_some());
+            match describer {
+                Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
+                None => pictures.show_at(ui, cx.rect),
+            };
+            // Pages scrolled out of reach give their pictures back (WordCraft #811: a long scroll held every page it had
+            // shown). Those drawn, those asked for ahead, the app's and those of the shown row within the reach stay; a
+            // part-in-view picture is only of use while its page shows.
+            let reach = f64::from(reach);
+            let around = DocRect::new(
+                in_view.x0 - in_view.width(),
+                in_view.y0 - reach * in_view.height(),
+                in_view.x1 + in_view.width(),
+                in_view.y1 + reach * in_view.height(),
+            );
+            let mut held_pages: Vec<usize> =
+                drawn.row.clone().filter(|&p| p < drawn.layout.rects.len() && overlaps(band_rect(&drawn.layout, p), around)).collect();
+            held_pages.extend(rows.iter().chain(&near).chain(keep).copied());
+            held_pages.sort_unstable();
+            held_pages.dedup();
+            thumbs.retain(&ctx, |page| held_pages.binary_search(page).is_ok());
+            details.retain(&ctx, |page| rows.contains(page));
+            // PLAN: assumed impl Add for TextureStatistics (pdf-canvas-w7)
+            let textures = thumbs.cache().statistics(&ctx) + details.cache().statistics(&ctx);
+            PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, bar_shapes);
+            PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, pre_shapes);
+            (pages, Some(pasteboard), bar_moved, textures, textures.entries)
         };
         let bar_drag = bar_moved.is_some();
         scrolled |= bar_drag;
@@ -1319,35 +1372,6 @@ fn run_pass(
             });
             BarMove { offset, page }
         });
-        let bar_shapes = slot.take_after(&ctx);
-
-        // The part in view waits while the view zooms or moves.
-        let pictures =
-            PagePictures::new(source, &pages, cx.id, paper).label(words.text.clone()).hold_detail(pointer_zoom || travel != 0.0 || bar_drag);
-        match describer {
-            Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
-            None => pictures.show_at(ui, cx.rect),
-        };
-        // Pages scrolled out of reach give their pictures back (WordCraft #811: a long scroll held every page it had
-        // shown). Those drawn, those asked for ahead, the app's and those of the shown row within the reach stay; a
-        // part-in-view picture is only of use while its page shows.
-        let reach = f64::from(reach);
-        let around = DocRect::new(
-            in_view.x0 - in_view.width(),
-            in_view.y0 - reach * in_view.height(),
-            in_view.x1 + in_view.width(),
-            in_view.y1 + reach * in_view.height(),
-        );
-        let mut held_pages: Vec<usize> =
-            drawn.row.clone().filter(|&p| p < drawn.layout.rects.len() && overlaps(band_rect(&drawn.layout, p), around)).collect();
-        held_pages.extend(rows.iter().chain(&near).chain(keep).copied());
-        held_pages.sort_unstable();
-        held_pages.dedup();
-        thumbs.retain(&ctx, |page| held_pages.binary_search(page).is_ok());
-        details.retain(&ctx, |page| rows.contains(page));
-        // PLAN: assumed impl Add for TextureStatistics (pdf-canvas-w7)
-        let textures = thumbs.cache().statistics(&ctx) + details.cache().statistics(&ctx);
-        PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, bar_shapes);
 
         let seen = Seen {
             geo: drawn,
@@ -1357,14 +1381,13 @@ fn run_pass(
             visible,
             current_changed: false,
             scrolled,
-            pasteboard: Some(pasteboard),
+            pasteboard,
             textures,
-            resident: textures.entries,
+            resident,
             next: None,
         };
         let pending =
             Pending { started, state, mem, geo, want, bar_want, wheel_turned, pointer_zoom, started_on, space, edit: words.edit.as_str().to_owned() };
-        PaintSlot::reserve(&ui.painter_at(cx.rect)).extend(&ctx, pre_shapes);
         Some((seen, pending))
     })
 }

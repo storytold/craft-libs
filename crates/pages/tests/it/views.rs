@@ -2990,7 +2990,7 @@ fn full_screen_shows_no_scroll_bars() {
 }
 
 #[trial]
-fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
+fn pre_draw_discard_skips_page_pictures_while_running_body() {
     struct CountingPages {
         inner: DemoPages,
         renders: Rc<Cell<usize>>,
@@ -3024,6 +3024,7 @@ fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
     let before_real_calls = Rc::new(Cell::new(0));
     let body_real_calls = Rc::new(Cell::new(0));
     let discarded_once = Rc::new(Cell::new(false));
+    let saw_missing_picture = Rc::new(Cell::new(false));
     let pages = CountingPages {
         inner: DemoPages::new(2),
         renders: Rc::clone(&renders),
@@ -3037,6 +3038,7 @@ fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
         let before_real_calls = Rc::clone(&before_real_calls);
         let body_real_calls = Rc::clone(&body_real_calls);
         let in_discarded_pass = Rc::clone(&in_discarded_pass);
+        let saw_missing_picture = Rc::clone(&saw_missing_picture);
         move |ui| {
             let mut now = state.borrow().clone();
             let mut hand = ();
@@ -3057,9 +3059,11 @@ fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
                     None
                 },
                 |ui, body, _| {
-                    assert!(!ui.ctx().will_discard(), "body callback must not run on discarded passes");
                     if body.pass.is_some() {
                         body_real_calls.set(body_real_calls.get() + 1);
+                        if ui.ctx().will_discard() {
+                            saw_missing_picture.set(body.pages.iter().all(|page| matches!(page.picture, TextureState::Missing)));
+                        }
                     }
                 },
             );
@@ -3070,6 +3074,133 @@ fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
     fixture.settle();
     assert!(discarded_once.get(), "discard must have been requested once");
     assert_eq!(renders_in_discarded_pass.get(), 0, "PagePictures must not submit renders on the discarded pass");
-    assert_eq!(body_real_calls.get() + 1, before_real_calls.get(), "body callback must be skipped on the discarded pass");
+    assert_eq!(body_real_calls.get(), before_real_calls.get(), "body callback must still run on discarded passes");
+    assert!(saw_missing_picture.get(), "discarded pass skips picture lookups while still passing placed page geometry");
     assert!(renders.get() > 0, "second non-discarded pass still renders visible pages");
+}
+
+#[trial]
+fn pre_requested_discard_keeps_keys_wheel_scroll_bar_and_typed_text() {
+    let arm_discard = Rc::new(Cell::new(false));
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::Page;
+    })));
+    let pages = DemoPages::new(4);
+    let mut navigation = NavigationOptions::default();
+    navigation.wheel_line = 100.0;
+    let wheel_down = || egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    let (arm_ref, state_ref) = (Rc::clone(&arm_discard), Rc::clone(&state));
+    let mut fixture = Fixture::new(move |ui| {
+        if arm_ref.replace(false) {
+            ui.ctx().request_discard("earlier widget sizing rerun");
+        }
+        let mut now = state_ref.borrow().clone();
+        let _ = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).show(ui, |_, _| ());
+        *state_ref.borrow_mut() = now;
+    });
+    fixture.room(vec2(800.0, 600.0));
+    fixture.settle();
+    focus_canvas(&mut fixture);
+
+    // 1. PageDown on a frame with a pre-requested discard turns the page.
+    arm_discard.set(true);
+    fixture.key(Key::PageDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(state.borrow().current, 1, "PageDown must apply on a pre-discarded frame");
+
+    // 2. Wheel turn in non-continuous mode on a frame with a pre-requested discard turns the page.
+    fixture.frame(vec![egui::Event::PointerMoved(pos2(400.0, 300.0))]);
+    arm_discard.set(true);
+    fixture.frame(vec![wheel_down()]);
+    fixture.settle();
+    assert_eq!(state.borrow().current, 2, "wheel page turn must apply on a pre-discarded frame");
+
+    // 3. Wheel pan in continuous mode on a frame with a pre-requested discard writes the updated offset.
+    state.borrow_mut().continuous = true;
+    state.borrow_mut().fit = Fit::Width;
+    fixture.settle();
+    let before_wheel_offset = state.borrow().offset.1;
+    arm_discard.set(true);
+    fixture.frame(vec![wheel_down()]);
+    fixture.settle();
+    assert!(state.borrow().offset.1 > before_wheel_offset, "wheel pan must apply on a pre-discarded frame");
+
+    // 4. Scroll-bar track press on a frame with a pre-requested discard scrolls the view.
+    let bar = fixture.by_role(Role::SCROLL_BAR).into_iter().max_by(|a, b| a.rect.height().total_cmp(&b.rect.height())).expect("vertical scroll bar");
+    let grab = pos2(bar.rect.center().x, bar.rect.max.y - 4.0);
+    let before_offset = state.borrow().offset.1;
+    fixture.frame(vec![pointer::moved(grab)]);
+    arm_discard.set(true);
+    fixture.frame(vec![pointer::press(grab), pointer::release(grab)]);
+    fixture.settle();
+    assert!(state.borrow().offset.1 > before_offset, "scroll-bar press must scroll on a pre-discarded frame");
+
+    // 5. Typed text handled in `body` on a frame with a pre-requested discard reaches the editor pass.
+    let typed = Rc::new(RefCell::new(String::new()));
+    let arm_text = Rc::new(Cell::new(false));
+    let text_state = Rc::new(RefCell::new(PageViewState::default()));
+    let (arm_text_ref, typed_ref, text_state_ref) = (Rc::clone(&arm_text), Rc::clone(&typed), Rc::clone(&text_state));
+    let text_pages = DemoPages::new(2);
+    let mut text_fixture = Fixture::new(move |ui| {
+        if arm_text_ref.replace(false) {
+            ui.ctx().request_discard("earlier widget discard before typed frame");
+        }
+        let mut now = text_state_ref.borrow().clone();
+        let _ =
+            PageView::new("Pages", &text_pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).editor(EditorPurpose::Text).show(ui, |_, body| {
+                if let Some(pass) = body.pass {
+                    for input in pass.editor_input.iter() {
+                        if let craft_behavior::EditorInput::Text(s) = input {
+                            typed_ref.borrow_mut().push_str(s);
+                        }
+                    }
+                }
+            });
+        *text_state_ref.borrow_mut() = now;
+    });
+    text_fixture.room(vec2(800.0, 600.0));
+    text_fixture.settle();
+    let canvas_rect = text_fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").rect;
+    text_fixture.click_at(canvas_rect.center());
+    text_fixture.settle();
+    arm_text.set(true);
+    text_fixture.frame(vec![egui::Event::Text("x".into())]);
+    text_fixture.settle();
+    assert_eq!(typed.borrow().as_str(), "x", "typed text in body must not be dropped on a pre-discarded frame");
+
+    // 6. Secondary click on the pasteboard on a frame with a pre-requested discard still reports `context_at`.
+    let context_at = Rc::new(Cell::new(None));
+    let arm_context = Rc::new(Cell::new(false));
+    let ctx_state = Rc::new(RefCell::new(state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::Page;
+    })));
+    let (arm_ctx_ref, ctx_ref, ctx_state_ref) = (Rc::clone(&arm_context), Rc::clone(&context_at), Rc::clone(&ctx_state));
+    let ctx_pages = DemoPages::new(1);
+    let mut ctx_fixture = Fixture::new(move |ui| {
+        if arm_ctx_ref.replace(false) {
+            ui.ctx().request_discard("earlier widget discard before pasteboard context click");
+        }
+        let mut now = ctx_state_ref.borrow().clone();
+        let out = PageView::new("Pages", &ctx_pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        if let Some(at) = out.pasteboard.and_then(|p| p.context_at) {
+            ctx_ref.set(Some(at));
+        }
+        *ctx_state_ref.borrow_mut() = now;
+    });
+    ctx_fixture.room(vec2(800.0, 600.0));
+    ctx_fixture.settle();
+    let corner = pos2(12.0, 12.0);
+    ctx_fixture.frame(vec![pointer::moved(corner)]);
+    arm_context.set(true);
+    ctx_fixture.frame(vec![pointer::secondary(corner, true), pointer::secondary(corner, false)]);
+    ctx_fixture.settle();
+    assert!(context_at.get().is_some(), "secondary click on pasteboard must not be dropped on a pre-discarded frame");
 }
