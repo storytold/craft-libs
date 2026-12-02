@@ -91,6 +91,8 @@ impl Outcome for CropBarOutput {
 /// - Delete Crop Preset… is disabled when no user preset is given; New Crop Preset… when [`CropSettings::preset_name`]
 ///   is `None`; Original Ratio and Front Image without a document.
 /// - Fill's first entry reads Transparent while Delete Cropped Pixels is off and Background while it is on.
+/// - With [`delete_forced`](Self::delete_forced) the Delete Cropped Pixels check box is greyed and checked, and
+///   [`CropSettings::delete_pixels`] is left as it is (the document's mode decides, not the user's option).
 /// - **Keyboard and AccessKit:** the list is a select named "Crop ratio" with the chosen entry as its value; the
 ///   fields are named Width, Height and Resolution; the Straighten toggle has its pressed state; the menus
 ///   open with Enter or Space.
@@ -117,6 +119,9 @@ pub struct CropBar<'a> {
     /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`).
     #[prop]
     selection_chosen: bool,
+    /// The document always deletes cropped pixels: Delete Cropped Pixels shows greyed and checked.
+    #[prop]
+    delete_forced: bool,
 }
 
 impl<'a> CropBar<'a> {
@@ -131,12 +136,13 @@ impl<'a> CropBar<'a> {
             can_reset: false,
             selection_entry: false,
             selection_chosen: false,
+            delete_forced: false,
         }
     }
 
     /// Shows the bar's children.
     pub fn show(self, ui: &mut Ui) -> CropBarOutput {
-        let Self { settings, document, user_presets, straighten, help, can_reset, selection_entry, selection_chosen } = self;
+        let Self { settings, document, user_presets, straighten, help, can_reset, selection_entry, selection_chosen, delete_forced } = self;
         let env = Env::of(ui);
         let words = env.words::<CropBarWords>();
         let units = env.units();
@@ -180,8 +186,10 @@ impl<'a> CropBar<'a> {
             report.straighten |= toggle.value().is_some();
             CropOverlayMenu::new(settings).show(ui);
             report.pick_color = CropOptionsMenu::new(settings).show(ui).pick_color;
-            Checkbox::new(Bind::bound(&mut settings.delete_pixels)).label(words.delete_pixels.clone()).show(ui);
-            let background = if settings.delete_pixels { words.fill_background.clone() } else { words.fill_transparent.clone() };
+            let mut forced = true;
+            let delete = if delete_forced { Bind::bound(&mut forced) } else { Bind::bound(&mut settings.delete_pixels) };
+            Checkbox::new(delete).enabled(!delete_forced).label(words.delete_pixels.clone()).show(ui);
+            let background = if settings.delete_pixels || delete_forced { words.fill_background.clone() } else { words.fill_transparent.clone() };
             let fills = [Entry::new(CropFill::Background, background), Entry::new(CropFill::ContentAware, words.fill_content_aware.clone())];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
                 let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
