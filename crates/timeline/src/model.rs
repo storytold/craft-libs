@@ -307,7 +307,8 @@ pub trait TimelineModel {
     /// Top to bottom.
     fn tracks(&self) -> Vec<TrackInfo<'_>>;
 
-    /// The clips of `track` that overlap `visible`.
+    /// The clips of `track` that overlap `visible`, in paint order: a later clip covers an earlier one where they meet,
+    /// so a host lists the clips a running gesture carries last.
     fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>>;
 
     /// The selected clips; the panel draws them selected and reports changes as
