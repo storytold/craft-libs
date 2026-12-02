@@ -230,7 +230,13 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
         if !(at.x.abs() <= MAX_POSITION && at.y.abs() <= MAX_POSITION) {
             return Err(words.bad_position.as_str().to_owned());
         }
-        let center = if o.star_click_placement { Point::new(at.x + outer / 2.0, at.y) } else { Point::new(at.x + outer, at.y + outer) };
+        let center = if o.from_center {
+            at
+        } else if o.star_click_placement {
+            Point::new(at.x + outer / 2.0, at.y)
+        } else {
+            Point::new(at.x + outer, at.y + outer)
+        };
         let outline = star_outline(center, outer, inner, o.sides, o.star_click_placement);
         // The legacy parametric frame remains available for hosts of other shapes. Star hosts use the exact outline.
         let geometry = ShapeGeometry::Polygon {
@@ -238,7 +244,13 @@ fn answer(o: &CreateShapeOptions, words: &CreateShapeWords, units: &Units) -> Re
             sides: o.sides,
             star_ratio: inner / outer,
         };
-        return Ok(CreatedShape { kind: o.kind, geometry, from_center: false, star_outline: Some(outline), star_radii: Some((outer, inner)) });
+        return Ok(CreatedShape {
+            kind: o.kind,
+            geometry,
+            from_center: o.from_center,
+            star_outline: Some(outline),
+            star_radii: Some((outer, inner)),
+        });
     }
     let side = |value: f64, caption: &str| {
         if value.is_finite() && CreateShapeOptions::SIZE.contains(&value) {
@@ -601,11 +613,19 @@ impl StackDialog for CreateShapeDialog {
         let polygon = matches!(kind, ShapeKind::Polygon | ShapeKind::Star);
         let star = kind == ShapeKind::Star && self.options.star_radii.is_some();
         if star {
-            let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(rejects)?;
             match field {
-                "outerRadius" => self.options.star_radii.get_or_insert((50.0, 25.0)).0 = number,
-                "innerRadius" => self.options.star_radii.get_or_insert((50.0, 25.0)).1 = number,
-                "points" => self.options.sides = number.round().clamp(3.0, 20.0) as u32,
+                "outerRadius" => {
+                    let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(rejects)?;
+                    self.options.star_radii.get_or_insert((50.0, 25.0)).0 = number;
+                }
+                "innerRadius" => {
+                    let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(rejects)?;
+                    self.options.star_radii.get_or_insert((50.0, 25.0)).1 = number;
+                }
+                "points" => {
+                    let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(rejects)?;
+                    self.options.sides = number.round().clamp(3.0, 20.0) as u32;
+                }
                 "width" | "height" | "widthUnit" | "heightUnit" | "sides" | "starRatio" | "fromCenter" | "radii" | "linkRadii" | "cornerRadius" => {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
@@ -872,6 +892,50 @@ mod star_dialog_tests {
         let polygon = accepted(&CreateShapeOptions::initial(ShapeKind::Polygon, Point::new(400.0, 300.0))).unwrap();
         assert!(polygon.star_outline.is_none());
         assert!(matches!(polygon.geometry,ShapeGeometry::Polygon{rect,sides:5,star_ratio:1.0} if rect==Rect::new(400.0,300.0,500.0,400.0)));
+    }
+
+    #[trial]
+    fn semantic_star_honors_explicit_center_without_changing_click_or_box_orientation() {
+        for click in [false, true] {
+            let mut o = options(Point::new(400.2, 300.2), 100.0, 38.0, 4);
+            o.star_click_placement = click;
+            let default = accepted(&o).unwrap();
+            assert!(!default.from_center);
+            o.from_center = true;
+            let centered = accepted(&o).unwrap();
+            assert!(centered.from_center);
+            let ShapeGeometry::Polygon { rect: original, .. } = default.geometry else { panic!("star frame") };
+            let ShapeGeometry::Polygon { rect, .. } = centered.geometry else { panic!("star frame") };
+            let at = Point::new(o.at.x.round(), o.at.y.round());
+            assert!(rect.center().distance(at) < 0.001);
+            let translation = at - original.center();
+            for (centered, original) in anchors(&centered).into_iter().zip(anchors(&default)) {
+                assert!(centered.distance(original + translation) < 0.001, "only the explicit center changes placement");
+            }
+        }
+    }
+
+    #[trial]
+    fn semantic_star_classifies_inactive_and_unknown_fields_before_parsing_values() {
+        let ctx = egui::Context::default();
+        let mut dialog = CreateShapeDialog::new(options(Point::ZERO, 100.0, 38.0, 5));
+        let before = dialog.options;
+        for value in [json!(true), json!("text"), json!({}), json!([]), Value::Null, json!(20)] {
+            for field in ["width", "height", "widthUnit", "heightUnit", "sides", "starRatio", "fromCenter", "radii", "linkRadii", "cornerRadius"] {
+                assert_eq!(dialog.set_json_field(&ctx, field, value.clone()), Err(FieldRefusal::Inactive.message(field)));
+            }
+            assert_eq!(dialog.set_json_field(&ctx, "futureStarField", value.clone()), Err(FieldRefusal::Unknown.message("futureStarField")));
+            if !value.is_number() {
+                for field in ["outerRadius", "innerRadius", "points"] {
+                    assert_eq!(dialog.set_json_field(&ctx, field, value.clone()), Err(FieldRefusal::Rejects(&value).message(field)));
+                }
+            }
+        }
+        assert_eq!(dialog.options, before, "refused fields leave the draft unchanged");
+        dialog.set_json_field(&ctx, "outerRadius", json!(101.0)).unwrap();
+        dialog.set_json_field(&ctx, "innerRadius", json!(0.0)).unwrap();
+        dialog.set_json_field(&ctx, "points", json!(4)).unwrap();
+        assert_eq!(dialog.json_fields().unwrap(), json!({"outerRadius":101.0,"innerRadius":0.0,"points":4}));
     }
 
     #[trial]
