@@ -42,6 +42,9 @@ pub struct ThemeDef {
 /// high-contrast pins, and the high-contrast pins after the theme's high-contrast pins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppOverrides {
+    /// Control derivation selected independently of the app's identity; the default preserves pins.
+    // PLAN: An absent selector uses Preserve rather than None, matching the parser, writer and derivation.
+    pub controls: crate::values::ControlDerivation,
     /// Fixed colours per mode.
     pub pins: ModePins,
     /// Fixed colours per mode used only with [`Contrast::High`].

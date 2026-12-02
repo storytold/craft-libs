@@ -3,7 +3,7 @@
 use crate::runtime::commands::{self, CommandInput, CommandSet as _, Fired};
 use crate::runtime::egui::input::{self as raw_input, Arrived, HeldInput, RawInput};
 use crate::runtime::egui::{clipboard, pass, scale, style};
-use crate::runtime::env::{AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
+use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
 use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
 use craft_behavior::{DocKey, GestureId};
@@ -193,6 +193,8 @@ pub(crate) struct FrameState {
     root_passes_hooked: u64,
     /// What drops the records of closed viewports as a frame begins.
     prunes: HashMap<TypeId, fn(&Context, &[ViewportId])>,
+    /// What drops the pass-stamped records of a viewport whose pass count egui started again.
+    restarts: HashMap<TypeId, fn(&Context, ViewportId)>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -286,11 +288,19 @@ pub trait Stored: Default + Send + 'static {
     fn stamped<R>(ctx: &Context, f: impl FnOnce(&mut PerViewport<Stamped<Self>>) -> R) -> R {
         pass_state::with_records::<Stamped<Self>, R>(ctx, f)
     }
+
+    /// Drops the record of `viewport` when this type's records carry the viewport's pass number ([`Stamped`]): egui
+    /// counts the passes of that viewport from zero again, which the begin hook finds. Other records stay.
+    fn forget_restarted(_ctx: &Context, _viewport: ViewportId) {}
 }
 
 impl<T: Stored> Stored for Stamped<T> {
     fn records<R>(ctx: &Context, f: impl FnOnce(&mut PerViewport<Self>) -> R) -> R {
         T::stamped(ctx, f)
+    }
+
+    fn forget_restarted(ctx: &Context, viewport: ViewportId) {
+        Self::records(ctx, |records| records.records.retain(|(id, _)| *id != viewport));
     }
 }
 
@@ -335,6 +345,9 @@ impl<T: Stored> PerViewport<T> {
             T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
+        pass_state::with::<FrameState, _>(ctx, |state| {
+            state.restarts.entry(TypeId::of::<T>()).or_insert(T::forget_restarted);
+        });
     }
 }
 
@@ -392,6 +405,14 @@ fn prune_closed(ctx: &Context) {
     let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(ctx, |state| state.prunes.values().copied().collect());
     for prune in prunes {
         prune(ctx, &live);
+    }
+}
+
+/// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
+fn forget_restarted(ctx: &Context, viewport: ViewportId) {
+    let restarts: Vec<fn(&Context, ViewportId)> = pass_state::with::<FrameState, _>(ctx, |state| state.restarts.values().copied().collect());
+    for restart in restarts {
+        restart(ctx, viewport);
     }
 }
 
@@ -481,12 +502,13 @@ fn frame_hit(ctx: &Context) -> HitSizes {
 pub(crate) struct RootInput {
     pub(crate) wheel: WheelSpeed,
     pub(crate) alt_codes: AltCodePages,
+    pub(crate) alt_code_keys: AltCodeKeys,
     pub(crate) ctrl_wheel_pinch: bool,
 }
 
 impl RootInput {
     fn of(root: &RootEnv) -> Self {
-        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
+        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, alt_code_keys: root.alt_code_keys, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
     }
 }
 
@@ -675,6 +697,8 @@ struct ViewportRecord {
     press_cancelled: bool,
     /// `None` until the viewport's first pass begins.
     now: Option<f64>,
+    /// The pass number of the viewport's latest pass the begin hook ran for.
+    began: Option<u64>,
 }
 
 impl Stored for ViewportRecord {}
@@ -754,6 +778,28 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+/// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of
+/// `owner` or one of its text runs.
+pub(crate) fn discard_held_text_edits(ctx: &Context, viewport: ViewportId, owner: egui::Id) {
+    let key = crate::runtime::egui::access::node_key(owner);
+    // The owner table is read outside the viewport record, which holds the context's data while it runs.
+    let mut targets = Vec::new();
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| {
+        record.held.discard_reportless_text_edits(|node| {
+            targets.push(node);
+            false
+        });
+    });
+    targets.retain(|node| crate::runtime::access::text::owner_node(ctx, *node) == key);
+    if !targets.is_empty() {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.discard_reportless_text_edits(|node| targets.contains(&node)));
+    }
+}
+
+pub(crate) fn held_reset_answers(ctx: &Context, viewport: ViewportId) -> Vec<egui::ImeResetId> {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.reset_answers())
+}
+
 /// The mode the current frame's root theme resolves to on `ctx`.
 fn effective_mode(ctx: &Context) -> Mode {
     let root = pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.root.clone()));
@@ -781,7 +827,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     style::set_text_color_transfer(ctx, mode);
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
-    let mut events = Arrived::take(input);
+    let mut events = Arrived::take(ctx, input);
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
@@ -789,13 +835,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    ime::input_hook(ctx, &mut events, viewport);
-    let (stripped, later) = keys::input_hook(ctx, input, &mut events);
+    let taken = ime::input_hook(ctx, &mut events, viewport);
+    let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
+    if let Some(split) = split {
+        ime::defer_after(ctx, viewport, split, taken, &mut later);
+    }
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
     Arrived::into_input(events, input);
-    // H3b: a press outside the top menu family goes no further than the menu's dismissal.
+    // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
@@ -820,6 +869,13 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // H5: read the clock once; the runtime cancelled a captured press since this viewport's last pass.
     let now = pass::now(&ctx);
     let (pass_nr, frame_nr) = (pass::pass_nr(&ctx, viewport), ctx.cumulative_frame_nr_for(viewport));
+    // egui drops a child viewport that a pass of its parent leaves out, and counts the passes of the viewport it opens
+    // again under that id from zero. Its window stays open, and so do its records: a stamp from before the restart can
+    // equal the number of a later pass.
+    let restarted = PerViewport::<ViewportRecord>::with(&ctx, viewport, |record| record.began.replace(pass_nr).is_some_and(|began| pass_nr <= began));
+    if restarted {
+        forget_restarted(&ctx, viewport);
+    }
     let (elapsed, cancelled) = PerViewport::<ViewportRecord>::with(&ctx, viewport, |record| {
         // The events this frame's input hook held arrived at the frame's input time.
         record.held.stamp(now);
@@ -874,7 +930,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     cursor::end_pass(&ctx);
     commands::end(&ctx);
     access::end_live_pass(&ctx);
-    crate::runtime::egui::access::order_children(&ctx);
+    let written = crate::runtime::egui::access::order_children(&ctx);
     let painter = pass_state::with::<FrameState, _>(&ctx, |state| state.frame_layers);
     if let Some(paint_frame_layers) = painter {
         paint_frame_layers(&ctx);
@@ -883,6 +939,8 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
+    // The layers are ordered for the pass now, a dialog that first showed in it included.
+    crate::runtime::egui::access::hide_behind_modal(&ctx, &written);
     focus::end(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
     for sweep in sweeps {
@@ -893,6 +951,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     layout_memory::end_hook(&ctx);
     motion::end_pass(&ctx);
     windows::end(&ctx);
+    pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]

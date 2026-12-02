@@ -57,10 +57,13 @@ type WholePaste = dyn Fn(&str) -> bool;
 pub struct TextOptions {
     /// Shown while the text is empty.
     pub placeholder: Option<Label>,
-    /// The field's look: a quiet one's placeholder takes the muted text colour instead of the faint one.
+    /// The field's look: a quiet or inline one's placeholder takes the muted text colour instead of the faint one.
     pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
+    /// line up (a paragraph edited in place).
+    pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
@@ -80,6 +83,13 @@ pub struct TextOptions {
     pub mono: bool,
     /// The type role the text is set in; a monospace text takes the mono role's face and size instead.
     pub role: TypeRole,
+    /// The text size in points in place of the role's, for text whose size is the user's to choose (a document
+    /// editor's text size); the face stays the role's. `None` takes the role's size. The component sizes the part for
+    /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
+    /// rather than on the role's baseline, which a row taller than the role's would leave.
+    pub size: Option<f32>,
+    /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
+    pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
     pub ink: Option<Ink>,
     /// What Tab does in this field.
@@ -105,6 +115,9 @@ pub struct TextOptions {
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
+    /// A layer that opens on this multi-line field puts the caret at its start with nothing selected, so the text
+    /// reads from its first line (a form dialog's multi-line row).
+    pub open_at_start: bool,
     /// Selects the current text before this pass's typing, unless an IME composition is active.
     pub select_all: bool,
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
@@ -166,6 +179,7 @@ impl Default for TextOptions {
             placeholder: None,
             look: crate::style::FieldLook::Normal,
             lines: None,
+            wraps: false,
             limit: None,
             mask: false,
             live: false,
@@ -174,6 +188,8 @@ impl Default for TextOptions {
             keep_on_escape: false,
             mono: false,
             role: TypeRole::Body,
+            size: None,
+            top: false,
             ink: None,
             tab: TabKey::default(),
             caret: None,
@@ -185,6 +201,7 @@ impl Default for TextOptions {
             steps_value: false,
             select_on_focus: false,
             keep_caret_on_open: false,
+            open_at_start: false,
             select_all: false,
             submits: false,
             mixed: false,
@@ -210,7 +227,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -218,6 +235,7 @@ impl std::fmt::Debug for TextOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextOptions")
             .field("lines", &self.lines)
+            .field("wraps", &self.wraps)
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
@@ -336,6 +354,13 @@ pub struct EditorState<'a> {
     pub caret_at: TextPos,
     /// The selection.
     pub selection: Option<(TextPos, TextPos)>,
+    /// The edits since the previous text report, in application order. Each tuple gives the character offset,
+    /// removed character count and inserted character count. The text is the report's visible `lines` joined with
+    /// `\n`: a line break counts as one character, and hidden lines are not counted. The first edit applies to the
+    /// previous report's text, each later edit to the text the edit before it produced, and the result must equal
+    /// this report's text.
+    /// An omitted or empty list uses a text diff for accessibility selections.
+    pub text_edits: Option<&'a [(usize, usize, usize)]>,
     /// The editor shows marked text of an input method. An editor that ends the composition itself (a press in its
     /// text, a selection, an app edit over the marked text) reports `false` and the OS composition is interrupted;
     /// an editor that shows no marked text reports `false` throughout.
@@ -373,6 +398,7 @@ impl<'a> EditorState<'a> {
             lines,
             caret_at,
             selection: None,
+            text_edits: None,
             composing: false,
             shows_marked: false,
             can_undo: false,
@@ -387,6 +413,13 @@ impl<'a> EditorState<'a> {
     pub const fn marked(mut self, composing: bool) -> Self {
         self.shows_marked = true;
         self.composing = composing;
+        self
+    }
+
+    /// Reports the applied edits since the previous text report, using character offsets and counts.
+    #[must_use]
+    pub const fn text_edits(mut self, edits: &'a [(usize, usize, usize)]) -> Self {
+        self.text_edits = Some(edits);
         self
     }
 }
