@@ -905,6 +905,9 @@ pub enum Gap {
     PageHeading,
     /// `size.page.gap.link`: between a page's links.
     PageLink,
+    /// `size.pane.gap`: between a page's panes that stand side by side as docked panels do, the window's background
+    /// showing between them as it does between dock groups.
+    Pane,
 }
 
 /// Set by a menu for its body: a horizontal divider takes `space.gap.inline` above and below its line, since the rows
