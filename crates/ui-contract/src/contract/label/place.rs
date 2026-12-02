@@ -1,7 +1,7 @@
 //! Where the label and its control sit: the beside, above and after placements and the gap.
 
 use super::leaf::{LabelLeaf, colon};
-use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme};
+use super::props::{CaptionColumn, FieldLayout, LabelGap, LabelKind, LabelScheme};
 use super::step::LabelIn;
 use crate::contract::Show;
 use crate::runtime::access::scope::{self};
@@ -27,7 +27,7 @@ pub(crate) struct Placed {
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
 /// track has no text baseline) and its label are centred on each other across the row. For a field's control, as in
 /// `LabelColumn::place`, the one with the lower baseline moves down so the two baselines line up, using the baseline
-/// `record_control_baseline` stored last pass.
+/// `record_control_baseline` stored last pass (`control_baseline`).
 fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, label: Vec2, label_baseline: f32, first_line: f32) -> Placed {
     let rtl = flow.is_rtl();
     let (control_cell, rest) = flow.take_start(input.control_min.min(flow.rect().width()));
@@ -41,7 +41,7 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
         let control = control_cell.translate(Vec2::new(0.0, (line - control_cell.height()) / 2.0));
         return Placed { label, control, trailing: Rect::NOTHING, caption: 0.0 };
     }
-    let control_baseline = crate::layout::control_baseline(ctx, input.scope, label, label_baseline);
+    let control_baseline = crate::layout::control_baseline(ctx, input.scope, input.size, label, label_baseline);
     let drop = control_baseline.map_or(0.0, |control| control - label_baseline);
     let (label_drop, control_drop) = (drop.max(0.0), (-drop).max(0.0));
     let label_size = Vec2::new(label_width, label.y);
@@ -126,11 +126,14 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     // row grows at its end edge.
     let grows = if input.egui_cell { Grows::Cell } else { Grows::End };
     if input.side.layout == FieldLayout::Line {
-        let number = env.control(input.size).number;
+        let metrics = env.control(input.size);
+        let number = metrics.number;
         let flow = if input.egui_cell { widened(flow, natural.x + gap + number, grows) } else { flow };
         let (cell, rest) = flow.take_end(number);
         let width = natural.x.min((rest.rect().width() - gap).max(0.0));
-        let drop = (cell.height() - natural.y).max(0.0) / 2.0;
+        // The label is centered on the control's line at the top of the cell, which in a row is as tall as the row's
+        // room.
+        let drop = (metrics.height.min(cell.height()) - natural.y).max(0.0) / 2.0;
         let label = Flow::new(rest.rect(), rtl).align(Vec2::new(width, natural.y), Align::Min, Align::Min).translate(Vec2::new(0.0, drop));
         return Placed { label, control: cell, trailing: Rect::NOTHING, caption: 0.0 };
     }
@@ -190,6 +193,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         let placed = crate::layout::place_label(
             kids,
             input.scope,
+            input.size,
             &LabelColumn::new(column, if stacks { f32::INFINITY } else { 0.0 }, gap),
             flow,
             natural.min(Vec2::new(column, natural.y)),
@@ -229,10 +233,16 @@ fn widened(flow: Flow, need: f32, grows: Grows) -> Flow {
     Flow::new(wide, flow.is_rtl())
 }
 
-/// The gap between a label and its control: `space.gap.inline`, `space.gap.item` inside a bar.
+/// The gap between a label and its control: `space.gap.item` inside a bar, else the scope's [`LabelGap`].
 pub(crate) fn label_gap(env: &Env) -> f32 {
     let gaps = &env.tokens.space.gap;
-    if env.values.get::<crate::contract::container::InBar>().0 { gaps.item } else { gaps.inline }
+    if env.values.get::<crate::contract::container::InBar>().0 {
+        return gaps.item;
+    }
+    match env.values.get::<LabelGap>() {
+        LabelGap::Inline => gaps.inline,
+        LabelGap::Section => gaps.section,
+    }
 }
 
 /// Where the control sits once `input.control_min` is known: the decision `run` takes, without showing the label. A

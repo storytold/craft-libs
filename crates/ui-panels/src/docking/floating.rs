@@ -46,6 +46,18 @@ pub(crate) fn title_row(tokens: &UiTokens) -> f32 {
 /// title bar has beside its double arrow; the menu opens from the band.
 const ACTIONS: [HeaderAction; 1] = [HeaderAction::Close];
 
+/// The frame around a floating dock group. An app chooses the palette frame for its tool windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum FloatingGroupLook {
+    /// The theme's floating window corners and shadow.
+    #[default]
+    Window,
+    /// A square palette with a small shadow.
+    Palette,
+}
+
 /// The style of a floating group: the surface and padding come from the container, and the ring from the theme.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -462,7 +474,12 @@ impl<'a> FloatingGroup<'a> {
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
         // The window's lower corners: its body ends at the window's foot and sides.
-        let window = UiTokens::corner(env.tokens.shape.radius.window);
+        let kind = match env.get::<FloatingGroupLook>() {
+            FloatingGroupLook::Window => SurfaceKind::Floating,
+            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
+        };
+        self.props.surface = Some(kind);
+        let window = StyleCx::of_env(ui.ctx(), &env).surface(kind).radius;
         let lower = egui::CornerRadius { nw: 0, ne: 0, sw: window.sw, se: window.se };
         let rounded = self.rounded_body;
         // A group in an OS window runs its body in the window's own pass; one that fell back to a layer, or an
@@ -604,7 +621,7 @@ impl Component for FloatingGroup<'_> {
     /// The double arrow, over the title row's surface.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.rounded_body {
-            ui.draw().surface_edge(cx.rect, SurfaceKind::Floating);
+            ui.draw().surface_edge(cx.rect, self.props.surface.unwrap_or(SurfaceKind::Floating));
         }
         let Some(column) = self.column.filter(|_| self.chevron_declared) else { return };
         paint_chevron(ui, column.edge, column.arrow, column.collapsed.is_none(), cx.flow.is_rtl(), &cx.words::<DockWords>());
