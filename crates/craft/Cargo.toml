@@ -852,6 +852,7 @@ rtf-outlook = ["rtf", "craft-rtf/outlook"]
 sbs = ["dep:craft-sbs"]
 
 scopes = ["dep:craft-scopes"]
+scopes-gpu = ["scopes", "craft-scopes/gpu"]
 
 score = ["dep:craft-score"]
 
