@@ -179,7 +179,10 @@ fn font_with_a_bad_axis() -> Vec<u8> {
 /// too: `coords` promises one entry per axis, in `axes` order, and a consumer pairs them by index.
 #[test]
 fn instance_coordinates_pair_with_the_axes_kept() {
-    let d = craft_font_info::read(&font_with_a_bad_axis(), 0).unwrap();
+    let bytes = font_with_a_bad_axis();
+    let d = craft_font_info::read(&bytes, 0).unwrap();
+    assert_eq!(craft_font_info::read_axes(&bytes, 0).unwrap(), d.axes);
+    assert_eq!(craft_font_info::read_named_instances(&bytes, 0).unwrap(), d.instances);
     let tags: Vec<_> = d.axes.iter().map(|a| a.tag).collect();
     assert_eq!(tags, [*b"wght", *b"wdth"], "the malformed axis is left out");
     let coords = &d.instances[0].coords;
@@ -585,6 +588,7 @@ fn instances_with_missing_or_blank_display_names_are_kept() {
     let names = shared_name_table(&[(256, "Weight"), (301, "Test-Medium"), (302, " "), (303, "Test-Regular")]);
     let bytes = named_instances_font(&[(300, Some(301)), (302, Some(303))], &names);
     let d = craft_font_info::read(&bytes, 0).unwrap();
+    assert_eq!(craft_font_info::read_named_instances(&bytes, 0).unwrap(), d.instances);
     assert!(!d.names_partial);
     assert_eq!(d.instances.len(), 2);
     assert_eq!(d.instances[0].postscript_name.as_deref(), Some("Test-Medium"));

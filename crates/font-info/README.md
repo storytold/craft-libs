@@ -17,6 +17,8 @@ font controls, OpenType feature toggles and their previews:
   read whole is marked `partial`: its count is then a lower bound. Separately, `features_partial`
   means more feature records existed than were read: an unlisted feature may still be present.
 
+Use `read_axes` or `read_named_instances` when that is all you need. They read `fvar` and the referenced names without scanning layout features or building samples; `read_axes` skips instances too. Each call budgets only the names it needs. Use `read` for all metadata and the `names_partial` flag.
+
 Tags read from the font are four bytes (`[u8; 4]`), including any trailing spaces.
 The lookup helpers accept these bytes directly (`feature_name(f.tag)`) or a string literal (`details.axis("wght")`).
 

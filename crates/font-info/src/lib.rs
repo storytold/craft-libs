@@ -30,7 +30,7 @@ use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 use skrifa::raw::tables::layout::{CoverageTable, FeatureList, FeatureParams, FeatureRecord};
 use skrifa::raw::{ReadError, TableProvider};
 use skrifa::string::{LocalizedString, StringId};
-use skrifa::{Axis, FontRef, MetadataProvider};
+use skrifa::{Axis, FontRef, MetadataProvider, NamedInstanceCollection};
 
 /// Most characters kept as a feature's sample.
 const SAMPLE_CHARS: usize = 24;
@@ -174,8 +174,29 @@ impl std::error::Error for NotAFont {}
 /// Only data that isn't a font is an error; unreadable tables are left out (a font with a broken
 /// `GSUB` still has its axes).
 pub fn read(data: &[u8], index: u32) -> Result<FaceDetails, NotAFont> {
-    let font = FontRef::from_index(data, index).map_err(|e| NotAFont(e.to_string()))?;
-    Ok(read_face(&font))
+    Ok(read_face(&face(data, index)?))
+}
+
+/// Reads only the variation axes and their bounded display names, not instances or layout features.
+/// Use [`read`] when the caller also needs the face-wide name truncation flag.
+pub fn read_axes(data: &[u8], index: u32) -> Result<Vec<AxisDetail>, NotAFont> {
+    let font = face(data, index)?;
+    let axes = usable_axes(&font);
+    let mut names = Names::new(&font, axes.iter().map(Axis::name_id));
+    Ok(axis_details(&axes, &mut names))
+}
+
+/// Reads only named instances, including their bounded names and coordinates, without building
+/// feature previews. Missing names do not remove instances. See [`read_axes`] and [`read`].
+pub fn read_named_instances(data: &[u8], index: u32) -> Result<Vec<InstanceDetail>, NotAFont> {
+    let font = face(data, index)?;
+    let instances = font.named_instances();
+    let mut names = Names::new(&font, instance_name_ids(&instances));
+    Ok(instance_details(&usable_axes(&font), &instances, &mut names))
+}
+
+fn face(data: &[u8], index: u32) -> Result<FontRef<'_>, NotAFont> {
+    FontRef::from_index(data, index).map_err(|e| NotAFont(e.to_string()))
 }
 
 /// The record each of the names `wanted` comes from, chosen as `skrifa`'s `english_or_first`
@@ -225,7 +246,13 @@ struct Names<'a> {
     partial: bool,
 }
 
-impl Names<'_> {
+impl<'a> Names<'a> {
+    fn new(font: &FontRef<'a>, ids: impl Iterator<Item = StringId>) -> Self {
+        let wanted: BTreeSet<_> = ids.map(|id| id.to_u16()).collect();
+        let strings = if wanted.is_empty() { BTreeMap::new() } else { read_names(font, &wanted) };
+        Self { strings, left: MAX_NAME_BUDGET, partial: false }
+    }
+
     /// Name `id`, decoded and charged to the face's budget: at most [`MAX_NAME_CHARS`], cut to
     /// what the budget has left, `None` if the font has no such name, it's blank, or the budget is
     /// spent. Every character decoded is charged, blank or not, so blank names can't be free.
@@ -252,22 +279,52 @@ fn has_usable_range(a: &Axis) -> bool {
     a.min_value().is_finite() && a.default_value().is_finite() && a.max_value().is_finite() && a.min_value() <= a.max_value()
 }
 
-fn read_face(font: &FontRef) -> FaceDetails {
-    // The axes that are kept, and where each sits in an instance's coordinates.
-    let fvar: Vec<Axis> = font.axes().iter().collect();
-    let kept: Vec<usize> = fvar.iter().enumerate().filter(|(_, a)| has_usable_range(a)).map(|(i, _)| i).collect();
-    // Each instance's name IDs and its coordinates, each value written down with its axis's tag
-    // as it's read, one per kept axis in `axes` order: a malformed axis left out of `axes` is left
-    // out here too. (`fvar` stores coordinates as `Fixed`, so none of them can be non-finite.)
-    let raw_instances: Vec<_> = font
-        .named_instances()
-        .iter()
-        .map(|inst| {
-            let user: Vec<f32> = inst.user_coords().collect();
-            let coords: Vec<([u8; 4], f32)> = kept.iter().filter_map(|&i| Some((fvar.get(i)?.tag().to_be_bytes(), *user.get(i)?))).collect();
-            (inst.subfamily_name_id(), inst.postscript_name_id(), coords)
+fn usable_axes(font: &FontRef) -> Vec<Axis> {
+    font.axes().iter().filter(has_usable_range).collect()
+}
+
+fn axis_details(axes: &[Axis], names: &mut Names) -> Vec<AxisDetail> {
+    axes.iter()
+        .map(|a| AxisDetail {
+            tag: a.tag().to_be_bytes(),
+            name: names.take(a.name_id()),
+            min: a.min_value(),
+            default: a.default_value().clamp(a.min_value(), a.max_value()),
+            max: a.max_value(),
+            hidden: a.is_hidden(),
         })
-        .collect();
+        .collect()
+}
+
+fn instance_name_ids<'a>(instances: &NamedInstanceCollection<'a>) -> impl Iterator<Item = StringId> + 'a {
+    instances.iter().flat_map(|i| std::iter::once(i.subfamily_name_id()).chain(i.postscript_name_id()))
+}
+
+fn instance_details(axes: &[Axis], instances: &NamedInstanceCollection, names: &mut Names) -> Vec<InstanceDetail> {
+    instances
+        .iter()
+        .map(|i| {
+            // Both iterators are in fvar order. Advance past coordinates of axes that were omitted.
+            let mut user = i.user_coords().enumerate();
+            let coords = axes
+                .iter()
+                .map_while(|a| {
+                    let (_, value) = user.find(|(index, _)| *index == a.index())?;
+                    Some((a.tag().to_be_bytes(), value))
+                })
+                .collect();
+            InstanceDetail {
+                name: names.take(i.subfamily_name_id()).unwrap_or_default(),
+                postscript_name: i.postscript_name_id().and_then(|id| names.take(id)),
+                coords,
+            }
+        })
+        .collect()
+}
+
+fn read_face(font: &FontRef) -> FaceDetails {
+    let kept = usable_axes(font);
+    let instances = font.named_instances();
     let mut features: BTreeMap<[u8; 4], FeatureDetail> = BTreeMap::new();
     let mut ui_names: BTreeMap<[u8; 4], Vec<StringId>> = BTreeMap::new();
     let mut features_partial = false;
@@ -285,31 +342,16 @@ fn read_face(font: &FontRef) -> FaceDetails {
 
     // Only the names something refers to are looked for, and each is decoded as it's handed out.
     let prefix_id = StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX;
-    let wanted: BTreeSet<u16> = std::iter::once(prefix_id)
-        .chain(kept.iter().map(|&i| fvar[i].name_id()))
+    let wanted = std::iter::once(prefix_id)
+        .chain(kept.iter().map(Axis::name_id))
         .chain(ui_names.values().flatten().copied())
-        .chain(raw_instances.iter().flat_map(|(name, ps, _)| std::iter::once(*name).chain(*ps)))
-        .map(|id| id.to_u16())
-        .collect();
-    let mut names = Names { strings: read_names(font, &wanted), left: MAX_NAME_BUDGET, partial: false };
+        .chain(instance_name_ids(&instances));
+    let mut names = Names::new(font, wanted);
 
     // Handed out most important first: the prefix and axis names are a handful, while the
     // instances are what a hostile font can multiply.
     let variations_prefix = names.take(prefix_id);
-    let axes: Vec<AxisDetail> = kept
-        .iter()
-        .map(|&i| {
-            let a = &fvar[i];
-            AxisDetail {
-                tag: a.tag().to_be_bytes(),
-                name: names.take(a.name_id()),
-                min: a.min_value(),
-                default: a.default_value().clamp(a.min_value(), a.max_value()),
-                max: a.max_value(),
-                hidden: a.is_hidden(),
-            }
-        })
-        .collect();
+    let axes = axis_details(&kept, &mut names);
     for (tag, ids) in &ui_names {
         if let Some(entry) = features.get_mut(tag) {
             // The first record of the tag that names it, as a font with one record per script
@@ -317,17 +359,9 @@ fn read_face(font: &FontRef) -> FaceDetails {
             entry.name = ids.iter().find_map(|&id| names.take(id));
         }
     }
-    let instances = raw_instances
-        .into_iter()
-        .map(|(name_id, ps_id, coords)| InstanceDetail {
-            name: names.take(name_id).unwrap_or_default(),
-            postscript_name: ps_id.and_then(|id| names.take(id)),
-            coords,
-        })
-        .collect();
     FaceDetails {
         axes,
-        instances,
+        instances: instance_details(&kept, &instances, &mut names),
         variations_prefix,
         stat_axes: stat_axes(font),
         features: features.into_values().collect(),
