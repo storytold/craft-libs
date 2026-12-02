@@ -4,13 +4,12 @@ use super::NavigationOptions;
 use crate::buttons::Button;
 use crate::canvas::{CanvasWords, ViewCommands, ViewTarget};
 use crate::choice::{Checkbox, Segmented};
-use crate::contract::{Bind, BodyCx, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, BodyCx, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel};
 use crate::display::Divider;
 use crate::form::Field;
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, UnitKind};
 use crate::text::{InvalidZoom, NumberField, ZoomField};
-use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::{CanvasView, EditEvents, IconId, Mixed};
 use egui::{Response, Ui};
 
@@ -131,16 +130,20 @@ impl<'a> NavigateBar<'a> {
             }),
             Members::RotateView { mut view } => row.show(ui, |ui, cx| {
                 if let Some(Mixed::Same(current)) = view.reborrow().read(cx) {
-                    let angle = Field::new(words.navigate_angle.clone()).show(ui, |ui, _| {
+                    let angle = Field::new(words.navigate_angle.clone()).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
                         NumberField::new(words.navigate_angle.clone(), Bind::given(Some(current.rotation)))
                             .unit_kind(UnitKind::Degrees)
                             .range(-180.0..=180.0)
+                            .scrub_by_label()
+                            // The framework's rate is per point; this control counts physical screen pixels.
+                            .scrub_step(f64::from(ui.ctx().pixels_per_point()))
                             .show(ui)
                     });
                     if let Some(field) = angle.inner {
                         let at = |angle: Option<f64>| {
                             let mut turned = current;
-                            turned.rotation = angle.map_or(current.rotation, normalized_angle);
+                            // The field already bounds its values. Normalizing would fold the clamped -180 endpoint to +180.
+                            turned.rotation = angle.unwrap_or(current.rotation);
                             turned
                         };
                         events = write(&mut view, cx, field.edit.events.clone().map(at));
