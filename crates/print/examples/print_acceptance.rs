@@ -2,13 +2,15 @@
 
 #[path = "print_acceptance/fixture.rs"]
 mod fixture;
+#[path = "print_acceptance/settings_probe.rs"]
+mod settings_probe;
 
 use std::error::Error;
 use std::io::Write as _;
 
 use craft_print::{Backend, Cancel, Duplex, Job, Scaling};
 
-const USAGE: &str = "print_acceptance list | fixture CASE OUTPUT.pdf | submit CASE QUEUE [--driver-settings | --media NAME]\n\
+const USAGE: &str = "print_acceptance list | probe-settings QUEUE [--queue-default] | fixture CASE OUTPUT.pdf | submit CASE QUEUE [--driver-settings | --media NAME]\n\
 Cases: baseline, first-three, third, last-two, range, long-edge, short-edge, gray, collated,\n\
         uncollated, large, plotter, fit, cancel, error";
 
@@ -23,6 +25,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 println!("{}", queue.name);
             }
         }
+        [cmd, queue] if cmd == "probe-settings" => settings_probe::run(queue, false)?,
+        [cmd, queue, flag] if cmd == "probe-settings" && flag == "--queue-default" => settings_probe::run(queue, true)?,
         [fixture, case, path] if fixture == "fixture" => {
             let case = Case::parse(case)?;
             let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;

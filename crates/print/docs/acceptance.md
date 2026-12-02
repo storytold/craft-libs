@@ -47,6 +47,15 @@ cargo run -p craft-print --example print_acceptance -- fixture baseline source.p
 
 Use the numbered synthetic PDF for all three comparisons. Record the Windows version, exact driver name and version, queue model, selected media and driver resolution. Use the same queue and driver for each comparison. Keep the PIN, full driver settings and screenshots of the authentication dialog out of reports.
 
+Before submitting paper, you can isolate the Windows driver's DEVMODE → PrintTicket → DEVMODE conversion. Run both commands against the same installed queue. The first reads the queue default. In the second, select Secure Print in Properties and accept it. Neither command creates a print job.
+
+```powershell
+.\print_acceptance.exe probe-settings "Konica lab queue" --queue-default
+.\print_acceptance.exe probe-settings "Konica lab queue"
+```
+
+Record only the comparison. `changed` or `removed` means the driver returned different private bytes; normalization can also change the bytes. `unchanged` means those bytes survived this conversion. `no-input-private-settings` means the input contained no private bytes. `cancelled-or-unchanged` means the dialog provided no new selection to compare. The app merges job options later, and the copier decides whether to hold the job. Verify those steps with the synthetic document below.
+
 1. Open `numbered.pdf` in the browser that normally holds jobs. Select Secure Print in the driver's Properties, submit, and confirm the copier lists the job as held while its output tray stays empty. Authenticate at the copier and check the four numbered sides. Record this as the control.
 2. Open the same file in PdfCraft. Choose the same queue, select Secure Print from Properties and repeat the observations. Record the app version or candidate revision. Repeat once after cancelling Properties to check the previously accepted choice in the same print draft.
 3. Exercise the shared pipeline independently with the commands below. The first command lists the Windows queues. Replace the sample queue name in the second command with the exact installed name. Choose Secure Print in the driver dialog. Use the job title printed by the tool to match the job at the copier. Record whether it stayed held, when paper first emerged, and the page numbers after release. If a sheet emerges before authentication, record that outcome and end the Secure Print check.
