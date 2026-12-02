@@ -71,7 +71,7 @@ impl PosterGrid {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{PosterError, PosterGrid};
     use craft_ui::testing::trial;
 
