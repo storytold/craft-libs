@@ -290,9 +290,9 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 /// offers scripts, and Clear All.
 fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
-        let (icon, label) = if *hide_classes { ("chevrons_right", &words.show_classes) } else { ("chevrons_left", &words.hide_classes) };
-        ToggleButton::new(label.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
-        ToggleButton::new(words.variable.clone(), Bind::bound(&mut filters.variable)).icon(IconId::new("font_variable")).icon_only().show(ui);
+        let icon = if *hide_classes { "chevrons_right" } else { "chevrons_left" };
+        ToggleButton::new(words.collapse_classes.clone(), Bind::bound(hide_classes)).icon(IconId::new(icon)).icon_only().show(ui);
+        ToggleButton::new(words.variable_tip.clone(), Bind::bound(&mut filters.variable)).icon(IconId::new("font_variable")).icon_only().show(ui);
         let star = if filters.favorites { "star_filled" } else { "star" };
         ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).icon(IconId::new(star)).icon_only().show(ui);
         let mut similar = filters.similar.is_some();

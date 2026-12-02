@@ -26,7 +26,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::list::{ListRow, ThumbSize, TrailingPart};
 use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
-use craft_ui::runtime::env::{EnvView, Label};
+use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
@@ -38,11 +38,17 @@ use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
 
+#[cfg(feature = "suite")]
+#[path = "picker/tooltip_texts_tests.rs"]
+mod tooltip_texts_tests;
+
 craft_ui::words! {
     /// The picker's words, English by default.
     #[non_exhaustive]
     pub struct FontPickerWords {
-        search: "fontPicker.search" = "Search fonts";
+        search: "fontPicker.search" = "Search and select fonts";
+        collapse_classes: "fontPicker.collapseClasses" = "Collapse Class and Tag List";
+        variable_tip: "fontPicker.variableTip" = "Show Variable Fonts";
         recent: "fontPicker.recent" = "Recent";
         /// The `Plain` picker's heading over the recent families.
         recently_used: "fontPicker.recentlyUsed" = "Recently Used Fonts";
@@ -881,6 +887,7 @@ impl<'a> FontPicker<'a> {
             compact: false,
         }
         .label(label)
+        .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
     }
 
