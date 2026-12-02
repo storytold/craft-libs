@@ -149,7 +149,7 @@ impl<'a> BlendRows<'a> {
                     .show(ui);
                 events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
                 let caption = words.opacity.clone();
-                let (edits, alert) = percent_field(ui, &caption, props.opacity, editable, &unavailable);
+                let (edits, alert) = percent_field(ui, &caption, props.opacity, editable, &unavailable, props.whole_percentages);
                 events.extend(edits.into_iter().map(LayerPropertyEdit::Opacity));
                 events.extend(alert.map(LayerPropertyEdit::OutOfRange));
             });
@@ -188,7 +188,7 @@ impl<'a> BlendRows<'a> {
                     });
                 });
                 let caption = words.fill.clone();
-                let (edits, alert) = percent_field(ui, &caption, props.fill, editable, &unavailable);
+                let (edits, alert) = percent_field(ui, &caption, props.fill, editable, &unavailable, props.whole_percentages);
                 events.extend(edits.into_iter().map(LayerPropertyEdit::Fill));
                 events.extend(alert.map(LayerPropertyEdit::OutOfRange));
             });
@@ -198,20 +198,29 @@ impl<'a> BlendRows<'a> {
 }
 
 /// A 0 to 100 % field with its pop-up slider and a caption that scrubs it; returns its edits.
-fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label) -> (EditEvents<f64>, Option<RangeAlert>) {
+fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason: &Label, whole: bool) -> (EditEvents<f64>, Option<RangeAlert>) {
     let mut edit = EditEvents::new();
     let mut alert = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
+        // Deferring typed whole percentages keeps rejected fractions out of the host's provisional edits and History.
         let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
             .range(0.0..=100.0)
+            .whole_only(whole)
+            .snap_typed(whole)
             .unit_kind(UnitKind::Percent)
             .popup_slider(0.0..=100.0)
             .scrub_by_label()
             .enabled(enabled)
             .tooltip(TooltipSpec::new(caption.clone()).disabled_text(reason.clone()))
             .show(ui);
-        edit = field.edit.events.map(|typed| typed.unwrap_or(value));
         alert = field.out_of_range;
+        if whole && alert.as_ref().is_some_and(|alert| alert.typed.fract() != 0.0) {
+            if let Some(alert) = alert.as_mut() {
+                alert.kept = value;
+            }
+        } else {
+            edit = field.edit.events.map(|typed| typed.unwrap_or(value));
+        }
     });
     (edit, alert)
 }

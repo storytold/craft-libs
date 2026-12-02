@@ -82,3 +82,94 @@ fn opacity_and_fill_report_typed_values_past_their_range() {
         }
     }
 }
+
+/// Whole-percent hosts can reject typing before it reaches History while keeping scrubs live.
+#[trial]
+fn whole_percentages_refuse_fractional_typing_and_keep_scrub_updates() {
+    use craft_behavior::EditEvent;
+    use craft_layers::ui::rows::LayerPropertyEdit;
+    use craft_ui::runtime::env::Env;
+    use egui::{Key, Modifiers, vec2};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for caption in ["Opacity", "Fill"] {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut initial = LayerProperties::new("normal");
+        initial.opacity = 50.0;
+        initial.fill = 50.0;
+        initial.whole_percentages = true;
+        let properties = Rc::new(RefCell::new(initial));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let decimal = Rc::new(RefCell::new(String::new()));
+        let (held, seen, typed) = (Rc::clone(&properties), Rc::clone(&events), Rc::clone(&decimal));
+        let mut fixture = Fixture::new(move |ui| {
+            *typed.borrow_mut() = Env::of(ui).format().number_ungrouped(33.6, 1);
+            let mut properties = held.borrow_mut();
+            let out = BlendRows::new(Some(&properties), &modes).show(ui);
+            for event in &out.events {
+                match event {
+                    LayerPropertyEdit::Opacity(edit) => {
+                        if let Some(value) = edit.landed() {
+                            properties.opacity = *value;
+                        }
+                    }
+                    LayerPropertyEdit::Fill(edit) => {
+                        if let Some(value) = edit.landed() {
+                            properties.fill = *value;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            seen.borrow_mut().extend(out.events);
+        });
+        fixture.settle();
+        let amount = || if caption == "Opacity" { properties.borrow().opacity } else { properties.borrow().fill };
+        let field = fixture.by_label(caption).expect("the percent field");
+        let fractional = decimal.borrow().clone();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&fractional).settle();
+        assert_eq!(amount(), 50.0, "fractional typing has no provisional document value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 50.0, "the refused fraction keeps the old value");
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, LayerPropertyEdit::Opacity(edit) | LayerPropertyEdit::Fill(edit) if edit.value().is_some())),
+            "a refused fraction sends no value to History"
+        );
+        assert!(
+            events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(alert) if alert.typed == 33.6 && alert.kept == 50.0))
+        );
+
+        events.borrow_mut().clear();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+        assert_eq!(amount(), 50.0, "whole typing also waits for its commit");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 25.0);
+        assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
+
+        events.borrow_mut().clear();
+        let label = fixture.texts().iter().find(|text| text.text == caption).expect("the scrub caption").rect.center();
+        fixture.drag_hold_at(label, vec2(20.0, 0.0));
+        assert!(amount() > 25.0, "{caption}: the scrub changes the provisional value before release: {:?}", events.borrow());
+        assert!(
+            events.borrow().iter().any(|event| matches!(
+                event,
+                LayerPropertyEdit::Opacity(EditEvent::Update { .. }) | LayerPropertyEdit::Fill(EditEvent::Update { .. })
+            ))
+        );
+        fixture.release_at(label + vec2(20.0, 0.0)).settle();
+
+        properties.borrow_mut().whole_percentages = false;
+        events.borrow_mut().clear();
+        fixture.settle();
+        let field = fixture.by_label(caption).expect("the percent field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&fractional).settle();
+        assert_eq!(amount(), 33.6, "the default mode keeps fractional live typing");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(amount(), 33.6);
+        assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
+    }
+}
