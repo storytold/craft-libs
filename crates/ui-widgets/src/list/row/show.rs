@@ -816,9 +816,10 @@ impl ListRow<'_> {
             cx.cell_width(&self.cells[at].0, (own - spanned).max(0.0));
         }
         let inset = 2.0 * cx.style.sizes.cell_inset;
-        for text in &self.texts {
+        for (at, text) in self.texts.iter().enumerate() {
             if self.cells.iter().any(|(column, _)| *column == text.column) {
-                let line = cx.layout_at(&TextRun::new(text.text.as_str()).role(cx.style.cell.role), f32::INFINITY).size().x;
+                // The run the cell paints, so a numeric column's tabular figures count in its width.
+                let line = cx.layout_at(&self.cell_run(cx.style, at), f32::INFINITY).size().x;
                 let swatch =
                     if self.cell_swatches.iter().any(|(column, _)| *column == text.column) { cx.style.sizes.icon + cx.style.sizes.gap } else { 0.0 };
                 cx.cell_width(&text.column, line + swatch + inset);

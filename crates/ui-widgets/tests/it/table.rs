@@ -49,6 +49,23 @@ fn a_table_cell_text_field_reports_edits() {
     assert_eq!(edited.borrow().as_deref(), Some("1"), "typing reports an edit before Enter");
 }
 
+/// A numeric column that takes its widest cell's width shows that cell whole: the cell paints tabular figures, which
+/// the width counts. Measured with proportional figures, the widest number of a column came out short and elided.
+#[trial]
+fn a_numeric_content_column_shows_its_widest_number_whole() {
+    const NUMBERS: [&str; 4] = ["313,219", "10,421", "1,111", "4"];
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::fill(1.0)), ColumnSpec::new(SIZE, "+", ColumnWidth::Content).numeric()];
+        let keys = [0_usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = Table::new("Counts", columns).show_items(ui, &source, &mut |key, icx| ListRow::new("Someone").cells(icx.cells()).cell(SIZE, NUMBERS[*key]));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    for number in NUMBERS {
+        assert!(fixture.texts().iter().any(|painted| painted.text == number), "{number} shows whole");
+    }
+}
+
 #[trial]
 fn a_table_cell_can_show_a_field_followed_by_text() {
     use craft_ui::contract::Bind;

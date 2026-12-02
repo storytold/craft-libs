@@ -11,6 +11,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::{Picture, PictureSize, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::list::ThumbSize;
 use craft_ui::notices::Notice;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
@@ -135,7 +136,9 @@ impl Subject {
         Row::new().show(ui, |ui, _| {
             match image {
                 Some(image) => {
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Icon).show(ui);
+                    // The app's mark beside the name and version lines, a medium thumbnail, as the ArtCraft updater's head
+                    // set it beside both lines, not an inline icon of the first.
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(PictureSize::Thumb(ThumbSize::Medium)).show(ui);
                 }
                 None => {
                     Text::new(self.name.chars().next().map_or_else(|| "A".to_owned(), String::from)).show(ui);
