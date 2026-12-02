@@ -1457,3 +1457,54 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
 }
+
+/// In the `Toolbar` layout the host's scripts make a Script select in the filter row: a pick from it narrows the
+/// list to the faces of that script, as the script chips do in the `Chips` layout.
+#[trial]
+fn the_toolbar_script_select_filters_by_script() {
+    let deva = face_mapping("Test Devanagari", &['\u{0915}', '\u{093E}']);
+    let catalog = catalog_of(&[INTER_REGULAR, &deva]);
+    let picked = Rc::new(RefCell::new(FontFilters::default()));
+    let kept = Rc::clone(&picked);
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = kept.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    let inters = |fx: &Fixture| fx.texts().iter().filter(|painted| painted.text.contains("Inter")).count();
+    let before = inters(&fx);
+    let select = fx.by_label("Script").expect("the Script select in the toolbar row");
+    fx.click(&select);
+    fx.settle();
+    let devanagari = fx.by_label("Devanagari").expect("the select lists the host's scripts");
+    fx.click(&devanagari);
+    fx.settle();
+    assert_eq!(picked.borrow().script, Some(FontScript::Devanagari), "the pick is the filters' script");
+    assert!(inters(&fx) < before, "a Latin-only family leaves the list ({} of {before} left)", inters(&fx));
+}
+
+/// A kept script the host no longer offers still narrows the list, so the closed Script select names it rather than
+/// showing a blank face.
+#[trial]
+fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut family = "Inter".to_owned();
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::Thai);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .scripts(&[FontScript::Latin, FontScript::Devanagari])
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    assert!(present(&fx, "Thai"), "the closed select names the kept script");
+}
