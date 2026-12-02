@@ -19,22 +19,23 @@ use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// A key whose hash leaves out its value, so every two keys hash the same, except [`OWN_HASH`].
+/// Keys below [`OWN_HASH`] hash the same. Larger values hash separately.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Colliding(u32, Arc<()>);
 
-/// The one key value that hashes apart from the others.
+/// The first key value that hashes separately.
 const OWN_HASH: u32 = 100;
 
 impl Hash for Colliding {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        u8::from(self.0 == OWN_HASH).hash(state);
+        if self.0 >= OWN_HASH { self.0.hash(state) } else { 0_u32.hash(state) }
     }
 }
 
 thread_local! {
     /// The key and component id of each row built, in build order.
     static BUILT: RefCell<Vec<(u32, Id)>> = const { RefCell::new(Vec::new()) };
+    static MEASURED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The key that measures three rows high in an auto-height list.
@@ -58,6 +59,7 @@ impl Component for ProbeRow {
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        MEASURED.with(|measured| measured.borrow_mut().push(self.key));
         Vec2::new(10.0, if self.key == TALL_KEY { ROW_H * 3.0 } else { ROW_H })
     }
 
@@ -206,6 +208,50 @@ fn auto_rows_whose_keys_hash_the_same_keep_their_own_heights() {
     let after = rect(&rows, probe).expect("the probe row is shown after the scroll");
     let shift = f64::from(before.min.y - after.min.y);
     assert!((shift - moved).abs() < 0.5, "the probe row moves by the scroll alone, {moved}, not {shift}: {rows:?}");
+}
+
+#[trial]
+fn an_offscreen_auto_row_keeps_its_height_after_sixty_passes_and_a_new_collision() {
+    let keys = RefCell::new(colliding(&std::iter::once(TALL_KEY).chain(OWN_HASH..OWN_HASH + 40).collect::<Vec<_>>()));
+    let mut frames = Frames::new();
+    let scroll = Cell::new(ScrollPos::default());
+    let last = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let mut held = scroll.get();
+        *last.borrow_mut() = show_list(ui, &keys.borrow(), true, Some(&mut held)).shown.iter().map(|row| (row.key.0, row.rect)).collect();
+        scroll.set(held);
+    };
+    let rect = |rows: &[(u32, Rect)], key: u32| rows.iter().find(|(held, _)| *held == key).map(|(_, rect)| *rect);
+    frames.idle(4, &mut show);
+    let rows: Vec<(u32, Rect)> = last.borrow().clone();
+    let tall = rect(&rows, TALL_KEY).expect("the tall row is measured before scrolling");
+    let short = rect(&rows, OWN_HASH).expect("a short row is shown before scrolling");
+    assert!(tall.height() > short.height(), "the first row measures taller than the other rows: {rows:?}");
+    BUILT.with(|built| built.borrow_mut().clear());
+    MEASURED.with(|measured| measured.borrow_mut().clear());
+
+    scroll.set(ScrollPos { x: 0.0, y: f64::from(ROW_H * 20.0) });
+    frames.idle(61, &mut show);
+    let built = BUILT.with(|built| built.borrow_mut().drain(..).collect::<Vec<_>>());
+    assert!(built.iter().all(|(key, _)| *key != TALL_KEY), "the tall row stays offscreen for more than sixty passes");
+    let measured = MEASURED.with(|measured| measured.borrow_mut().drain(..).collect::<Vec<_>>());
+    assert!(!measured.contains(&TALL_KEY), "the tall row is not measured during the offscreen interval");
+    let rows: Vec<(u32, Rect)> = last.borrow().clone();
+    let probe = OWN_HASH + 21;
+    let before = rect(&rows, probe).expect("the probe row is shown after scrolling");
+    let before_content_y = f64::from(before.min.y) + scroll.get().y;
+
+    keys.borrow_mut().0[20] = Colliding(1, Arc::default());
+    frames.idle(4, &mut show);
+    let rows: Vec<(u32, Rect)> = last.borrow().clone();
+    let built = BUILT.with(|built| built.borrow_mut().drain(..).collect::<Vec<_>>());
+    assert!(built.iter().any(|(key, _)| *key == 1), "the new colliding row is built");
+    assert!(built.iter().all(|(key, _)| *key != TALL_KEY), "the tall row is not measured again");
+    let measured = MEASURED.with(|measured| measured.borrow_mut().drain(..).collect::<Vec<_>>());
+    assert!(!measured.contains(&TALL_KEY), "the tall row is not measured after the new collision");
+    let after = rect(&rows, probe).expect("the probe row stays shown after the collision");
+    let after_content_y = f64::from(after.min.y) + scroll.get().y;
+    assert!((after_content_y - before_content_y).abs() < 0.5, "the cached tall height keeps the probe at its content position: {rows:?}");
 }
 
 /// An AccessKit click on the node of a row whose key hashes the same as an earlier row's moves the lead to that row,

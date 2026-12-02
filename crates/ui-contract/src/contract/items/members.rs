@@ -11,7 +11,7 @@ use crate::runtime::env::{ArenaId, Env};
 use crate::style::Flags;
 use craft_behavior::Sense;
 use egui::{Context, Id, Rect, Ui, ViewportId};
-use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A member with its id, whether it is enabled, its sense and what its run prepared.
@@ -125,18 +125,29 @@ pub(super) fn item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>
 }
 
 /// Runs `f` with a reader of [`item_hash`] for keys of the collection `id` that does not record the keys it reads, for
-/// the rows a pass places but does not build. The collection's held keys are taken out of memory once for all the reads
-/// `f` makes, so `f` hashes only the keys it asks for and does not read key places through [`item_id`] or
-/// [`item_hash`]; it may read the collection's other memory.
+/// the rows a pass places but does not build. Reads refresh existing first-key assignments. The collection's held keys
+/// are taken out of memory once for all the reads `f` makes, so `f` hashes only the keys it asks for and does not read
+/// key places through [`item_id`] or [`item_hash`]; it may read the collection's other memory.
 pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static, R>(
     ctx: &Context,
     id: Id,
     f: impl FnOnce(&dyn Fn(&K) -> u64) -> R,
 ) -> R {
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
-    crate::runtime::memory::MemoryStage::peek_with::<KeySlots, _>(ctx, stored, |slots| {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        let slots = RefCell::new(slots);
         f(&|key| {
             let hash = key_hash(key);
+            let mut slots = slots.borrow_mut();
+            let passes = slots.passes;
+            if let Some((first, seen)) = slots.first.get_mut(&hash)
+                && &*first == key
+            {
+                *seen = passes;
+            }
             slotted(hash, slots.place(hash, key))
         })
     })
@@ -148,7 +159,7 @@ pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + '
 fn read_item_hash<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> u64 {
     let hash = key_hash(key);
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
-    slotted(hash, crate::runtime::memory::MemoryStage::peek_with::<KeySlots, _>(ctx, stored, |slots| slots.place(hash, key)))
+    slotted(hash, crate::runtime::memory::MemoryStage::peek_with::<KeySlots<K>, _>(ctx, stored, |slots| slots.place(hash, key)))
 }
 
 fn slotted(hash: u64, slot: usize) -> u64 {
@@ -162,7 +173,7 @@ fn key_slot<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Conte
     let stored = crate::runtime::memory::sub(id, "item_key_slots");
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
     let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
-    let slot = crate::runtime::memory::with_shown::<KeySlots, _>(ctx, id, stored, |slots| {
+    let slot = crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
         slots.count_pass((viewport, pass_nr));
         slots.slot(hash, key)
     });
@@ -173,40 +184,24 @@ fn key_slot<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Conte
 const FIRST_KEY_PASSES: u64 = 60;
 
 /// The item keys of one collection, by key hash: the first key asked for with each hash, with the pass that last asked
-/// for it, kept until [`FIRST_KEY_PASSES`] passes go by without it, and the keys of each hash that two unequal keys
-/// shared, in the order they met, kept across passes until the collection's shown state is evicted. Cloning the shown
-/// slot copies the keys so forked contexts assign collisions independently.
-#[derive(Clone, Default)]
-struct KeySlots {
+/// for it, kept until [`FIRST_KEY_PASSES`] passes go by without showing or sizing it, and the keys of each hash that two
+/// unequal keys shared, in the order they met, kept across passes until the collection's shown state is evicted.
+/// Cloning the shown slot copies the keys so forked contexts assign collisions independently.
+#[derive(Clone)]
+struct KeySlots<K> {
     pass: Option<(ViewportId, u64)>,
     passes: u64,
-    first: HashMap<u64, (Box<dyn HeldKey>, u64)>,
-    shared: HashMap<u64, Vec<Box<dyn HeldKey>>>,
+    first: HashMap<u64, (K, u64)>,
+    shared: HashMap<u64, Vec<K>>,
 }
 
-/// An erased key that retains its concrete equality and clone operations.
-trait HeldKey: Any + Send + Sync {
-    fn clone_box(&self) -> Box<dyn HeldKey>;
-    fn as_any(&self) -> &dyn Any;
-}
-
-impl<K: Clone + Eq + Send + Sync + 'static> HeldKey for K {
-    fn clone_box(&self) -> Box<dyn HeldKey> {
-        Box::new(self.clone())
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
+impl<K> Default for KeySlots<K> {
+    fn default() -> Self {
+        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new() }
     }
 }
 
-impl Clone for Box<dyn HeldKey> {
-    fn clone(&self) -> Self {
-        self.as_ref().clone_box()
-    }
-}
-
-impl KeySlots {
+impl<K: Clone + Eq> KeySlots<K> {
     /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
     /// [`FIRST_KEY_PASSES`] passes did not ask for.
     fn count_pass(&mut self, pass: (ViewportId, u64)) {
@@ -223,38 +218,38 @@ impl KeySlots {
     }
 
     /// The place `slot` would give `key`, without recording it.
-    fn place<K: Clone + Eq + Send + Sync + 'static>(&self, hash: u64, key: &K) -> usize {
-        let same = |held: &dyn HeldKey| held.as_any().downcast_ref::<K>() == Some(key);
+    fn place(&self, hash: u64, key: &K) -> usize {
         if let Some(keys) = self.shared.get(&hash) {
-            return keys.iter().position(|held| same(held.as_ref())).unwrap_or(keys.len());
+            return keys.iter().position(|held| held == key).unwrap_or(keys.len());
         }
         match self.first.get(&hash) {
-            Some((first, _)) if !same(first.as_ref()) => 1,
+            Some((first, _)) if first != key => 1,
             _ => 0,
         }
     }
 
     /// The place of `key` among the keys of its hash in the collection.
-    fn slot<K: Clone + Eq + Send + Sync + 'static>(&mut self, hash: u64, key: &K) -> usize {
-        let same = |held: &dyn HeldKey| held.as_any().downcast_ref::<K>() == Some(key);
+    fn slot(&mut self, hash: u64, key: &K) -> usize {
         if let Some(keys) = self.shared.get_mut(&hash) {
-            return keys.iter().position(|held| same(held.as_ref())).unwrap_or_else(|| {
-                keys.push(Box::new(key.clone()));
-                keys.len() - 1
-            });
+            if let Some(slot) = keys.iter().position(|held| held == key) {
+                return slot;
+            }
+            let next = keys.len();
+            keys.push(key.clone());
+            return next;
         }
         let passes = self.passes;
         match self.first.remove(&hash) {
             None => {
-                self.first.insert(hash, (Box::new(key.clone()), passes));
+                self.first.insert(hash, (key.clone(), passes));
                 0
             }
-            Some((first, _)) if same(first.as_ref()) => {
+            Some((first, _)) if &first == key => {
                 self.first.insert(hash, (first, passes));
                 0
             }
             Some((first, _)) => {
-                self.shared.insert(hash, vec![first, Box::new(key.clone())]);
+                self.shared.insert(hash, vec![first, key.clone()]);
                 1
             }
         }
@@ -272,6 +267,8 @@ pub fn item_node<K: std::hash::Hash>(id: Id, key: &K) -> Id {
 /// The access node of the item `key` of the members collection `id`, as [`item_node`]. Keys that are not equal but hash
 /// the same get separate nodes, as they get separate item ids. Reading it does not record `key` in the collection, so a
 /// key the collection did not show does not take a place among the keys of its hash.
+/// Two keys the collection has not yet assigned places can get the same node. Use the node after the collection has
+/// shown the key.
 pub fn item_node_in<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
     access::sub_node_id(id, ITEM_NODE.at(read_item_hash(ctx, id, key)))
 }
