@@ -200,6 +200,14 @@ fn typed_with(host: Option<Arc<Host>>, text: &str, configure: impl for<'a> Fn(Nu
     value.into_inner()
 }
 
+#[trial]
+fn an_absolute_plus_field_keeps_expressions_and_relative_products() {
+    assert_eq!(typed_with(None, "+4", |field| field), Some(14.0), "ordinary fields retain relative addition");
+    for (text, expected) in [("+4", 4.0), ("10+5", 15.0), ("2*3", 6.0), ("70-3", 67.0), ("100/4", 25.0), ("*2", 20.0), ("/2", 5.0)] {
+        assert_eq!(typed_with(None, text, |field| field.leading_plus_absolute(true)), Some(expected), "{text}");
+    }
+}
+
 /// Under a decimal-comma locale the comma is the decimal separator.
 #[trial]
 fn a_localised_decimal_types_in() {
