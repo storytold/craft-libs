@@ -438,7 +438,8 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             && !read_only
         {
             end_composition(&ctx, state, widget, decl, place, edits);
-            let text = adapter::utf16_insert("", 0..0, &text, decl.options.max_utf16_units).to_owned();
+            let text =
+                if let Some(limit) = decl.options.max_utf16_units { adapter::utf16_insert("", 0..0, &text, Some(limit)).to_owned() } else { text };
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
