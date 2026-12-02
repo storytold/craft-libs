@@ -16,6 +16,7 @@ pub mod browser;
 pub mod cups;
 pub mod spool;
 
+pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
 #[cfg(any(test, windows))]
@@ -209,6 +210,27 @@ impl DriverSettings {
     pub fn dev_mode(&self) -> &rgb::DevMode {
         &self.dev_mode
     }
+
+    /// The colour and two-sided choices these settings hold, so an app can show them in its own
+    /// controls (its Grayscale box and two-sided choice), also for settings it kept from an
+    /// earlier dialog.
+    pub fn choices(&self) -> DriverChoices {
+        DriverChoices { grayscale: dev_mode::grey(&self.dev_mode), duplex: dev_mode::duplex(&self.dev_mode) }
+    }
+}
+
+/// What the user chose in the driver's own dialog for options a job also sets itself
+/// ([`driver_settings_dialog_choices`], [`DriverSettings::choices`]). An app shows them in its
+/// own controls, so the job asks for what the dialog shows: while [`Job::grayscale`] is on, the
+/// job prints grey whatever colour the dialog's settings hold, and a `Some` [`Job::duplex`] wins
+/// over the dialog's two-sided setting. `None`: the dialog's settings leave that option to the
+/// driver's others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriverChoices {
+    /// `Some(true)`: grey (monochrome); `Some(false)`: colour.
+    pub grayscale: Option<bool>,
+    /// The two-sided setting.
+    pub duplex: Option<Duplex>,
 }
 
 /// The job's [`Job::driver_settings`] when they were chosen for the printer named exactly
@@ -573,16 +595,24 @@ pub const HAS_DRIVER_SETTINGS_DIALOG: bool = cfg!(windows);
 /// window handle), for this job only. The dialog opens on the job's [`Job::driver_settings`] when
 /// they were chosen for this printer and the driver still reads them, without what the job
 /// decides itself (see [`Job::driver_settings`]), else on the settings the driver gives a new
-/// job, with the job's copies and collation. `Ok(true)`: the user chose OK and
-/// `job.driver_settings` holds the new settings. `Ok(false)`: the user canceled, or the dialog
-/// returned the settings it opened on unchanged (some drivers return OK from Cancel), and the job
-/// is unchanged. The settings are kept in the job only; unlike [`open_printer_preferences`],
-/// craft-print does not save them as the printer's defaults.
+/// job, with the job's copies and collation, and grey when [`Job::grayscale`] is on. `Ok(true)`:
+/// the user chose OK and `job.driver_settings` holds the new settings. `Ok(false)`: the user
+/// canceled, or the dialog returned the settings it opened on unchanged (some drivers return OK
+/// from Cancel), and the job is unchanged. The settings are kept in the job only; unlike
+/// [`open_printer_preferences`], craft-print does not save them as the printer's defaults.
+/// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it.
 ///
 /// The paper, orientation and scaling the job's ticket sets are its own, whatever the dialog
 /// shows. An error says which step failed: the printer, reading the driver's settings, or the
 /// dialog itself (a driver without one). Other platforms return an error.
 pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, Error> {
+    driver_settings_dialog_choices(job, parent).map(|chosen| chosen.is_some())
+}
+
+/// [`driver_settings_dialog`], returning the colour and two-sided choices of the new settings
+/// (`Some`, when the user chose OK and the job's settings changed) for the app to show in its own
+/// Grayscale and two-sided controls; `None` when the job is unchanged.
+pub fn driver_settings_dialog_choices(job: &mut Job, parent: Option<isize>) -> Result<Option<DriverChoices>, Error> {
     #[cfg(windows)]
     {
         dialog_via(job, windows::default_printer(), windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent))
@@ -603,7 +633,7 @@ pub(crate) fn dialog_via(
     default: Option<String>,
     seed: impl FnOnce(&Job, &str) -> Result<Seed, Error>,
     dialog: impl FnOnce(&str, &rgb::DevMode) -> rgb::Result<Option<rgb::DevMode>>,
-) -> Result<bool, Error> {
+) -> Result<Option<DriverChoices>, Error> {
     let printer = match &job.printer {
         Some(printer) => printer.clone(),
         None => default.filter(|p| !p.is_empty()).ok_or_else(|| Error::Spool("there is no default printer; choose a printer".into()))?,
@@ -613,12 +643,14 @@ pub(crate) fn dialog_via(
         // Some drivers return OK from Cancel with the settings they were given, so settings that
         // come back unchanged leave the job as it is, unless they replace earlier settings the
         // driver can no longer read.
-        Ok(Some(dev_mode)) if dev_mode == seed.dev_mode && !seed.replaces_unreadable => Ok(false),
+        Ok(Some(dev_mode)) if dev_mode == seed.dev_mode && !seed.replaces_unreadable => Ok(None),
         Ok(Some(dev_mode)) => {
-            job.driver_settings = Some(DriverSettings::new(printer, dev_mode));
-            Ok(true)
+            let settings = DriverSettings::new(printer, dev_mode);
+            let chosen = settings.choices();
+            job.driver_settings = Some(settings);
+            Ok(Some(chosen))
         }
-        Ok(None) => Ok(false),
+        Ok(None) => Ok(None),
         Err(e) => Err(Error::Spool(format!("the printer driver's settings dialog could not be shown: {e}"))),
     }
 }

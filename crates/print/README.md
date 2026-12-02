@@ -174,9 +174,16 @@ that). When the job is printed, Windows converts the settings to a PrintTicket
 craft-print removes from it what the job's own ticket decides, and merges the job's ticket
 after it. The dialog's copies, collation, paper, orientation and scaling are removed, and so
 are its pages per sheet, binding (booklets included) and poster features. Its two-sided choice
-is removed when `duplex` is `Some`, and its color when grayscale is on. The dialog does not
-open on the job's two-sided or grayscale choice, so when the job later leaves that choice open,
-the dialog's settings decide it. The driver's other options, vendor options and private
+is removed when `duplex` is `Some`, and its color when grayscale is on. A grayscale job's dialog
+opens on grey (the grey option the driver lists, and a monochrome DEVMODE), and its settings
+are converted with their public color (`dmColor`) set to monochrome, so a vendor's own color
+mode kept in them cannot print the job in color; a driver that offers grey and still returns the
+job's ticket in color is refused, even when the pages were already made grey (`grey_pages`).
+The dialog does not open on the job's two-sided choice, so when the job later leaves that choice
+open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
+off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
+(`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
+and two-sided controls. The driver's other options, vendor options and private
 settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks
