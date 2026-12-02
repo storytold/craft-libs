@@ -5,6 +5,7 @@ pub(crate) mod stories;
 
 use super::preview::{FrameFit, FramePreview, fill_letterbox, frame_rect};
 use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, Roving, Sense};
+use craft_theme::{ControlSize, Variant};
 use craft_ui::buttons::{ActiveLook, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Role, RowAlign, Show as _,
@@ -169,15 +170,20 @@ impl<'a> AngleGrid<'a> {
             let out = leaf.show(ui);
             if let Some(bind) = record.as_mut() {
                 let text = if recording { words.recording.clone() } else { words.record.clone() };
+                // A small flat chip in the view's corner, inset as the captions' chips are, so it stands off the angles'
+                // pictures where the grid letterboxes.
                 let mut button = ToggleButton::new(text, bind.reborrowed())
                     .icon(IconSpec::svg(IconId::new("circle_filled")))
                     .meaning(SwitchMeaning::Record)
                     .active_look(ActiveLook::Ink)
+                    .variant(Variant::GHOST)
+                    .size(ControlSize::Sm)
                     .tooltip(words.record_toggle.clone());
                 if let Some(key) = &automation_key {
                     button = button.automation_key(part_key(key, "record"));
                 }
-                let rect = picture_rect(out.response.rect, picture);
+                let margin = Env::of(ui).tokens.space.gap.tight;
+                let rect = out.response.rect.shrink(margin);
                 let size = button.measure_in(ui, craft_behavior::Proposal::Ideal);
                 let x = if ui.style().right_to_left { rect.right() - size.x } else { rect.left() };
                 button.show_at(ui, Rect::from_min_size(pos2(x, rect.top()), size));
@@ -320,7 +326,8 @@ impl Component for AngleCells<'_> {
             if self.active == Some(i) {
                 draw.stroke(
                     &PaintShape::Rect(r.shrink(cx.style.inset), CornerRadius::ZERO),
-                    StrokeWidth::Medium,
+                    // The live angle must read at a glance over any picture.
+                    StrokeWidth::Heavy,
                     if self.recording { cx.style.bad } else { cx.style.warn },
                 );
             }

@@ -774,7 +774,7 @@ impl Panes<'_, '_> {
             Side::Upper => "Video",
             Side::Lower => "Audio",
         };
-        let mut stack = TrackStack::new(label, self.header, self.words).tracks(pane);
+        let mut stack = TrackStack::new(label, &self.header.for_tracks(pane), self.words).tracks(pane);
         match side {
             Side::Upper => stack = stack.anchored_at_end(),
             // The caption tracks take the height their rows need, so the video and audio panes keep the rest.
@@ -857,9 +857,11 @@ impl Mapping<'_> {
             match event {
                 CollectionEvent::Toggle(edit) => self.toggle(edit, edits, memory),
                 CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) if *key == NAME => {
+                    // The pane's own name column was dragged; its columns span the headers' whole extent.
+                    let pane = self.header.for_tracks(self.pane);
                     edits.push(TimelineEdit::HeaderWidth(set_event(
-                        ColumnWidth::Fixed(self.header.extent()),
-                        ColumnWidth::Fixed(self.header.extent() - self.header.name + *width),
+                        ColumnWidth::Fixed(pane.extent()),
+                        ColumnWidth::Fixed(pane.extent() - pane.name + *width),
                         self.words.header_width.as_str(),
                     )));
                 }
@@ -1161,12 +1163,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 targets
             });
             let no_targets = SnapTargets::new();
-            let of_kind = |keep: fn(TrackKind) -> bool| -> Vec<usize> { (0..tracks.len()).filter(|&i| keep(tracks[i].kind)).collect() };
-            let panes = [
-                (Side::Caption, of_kind(|kind| kind == TrackKind::Caption)),
-                (Side::Upper, of_kind(|kind| kind == TrackKind::Video)),
-                (Side::Lower, of_kind(|kind| !matches!(kind, TrackKind::Caption | TrackKind::Video))),
-            ];
+            let of_side = |side: Side| -> Vec<usize> { (0..tracks.len()).filter(|&i| Side::of(tracks[i].kind) == side).collect() };
+            let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
             // since its inset and every pane's columns take them.
             let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref() };
@@ -1539,7 +1537,9 @@ fn placed_rows(
 ) -> Vec<PlacedRow> {
     let mut placed = Vec::new();
     for (side, indices) in panes {
-        let pane = pane_rects.iter().find(|(of, _)| of == side).map(|(_, rect)| *rect);
+        // A pane the pass did not lay out reports a zero-size rect (a point): it cuts nothing, or every row would
+        // collapse to that point and no drop or probe would find one.
+        let pane = pane_rects.iter().find(|(of, rect)| of == side && rect.area() > 0.0).map(|(_, rect)| *rect);
         // A row's edges within its pane: a row wholly out of it keeps a zero span at the edge it left by.
         let within = |y: f32| pane.map_or(y, |pane| y.clamp(pane.top(), pane.bottom()));
         for (at, &track) in indices.iter().enumerate() {

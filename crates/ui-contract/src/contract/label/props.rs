@@ -15,7 +15,8 @@ pub enum LabelKind {
     #[default]
     Text,
     /// No visible label: the text still names the control. In a body whose labelled rows share a label column, the
-    /// row keeps the column, so its control starts in the control column. A label given content
+    /// row keeps the column, so its control starts in the control column, unless the app sets
+    /// [`UncaptionedRows::Start`]. A label given content
     /// (`BodyCx::labelled_with`) shows the content alone, with the text as its tooltip.
     Hidden,
     /// An icon or a short text shown in place of the label; the text still names the control. Glyph labels share

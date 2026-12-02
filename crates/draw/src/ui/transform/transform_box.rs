@@ -404,6 +404,8 @@ pub struct TransformBoxStyle {
     side_band: f32,
     /// The hit radius of the reference point and of the centre.
     hit: f32,
+    /// The least size a part's hit shape takes across (`size.hit.target`).
+    hit_target: f32,
     /// How far from a corner the rotate pointer shows outside the box.
     rotate_reach: f32,
     band_inner: f32,
@@ -761,6 +763,18 @@ impl<'a> TransformBox<'a> {
     /// The hit radius of a corner or side handle: the theme's, or more for a host's larger handle.
     fn reach_of_handles(&self, style: &TransformBoxStyle) -> f32 {
         self.host_handle_side().map_or(style.handle_reach, |side| style.handle_reach.max(side * HANDLE_REACH_IN_HANDLES))
+    }
+
+    /// Where the outside turns the box by corner `corner` of the on-screen `quad`, for its access node: a handle-sized
+    /// square just past the corner's reach (its handle, the hit target around it and the side bands that meet there),
+    /// on the line from the box's centre through the corner. The outside region's own bounds can hold the box's
+    /// corner, so a press at their middle could land on a handle instead.
+    fn outside_spot(&self, quad: &[Pos2; 4], corner: usize, style: &TransformBoxStyle) -> Rect {
+        let centre = (quad.iter().fold(Vec2::ZERO, |sum, at| sum + at.to_vec2()) / 4.0).to_pos2();
+        let out = (quad[corner] - centre).normalized();
+        let side = self.side_of_handles(style);
+        let reach = self.reach_of_handles(style).max(style.hit_target / 2.0).max(style.side_band * std::f32::consts::SQRT_2);
+        Rect::from_center_size(quad[corner] + out * (reach + side), Vec2::splat(side))
     }
 
     /// Whether the middle of the box is a move part: the reference point is hidden, so it does not take that place.
@@ -1299,7 +1313,12 @@ impl TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)), handle);
+                declare(
+                    LINE_END.at(end.index()),
+                    None,
+                    HitShape::circle(self.handle_on_screen(view, style, at), self.reach_of_handles(style)),
+                    handle,
+                );
             }
             return;
         }
@@ -1584,6 +1603,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
         side_band: handle.md * SIDE_BAND_IN_HANDLES,
         hit: handle.md * HIT_IN_HANDLES,
+        hit_target: hit.target,
         rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
         band_inner: handle.md * BAND_INNER_IN_HANDLES,
         band_outer: handle.md * BAND_OUTER_IN_HANDLES,
@@ -1760,11 +1780,13 @@ impl Component for TransformBox<'_> {
                 node.name = Name::Text(words.rotate_knob.as_str().to_owned());
                 node.automation_key(ROTATE_KEY);
             } else {
+                let quad = on_screen(&space.view, state).quad.map(pos);
                 for corner in 0..4u64 {
                     if cx.part_if_declared(OUTSIDE.at(corner)).is_some() {
                         let node = access.node(OUTSIDE.at(corner), Role::BUTTON);
                         node.name = Name::Text(words.rotate_knob.as_str().to_owned());
                         node.automation_key(&format!("{ROTATE_KEY}.{corner}"));
+                        node.bounds(self.outside_spot(&quad, corner as usize, cx.style));
                     }
                 }
             }

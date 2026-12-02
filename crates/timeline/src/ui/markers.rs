@@ -312,8 +312,9 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
-    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, report: &mut Report) {
-        let part = MARKER.at(id.0);
+    /// A primary press on the flag or the end of marker `id`, both the marker's: a press seeks to its start and a double
+    /// press opens it, on either; Enter on the focused flag opens it too.
+    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, end: bool, report: &mut Report) {
         // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The second
         // press of a double click seeks again, then opens the dialog below.
         if let PressPhase::Down { start, .. } = press.phase
@@ -325,8 +326,12 @@ impl<'a> MarkerStrip<'a> {
         if press.double_pressed() {
             report.edits.push(MarkerEdit::Open(id));
         }
-        if cx.part_activated(part) == Some(craft_ui::runtime::commands::FireSource::Key) {
-            report.edits.push(MarkerEdit::Open(id));
+        let part = if end { MARKER_END.at(id.0) } else { MARKER.at(id.0) };
+        match cx.part_activated(part) {
+            // An assistive technology's click is a press: it seeks, on the end too, which the keys don't reach.
+            Some(craft_ui::runtime::commands::FireSource::Access) => report.edits.push(MarkerEdit::Pressed(id)),
+            Some(craft_ui::runtime::commands::FireSource::Key) if !end => report.edits.push(MarkerEdit::Open(id)),
+            _ => {}
         }
     }
 
@@ -432,8 +437,10 @@ impl Component for MarkerStrip<'_> {
             }
             if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| reached.contains(end)) {
                 let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.bottom()));
+                // The end is the marker's as its flag is: it takes the click too, so a double click on it opens the
+                // marker and reaches nothing under it (the work-area bar).
                 cx.part(MARKER_END.at(marker.id.0), hit)
-                    .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                    .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
@@ -476,9 +483,7 @@ impl Component for MarkerStrip<'_> {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
                 Self::menu_press(cx, marker.id, part, press, &mut report);
-                if !end {
-                    Self::flag_press(cx, marker.id, press, &mut report);
-                }
+                Self::flag_press(cx, marker.id, press, end, &mut report);
                 if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
                     continue;
                 }
