@@ -1,21 +1,16 @@
 """Verify the production catalog using real ipptool over an authenticated loopback TLS connection."""
 import base64
-import errno
 import hmac
 import http.server
 import os
 from pathlib import Path
-import pty
 import secrets
-import select
-import signal
 import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 
 def attr(tag, name, value):
@@ -94,6 +89,47 @@ class Printer(http.server.BaseHTTPRequestHandler):
         self.wfile.write(reply)
 
 
+def credential_hook(directory, tools):
+    # Stock ipptool's console callback writes its prompt into the XML stream.
+    # Supply a disposable credential through libcups for this fixture only.
+    source = directory / "fixture-auth.c"
+    library = directory / "fixture-auth.so"
+    source.write_text(r"""
+#include <cups/cups.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *password(const char *prompt, http_t *http, const char *method, const char *resource, void *data) {
+    (void)prompt;
+    (void)http;
+    (void)method;
+    (void)resource;
+    (void)data;
+    const char *path = getenv("CUPS_FIXTURE_PASSWORD_FILE");
+    static char secret[128];
+    if (!path) return NULL;
+    FILE *file = fopen(path, "r");
+    if (!file) return NULL;
+    char *result = fgets(secret, sizeof(secret), file);
+    fclose(file);
+    if (!result) return NULL;
+    secret[strcspn(secret, "\r\n")] = '\0';
+    return secret;
+}
+
+__attribute__((constructor))
+static void install_callback(void) {
+    cupsSetPasswordCB2(password, NULL);
+}
+""")
+    subprocess.run(["cc", "-shared", "-fPIC", "-o", str(library), str(source), "-lcups"], check=True)
+    ipptool = tools / "ipptool"
+    ipptool.write_text('#!/bin/sh\nexport LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY"\nexec /usr/bin/ipptool "$@"\n')
+    ipptool.chmod(0o700)
+    return library
+
+
 def run_catalog(binary, directory):
     host = "print-fixture.invalid"
     key = directory / "key.pem"
@@ -113,12 +149,16 @@ def run_catalog(binary, directory):
     lpoptions = tools / "lpoptions"
     lpoptions.write_text("#!/bin/sh\nprintf '%s\\n' 'PageSize: *Letter'\n")
     lpoptions.chmod(0o700)
+    library = credential_hook(directory, tools)
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Printer) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.password = secrets.token_urlsafe(24).encode("ascii")
+        secret_file = directory / "fixture-password"
+        with os.fdopen(os.open(secret_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
+            file.write(server.password)
         server.authorized = None
         server.challenge = False
         env = {
@@ -126,44 +166,20 @@ def run_catalog(binary, directory):
             "HOME": str(directory),
             "CUPS_USER": "fixture",
             "CUPS_SERVER": f"{host}:{server.server_port}",
+            "CUPS_FIXTURE_AUTH_LIBRARY": str(library),
+            "CUPS_FIXTURE_PASSWORD_FILE": str(secret_file),
             "LC_ALL": "C",
         }
-        pid, tty = pty.fork()
-        if pid == 0:
-            os.execve(binary, [binary], env)
-
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
-        output = bytearray()
-        sent = False
-        deadline = time.monotonic() + 15
         try:
-            while time.monotonic() < deadline:
-                if not select.select([tty], [], [], 0.1)[0]:
-                    continue
-                try:
-                    chunk = os.read(tty, 4096)
-                except OSError as err:
-                    if err.errno != errno.EIO:
-                        raise
-                    break
-                if not chunk:
-                    break
-                output += chunk
-                if not sent and b"Password for" in output:
-                    os.write(tty, server.password + b"\n")
-                    sent = True
-            else:
-                os.kill(pid, signal.SIGKILL)
-                raise AssertionError("catalog did not finish")
+            result = subprocess.run([binary], env=env, capture_output=True, timeout=15)
         finally:
-            os.close(tty)
-            _, status = os.waitpid(pid, 0)
             server.shutdown()
-        sanitized = bytes(output).replace(server.password, b"[fixture password]")
+        sanitized = (result.stdout + result.stderr).replace(server.password, b"[fixture password]")
         print(sanitized.decode(errors="replace").strip())
-        assert os.waitstatus_to_exitcode(status) == 0
-        assert sent and server.challenge and server.authorized in ("TLSv1.2", "TLSv1.3")
+        assert result.returncode == 0
+        assert server.challenge and server.authorized in ("TLSv1.2", "TLSv1.3")
         print(f"Authenticated the IPP request over {server.authorized}")
 
 

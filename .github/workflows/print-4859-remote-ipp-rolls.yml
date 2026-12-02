@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - uses: storytold/craft-common-actions/actions/install-apt-packages@main
         with:
-          packages: cups-client cups-ipp-utils openssl
+          packages: cups-client cups-ipp-utils libcups2-dev openssl
       - name: Build a catalog reader with the candidate crate
         run: |
           set -euo pipefail
