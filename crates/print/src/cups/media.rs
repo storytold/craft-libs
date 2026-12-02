@@ -305,7 +305,10 @@ fn choice_size(key: &str) -> Option<(f64, f64)> {
         return Some(size);
     }
     // Legacy aliases in CUPS's PageSize listing. An unknown alias has no reliable dimensions.
-    let alias = key.to_ascii_uppercase();
+    let mut alias = key.to_ascii_uppercase();
+    // VectorCraft accepts punctuated paper labels as well as compact CUPS names.
+    // Normalize only for sizing. The catalog retains the driver's exact keyword.
+    alias.retain(|c| c.is_ascii_alphanumeric());
     Some(match alias.as_str() {
         "LETTER" => (612.0, 792.0),
         "LEGAL" => (612.0, 1008.0),
@@ -324,10 +327,18 @@ fn choice_size(key: &str) -> Option<(f64, f64)> {
                 "A4" => (210.0, 297.0),
                 "A5" => (148.0, 210.0),
                 "A6" => (105.0, 148.0),
-                "ISOB4" => (250.0, 353.0),
-                "ISOB5" => (176.0, 250.0),
-                "B4" | "JISB4" => (257.0, 364.0),
-                "B5" | "JISB5" => (182.0, 257.0),
+                "ISOB4" | "B4ISO" => (250.0, 353.0),
+                "ISOB5" | "B5ISO" => (176.0, 250.0),
+                "B4" | "JISB4" | "B4JIS" => (257.0, 364.0),
+                "B5" | "JISB5" | "B5JIS" => (182.0, 257.0),
+                "JISB6" | "B6JIS" => (128.0, 182.0),
+                "JAPANESEPOSTCARD" => (100.0, 148.0),
+                "JAPANESEDOUBLEPOSTCARD" => (148.0, 200.0),
+                "JAPANESEENVELOPE3" => (120.0, 235.0),
+                "JAPANESEENVELOPE4" => (90.0, 225.0),
+                "KAKU2" => (240.0, 332.0),
+                "KAKU3" => (216.0, 277.0),
+                "YONROKUBAN" => (127.0, 188.0),
                 _ => return None,
             };
             (width * POINTS_PER_MM, height * POINTS_PER_MM)

@@ -76,3 +76,23 @@ fn choices_from_the_same_queue_survive_partial_media_listings() {
     assert_eq!(catalog.sizes.iter().map(|size| size.key.as_str()).collect::<Vec<_>>(), ["Letter", "oe_card_4x6in"]);
     assert_eq!(catalog.default.as_deref(), Some("oe_card_4x6in"));
 }
+
+#[trial]
+fn legacy_japanese_media_keep_the_driver_keyword_and_physical_size() {
+    let mut catalog = MediaCatalog::default();
+    lpoptions_media("PageSize: B5(ISO) B5(JIS) B6JIS JapaneseDoublePostcard JapaneseEnvelope#3 Kaku#2 Yonroku-Ban Unknown", &mut catalog);
+    let mm = |points: f64| (points / super::POINTS_PER_MM).round() as u32;
+    let sizes: Vec<_> = catalog.sizes.iter().map(|p| (p.key.as_str(), mm(p.width), mm(p.height))).collect();
+    assert_eq!(
+        sizes,
+        [
+            ("B5(ISO)", 176, 250),
+            ("B5(JIS)", 182, 257),
+            ("B6JIS", 128, 182),
+            ("JapaneseDoublePostcard", 148, 200),
+            ("JapaneseEnvelope#3", 120, 235),
+            ("Kaku#2", 240, 332),
+            ("Yonroku-Ban", 127, 188),
+        ]
+    );
+}
