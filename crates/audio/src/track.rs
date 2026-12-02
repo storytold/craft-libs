@@ -48,13 +48,15 @@ enum Inner {
     #[cfg(feature = "ac3-decode")]
     Ac3(Box<ac3::Decoder>, Ac3Packets),
     /// A 7.1 E-AC-3 track: each complete six-block access unit (the independent 5.1 core and its
-    /// dependent rear pair) decodes with the programme decoder. A packet it cannot assemble decodes
+    /// dependent rear pair) decodes with the programme decoder. A unit it cannot assemble decodes
     /// as before, through the core decoder, and its programme is placed in the same eight channels.
     #[cfg(feature = "ac3-decode")]
     Eac3Programme {
         programme: Box<ac3::ProgrammeDecoder>,
         core: Box<ac3::Decoder>,
         shape: Ac3Packets,
+        /// Whether the core decoder took the previous unit, whose overlap the next one continues.
+        core_last: bool,
     },
     #[cfg(feature = "opus-decode")]
     Opus {
@@ -241,6 +243,7 @@ impl TrackDecoder {
                         programme: Box::new(ac3::ProgrammeDecoder::new(ChannelLayout::SURROUND_7_1)),
                         core: Box::default(),
                         shape: Ac3Packets::of(lookahead),
+                        core_last: false,
                     },
                     CodecId::Eac3,
                     h.sample_rate,
@@ -457,31 +460,30 @@ impl TrackDecoder {
                 out
             }
             #[cfg(feature = "ac3-decode")]
-            Inner::Eac3Programme { programme, core, shape } => {
+            Inner::Eac3Programme { programme, core, shape, core_last } => {
                 let mut out: Vec<Vec<f32>> = Vec::new();
-                let mut assembled = true;
                 for unit in eac3_access_units(packet) {
-                    // A unit without its dependent substream cannot be 7.1; leave the programme
-                    // decoder's state alone and decode the packet's core instead.
-                    if !ac3_syncframes(unit).any(|h| h.strmtyp == 1) {
-                        assembled = false;
-                        break;
-                    }
-                    match programme.decode(unit) {
-                        Ok(f) => {
+                    // Each unit decodes on its own: a complete 7.1 unit through the programme
+                    // decoder, any other (for example one without its dependent substream) through
+                    // the core decoder, placed in the same eight channels. A decoder's overlap is
+                    // only valid for the unit right before; on a switch it starts clean.
+                    if ac3_syncframes(unit).any(|h| h.strmtyp == 1) {
+                        if *core_last {
+                            programme.reset();
+                        }
+                        if let Ok(f) = programme.decode(unit) {
                             self.sample_rate = f.sample_rate;
                             append(&mut out, f.channels)?;
-                        }
-                        Err(_) => {
-                            assembled = false;
-                            break;
+                            *core_last = false;
+                            continue;
                         }
                     }
-                }
-                if !assembled {
-                    out.clear();
+                    if !*core_last {
+                        core.reset();
+                    }
+                    *core_last = true;
                     let mut p = 0;
-                    while let Some(rest) = packet.get(p..).filter(|r| !r.is_empty()) {
+                    while let Some(rest) = unit.get(p..).filter(|r| !r.is_empty()) {
                         let f = match core.decode(rest) {
                             Ok(f) => f,
                             Err(e) if out.is_empty() => return Err(e.into()),
@@ -496,6 +498,9 @@ impl TrackDecoder {
                             self.sample_rate = f.header.sample_rate;
                             append(&mut out, into_7_1(f.channels, ac3_layout(&f.header)))?;
                         }
+                    }
+                    if partial {
+                        break;
                     }
                 }
                 let frames = out.first().map_or(0, Vec::len);
@@ -684,9 +689,10 @@ impl TrackDecoder {
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(d, _) => d.reset(),
             #[cfg(feature = "ac3-decode")]
-            Inner::Eac3Programme { programme, core, .. } => {
+            Inner::Eac3Programme { programme, core, core_last, .. } => {
                 programme.reset();
                 core.reset();
+                *core_last = false;
             }
             #[cfg(feature = "opus-decode")]
             Inner::Opus { dec, .. } => dec.reset(),
