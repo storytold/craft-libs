@@ -291,14 +291,19 @@ pub enum WrapWidth {
     Dialog,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
+    /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
+    /// with a line length around it while it fits that room (a form's line of controls that stand beside each other,
+    /// which holds together as one line where a paragraph or a row of options would break). Unbounded.
+    Room,
 }
 
 impl WrapWidth {
-    /// The width the role names in `tokens`.
+    /// The width the role names in `tokens`; unbounded for [`WrapWidth::Room`].
     pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
         match self {
             WrapWidth::Dialog => tokens.size.dialog.wrap,
             WrapWidth::Column => tokens.size.dock.column,
+            WrapWidth::Room => f32::INFINITY,
         }
     }
 }

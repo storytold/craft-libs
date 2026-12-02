@@ -105,7 +105,7 @@ impl BodyHooks<'_> {
         }
         // A container given its width (a resized dialog) leaves its paragraphs the room it has.
         if let Some(wrap) = props.wrap_width.filter(|_| !self.wide()) {
-            scoped.measure = Some(wrap.points(scoped.tokens.tokens()));
+            scoped.measure = Some(wrap.points(scoped.tokens.tokens())).filter(|points| points.is_finite());
         }
     }
 
