@@ -282,7 +282,7 @@ pub struct TimelineToolbar {
 /// `Splitter`.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern, Props)]
-#[pattern(probe(Timeline<'static, EmptySequence>))]
+#[pattern(probe(Timeline<'static, stories::Sequence>))]
 pub struct Timeline<'a, M: TimelineModel> {
     label: Label,
     model: &'a mut M,
@@ -1955,38 +1955,3 @@ pub struct TopStripStyle {
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-
-/// The model of the pattern's registration probe: no tracks. Only the suite registers patterns.
-#[cfg(feature = "suite")]
-struct EmptySequence(crate::time::TimeView);
-
-#[cfg(feature = "suite")]
-impl TimelineModel for EmptySequence {
-    fn duration(&self) -> Tick {
-        Tick::ZERO
-    }
-
-    fn format(&self) -> crate::timecode::TimeFormat {
-        crate::timecode::TimeFormat::timecode(crate::rates::FrameRate::FPS_29_97)
-    }
-
-    fn playhead(&self) -> Tick {
-        Tick::ZERO
-    }
-
-    fn view(&mut self) -> &mut crate::time::TimeView {
-        &mut self.0
-    }
-
-    fn tracks(&self) -> Vec<TrackInfo<'_>> {
-        Vec::new()
-    }
-
-    fn clips(&self, _: TrackId, _: TimeRange) -> Vec<ClipInfo<'_>> {
-        Vec::new()
-    }
-
-    fn selection(&self) -> &[ClipId] {
-        &[]
-    }
-}

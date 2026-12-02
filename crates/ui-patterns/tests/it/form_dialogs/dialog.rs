@@ -360,8 +360,8 @@ fn a_radio_row_before_a_wider_caption_leaves_no_band_over_the_footer() {
 }
 
 /// A form dialog whose fields fill their rows, with a name row, a radio group and a four-line description holding
-/// `description`. Returns the description field's rect and OK's rect.
-fn described(description: &'static str) -> (egui::Rect, egui::Rect) {
+/// `description`. Returns the description field's rect, OK's rect and the passes a frame runs once it has settled.
+fn described(description: &'static str) -> (egui::Rect, egui::Rect, usize) {
     let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Motion"), ("type", "scale"), ("notes", description)])));
     let mut fixture = Fixture::new(move |ui| {
         let options = vec![("scale".to_owned(), Label::from("Scale")), ("none".to_owned(), Label::from("Without keyframes"))];
@@ -377,20 +377,31 @@ fn described(description: &'static str) -> (egui::Rect, egui::Rect) {
     fixture.settle();
     let field = fixture.by_label("Description").expect("the description row has a field").rect;
     let ok = fixture.by_label("OK").expect("the footer has OK").rect;
-    (field, ok)
+    let passes = fixture.frame(Vec::new()).passes();
+    (field, ok, passes)
 }
 
 // A multi-line field that fills its row grows with its text at the width it shows at: the dialog is as tall as the
 // field at that width, so a long description leaves no band above the footer (production's Save Preset has none).
 #[trial]
 fn a_long_multi_line_row_leaves_no_band_over_the_footer() {
-    let (field, ok) = described("Short.");
+    let (field, ok, _) = described("Short.");
     let gap = ok.top() - field.bottom();
     let long = "A long description of this preset that runs well past one line so the multi-line description field has to \
                 wrap and grow or scroll: it keeps going with more words about scale, position and opacity keyframes, the \
                 feel of the move, where it works best, and what it should be paired with.";
-    let (field, ok) = described(long);
+    let (field, ok, _) = described(long);
     assert!(ok.top() - field.bottom() <= gap + 1.0, "no band over the footer: {field:?} {ok:?}, against a gap of {gap}");
+}
+
+// A settled form dialog with a long multi-line description runs one pass a frame: a layout that changes a value it
+// measured every frame asks egui for a rerun each frame, and hides what it paints behind the rerun warning.
+#[trial]
+fn a_settled_dialog_with_a_long_description_runs_one_pass_a_frame() {
+    let long = "A long description of this preset that runs well past one line so the multi-line description field has to \
+                wrap and grow or scroll: it keeps going with more words about scale, position and opacity keyframes.";
+    let (_, _, passes) = described(long);
+    assert_eq!(passes, 1, "a settled dialog asks for no rerun");
 }
 
 /// The notes and whether the dialog answered OK after typing "a", Enter, "b" in a Notes row of `lines` lines.
