@@ -30,6 +30,27 @@ pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
 pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
 
+/// Consumes one keyboard, request or opening arrival at the focused own stop.
+/// Measurement and held, pointer or removal focus do not consume an arrival.
+/// Each pass starts with no event; navigation and requests emit only in the pass that receives them.
+pub fn take_own_arrival(ctx: &Context, id: Id) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::take_own_arrival") || !crate::runtime::frame::in_pass(ctx) {
+        return false;
+    }
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    if focused_stop(ctx) != Some((id, None)) {
+        return false;
+    }
+    with(ctx, |state| {
+        if state.own_arrival == Some((id, None)) {
+            state.own_arrival = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 /// The shape the focus ring takes around a part.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -151,6 +172,10 @@ pub(crate) struct RowGroups {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
+    /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
+    /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
+    pub(crate) tab_all_controls: bool,
+    pub(crate) dialog_tab: TabReach,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -197,6 +222,8 @@ pub(crate) struct State {
     /// The stop focus last moved onto, the frame whose passes see the move, and what moved it there. It stays until focus
     /// moves again: while the stop keeps the focus, it is how the stop got it (`origin`).
     pub(super) arrived: Option<(u64, StopKey, FocusOrigin)>,
+    /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
+    pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
     /// read.
     pub(super) candidates_seen: usize,
@@ -698,6 +725,17 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>) ->
     }
 }
 
+/// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
+/// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
+pub(crate) fn end_scope(ctx: &Context, id: Id) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&id) {
+            scope.closing = true;
+        }
+    });
+}
+
 /// The innermost scope open in the running pass: the scope whose body is being shown.
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
@@ -896,6 +934,13 @@ pub(crate) fn take_request(ctx: &Context, id: Id, request: FocusRequest) {
     apply(ctx, acts);
 }
 
+/// Whether anything holds keyboard focus in the current viewport, including framework components,
+/// their hosted parts and foreign egui widgets. Reads the current focus without consuming an arrival.
+pub fn has_any(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    egui_focus::focused(ctx).is_some()
+}
+
 /// Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of
 /// the stop focus is on. An app asks it of a component it shows, such as whether its document canvas has focus.
 pub fn has(ctx: &Context, id: Id) -> bool {
@@ -962,6 +1007,26 @@ pub fn focused_rec(ctx: &Context) -> Option<StopRec> {
         state.focus_now = focused;
         state.stop_of_focus()
     })
+}
+
+/// The root of the framework text stop focus is on, the IME owner the next begin hook resolves, without noting a focus
+/// read: the IME engine's end hook keeps it for the next input hook. An app's own egui field reads the IME from egui.
+pub(crate) fn text_root(ctx: &Context) -> Option<Id> {
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        state.focus_now = focused;
+        state.stop_of_focus()
+    })
+    .filter(|rec| rec.stop.text && !rec.stop.host)
+    .map(|rec| rec.stop.root)
+}
+
+/// Gives up the focus of this exact registered stop only if it still holds it. The overlay's explicit
+/// opener-Escape blur uses the focus service's usual action path; it cannot clear another member of an arena.
+pub(crate) fn surrender_stop(ctx: &Context, key: StopKey) {
+    if let Some(rec) = focused_rec(ctx).filter(|rec| rec.stop.key() == key) {
+        apply(ctx, vec![Act::Surrender(rec.stop.root)]);
+    }
 }
 
 /// Whether the focus stop is a child of a collection row's roving group.
@@ -1141,6 +1206,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
+        state.own_arrival = None;
         state.awaited = None;
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);

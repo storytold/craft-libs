@@ -511,6 +511,23 @@ fn a_sym_character_round_trips_as_w_sym() {
 }
 
 #[test]
+fn a_tracked_formatting_change_on_a_sym_character_keeps_the_symbol_in_the_formatting_before_it() {
+    // A symbol's font is its `w:sym` element's own (ECMA-376 Part 1 §17.3.3.30): run content,
+    // which the formatting before a tracked change (`w:rPrChange`, §17.13.5.31) has no place
+    // for. A change of the run's font leaves the symbol as it is, so rejecting the change must
+    // too, also after the file is saved and opened again.
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/><w:rPrChange w:id="1" w:author="Reviewer" w:date="2026-11-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:sym w:font="Wingdings" w:char="F0E0"/></w:r></w:p>"#;
+    let d = read_body(body);
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    for doc in [&d, &again] {
+        let now = paras(doc)[0].props_of_char(0);
+        let before = &now.fmt_change.as_deref().expect("the tracked change").old;
+        assert_ne!(before.font, now.font, "the change is still the run's font change");
+        assert_eq!(before.shown_font(), now.shown_font(), "before the change the symbol is shown in its own font too");
+    }
+}
+
+#[test]
 fn hostile_sym_fonts_never_panic() {
     // Built in the model (an XML file couldn't even hold some of these names).
     let huge = "W".repeat(100_000);
@@ -3668,7 +3685,7 @@ const INK_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessi
 const INK_XML: &str = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><context xml:id="ctx"><inkSource xml:id="src"><traceFormat><channel name="X" type="integer" units="cm"/><channel name="Y" type="integer" units="cm"/></traceFormat></inkSource></context><brush xml:id="blue"><brushProperty name="color" value="#2563EB"/><brushProperty name="width" value="0.08" units="cm"/></brush></definitions><trace contextRef="#ctx" brushRef="#blue">0 0, 1 1, 2 0</trace></ink>"##;
 const INK_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/ink/ink1.xml" ContentType="application/inkml+xml"/><Default Extension="png" ContentType="image/png"/></Types>"#;
 
-fn ink_docx(fallback: bool, alias: bool) -> Vec<u8> {
+pub(super) fn ink_docx(fallback: bool, alias: bool) -> Vec<u8> {
     let content = r#"<q:contentPart xmlns:q="http://schemas.microsoft.com/office/word/2010/wordml" r:id="rInk"><q:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></q:xfrm></q:contentPart>"#;
     let drawing = format!(
         r#"<w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/><wp:docPr id="1" name="Study ink"/><a:graphic><a:graphicData uri="{INK_NS}">{content}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
