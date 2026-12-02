@@ -2,7 +2,7 @@
 
 use super::{Select, SelectLook};
 use crate::contract::LabelScheme;
-use crate::contract::{Bind, Entry, Props, Role, Show as _, ShowContainer as _, Sizing, Validity};
+use crate::contract::{Bind, Entry, Live, Props, Role, Show as _, ShowContainer as _, Sizing, Validity};
 use crate::form::{Field, FieldGroup};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Message;
@@ -116,6 +116,15 @@ fn select_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .bind("invalid", 2u8)
         .check(|mode| if *mode == 2 { Validity::Refuse(Message::new("Screen is not available here")) } else { Validity::Ok });
     Select::new("Blend mode", bind, &entries).show(ui).into()
+}
+
+/// A select whose value is written live (`Live::Recording`, a mixer's automation mode while its lane records): the
+/// failure-colour edge, and its node's state says "Recording".
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never, group = "Looks", title = "Recording")]
+fn select_recording(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [Entry::new(0u8, "Read"), Entry::new(1, "Latch"), Entry::new(2, "Touch"), Entry::new(3, "Write")];
+    let live = if *data.value("recording", true) { Live::Recording } else { Live::Idle };
+    Select::new("Automation mode", data.bind("recording mode", 2u8), &entries).live(live).show(ui).into()
 }
 
 /// The select of an app that sets `ChosenOption::Accent` at its root: its open list marks the chosen entry with the

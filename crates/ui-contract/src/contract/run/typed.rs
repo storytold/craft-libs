@@ -171,6 +171,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().fills()
     }
 
+    fn height_follows_width(&self) -> bool {
+        self.comp.get_ref().height_follows_width()
+    }
+
     fn cut_first(&self) -> bool {
         self.comp.get_ref().cut_first()
     }

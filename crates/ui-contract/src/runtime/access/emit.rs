@@ -35,6 +35,8 @@ pub(crate) struct Own<'a> {
     /// A display component describes itself with its tooltip.
     pub display: bool,
     pub flags: Flags,
+    /// The state the node reports in words where no AccessKit state names it: "Recording" (`Live::Recording`).
+    pub state: Option<&'a str>,
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
@@ -342,6 +344,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     };
     write_states(&mut spec, own.flags, own.selected, own.enabled, own.read_only);
     spec.ltr_axis = own.ltr_axis;
+    spec.state = own.state.map(str::to_owned);
     spec.busy |= access.busy;
     if let Some(expanded) = expanded.filter(|_| own.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });

@@ -260,8 +260,11 @@ pub struct Scoped {
     /// so it measures its held children at that width (`run_column`).
     pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
-    /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there. The
-    /// bodies nested inside keep it; a layer or a pane starts without one.
+    /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there, so
+    /// it adds at most this length to the container's width. Once a content-sized column under it settled wider (other
+    /// content made it so), its sweep across that width and its real run raise the length to the column's width, and
+    /// the text lays its lines across the column (`layout::LineBreaks`). The bodies nested inside keep it; a layer or
+    /// a pane starts without one.
     pub(crate) measure: Option<f32>,
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.

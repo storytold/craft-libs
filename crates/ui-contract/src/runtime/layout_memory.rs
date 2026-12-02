@@ -1473,6 +1473,10 @@ pub(crate) mod guard {
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
         (
+            "layout::body::LineBreaks",
+            "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
+        ),
+        (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",
         ),

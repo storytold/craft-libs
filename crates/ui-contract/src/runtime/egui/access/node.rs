@@ -87,6 +87,8 @@ pub(crate) struct NodeSpec {
     pub selected: Option<bool>,
     pub invalid: bool,
     pub busy: bool,
+    /// A state no AccessKit flag names, in words (AccessKit's state description).
+    pub state: Option<String>,
     pub disabled: bool,
     pub read_only: bool,
     pub required: bool,
@@ -134,6 +136,7 @@ impl NodeSpec {
             selected: None,
             invalid: false,
             busy: false,
+            state: None,
             disabled: false,
             read_only: false,
             required: false,
@@ -292,6 +295,9 @@ fn write_states(node: &mut accesskit::Node, spec: &NodeSpec) {
     }
     if spec.invalid {
         node.set_invalid(accesskit::Invalid::True);
+    }
+    if let Some(state) = &spec.state {
+        node.set_state_description(state.clone());
     }
     if spec.ltr_axis {
         node.set_text_direction(accesskit::TextDirection::LeftToRight);
