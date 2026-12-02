@@ -173,12 +173,12 @@ fn check_portable_copy_ancestors(root: &Path, spec: &AppProfileSpec) -> Result<(
                 && let Some(parent) = dir.parent()
             {
                 let path = parent.join(marker);
-                if path.is_file() {
+                if path.exists() {
                     return Err(ProfileError::PortableModeUnsupported { marker, path });
                 }
             }
             let path = dir.join(marker);
-            if !path.is_file() {
+            if !path.exists() {
                 continue;
             }
             if policy.marker_in_ancestors || (policy.marker_at_root && dir == root) {
