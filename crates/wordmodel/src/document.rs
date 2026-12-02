@@ -897,10 +897,12 @@ impl Document {
     }
 
     /// Ranges that stay editable while the document is protected (Restrict Editing exceptions),
-    /// in document order across every story: the [`InlineObject::PermStart`]'s id, group,
-    /// editor and columns, its start (just after the marker) and its end (at the matching
-    /// [`InlineObject::PermEnd`]: the first end with its id after it, in the same story; with
-    /// several open, the latest closes first).
+    /// in document order across the body and the document's parts (headers, footers, notes,
+    /// comments, text boxes), but not its glossary entries or its notes' separators and
+    /// continuation notices: the [`InlineObject::PermStart`]'s id, group, editor and columns, its
+    /// start (just after the marker) and its end (at the matching [`InlineObject::PermEnd`]: the
+    /// first end with its id after it, in the same story; with several open, the latest closes
+    /// first).
     ///
     /// Only matched pairs are ranges. A start that never ends (its end deleted, or moved before
     /// it), an end nothing opened and a pair split across stories are orphans: they stay in the
