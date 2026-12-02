@@ -20,7 +20,7 @@ use crate::units::{int, measure, u32_of};
 use crate::xml::{El, Node};
 use craft_wordmodel::wordart::TextWarp;
 pub(crate) use perms::MAX_COLUMN_CHECKS;
-use perms::{ColumnRange, PermPairs, TableFrame};
+use perms::{ColumnRange, Held, PermPairs, TableFrame};
 
 mod blocks;
 mod drawing;
@@ -47,6 +47,37 @@ const MAX_VML_GROUP_DEPTH: usize = 8;
 const MAX_INSTR: usize = 2 * 1024 * 1024;
 /// Longest legacy form field definition (`w:ffData`) we keep.
 const MAX_FORM: usize = 64 * 1024;
+
+/// What placing the range markers read in tables' structure, and checking the ranges limited to
+/// columns, looks at: counted in test builds only, by what it is, so that the tests in `perms`
+/// can check it grows no faster than a file does.
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    thread_local! {
+        static LOOKED: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    /// What this thread has looked at since the last call, by what it is.
+    pub fn take() -> BTreeMap<&'static str, u64> {
+        LOOKED.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+
+    pub(super) fn add(what: &'static str, n: usize) {
+        LOOKED.with(|l| *l.borrow_mut().entry(what).or_default() += n as u64);
+    }
+}
+
+/// Counts `n` of `what` looked at (see [`work`]); nothing outside test builds.
+#[inline]
+fn looked(what: &'static str, n: usize) {
+    #[cfg(test)]
+    work::add(what, n);
+    #[cfg(not(test))]
+    let _ = (what, n);
+}
 
 /// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers).
 #[derive(Clone, Default)]
@@ -114,6 +145,9 @@ pub struct StoryCtx {
     fields: Vec<FieldState>,
     ignored_begins: usize,
     pending: Vec<InlineObject>,
+    /// Starts of ranges limited to columns that a table has passed, waiting before `pending` for
+    /// the next paragraph at their own level (see [`Reader::hold_column_starts`]).
+    held: Held,
     /// Text-box nesting depth.
     pub story_depth: usize,
     /// Reading a header or footer (not a text box inside one): where Word keeps its watermark.
@@ -138,6 +172,7 @@ impl StoryCtx {
             fields: Vec::new(),
             ignored_begins: 0,
             pending: Vec::new(),
+            held: Held::default(),
             story_depth: 0,
             in_hf: false,
             in_cell: false,

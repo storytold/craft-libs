@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use craft_wordmodel::walk::{each_para, each_para_mut};
 
-use super::{Arc, Block, Blocks, El, InlineObject, Reader, StoryCtx, Table, children_of_choice};
+use super::{Arc, Block, Blocks, El, InlineObject, Reader, StoryCtx, Table, children_of_choice, looked};
 
 /// Most permission markers one story's pairing takes in; later ones are dropped when read.
 const MAX_MARKS: usize = 200_000;
@@ -129,13 +129,37 @@ pub struct TableFrame {
     /// Where the reader is among the rows the file gives it: `2k` before row `k` (between rows,
     /// or before the first), `2k + 1` in row `k`.
     pub at: usize,
-    /// A column range started in it: its rows' grids are kept ([`RowGrid`]).
-    pub columns: bool,
+    /// The column ranges started in it, by the model id of their start, in the order read: with
+    /// any, its rows' grids are kept ([`RowGrid`]), and its own are all it checks.
+    pub ranges: Vec<u32>,
+    /// Its first cell has taken the markers waiting before it ([`Reader::hold_column_starts`]).
+    pub opened: bool,
 }
 
 impl TableFrame {
     pub fn new(number: u32) -> TableFrame {
-        TableFrame { number, at: 0, columns: false }
+        TableFrame { number, at: 0, ranges: Vec::new(), opened: false }
+    }
+}
+
+/// The starts of ranges limited to columns that a table has passed, each with any end of its own
+/// read after it, waiting for the next paragraph at their own level (a story's, or a cell's): see
+/// [`Reader::hold_column_starts`]. `starts`: their ids.
+#[derive(Default)]
+pub struct Held {
+    markers: Vec<InlineObject>,
+    starts: HashSet<u32>,
+}
+
+impl Held {
+    pub fn is_empty(&self) -> bool {
+        self.markers.is_empty()
+    }
+
+    /// The markers, for a paragraph to take.
+    pub fn take(&mut self) -> Vec<InlineObject> {
+        self.starts.clear();
+        std::mem::take(&mut self.markers)
     }
 }
 
@@ -216,7 +240,7 @@ impl Reader<'_> {
         if let Some(cols) = cols {
             let frame = sc.open_tables.last_mut();
             let (table, from) = frame.map_or((None, 0), |f| {
-                f.columns = true;
+                f.ranges.push(n);
                 (Some(f.number), f.at / 2)
             });
             sc.columns.insert(n, ColumnRange { cols, table, from, to: None });
@@ -316,38 +340,74 @@ impl Reader<'_> {
         }
     }
 
-    /// When table `number` is read (`table`; `None` when it kept no row): each column range that
-    /// started in it keeps its columns only while they authorise, in the model, the cells they
-    /// authorise in the file that the reader kept (see [`ColumnRange`]), in the same rows, and
-    /// name columns the table has exactly when they did in the file. The reader cuts rows, cells
-    /// and columns past its limits, and spans and `w:gridBefore` with them, which moves cells to
-    /// other columns. Failing that, the range takes the columns that authorise exactly those
-    /// cells, when there are such; otherwise it is dropped, start and end. It is dropped too when
-    /// its start isn't in one of the table's own cells, or its end is in the table when it wasn't
-    /// in the file, or the other way round, or before its start.
-    pub(super) fn check_columns(&mut self, sc: &mut StoryCtx, number: u32, table: Option<&mut Table>, grids: &Grids) {
-        let mut ids: Vec<u32> = sc.columns.iter().filter(|(_, r)| r.table == Some(number)).map(|(id, _)| *id).collect();
+    /// The first cell of a table is about to take the markers waiting before the table (at the
+    /// table's own level). The starts of ranges limited to columns among them stay out of it: their
+    /// columns name the table they were read in (or none, read before a table at a story's own
+    /// level), not this one. They wait on, each with any end of its own read after it, for the
+    /// next paragraph at their own level ([`StoryCtx::held`], which any end read later of a start
+    /// it holds joins too); the other markers keep their place in the text, and the cell takes
+    /// them. Each waiting marker is looked at once here, by the first table it reaches that keeps
+    /// a cell: those held wait apart, and the cell takes the rest.
+    pub(super) fn hold_column_starts(&mut self, sc: &mut StoryCtx) {
+        looked("markers waiting before tables", sc.pending.len());
+        if sc.pending.is_empty() {
+            return;
+        }
+        let mut rest = Vec::with_capacity(sc.pending.len());
+        for o in std::mem::take(&mut sc.pending) {
+            let hold = match &o {
+                InlineObject::PermStart { id, cols: Some(_), .. } => {
+                    self.relocated_perms.insert(*id);
+                    sc.held.starts.insert(*id);
+                    true
+                }
+                InlineObject::PermEnd { id } => sc.held.starts.contains(id),
+                _ => false,
+            };
+            if hold { sc.held.markers.push(o) } else { rest.push(o) }
+        }
+        sc.pending = rest;
+    }
+
+    /// When a table is read (`table`; `None` when it kept no row): each column range that started
+    /// in it (`ids`, its [`TableFrame::ranges`]) keeps its columns only while they authorise, in
+    /// the model, the cells they authorise in the file that the reader kept (see
+    /// [`ColumnRange`]), in the same rows, and name columns the table has exactly when they did in
+    /// the file. The reader cuts rows, cells and columns past its limits, and spans and
+    /// `w:gridBefore` with them, which moves cells to other columns. Failing that, the range takes
+    /// the columns that authorise exactly those cells, when there are such; otherwise it is
+    /// dropped, start and end. It is dropped too when its start isn't in one of the table's own
+    /// cells, or its end is in the table when it wasn't in the file, or the other way round, or
+    /// before its start. One pass over the table finds the markers, and one gives the starts their
+    /// new columns; the table's width is worked out once.
+    pub(super) fn check_columns(&mut self, sc: &StoryCtx, ids: &[u32], table: Option<&mut Table>, grids: &Grids) {
+        looked("column ranges checked", ids.len());
         if ids.is_empty() {
             return;
         }
-        ids.sort_unstable();
         let Some(table) = table else {
             self.perms_dropped.extend(ids);
             return;
         };
         let wanted: HashSet<u32> = ids.iter().copied().collect();
         let found = markers_in(table, &wanted);
-        for id in ids {
+        looked("cells measured for a table's width", table.rows.iter().map(|r| r.cells.len() + 1).sum());
+        let width = table.cols() as u64;
+        let mut new_cols = HashMap::new();
+        for &id in ids {
             let Some(range) = sc.columns.get(&id) else { continue };
             let [start, end] = found.get(&id).copied().unwrap_or([None, None]);
-            match column_verdict(table, grids, range, start, end, &mut self.column_checks) {
+            match column_verdict(table, grids, width, range, start, end, &mut self.column_checks) {
                 Verdict::Keep => {}
-                Verdict::Cols(cols) => set_cols(table, id, cols),
+                Verdict::Cols(cols) => {
+                    new_cols.insert(id, cols);
+                }
                 Verdict::Drop => {
                     self.perms_dropped.insert(id);
                 }
             }
         }
+        set_cols(table, &new_cols);
     }
 }
 
@@ -355,11 +415,13 @@ fn is_perm_of(o: &InlineObject, ids: &HashSet<u32>) -> bool {
     matches!(o, InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } if ids.contains(id))
 }
 
-/// See [`Reader::check_columns`]. `start` and `end`: where the range's markers are in the table,
-/// as (row, place in document order), the start in one of its cells' own paragraphs.
+/// See [`Reader::check_columns`]. `width`: the table's columns in the model ([`Table::cols`]).
+/// `start` and `end`: where the range's markers are in the table, as (row, place in document
+/// order), the start in one of its cells' own paragraphs.
 fn column_verdict(
     table: &Table,
     grids: &Grids,
+    width: u64,
     range: &ColumnRange,
     start: Option<(usize, usize)>,
     end: Option<(usize, usize)>,
@@ -378,7 +440,7 @@ fn column_verdict(
     let (Some(want), Some(got)) = (want, model_cells(table, start_row, end_row, range.cols, budget)) else { return Verdict::Drop };
     let [a, b] = range.cols;
     let names = |cols: u64| a <= b && u64::from(b) < cols;
-    if got == want && names(grids.file_cols) == names(table.cols() as u64) {
+    if got == want && names(grids.file_cols) == names(width) {
         return Verdict::Keep;
     }
     let edges = want.iter().filter_map(|&(i, j)| {
@@ -404,10 +466,13 @@ fn inside(g: u64, span: u64, [a, b]: [u32; 2]) -> bool {
 }
 
 /// The cells a range over columns `cols` authorises in the file's rows `from..=to`, as the file
-/// grids them, that the reader kept: as (row, cell) in the model. `None` past the budget.
+/// grids them, that the reader kept: as (row, cell) in the model. `None` past the budget. The
+/// rows are in the file's order, so only those from `from` to `to` are looked at.
 fn file_cells(grids: &Grids, from: usize, to: usize, cols: [u32; 2], budget: &mut usize) -> Option<BTreeSet<(usize, usize)>> {
     let mut out = BTreeSet::new();
-    for row in grids.rows.iter().filter(|r| (from..=to).contains(&r.file)) {
+    let first = grids.rows.partition_point(|r| r.file < from);
+    for row in grids.rows.get(first..).unwrap_or_default().iter().take_while(|r| r.file <= to) {
+        looked("file rows checked", 1);
         *budget = budget.checked_sub(row.kept_cells.len())?;
         for (j, c) in row.kept_cells.iter().enumerate() {
             if row.cells.get(*c).is_some_and(|&(g, span)| inside(g, span, cols)) {
@@ -459,33 +524,40 @@ fn markers_in(table: &Table, ids: &HashSet<u32>) -> HashMap<u32, [Option<(usize,
     out
 }
 
-/// Give range `id`'s start, in one of `table`'s cells' own paragraphs, the columns `cols`.
-fn set_cols(table: &mut Table, id: u32, cols: [u32; 2]) {
-    let mine = |o: &InlineObject| matches!(o, InlineObject::PermStart { id: x, .. } if *x == id);
+/// Give each range in `new_cols` its new columns, at its start in one of `table`'s cells' own
+/// paragraphs: one pass over them.
+fn set_cols(table: &mut Table, new_cols: &HashMap<u32, [u32; 2]>) {
+    if new_cols.is_empty() {
+        return;
+    }
+    let mine = |o: &InlineObject| matches!(o, InlineObject::PermStart { id, .. } if new_cols.contains_key(id));
     for b in table.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.blocks.iter_mut()) {
+        looked("cell blocks searched for starts", 1);
         if !matches!(&**b, Block::Para(p) if p.objects.iter().any(mine)) {
             continue;
         }
         if let Block::Para(p) = Arc::make_mut(b) {
-            for o in p.objects.iter_mut().filter(|o| mine(o)) {
-                if let InlineObject::PermStart { cols: c, .. } = o {
-                    *c = Some(cols);
+            for o in &mut p.objects {
+                if let InlineObject::PermStart { id, cols, .. } = o
+                    && let Some(new) = new_cols.get(id)
+                {
+                    *cols = Some(*new);
                 }
             }
             p.touch();
         }
-        return;
     }
 }
 
-/// Whether a permission marker waiting in `sc.pending` is of a range limited to columns: its start,
-/// or the end of one read.
+/// Whether a permission marker waiting for the next paragraph is of a range limited to columns:
+/// its start, or the end of one read.
 pub(super) fn column_marker_waits(sc: &StoryCtx) -> bool {
-    sc.pending.iter().any(|o| match o {
-        InlineObject::PermStart { cols, .. } => cols.is_some(),
-        InlineObject::PermEnd { id } => sc.columns.contains_key(id),
-        _ => false,
-    })
+    !sc.held.is_empty()
+        || sc.pending.iter().any(|o| match o {
+            InlineObject::PermStart { cols, .. } => cols.is_some(),
+            InlineObject::PermEnd { id } => sc.columns.contains_key(id),
+            _ => false,
+        })
 }
 
 /// A permission range's table columns (`w:colFirst`, `w:colLast`, ECMA-376-1:2016 §17.13.7.2),
@@ -505,4 +577,146 @@ fn perm_cols(e: &El) -> Result<Option<[u32; 2]>, ()> {
         (Some(one), None) | (None, Some(one)) => Some([one, one]),
         (None, None) => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! What placing the range markers read in tables' structure and checking the ranges limited to
+    //! columns look at ([`super::super::work`]) grows no faster than the file: each test reads a
+    //! file of a shape that once made some of it grow with the square of its size, at two sizes,
+    //! and doubling the shape may at most double each kind of work.
+
+    use std::collections::BTreeMap;
+    use std::io::Write;
+
+    use super::super::work;
+
+    const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+    /// A package whose body is `body`, with a comment (`w:id` 0) for comment markers to name.
+    fn package(body: &str) -> Vec<u8> {
+        let rels =
+            |inner: &str| format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{inner}</Relationships>"#);
+        let rel = |ty: &str, target: &str| {
+            format!(r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#)
+        };
+        let files = [
+            ("_rels/.rels", rels(&rel("officeDocument", "word/document.xml"))),
+            ("word/document.xml", format!("<w:document {W_NS}><w:body>{body}</w:body></w:document>")),
+            ("word/_rels/document.xml.rels", rels(&rel("comments", "comments.xml"))),
+            ("word/comments.xml", format!(r#"<w:comments {W_NS}><w:comment w:id="0" w:author="A"><w:p/></w:comment></w:comments>"#)),
+        ];
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in files {
+            zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(text.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    fn cell(word: &str) -> String {
+        format!("<w:tc><w:p><w:r><w:t>{word}</w:t></w:r></w:p></w:tc>")
+    }
+
+    fn table(cols: usize, rows: &str) -> String {
+        format!(r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>"#, r#"<w:gridCol w:w="400"/>"#.repeat(cols))
+    }
+
+    /// A start of a range limited to column `col`.
+    fn column_start(id: usize, col: usize) -> String {
+        format!(r#"<w:permStart w:id="{id}" w:ed="e{id}" w:colFirst="{col}" w:colLast="{col}"/>"#)
+    }
+
+    /// What reading `body` looks at, by kind, and the permission ranges it reads.
+    fn read(body: &str) -> (BTreeMap<&'static str, u64>, usize) {
+        work::take();
+        let d = crate::read(&package(body)).unwrap();
+        (work::take(), d.perm_ranges().len())
+    }
+
+    /// Reads `shape(n)` for two sizes: it gives `ranges(n)` permission ranges, looks at no fewer
+    /// than `n` of each of `kinds`, and doubling `n` at most doubles each kind of work.
+    fn grows_linearly(shape: impl Fn(usize) -> String, ranges: impl Fn(usize) -> usize, kinds: &[&str]) {
+        const N: usize = 300;
+        let ((small, a), (big, b)) = (read(&shape(N)), read(&shape(2 * N)));
+        eprintln!("looked at for {N}: {small:?}\nfor {}: {big:?}", 2 * N);
+        assert_eq!((a, b), (ranges(N), ranges(2 * N)), "the ranges read");
+        let mut problems = Vec::new();
+        for kind in kinds {
+            if small.get(kind).copied().unwrap_or(0) < N as u64 {
+                problems.push(format!("{kind}: {:?} looked at for {N}, the shape no longer reaches it", small.get(kind)));
+            }
+        }
+        for (kind, &n) in &big {
+            let m = small.get(kind).copied().unwrap_or(0);
+            if n > 2 * m + 16 {
+                problems.push(format!("{kind}: {m} looked at for {N}, {n} for {}", 2 * N));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Comment starts between rows with no cells, after a waiting permission range: each row
+    /// looks at the markers read since the row before, not at all those still waiting.
+    #[test]
+    fn markers_waiting_through_rows_with_no_cells_are_looked_at_once() {
+        let shape = |n: usize| {
+            let rows = r#"<w:commentRangeStart w:id="0"/><w:tr/>"#.repeat(n);
+            let waiting = r#"<w:permStart w:id="9" w:ed="pair"/><w:permEnd w:id="9"/>"#;
+            let rows = format!("<w:tr>{}</w:tr>{waiting}{rows}<w:tr>{}</w:tr>", cell("a"), cell("b"));
+            format!(r#"{}<w:p><w:r><w:t>after</w:t></w:r><w:commentRangeEnd w:id="0"/></w:p>"#, table(1, &rows))
+        };
+        grows_linearly(shape, |_| 1, &["markers waiting between rows"]);
+    }
+
+    /// One table after another, each with a range limited to its column: each checks its own.
+    #[test]
+    fn each_table_checks_only_its_own_column_ranges() {
+        let shape = |n: usize| {
+            (0..n).map(|i| table(1, &format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), cell("x"))) + "<w:p/>").collect()
+        };
+        grows_linearly(shape, |n| n, &["column ranges checked"]);
+    }
+
+    /// A range limited to the first column in each row of a table of eight: the table's width is
+    /// worked out once, and each range looks at its own rows.
+    #[test]
+    fn a_table_with_a_column_range_in_each_row_is_measured_once() {
+        let shape = |n: usize| {
+            let row = |i| {
+                format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), (0..8).map(|c| cell(&format!("c{c}"))).collect::<String>())
+            };
+            table(8, &(0..n).map(row).collect::<String>()) + "<w:p/>"
+        };
+        grows_linearly(shape, |n| n, &["cells measured for a table's width", "file rows checked"]);
+    }
+
+    /// Rows whose one cell `w:gridBefore` moves from column 64 to 63, each with a range over it:
+    /// every range takes column 63, in one pass over the table.
+    #[test]
+    fn column_ranges_moved_with_their_cells_are_rewritten_in_one_pass() {
+        let shape = |n: usize| {
+            let row =
+                |i| format!(r#"<w:tr><w:trPr><w:gridBefore w:val="64"/></w:trPr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 64), cell("x"));
+            table(65, &(0..n).map(row).collect::<String>()) + "<w:p/>"
+        };
+        grows_linearly(shape, |n| n, &["cell blocks searched for starts"]);
+    }
+
+    /// A range limited to columns that starts before many tables that keep no row, each after a
+    /// comment start: the markers waiting before them are looked at once, by the table that keeps
+    /// a cell.
+    #[test]
+    fn markers_waiting_past_tables_with_no_rows_are_looked_at_once() {
+        let shape = |n: usize| {
+            let empty = format!(r#"<w:commentRangeStart w:id="0"/>{}"#, table(1, ""));
+            let last = table(1, &format!("<w:tr>{}</w:tr>", cell("kept")));
+            format!(
+                r#"{}{}{last}<w:p><w:r><w:t>after</w:t></w:r><w:permEnd w:id="1"/><w:commentRangeEnd w:id="0"/></w:p>"#,
+                column_start(1, 0),
+                empty.repeat(n)
+            )
+        };
+        grows_linearly(shape, |_| 1, &["markers waiting before tables"]);
+    }
 }
