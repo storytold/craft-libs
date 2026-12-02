@@ -63,8 +63,10 @@ craft-pdf = { workspace = true, features = ["content"] }
 # PrintCapabilities (winprint.rs#3, storytold/pdfcraft#2430). Pinned to an immutable revision;
 # review before bumping. The settings chosen in a driver's own dialog become a ticket through
 # `PrintTicket::from_dev_mode` (winprint.rs#24, pinned at its merge commit on winprint.rs's
-# `main`).
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "8ae097ef941b432b0e7671b1ec3a506800e65e57", default-features = false }
+# `main`). A driver that does not render XPS (v3) gets each page's fonts in that page and
+# rasterizes at no more than 300 dpi, and `max_render_dpi` caps the dpi pages are drawn at
+# (storytold/winprint.rs#31, #4864).
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "eb3383e2914b331451b2a8a5828493aca90eb5eb", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.
