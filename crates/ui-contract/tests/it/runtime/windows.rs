@@ -5,7 +5,7 @@
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
 //! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, that
 //! it closes after its timeout, the placement of a minimized window, the root frame decided again, a held close, `act`,
-//! and a hosted window's Control-click and window-input policy.
+//! a hosted window's Control-click and window-input policy, and the shown windows under a desktop point.
 
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
@@ -1387,6 +1387,48 @@ fn a_window_on_the_second_of_two_monitors_reports_that_monitor_and_its_scale() {
     let host = WindowHost::of(&windows.ctx);
     assert_eq!(host.monitor_of(id).map(|monitor| monitor.key), Some(second.key), "the window is on the second monitor");
     assert_eq!(host.facts(id).and_then(|facts| facts.scale), Some(second.scale), "the window takes the second monitor's scale");
+}
+
+/// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
+/// state hides it (under the main window's modal) or the window is minimized, the main window is the one under that
+/// point, and the palette's window is not listed.
+#[trial]
+fn a_hidden_or_minimized_window_is_under_no_point() {
+    let windows = Windows::new();
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+    let frame = |modal: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+            });
+            if modal {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            }
+        })
+    };
+    let (id, _) = builder_titled(&frame(false), "tool");
+    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    let host = WindowHost::of(&windows.ctx);
+    let under = |modal: bool| {
+        for _ in 0..3 {
+            frame(modal);
+        }
+        let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
+        (host.viewport_at(point), host.viewports_at(point).contains(&id))
+    };
+    assert_eq!(under(false), (Some(id), true), "the shown palette is under its own center");
+    let shown = windows.facts(id);
+    assert!(
+        shown.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
+        "the palette lies over the main window: {shown:?}"
+    );
+    assert_eq!(under(true), (Some(ViewportId::ROOT), false), "the palette hidden under the modal: the main window is under the point");
+    assert_eq!(under(false), (Some(id), true), "the modal closed: the palette is under the point again");
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
+    assert_eq!(under(false), (Some(ViewportId::ROOT), false), "the palette minimized: the main window is under the point");
 }
 
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland

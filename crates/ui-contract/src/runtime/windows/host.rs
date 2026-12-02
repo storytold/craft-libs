@@ -428,19 +428,23 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.kind.is_some()).then_some(viewport)
     }
 
-    /// The window under the desktop point `at`: where windows overlap, the focused one, else the one focused last,
-    /// else the smallest.
+    /// The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused
+    /// last, else the smallest.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
 
-    /// The windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]).
+    /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
+    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
+            .filter(|(viewport, _)| {
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.hidden || record.awaiting_first_paint).unwrap_or(false)
+            })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
-            .filter(|(_, facts)| facts.outer.unwrap_or(facts.inner).contains(at))
+            .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
             .collect();
         let area = |facts: &WindowFacts| {
             let rect = facts.outer.unwrap_or(facts.inner);
