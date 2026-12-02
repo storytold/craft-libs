@@ -261,7 +261,7 @@ impl Stream {
                 b"H264" | b"X264" | b"AVC1" | b"DAVC" | b"VSSH" => Id::H264,
                 b"HEVC" | b"H265" | b"HEV1" | b"HVC1" | b"X265" => Id::Hevc,
                 b"DIVX" | b"DX50" | b"XVID" | b"FMP4" | b"MP4V" | b"M4S2" | b"3IV2" => Id::Mpeg4Video,
-                b"H263" | b"s263" => Id::H263,
+                b"H263" | b"S263" => Id::H263,
                 b"MPG2" | b"MPEG" | b"MPG1" => Id::Mpeg2Video,
                 b"FFV1" => Id::Ffv1,
                 b"VP80" => Id::Vp8,
