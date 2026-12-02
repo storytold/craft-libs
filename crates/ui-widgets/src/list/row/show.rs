@@ -59,7 +59,7 @@ pub(super) fn named(pattern: &Label, row: &str) -> String {
 impl Component for ListRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::None];
+    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::HEADING, Role::None];
     type Style = ListRowStyle;
     type Output = RowOutput;
 
@@ -232,12 +232,12 @@ impl Component for ListRow<'_> {
     }
 
     fn sense(&self) -> Sense {
-        if self.spacer || self.rule_head { Sense::empty() } else { Sense::CLICK | Sense::FOCUS }
+        if self.spacer || self.rule_head || self.caption_head { Sense::empty() } else { Sense::CLICK | Sense::FOCUS }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         self.record_toggle_names(cx);
-        if self.spacer || self.rule_head {
+        if self.spacer || self.rule_head || self.caption_head {
             return;
         }
         self.adopt_facts(&cx.env, cx.resolved.id);
@@ -462,6 +462,9 @@ impl Component for ListRow<'_> {
         if self.spacer {
             access.name(Name::Decorative);
             return;
+        }
+        if self.caption_head {
+            access.role(Role::HEADING);
         }
         let words = cx.words::<ListWords>();
         let label = cx.resolved.label;
