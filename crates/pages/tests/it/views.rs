@@ -2988,3 +2988,44 @@ fn full_screen_shows_no_scroll_bars() {
     assert!(bars(false), "the view shows its scroll bars by default");
     assert!(!bars(true), "full screen shows none");
 }
+
+/// On the frame a wheel zoom lands, the pasteboard fills each page where its picture is placed, not where the
+/// previous frame's view put it.
+#[trial]
+fn a_wheel_zoom_frame_fills_each_page_where_its_picture_is_placed() {
+    let mut navigation = NavigationOptions::default();
+    navigation.wheel = craft_ui::canvas::WheelScheme::Document;
+    let start = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 1.0;
+    });
+    let Rig { mut fixture, out, .. } = rig_over(DemoPages::new(3), start, navigation, true);
+    fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::NONE);
+    fixture.frame(vec![egui::Event::PointerMoved(pos2(450.0, 300.0))]).settle();
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    fixture.frame(vec![egui::Event::ModifiersChanged(ctrl)]);
+    let notch = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        modifiers: ctrl,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    let shapes = fixture.frame_shapes_with(vec![notch]);
+    let paper: Vec<egui::Rect> = shapes
+        .iter()
+        .filter(|shape| match shape {
+            egui::Shape::Rect(rect) => rect.fill == PAPER.0,
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == PAPER.0),
+            _ => false,
+        })
+        .map(|shape| shape.visual_bounding_rect())
+        .collect();
+    let pages: Vec<egui::Rect> = out.borrow().pages.iter().map(|page| page.rect).collect();
+    assert!(!pages.is_empty(), "the zoom leaves a page showing");
+    for page in &pages {
+        let on_page =
+            paper.iter().filter(|fill| (fill.min - page.min).abs().max_elem() < 1.0 && (fill.max - page.max).abs().max_elem() < 1.0).count();
+        assert!(on_page >= 2, "{page:?} is filled {on_page} times where it is placed: the paper fills are {paper:?}");
+    }
+}
