@@ -359,20 +359,6 @@ impl Header {
             .sum()
     }
 
-    /// The least width the columns take together: a fixed column its width, an uncapped `Content` column its widest
-    /// cell, every other column its least width.
-    pub(super) fn least_width(&self) -> f32 {
-        self.specs
-            .iter()
-            .zip(&self.content)
-            .map(|(spec, wide)| match self.width_of(spec) {
-                ColumnWidth::Fixed(width) => width,
-                ColumnWidth::Content if spec.max_share.is_none() => wide.max(self.min),
-                _ => self.min,
-            })
-            .sum()
-    }
-
     /// Whether the collection declares columns.
     pub(super) fn has_columns(&self) -> bool {
         !self.specs.is_empty()
