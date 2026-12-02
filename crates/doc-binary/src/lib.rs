@@ -934,8 +934,9 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
     props
 }
 
-/// Emit a finished field: HYPERLINK keeps its result text as a linked run; every other
-/// field becomes one inline object with its cached result.
+/// Emit a finished field: HYPERLINK keeps its result text as a linked run; a field with a tracked
+/// change inside its result becomes a range around the result's runs; every other field becomes
+/// one inline object with its cached result.
 ///
 /// The target is copied once per run of equally formatted result text, not per character,
 /// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
@@ -945,26 +946,44 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     let result = f.sep.unwrap_or_default();
     if let Some(target) = hyperlink_target(&instr) {
         let cost = target.len() as u64;
-        let mut chars = result.text.chars();
-        for (len, props) in result.runs {
-            let mut linked = props;
+        push_result(pb, result, |props| {
             if work.charge(cost, Cost::LinkTarget) {
-                linked.link = Some(target.clone());
+                props.link = Some(target.clone());
             }
-            let mut left = len;
-            let Some(first) = chars.next() else { break };
-            pb.push(first, linked);
-            left = left.saturating_sub(first.len_utf8());
-            while left > 0 {
-                let Some(c) = chars.next() else { break };
-                pb.extend(c);
-                left = left.saturating_sub(c.len_utf8());
-            }
-        }
+        });
+        return;
+    }
+    // A cached text result has one revision at most, so a change the field itself isn't part of
+    // needs the result's own runs. An object character in the text would pair with the wrong
+    // object, so such a result stays cached text.
+    let marks = (f.anchor.ins, f.anchor.del);
+    if result.runs.iter().any(|(_, p)| (p.ins, p.del) != marks) && !result.text.contains('\u{FFFC}') {
+        pb.push('\u{FFFC}', f.anchor.clone());
+        pb.objects.push(InlineObject::FieldStart { instr, locked: false, dirty: false });
+        push_result(pb, result, |_| {});
+        pb.push('\u{FFFC}', f.anchor);
+        pb.objects.push(InlineObject::FieldEnd);
         return;
     }
     pb.push('\u{FFFC}', f.anchor);
     pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+}
+
+/// Append a field's result to the paragraph, run by run, each run's formatting first passed to
+/// `adjust`.
+fn push_result(pb: &mut ParaBuild, result: FieldResult, mut adjust: impl FnMut(&mut CharProps)) {
+    let mut chars = result.text.chars();
+    for (len, mut props) in result.runs {
+        adjust(&mut props);
+        let Some(first) = chars.next() else { break };
+        pb.push(first, props);
+        let mut left = len.saturating_sub(first.len_utf8());
+        while left > 0 {
+            let Some(c) = chars.next() else { break };
+            pb.extend(c);
+            left = left.saturating_sub(c.len_utf8());
+        }
+    }
 }
 
 /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.

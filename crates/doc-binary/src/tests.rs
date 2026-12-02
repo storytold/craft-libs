@@ -2952,6 +2952,39 @@ fn a_large_prc_is_scanned_for_revision_marks_once() {
     }
 }
 
+/// A tracked change inside a field's result was lost: the result became plain cached text. Such a
+/// field is a range around its runs, and a save keeps it so; an unchanged field stays one object.
+#[test]
+fn tracked_changes_inside_a_field_result_survive() {
+    use craft_wordmodel::para::InlineObject;
+    let del = grpprl(&[(0x0800, &[0x01])]);
+    let ins = grpprl(&[(0x0801, &[0x01])]);
+    let spec = RichSpec {
+        text: "Date \u{13} DATE \u{14}OLDNEW\u{15} \u{13}PAGE\u{14}3\u{15}\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        // "OLD" deleted, "NEW" inserted; the field characters and the PAGE field plain.
+        chpx_runs: vec![(0, Vec::new()), (13, del), (16, ins), (19, Vec::new())],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let first = read(&rich_doc(&spec)).expect("opens");
+    let saved = read(&crate::write(&first).expect("saves")).expect("reopens");
+    for doc in [first, saved] {
+        let p = para0(&doc);
+        assert_eq!(p.text, "Date \u{FFFC}OLDNEW\u{FFFC} \u{FFFC}");
+        assert!(
+            matches!(p.objects.as_slice(), [InlineObject::FieldStart { instr, .. }, InlineObject::FieldEnd, InlineObject::Field { result, .. }] if instr == "DATE" && result == "3"),
+            "{:?}",
+            p.objects
+        );
+        let at = |t: &str| {
+            let c = p.props_of_char(p.text.find(t).unwrap());
+            (c.ins.is_some(), c.del.is_some())
+        };
+        assert_eq!((at("OLD"), at("NEW"), at("Date")), ((false, true), (true, false), (false, false)));
+    }
+}
+
 /// A field's cached result keeps one `CharProps` per formatting run, not one per character
 /// (365 bytes each: 4 million result characters took 1.4 GB).
 #[test]
