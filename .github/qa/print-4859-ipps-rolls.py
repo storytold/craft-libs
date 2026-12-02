@@ -54,15 +54,10 @@ def printer_response(body):
 
 
 class Printer(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+    protocol_version = "HTTP/1.0"
 
     def log_message(self, *_):
         pass
-
-    def handle_expect_100(self):
-        # CUPS writes its IPP body before awaiting a final response. A rejected
-        # credential challenge closes the connection without reading that body.
-        return self.check_auth()
 
     def check_auth(self):
         basic = self.headers.get("Authorization", "").removeprefix("Basic ")
@@ -76,19 +71,19 @@ class Printer(http.server.BaseHTTPRequestHandler):
         if hmac.compare_digest(given, self.server.password):
             return True
 
-        self.server.challenge = True
         self.close_connection = True
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="Private IPPS fixture"')
         self.send_header("Connection", "close")
         self.send_header("Content-Length", "0")
         self.end_headers()
+        self.server.challenge = True
         return False
 
     def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if not self.check_auth():
             return
-        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.path != "/printers/roll" or len(body) < 8 or body[2:4] != b"\x00\x0b":
             self.send_error(400, "Expected Get-Printer-Attributes for the fixture queue")
             return
@@ -144,7 +139,7 @@ static void install_callback(void) {
     ipptool.write_text(
         '#!/bin/sh\n'
         'if [ -n "${CUPS_FIXTURE_AUTH_LIBRARY:-}" ]; then export LD_PRELOAD="$CUPS_FIXTURE_AUTH_LIBRARY"; fi\n'
-        'exec /usr/bin/ipptool "$@"\n'
+        'exec /usr/bin/ipptool "$@" 2>>"$CUPS_FIXTURE_DIAGNOSTICS"\n'
     )
     ipptool.chmod(0o700)
     return library
@@ -172,6 +167,7 @@ def run_catalog(binary, directory):
     library = credential_hook(directory, tools)
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Printer) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -181,11 +177,13 @@ def run_catalog(binary, directory):
             file.write(server.password)
         server.authorized = None
         server.challenge = False
+        diagnostics = directory / "ipptool-diagnostics"
         env = {
             "PATH": f"{tools}:/usr/bin:/bin",
             "HOME": str(directory),
             "CUPS_USER": "fixture",
             "CUPS_SERVER": f"{host}:{server.server_port}",
+            "CUPS_FIXTURE_DIAGNOSTICS": str(diagnostics),
             "LC_ALL": "C",
         }
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -197,6 +195,8 @@ def run_catalog(binary, directory):
             )
             sanitized = (refused.stdout + refused.stderr).replace(server.password, b"[fixture password]")
             print(sanitized.decode(errors="replace").strip())
+            if refused.returncode != 0 or not server.challenge:
+                print(diagnostics.read_text(errors="replace").replace(server.password.decode(), "[fixture password]"))
             assert refused.returncode == 0
             assert server.challenge and server.authorized is None
             server.challenge = False
@@ -213,6 +213,8 @@ def run_catalog(binary, directory):
             server.shutdown()
         sanitized = (result.stdout + result.stderr).replace(server.password, b"[fixture password]")
         print(sanitized.decode(errors="replace").strip())
+        if result.returncode != 0:
+            print(diagnostics.read_text(errors="replace").replace(server.password.decode(), "[fixture password]"))
         assert result.returncode == 0
         assert server.challenge and server.authorized in ("TLSv1.2", "TLSv1.3")
         print(f"Authenticated the IPP request over {server.authorized}")
