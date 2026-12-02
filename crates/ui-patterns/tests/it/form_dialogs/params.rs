@@ -1871,3 +1871,54 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
         assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
     }
 }
+
+/// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
+#[trial]
+fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {
+    use craft_behavior::Mixed;
+    use craft_behavior::edit_history::{EditHistory, Step};
+    for twice in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("pixels", 1000.0);
+        let row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0)).clamp_display();
+        let (mut fixture, log) = logged_rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values, twice);
+        let field = fixture.by_label("Pixels").unwrap();
+        assert_eq!(fixture.tree().value_of(field.node), Some("500"));
+        fixture.click(&field).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        assert!(log.borrow().is_empty(), "display/focus is not an edit");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("13").settle();
+        assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        let began = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. } => before.number("pixels"),
+            _ => None,
+        });
+        assert_eq!(began, Some(1000.0), "the captured start is the stored value, not the shown bound");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        let cancelled = log.borrow().iter().find(|event| event.phase() == Some(GesturePhase::Cancel)).cloned().unwrap();
+        assert_eq!(cancelled.landed().and_then(|fields| fields.number("pixels")), Some(1000.0));
+        let mut history = EditHistory::new(&*values.borrow());
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        assert!(!history.can_undo(), "a cancelled edit adds no undo step");
+        log.borrow_mut().clear();
+        let field = fixture.by_label("Pixels").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("17").settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let committed = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before.number("pixels"), after.number("pixels"))),
+            _ => None,
+        });
+        assert_eq!(committed, Some((Some(1000.0), Some(17.0))));
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        let mut current = values.borrow().clone();
+        assert!(history.step(&mut current, Step::Undo));
+        assert_eq!(current.number("pixels"), Some(1000.0));
+        assert!(history.step(&mut current, Step::Redo));
+        assert_eq!(current.number("pixels"), Some(17.0));
+    }
+}

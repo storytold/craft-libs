@@ -241,6 +241,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
+    /// Show and step from the bounded number without changing the binding or the gesture's original stored value.
+    #[prop]
+    clamp_display: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -361,6 +364,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             commit_decimals: None,
             whole_only: false,
             numeric_only: false,
+            clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
             name_number: None,
@@ -555,7 +559,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The number the field holds, in the shown unit.
     fn shown_number(&self, value: Option<&V>) -> Option<f64> {
-        value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
+        value.and_then(NumberValue::number).map(|stored| self.rule().displayed(self.to_shown(stored), self.clamp_display))
     }
 
     /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
@@ -650,6 +654,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            clamp_display: self.clamp_display,
             mixed,
             positive_only: self.positive_only,
             names,

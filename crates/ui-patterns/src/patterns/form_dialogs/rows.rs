@@ -1031,12 +1031,6 @@ impl<'p> Pass<'p> {
     fn number(&mut self, ui: &mut Ui, line: &Line<'_>, range: Option<RangeInclusive<f64>>, step: f64, decimals: u32) {
         let value = self.work.number(line.key).unwrap_or(0.0);
         let option = line.param.option();
-        // Display legacy values within the visible bounds without writing back until the user edits.
-        let value = if option.clamp_display() {
-            range.as_ref().filter(|range| range.start() <= range.end()).map_or(value, |range| value.clamp(*range.start(), *range.end()))
-        } else {
-            value
-        };
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             let mut field = match (option.length(), option.codec()) {
@@ -1045,7 +1039,8 @@ impl<'p> Pass<'p> {
                 (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
             }
             .step(step)
-            .numeric_only(option.numeric_only());
+            .numeric_only(option.numeric_only())
+            .clamp_display(option.clamp_display());
             if let Some(text) = line.param.unit_label_text() {
                 field = field.unit(text.clone());
             }

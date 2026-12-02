@@ -43,6 +43,11 @@ impl Rule {
         value.clamp(self.low, self.high)
     }
 
+    /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
+    pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
+        if clamp && self.low <= self.high { self.settle(value) } else { value }
+    }
+
     /// Where a blank field steps from: 0, kept in the range.
     pub(super) fn blank(&self) -> f64 {
         self.settle(0.0)
@@ -148,6 +153,7 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    pub(super) clamp_display: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -170,6 +176,7 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            clamp_display: self.clamp_display,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -211,7 +218,7 @@ impl<V: NumberValue> Ruled<V> {
 
     /// The number the value holds, as the field shows it; a non-finite number is shown as no number.
     fn shown(&self, v: &V) -> Option<f64> {
-        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+        v.number().filter(|number| number.is_finite()).map(|number| self.rule.displayed(number * self.scale, self.clamp_display))
     }
 
     /// `text` with the unit written around it; empty text stays empty.
