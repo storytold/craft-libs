@@ -80,6 +80,17 @@ pub struct Printer {
     pub two_sided: Option<bool>,
 }
 
+/// A paper size a printer's driver offers, as the driver names it, with its sides in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrinterPaper {
+    /// The driver's display name, else the standard name of the size, else its size in points.
+    pub name: String,
+    /// The width the driver lists, in points.
+    pub width: f64,
+    /// The height the driver lists, in points.
+    pub height: f64,
+}
+
 /// Two-sided printing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Duplex {
@@ -804,6 +815,23 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
     {
         let _ = printer;
         None
+    }
+}
+
+/// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
+/// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
+/// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
+/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
+/// options of its PPD ([`printer_options`]).
+pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
+    #[cfg(windows)]
+    {
+        windows::papers_named(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        Vec::new()
     }
 }
 
