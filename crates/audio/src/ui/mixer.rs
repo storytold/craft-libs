@@ -80,7 +80,7 @@ impl<'a> ChannelStrip<'a> {
         self
     }
 
-    /// Sets the fader-and-meter region, which takes the remaining height.
+    /// Sets the fader-and-meter region, which takes the remaining height, at least `size.fader.least`.
     pub fn fader_meter(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.fader_meter = Some(Box::new(region));
         self
@@ -136,13 +136,11 @@ impl<'a> ChannelStrip<'a> {
                         };
                         section(ui, "switches", Some(&mut switches));
                     }
+                    // The fader keeps its least length, which the strip reports, so a room too short for it scrolls
+                    // the strips (in a body that scrolls along y) rather than cutting them.
                     if let Some(region) = self.fader_meter.as_mut() {
-                        Stack::new().fill().show(ui, |ui, cx| {
-                            // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
-                            if ui.available_height() >= Env::of(ui).tokens.size.control.md {
-                                region(ui, cx);
-                            }
-                        });
+                        let least = Env::of(ui).tokens.size.fader.least;
+                        Row::new().fill().gap(Gap::None).least_height(least).show(ui, |ui, cx| region(ui, cx));
                     }
                 });
                 Divider::vertical().show(ui);

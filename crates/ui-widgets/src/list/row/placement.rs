@@ -4,18 +4,18 @@ use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
-use super::{LeadAlign, ListRow, ProgressLayout};
+use super::{LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::list::toggle::ToggleState;
 use crate::list::words::ListWords;
-use crate::primitives::{HAlign, TextRun, Wrap};
+use crate::primitives::{HAlign, StrokeWidth, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{StyleCx, TextLook};
+use crate::style::{StyleCx, TextLook, UiTokens};
 use craft_behavior::{ColumnKey, Flow};
-use craft_theme::{ControlSize, TypeRole};
-use egui::{Pos2, Rect, Vec2};
+use craft_theme::{ControlSize, StrokeTokens, TypeRole};
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 /// The label's least width, in control heights, before the indent and the optional items give way.
 const MIN_LABEL_HEIGHTS: f32 = 3.0;
@@ -55,6 +55,13 @@ pub(super) struct Sizes {
     pub(super) cell_pad: f32,
     /// The side of a corner mark: `size.handle.sm`.
     pub(super) handle: f32,
+    /// A `StripeLook::Bar` stripe's inset: `space.gap.inline` from the content's start, `space.pad.control` from the
+    /// row's top and bottom.
+    pub(super) bar_inset: Vec2,
+    /// A `StripeLook::Bar` stripe's corners: `radius.sm`.
+    pub(super) bar_corner: CornerRadius,
+    /// The line widths, for the room a `StripeLook::Bar` stripe takes.
+    stroke: StrokeTokens,
 }
 
 /// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
@@ -106,6 +113,19 @@ impl Sizes {
             // A text row's wrapped cell keeps the room a text row has around its line.
             cell_pad: if rows == RowHeight::Text { tokens.space.gap.tight } else { control.gap },
             handle: tokens.size.handle.sm,
+            bar_inset: Vec2::new(tokens.space.gap.inline, tokens.space.pad.control),
+            bar_corner: UiTokens::corner(tokens.shape.radius.sm),
+            stroke: tokens.stroke,
+        }
+    }
+
+    /// The width of a line `width` wide as the row lays out its parts; a hairline takes `stroke.thin`'s room.
+    fn line(&self, width: StrokeWidth) -> f32 {
+        match width {
+            StrokeWidth::Medium => self.stroke.medium,
+            StrokeWidth::Thick => self.stroke.thick,
+            StrokeWidth::Heavy => self.stroke.heavy,
+            _ => self.stroke.thin,
         }
     }
 
@@ -422,6 +442,14 @@ impl ListRow<'_> {
         Widths { items, lead }
     }
 
+    /// The room a `StripeLook::Bar` stripe takes before the label: its inset and its width. An `Edge` stripe takes none.
+    pub(super) fn stripe_room(&self, sizes: &Sizes) -> f32 {
+        match self.stripe {
+            Some((_, width)) if self.stripe_look == StripeLook::Bar => sizes.bar_inset.x + sizes.line(width),
+            _ => 0.0,
+        }
+    }
+
     /// The indent a row asks for before it gives way to the label's least width.
     pub(super) fn indent_full(&self, sizes: &Sizes) -> f32 {
         // A leaf's extra step (`tree_steps`) passes its parent's disclosure column, an icon slot wide; the others are
@@ -580,7 +608,7 @@ impl ListRow<'_> {
         let chip_room = if self.chip_column || self.label_chip.is_some() { sizes.icon + sizes.gap } else { 0.0 };
         let (lead_chip, chip_width) = if self.chip_column { (chip_room, 0.0) } else { (0.0, chip_room) };
         let column = disclosure + marker + check + chip_width;
-        let base = sizes.pad + lead_chip;
+        let base = sizes.pad + lead_chip + self.stripe_room(sizes);
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
         let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
@@ -745,6 +773,9 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         cell_inset: 6.0,
         cell_pad: 4.0,
         handle: 8.0,
+        bar_inset: Vec2::new(4.0, 6.0),
+        bar_corner: CornerRadius::same(2),
+        stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
     let widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
     let placed = row.place(&sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, sizes.row)), rtl);
