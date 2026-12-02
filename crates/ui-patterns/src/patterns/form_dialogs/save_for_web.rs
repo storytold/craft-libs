@@ -767,8 +767,10 @@ impl<'a> SaveForWebDialog<'a> {
             live.apply(&inputs, palette, options, &mut asked);
 
             let mut slice_click = None;
+            let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
             Row::new().show(ui, |ui, _| {
+                let mut variant_click = None;
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -784,11 +786,20 @@ impl<'a> SaveForWebDialog<'a> {
                         browser: &browser_preview,
                         speed: live.speed,
                     };
-                    panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
+                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
                 });
+                if let Some(index) = variant_click {
+                    let [half, quarter] = four_up_variants(options);
+                    let selected = if index == 1 { half } else { quarter };
+                    live.selected = WebPane::Encoded(0);
+                    if selected != *options {
+                        *options = selected;
+                        adopted_variant = true;
+                    }
+                }
                 Stack::new().id_salt("settings").show(ui, |ui, _| {
                     let kit = options::Kit {
                         words: &words,
@@ -811,8 +822,8 @@ impl<'a> SaveForWebDialog<'a> {
                 options.slices.select(number, add);
             }
 
-            // A change of the palette's reduction drops the host's edits of the generated table.
-            if options.reduction() != before.0.reduction() {
+            // Choosing another encode or changing the reduction drops the host's edits of the generated table.
+            if adopted_variant || options.reduction() != before.0.reduction() {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
             if (options.clone(), live.link.pixels(), live.view, live.frame) != before {

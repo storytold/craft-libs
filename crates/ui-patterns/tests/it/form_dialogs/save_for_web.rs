@@ -560,6 +560,64 @@ fn four_up_options(host: &Rc<RefCell<DialogHost>>) -> [SaveForWebOptions; 2] {
     [options(1), options(2)]
 }
 
+#[trial]
+fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
+    let mut slices = slices();
+    slices[1] = slices[1].automatic(true);
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).slices(slices));
+    let four_up = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&four_up).idle(4);
+    let actual = fixture.by_label("100%").expect("the 100% button");
+    fixture.click(&actual).settle();
+
+    let render = |fixture: &mut Fixture| {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        let wanted = web.wanted_variants();
+        for variant in wanted {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+        drop(host);
+        fixture.settle();
+    };
+    render(&mut fixture);
+
+    let click_variant = |fixture: &mut Fixture, x: f32| {
+        let tree = fixture.tree();
+        let pane = tree
+            .keys()
+            .into_iter()
+            .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with("Optimized 2: ")))
+            .and_then(|key| fixture.target(key))
+            .expect("the half-quality pane");
+        fixture.advance(1.0);
+        fixture.click_at(pane.rect.center() + vec2(x - IMAGE.width as f32 / 2.0, 0.0)).settle();
+    };
+    click_variant(&mut fixture, 50.0);
+    assert_eq!(current(&host).quality, 60, "a plain user-slice click does not pick a variant");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1]));
+    render(&mut fixture);
+    fixture.hold(Modifiers::SHIFT);
+    click_variant(&mut fixture, 150.0);
+    fixture.hold(Modifiers::NONE);
+    assert_eq!(current(&host).quality, 60, "Shift on an automatic slice still selects it");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
+    render(&mut fixture);
+    click_variant(&mut fixture, 150.0);
+    assert_eq!(current(&host).quality, 30, "a plain automatic-slice click picks the half-quality encode");
+    assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
+    assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "the old encode's palette edits are dropped");
+
+    let save = fixture.by_label("Save…").expect("the Save button");
+    fixture.click(&save).settle();
+    let request = host.borrow_mut().get_mut::<HostedSaveForWeb>().and_then(HostedSaveForWeb::pick_path).expect("Save asks for a path");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(request.key.clone(), PathBuf::from("/tmp/poster.jpg"));
+    fixture.settle();
+    let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Save answers with the chosen encode");
+    assert_eq!(saved.options.quality, 30);
+    assert_eq!(saved.options.slices, WebSlices::Selected(vec![1, 2]));
+}
+
 /// Lossy WebP's 4-Up panes show half and a quarter of the quality; lossless WebP has no quality, so they show PNG-8
 /// and GIF instead.
 #[trial]
