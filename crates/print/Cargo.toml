@@ -8,6 +8,9 @@ rust-version.workspace = true
 description = "System PDF print spooler for the Craft apps: CUPS and Windows"
 autotests = false
 
+[package.metadata.craft]
+reads = ["crates/fonts-build/tests/fixture/subset/Tiny-glyf.ttf"]
+
 [lib]
 # The lib's test target is the crate's one test executable: its trials and, with `screen-testing`, the
 # screen tests in tests/it.
@@ -44,6 +47,8 @@ log = "0.4"
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# The print-only copy of embedded fonts needs PDF object editing.
+craft-pdf = { workspace = true, features = ["cos"] }
 # Printing without starting anything (storytold/pdfcraft#1107): the printer list (EnumPrinters)
 # and the job (Windows.Data.Pdf drawn with Direct2D into the XPS print API, options as a
 # PrintTicket) are safe wrappers over Win32 and WinRT (BSD-3-Clause). Its default `pdfium`
@@ -77,8 +82,10 @@ wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlElement", "Element", "Node", "Document", "Window", "CssStyleDeclaration"] }
 
 [dev-dependencies]
+craft-pdf = { workspace = true, features = ["cos"] }
 craft-testkit = { workspace = true, features = ["log"] }
 craft-ui = { workspace = true, features = ["suite"] }
+skrifa = { workspace = true }
 tempfile = "3"
 roxmltree = "0.21"
 miniz_oxide = "0.9"
