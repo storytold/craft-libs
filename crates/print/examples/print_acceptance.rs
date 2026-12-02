@@ -23,6 +23,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 println!("{}", queue.name);
             }
         }
+        #[cfg(unix)]
+        [probe, queue] if probe == "probe-cups-catalog" => {
+            use craft_print::cups::{Destination, Server, media_catalog, media_catalog_at};
+
+            let server = Server::parse(&std::env::var("CUPS_SERVER")?)?;
+            println!("production={:?}", media_catalog(queue));
+            println!("direct={:?}", media_catalog_at(&[server], &Destination { name: queue.clone(), is_class: false }));
+        }
         [fixture, case, path] if fixture == "fixture" => {
             let case = Case::parse(case)?;
             let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;

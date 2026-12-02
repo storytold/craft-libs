@@ -138,6 +138,24 @@ fi
 # Check the installed PPD without asking libcups to fetch it by its advertised HTTP URI.
 sudo -n grep -E '^\*DefaultPageSize:' "$config_dir/ppd/$queue.ppd" | tee "$results/queue-options.log"
 grep -Fxq '*DefaultPageSize: A4' "$results/queue-options.log"
+
+# Hosted investigation only. Preserve transport diagnostics independently of capture.
+probe_options() {
+    local status=0
+    "$@" 2>&1 || status=$?
+    printf 'exit_status=%s\n' "$status"
+}
+probe_options timeout 10s lpstat -H >"$results/catalog-scheduler.log"
+probe_options timeout 10s strace -f -s 256 -e trace=connect -o "$results/catalog-default.trace" \
+    lpoptions -p "$queue" -l >"$results/catalog-default.log"
+probe_options timeout 10s strace -f -s 256 -e trace=connect -o "$results/catalog-explicit.trace" \
+    lpoptions -h "$CUPS_SERVER" -p "$queue" -l >"$results/catalog-explicit.log"
+probe_options timeout 10s env CUPS_SERVERROOT="$config_dir" \
+    lpoptions -h "$CUPS_SERVER" -p "$queue" -l >"$results/catalog-client-root.log"
+probe_options timeout 10s curl --silent --show-error --unix-socket "$CUPS_SERVER" --head \
+    "http://localhost/printers/$queue.ppd" >"$results/catalog-ppd-http.log"
+probe_options timeout 20s "$harness" probe-cups-catalog "$queue" >"$results/catalog-shared.log"
+
 timeout 20s "$harness" list | tee "$results/discovery.log"
 grep -Fxq "$queue" "$results/discovery.log"
 
