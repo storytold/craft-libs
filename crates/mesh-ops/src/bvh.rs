@@ -443,7 +443,7 @@ impl Bvh {
 
     /// The point nearest to `p` within `max_dist` on a triangle accepted by `filter` (original
     /// index): a [`Hit`] with the distance in `t` and the barycentrics of vertices 1 and 2. A
-    /// negative or NaN `max_dist` finds nothing, triangles with no area are never nearest, and a
+    /// zero, negative or NaN `max_dist` finds nothing, triangles with no area are never nearest, and a
     /// distance that rounds to infinity finds nothing.
     ///
     /// The nearest triangle is decided exactly, the first one visited winning a tie, and `t`, `u`
@@ -1613,6 +1613,7 @@ mod tests {
         let p = Vec3::new(0.25, 0.25, 1.0);
         assert!(bvh.nearest(p, -2.0, &|_| true).is_none());
         assert!(bvh.nearest(p, f32::NAN, &|_| true).is_none());
+        assert!(bvh.nearest(Vec3::new(0.25, 0.25, 0.0), 0.0, &|_| true).is_none());
         assert_eq!(bvh.nearest(p, 2.0, &|_| true).map(|hit| hit.t), Some(1.0));
     }
 

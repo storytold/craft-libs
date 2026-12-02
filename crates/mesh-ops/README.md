@@ -58,7 +58,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   crosses the triangle are exact and a ray nearly along a triangle keeps its hit distance. Slab
   intervals include a floating-point rounding margin, and subnormal intervals are
   checked again in double precision. Nearest-point queries skip triangles with no area and find
-  nothing for a negative distance or for a distance that rounds to infinity. They decide the
+  nothing for a zero or negative cutoff distance or for a distance that rounds to infinity. They decide the
   nearest triangle exactly and round the distance and barycentrics once to `f32`, comparing at
   most `MAX_NEAREST_CONTENDERS` (64) triangles exactly per query; past that, the result comes
   from double-precision squared distances.
