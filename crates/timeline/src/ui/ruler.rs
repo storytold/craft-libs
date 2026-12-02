@@ -608,13 +608,8 @@ fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis,
     let top = (tip - style.head_height).max(rect.top());
     // The point's sides run at 45 degrees, so the shoulders stand half the head's width above it.
     let shoulder = (tip - half).max(top);
-    let head = vec![
-        Pos2::new(x - half, top),
-        Pos2::new(x + half, top),
-        Pos2::new(x + half, shoulder),
-        Pos2::new(x, tip),
-        Pos2::new(x - half, shoulder),
-    ];
+    let head =
+        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x + half, shoulder), Pos2::new(x, tip), Pos2::new(x - half, shoulder)];
     draw.fill(&PaintShape::Polygon(head), style.head);
 }
 
