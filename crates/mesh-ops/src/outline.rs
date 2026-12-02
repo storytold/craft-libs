@@ -113,7 +113,8 @@ pub struct Outline {
 /// resolve them first.
 ///
 /// Where two contours have the same area after rounding, the one with the larger bounding box
-/// is the larger.
+/// is the larger. Where both the area and bounding box are equal, a contour that holds another
+/// without being held by it is the larger.
 ///
 /// Errors: `Invalid` for a non-finite point, for contours that together span more than 1e150
 /// in x or y, past [`crate::triangulate::MAX_OUTLINE_VERTICES`] (the points of every contour),
@@ -196,12 +197,30 @@ fn size_order((area_a, [lo_a, hi_a]): (f64, [P; 2]), (area_b, [lo_b, hi_b]): (f6
         .then(hi_a[1].total_cmp(&hi_b[1]))
 }
 
-/// The `keep` largest of `cs`, in their order.
-fn largest(cs: Vec<Vec<P>>, keep: usize) -> Result<Vec<Vec<P>>> {
+/// The `keep` largest of `cs`, in their order. Containers rank before contours they strictly
+/// hold when their rounded areas and bounding boxes are equal.
+fn largest(cs: Vec<Vec<P>>, keep: usize, work: &mut Work) -> Result<Vec<Vec<P>>> {
     let size = try_collect(cs.iter().map(|c| (signed_area(c).abs(), contour_bounds(c))), "contour areas")?;
     let mut order = try_collect(0..cs.len(), "contour order")?;
     // Largest first, equal sizes in input order; an unstable sort allocates nothing.
     order.sort_unstable_by(|&a, &b| size_order(size[b], size[a]).then(a.cmp(&b)));
+    let mut depth = try_filled(cs.len(), 0usize, "contour depths")?;
+    let mut cuts = Vec::new();
+    for tied in order.chunk_by_mut(|&a, &b| size_order(size[a], size[b]).is_eq()) {
+        for (i, &a) in tied.iter().enumerate() {
+            for &b in &tied[i + 1..] {
+                work.add((cs[a].len() as u64).saturating_mul(cs[b].len() as u64).saturating_mul(6))?;
+                let ab = holds(&cs[a], &cs[b], &mut cuts, work)?;
+                let ba = holds(&cs[b], &cs[a], &mut cuts, work)?;
+                if ab && !ba {
+                    depth[b] += 1;
+                } else if ba && !ab {
+                    depth[a] += 1;
+                }
+            }
+        }
+        tied.sort_unstable_by_key(|&i| (depth[i], i));
+    }
     order.truncate(keep);
     order.sort_unstable();
     let mut cs = try_collect(cs.into_iter().map(Some), "contours")?;
@@ -329,13 +348,13 @@ fn holds(outer: &[P], inner: &[P], cuts: &mut Vec<(f64, P)>, work: &mut Work) ->
 
 fn group<C: AsRef<[P]>>(contours: &[C], limits: &Limits, keep_largest: bool) -> Result<Vec<Outline>> {
     let mut cs = cleaned(contours, limits)?;
+    let mut work = Work::new(limits);
     if cs.len() > limits.max_outline_contours {
         if !keep_largest {
             check_limit("outline contour count", cs.len(), limits.max_outline_contours)?;
         }
-        cs = largest(cs, limits.max_outline_contours)?;
+        cs = largest(cs, limits.max_outline_contours, &mut work)?;
     }
-    let mut work = Work::new(limits);
     let n = cs.len();
     let area = try_collect(cs.iter().map(|c| signed_area(c).abs()), "contour areas")?;
     let bounds = try_collect(cs.iter().map(|c| contour_bounds(c)), "contour bounds")?;
@@ -518,7 +537,8 @@ impl OutlineMesh {
 /// [`crate::triangulate::triangulate`] rejects, a bevel so wide that it turns a cap's contour
 /// inside out or makes it cross itself or a hole, a point outside the `f32` range, neighboring
 /// points that round to one `f32` position, contours that meet once rounded to `f32`, a depth
-/// that rounds to 0 in `f32`, a bevel step that rounds to no width in `f32`, input past
+/// that rounds to 0 in `f32`, a bevel step that rounds to no width in `f32`, a band triangle
+/// that rounds to no area in `f32`, input past
 /// [`crate::triangulate::MAX_OUTLINE_VERTICES`] (the points of every outline),
 /// [`crate::triangulate::MAX_OUTLINE_CONTOURS`] (in one outline) or
 /// [`crate::triangulate::MAX_OUTLINE_WORK`] (for the whole call), and an output of more than
@@ -586,6 +606,7 @@ impl Plan {
 
 /// Checks `o` and works out its contours and rings.
 fn plan(o: &Outline, p: &ExtrudeParams, limits: &Limits, work: &mut Work) -> Result<Plan> {
+    check_limit("outline contour count", o.holes.len().saturating_add(1), limits.max_outline_contours)?;
     let mut holes = try_vec(o.holes.len(), "outline holes")?;
     holes.extend(o.holes.iter().map(Vec::as_slice));
     checked_polygon(&o.outer, &holes, limits, work)?;
@@ -869,6 +890,14 @@ fn band(m: &mut OutlineMesh, c: &Contour, rs: &[(f64, f64)], pos: &[Vec<[f64; 3]
         let aj = m.push(pos[k][j], nrm(nj, pa))?;
         let bj = m.push(pos[k + 1][j], nrm(nj, pb))?;
         let bi = m.push(pos[k + 1][i], nrm(ni, pb))?;
+        for [a, b, c] in [[ai, aj, bj], [ai, bj, bi]] {
+            let [a, b, c] = [a, b, c].map(|v| m.positions[v as usize].map(f64::from));
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            if [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]] == [0.0; 3] {
+                return Err(GeomError::Invalid("a band triangle rounds to no area in f32".into()));
+            }
+        }
         m.indices.extend([ai, aj, bj, ai, bj, bi]);
     }
     Ok(())
@@ -1548,5 +1577,28 @@ mod tests {
         let p = ExtrudeParams { bevel: BevelStyle::Concave, bevel_depth: 2f64.powi(-19), hole_bevel: 1.0, depth: 2f64.powi(-18) };
         assert!(extrude_stacked(std::slice::from_ref(&sq), &p, 0, &l).is_ok());
         assert!(matches!(extrude_stacked(std::slice::from_ref(&sq), &p, 1000, &l), Err(GeomError::Invalid(_))));
+    }
+
+    #[test]
+    fn band_triangles_that_round_to_a_line_are_rejected() {
+        let s = 2f64.powi(-24);
+        let outer = [[15.0, 0.0], [-5.0, 9.0], [-2.0, -3.0]].map(|p| [1.0 + p[0] * s, 1.0 + p[1] * s]).to_vec();
+        let o = [Outline { outer, holes: vec![] }];
+        let p = ExtrudeParams { bevel: BevelStyle::Angular, bevel_depth: 2.3 * s, depth: 1.0, ..ExtrudeParams::default() };
+        let r = extrude_stacked(&o, &p, 1000, &Limits::default());
+        assert!(matches!(r, Err(GeomError::Invalid(ref e)) if e.contains("rounds to no area in f32")), "{r:?}");
+    }
+
+    #[test]
+    fn largest_keeps_a_container_with_equal_rounded_area_and_bounds() {
+        let e = 2f64.powi(-30);
+        let square = square(1.0).outer;
+        let clipped = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [e, 1.0], [0.0, 1.0 - e]];
+        let one = Limits { max_outline_contours: 1, ..Limits::default() };
+        for contours in [[clipped.clone(), square.clone()], [square.clone(), clipped.clone()]] {
+            assert_eq!(group_largest_contours(&contours, &one).unwrap(), [Outline { outer: square.clone(), holes: vec![] }]);
+            let r = group_largest_contours(&contours, &Limits { max_outline_work: 1, ..one });
+            assert!(over(&r, "outline work"), "{r:?}");
+        }
     }
 }
