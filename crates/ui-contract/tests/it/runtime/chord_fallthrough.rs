@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{TextKey, TextOptions};
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
-    EditCommands, FirePhase, Scope, TypingRule, WindowCommand,
+    EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
 };
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
@@ -347,6 +347,43 @@ fn a_panel_scope_app_command_fires_only_while_the_keyboard_is_inside_its_contain
             context.name()
         );
     }
+}
+
+/// A graph's scope, declared a child of `EDITOR`, shown inside a container of `VIEW`.
+const GRAPH: CommandScope = CommandScope::new("chordTrial.graph");
+const EDITOR: CommandScope = CommandScope::new("chordTrial.editor");
+const VIEW: CommandScope = CommandScope::new("chordTrial.view");
+
+/// With the keyboard in a graph declared a child of an editor scope, inside a view panel, and F10 bound in both the
+/// editor's and the view's scope, the view's binding runs: the panel around the graph is nearer than the scope the
+/// graph was declared inside, whatever the catalog order.
+#[trial]
+fn an_enclosing_panel_outranks_a_declared_parent_scope() {
+    let def = |id: &str, scope: CommandScope| {
+        let binding = Binding::parse("F10").expect("the trial's chord parses");
+        CommandDef::new(id, id, scope.scope().expect("the trial's scope name is valid")).with_default(binding)
+    };
+    let catalog =
+        AppCatalog::new(vec![def("chordTrial.editorF10", EDITOR), def("chordTrial.viewF10", VIEW)], 1).expect("the trial's catalog is taken");
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        declare_child(ui.ctx(), GRAPH, EDITOR);
+        Scoped { common: Common::new(), props: ContainerProps::new().command_scope(VIEW) }.id_salt("view").show(ui, |ui, _| {
+            Scoped { common: Common::new(), props: ContainerProps::new().command_scope(GRAPH) }.id_salt("graph").show(ui, |ui, _| {
+                Probe::new(&seen).id_salt("in graph").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    request(&frames.ctx, FocusTarget::Id(seen.borrow().id.expect("the probe showed")));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+    frames.frame(vec![key_press(Key::F10, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    let fired: Vec<String> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert_eq!(fired, ["chordTrial.viewF10"], "the view around the graph takes F10 ahead of the graph's declared parent");
 }
 
 /// The app's command on F9, a save.
