@@ -440,9 +440,11 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     }
                 }
             });
-            // The field's body stacks its children, so this row sits on its own line under the picker's row.
+            // The field's body stacks its children, so this row sits on its own line under the picker's row. The line
+            // is one unwrapped row across the width: the name field takes the room Save leaves, never below its least,
+            // where a wrapping row would give the field the whole line and set Save under it.
             if below && naming.is_some() {
-                let _ = Row::new().wrap(true).show(ui, |ui, _| {
+                let _ = Row::new().fill_width().show(ui, |ui, _| {
                     if let Some(draft) = naming.as_mut()
                         && prompt.show(ui, draft, &mut events)
                     {
