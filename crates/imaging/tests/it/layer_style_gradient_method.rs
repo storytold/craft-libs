@@ -1,7 +1,7 @@
 //! The Gradient Overlay page's Method list (storytold/photocraft#14903): the methods in the reference order, and the
 //! Custom entry only for a value that names none of them, such as an imported overlay without a method.
 
-use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, EffectSpec, LayerStyle, LayerStyleDraft, StyleValue};
+use craft_imaging::layer_style::{EffectId, EffectInstance, EffectKind, EffectSpec, LayerStyle, LayerStyleDraft, StyleParams, StyleValue};
 use craft_imaging::ui::layer_style::LayerStyleDialog;
 use craft_ui::contract::Role;
 use craft_ui::testing::focus::AccessActionKind;
@@ -15,6 +15,11 @@ fn rig(method: Option<&str>) -> Fixture {
     if let Some(method) = method {
         params.set("method", StyleValue::Text(method.to_owned()));
     }
+    rig_with(spec, params)
+}
+
+/// A Gradient Overlay page over `spec` whose instance holds `params`.
+fn rig_with(spec: EffectSpec, params: StyleParams) -> Fixture {
     let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::GradientOverlay, on: true, params }];
     let draft = LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() });
     let specs = vec![spec];
@@ -64,4 +69,17 @@ fn an_unknown_method_shows_custom_first() {
         assert_eq!(names, ["Custom", "Perceptual", "Linear", "Classic", "Smooth"], "method {method:?}");
         assert_eq!(shown, "Custom", "method {method:?}");
     }
+}
+
+/// An overlay that holds no method at all (imported without one) shows Custom too, not the spec's default method the
+/// page shows under it.
+#[trial]
+fn an_overlay_without_a_method_shows_custom() {
+    let spec = EffectSpec::photoshop(EffectKind::GradientOverlay);
+    let mut params = spec.defaults.clone();
+    params.0.remove("method");
+    let mut fixture = rig_with(spec, params);
+    let (shown, names) = method_list(&mut fixture);
+    assert_eq!(names, ["Custom", "Perceptual", "Linear", "Classic", "Smooth"]);
+    assert_eq!(shown, "Custom");
 }

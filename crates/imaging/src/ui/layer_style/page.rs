@@ -302,7 +302,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
         }
         FieldKind::GradientMethod => {
             const METHODS: [&str; 4] = ["perceptual", "linear", "classic", "smooth"];
-            let stored = text_of(shown.get(key)).unwrap_or("custom");
+            // The instance's own value, not the default under it: an overlay without a method keeps Custom.
+            let stored = text_of(input.instance.params.get(key)).unwrap_or("custom");
             let current = if METHODS.contains(&stored) { stored } else { "custom" };
             let mut entries = Vec::new();
             if current == "custom" {
