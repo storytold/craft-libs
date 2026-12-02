@@ -57,6 +57,7 @@ cache_dir=$(sudo -n mktemp -d /var/cache/cups/craft-print-acceptance.XXXXXXXX)
 sudo -n chmod 0711 "$state_dir"
 sudo -n install -d -m 0700 -o "$EUID" "$state_dir/socket"
 sudo -n install -d -m 0700 "$spool_dir/capture"
+sudo -n install -d -m 1770 -o root -g lp "$spool_dir/tmp"
 mkdir -m 0700 "$work/home"
 export CUPS_SERVER="$state_dir/socket/cups.sock" HOME="$work/home"
 queue=craft-print-capture
