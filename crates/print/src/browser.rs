@@ -2,6 +2,9 @@
 
 use wasm_bindgen::JsCast;
 
+mod html;
+pub use html::print_html;
+
 /// The hidden iframe the last print loaded its PDF into.
 const PRINT_FRAME_ID: &str = "craft-print-frame";
 
