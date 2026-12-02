@@ -300,18 +300,26 @@ fn the_focused_strip_rings_its_lead_tab() {
     }
 }
 
-/// `ShownWeight::Semibold` on a strip of text tabs: the shown tab's label paints wider than in a regular strip (the
-/// semibold type), the other labels as in a regular strip, and showing another tab moves no tab (each measures at the
-/// semibold type).
+/// `TextTabLook::Accent` set around one strip of text tabs (`with_env`, as an app scopes it to some strips): the shown
+/// tab's label paints wider than in a plain strip (the semibold type), the other labels as in a plain strip, and
+/// showing another tab moves no tab (each measures at the semibold type).
 #[trial]
 fn a_semibold_shown_text_tab_is_the_only_wider_label_and_moves_no_tab() {
-    use craft_ui::tabs::ShownWeight;
-    let painted = |weight: ShownWeight, shown: usize| {
+    use craft_ui::tabs::TextTabLook;
+    let painted = |look: TextTabLook, shown: usize| {
         let mut fixture = Fixture::new(move |ui| {
-            let keys = [0_usize, 1, 2];
-            let source = keyed(&keys, |key: &usize| *key);
-            let strip = TabStrip::new("Views").kind(TabKind::Text).shown_weight(weight).shown(shown);
-            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+            craft_ui::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys = [0_usize, 1, 2];
+                    let source = keyed(&keys, |key: &usize| *key);
+                    let strip = TabStrip::new("Views").kind(TabKind::Text).shown(shown);
+                    let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+                },
+            );
         });
         // Loaded as an app loads them, so the semibold family exists and a semibold run paints wider.
         craft_ui::fonts::load(fixture.ctx(), craft_ui::fonts::deflated_default_definitions());
@@ -320,11 +328,11 @@ fn a_semibold_shown_text_tab_is_the_only_wider_label_and_moves_no_tab() {
         let tabs: Vec<Rect> = TITLES.iter().filter_map(|title| fixture.by_label(title)).map(|tab| tab.rect).collect();
         (width(TITLES[0]), width(TITLES[1]), tabs)
     };
-    let (regular_shown, regular_idle, _) = painted(ShownWeight::Regular, 0);
-    let (strong_shown, strong_idle, tabs) = painted(ShownWeight::Semibold, 0);
+    let (regular_shown, regular_idle, _) = painted(TextTabLook::Plain, 0);
+    let (strong_shown, strong_idle, tabs) = painted(TextTabLook::Accent, 0);
     assert!(strong_shown > regular_shown + 0.1, "the shown label is semibold: {strong_shown} vs {regular_shown}");
     assert!((strong_idle - regular_idle).abs() < 0.01, "a label not shown keeps the regular type: {strong_idle} vs {regular_idle}");
-    let (_, _, moved) = painted(ShownWeight::Semibold, 1);
+    let (_, _, moved) = painted(TextTabLook::Accent, 1);
     assert_eq!(tabs.len(), 3, "the three tabs show");
     for (before, after) in tabs.iter().zip(&moved) {
         assert!(

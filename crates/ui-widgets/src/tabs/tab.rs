@@ -107,12 +107,9 @@ fn label_roles(key: &TabStyleKey, strong: bool, accent_text: bool) -> (TypeRole,
     } else {
         TypeRole::Label
     };
-    // A strip whose shown tab is semibold measures every tab at that type, as a ribbon does.
-    let semibold_shown = text_only && role == TypeRole::Body && key.shown_weight == super::ShownWeight::Semibold;
-    let role = if semibold_shown { TypeRole::BodyStrong } else { role };
     // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
     // semibold one, so showing a tab does not move its neighbours.
-    let idle_role = if ribbon || semibold_shown || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
+    let idle_role = if ribbon || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
     (role, idle_role)
 }
 
@@ -274,10 +271,6 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     panel_look: PanelTabLook,
-    /// The weight of the label while the tab is shown, in a strip of text tabs.
-    #[style_key]
-    #[prop]
-    shown_weight: super::ShownWeight,
     /// The room after the label, in a strip of text tabs.
     #[style_key]
     #[prop]
@@ -332,7 +325,6 @@ impl<'a> Tab<'a> {
             text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
-            shown_weight: super::ShownWeight::Regular,
             spacing: super::TabSpacing::Standard,
             width: super::TabWidth::Natural,
             detail: None,
@@ -601,9 +593,7 @@ impl Component for Tab<'_> {
             // On a filled tab's chosen fill the detail takes that fill's ink.
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
-            // An even strip marks its shown tab in the accent, as production's Browse and Edit did, and so does an accent
-            // text tab.
-            underline: c(if even || accent_text { colors.accent.solid } else { colors.text.normal }),
+            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,

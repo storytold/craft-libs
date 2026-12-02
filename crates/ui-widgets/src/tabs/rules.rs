@@ -48,8 +48,8 @@ impl DialogTabLook {
     }
 }
 
-/// The look of text tabs ([`TabKind::Text`]) app-wide. An app sets it once at its root (`RootEnv::values`); the tabs
-/// read it from the env.
+/// The look of text tabs ([`TabKind::Text`]). An app sets it at its root (`RootEnv::values`) for every strip, or around
+/// the strips that take it (`with_env`); the tabs read it from the env.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -57,7 +57,7 @@ pub enum TextTabLook {
     /// The selected tab's label in the text colour, over an underline in the same colour.
     #[default]
     Plain,
-    /// PdfCraft's mode bar: the selected tab's label semibold in the text colour, over an underline in the accent
+    /// PdfCraft's mode bar, and FilmCraft's Text panel and Essential Graphics strips: the selected tab's label semibold in the text colour, over an underline in the accent
     /// colour; the other labels regular and muted. Weight, brightness and the underline each mark the selection, so
     /// colour is never the only signal. Every tab measures at the semibold weight, so selecting one does not move its
     /// neighbours. A tab with its own `text_role` keeps that role.
@@ -172,19 +172,6 @@ impl FitMode {
     }
 }
 
-/// The weight of the shown tab's label in a strip of text tabs ([`TabKind::Text`]): a strip's choice
-/// ([`TabStrip::shown_weight`](super::TabStrip)).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
-#[non_exhaustive]
-pub enum ShownWeight {
-    /// The label's own weight, as the other tabs.
-    #[default]
-    Regular,
-    /// The shown tab's label in the semibold body type, the others regular: FilmCraft's Text panel and Essential
-    /// Graphics strips. Each tab measures at the semibold type, so showing a tab does not move its neighbours.
-    Semibold,
-}
-
 /// The room after each label in a strip of text tabs ([`TabKind::Text`]): a strip's choice
 /// ([`TabStrip::spacing`](super::TabStrip)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
@@ -207,8 +194,9 @@ pub enum TabWidth {
     #[default]
     Natural,
     /// Every tab as wide as the widest, its label centred with a segment's pad on each side and the shown tab's
-    /// accent underline across the whole tab; the tabs a roomy pad apart and the first set in by a regular pad from
-    /// the strip's start: FilmCraft's Essential Graphics Browse and Edit.
+    /// underline across the whole tab; the tabs a roomy pad apart and the first set in by a regular pad from the
+    /// strip's start: FilmCraft's Essential Graphics Browse and Edit. The underline's colour and the shown label's
+    /// weight come from the app's [`TextTabLook`], as on every text tab.
     Even,
 }
 
