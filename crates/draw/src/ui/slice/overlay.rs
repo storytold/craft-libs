@@ -38,7 +38,8 @@ fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: 
     if !clip.is_positive() {
         return;
     }
-    let pixel = pixels_per_point.max(f32::EPSILON).recip();
+    let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    let pixel = pixels_per_point.recip();
     let clip = clip.expand(pixel);
     let point = |p: Pos2| Point::new(f64::from(p.x), f64::from(p.y));
     let clip = DocRect::from_points(point(clip.min), point(clip.max));
@@ -493,9 +494,7 @@ impl Component for SliceOverlay<'_> {
                 }
                 if selected {
                     let frame = PaintShape::Polygon(quad.clone());
-                    if item.origin == SliceOrigin::User
-                        && let Some(color) = self.selected_user_color
-                    {
+                    if item.origin == SliceOrigin::User && let Some(color) = self.selected_user_color {
                         draw.stroke(&frame, StrokeWidth::Medium, DataColor::new(Color32::from(color)));
                     } else {
                         draw.stroke(&frame, StrokeWidth::Medium, style.selected);
@@ -579,4 +578,55 @@ impl Component for SliceOverlay<'_> {
 fn number_text(format: &craft_i18n::Format, number: usize) -> String {
     let text = format.number_ungrouped(number as f64, 0);
     if number < 10 { format!("{}{text}", format.number_ungrouped(0.0, 0)) } else { text }
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+mod tests {
+    use super::*;
+    use craft_behavior::CanvasView;
+    use craft_ui::canvas::with_canvas_space;
+    use craft_ui::contract::Show as _;
+    use craft_ui::testing::trial;
+    use egui::{RawInput, Shape};
+
+    // An original fixture: a single user slice on an unrotated synthetic 2× canvas.
+    #[trial]
+    fn the_opted_in_slice_border_alternates_device_pixels_at_2x() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(64.0, 48.0));
+        let view = CanvasView::new(rect, Point::new(32.0, 24.0), 1.0);
+        let items = [SliceItem::new(1, Some(1), DocRect::new(10.0, 10.0, 30.0, 20.0), SliceOrigin::User)];
+        let color = Srgba::rgb(0.2, 0.4, 0.6);
+        let color32 = Color32::from(color);
+        let top = view.to_screen(Point::new(10.0, 10.0));
+
+        for dotted in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(2.0);
+            let output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                with_canvas_space(ui, CanvasSpace::new(view, 2.0), |ui| {
+                    SliceOverlay::new("Slices", &items).color(color).numbers(false).dotted_user_lines(dotted).show_at(ui, rect);
+                });
+            });
+            let mut shapes: Vec<_> = output.shapes.iter().map(|entry| &entry.shape).collect();
+            let mut dots = Vec::new();
+            while let Some(shape) = shapes.pop() {
+                match shape {
+                    Shape::Vec(children) => shapes.extend(children),
+                    Shape::PaintChunk(children) => shapes.extend(children.iter().map(|entry| &entry.shape)),
+                    Shape::Mesh(mesh) => {
+                        let quads = mesh.vertices.chunks_exact(4).filter(|quad| quad.iter().all(|v| v.color == color32));
+                        dots.extend(quads.map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
+                    }
+                    _ => {}
+                }
+            }
+            dots.retain(|dot| dot.top() == top.y && dot.left() >= top.x && dot.left() < top.x + 20.0);
+            dots.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            assert_eq!(dots.len(), if dotted { 20 } else { 0 });
+            for (index, dot) in dots.into_iter().enumerate() {
+                assert_eq!(dot.left(), top.x + index as f32);
+                assert_eq!(dot.size(), Vec2::splat(0.5));
+            }
+        }
+    }
 }
