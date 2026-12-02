@@ -1864,7 +1864,10 @@ fn head_stack() -> Stack<'static> {
 }
 
 fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<crate::TimecodeError>, Option<TimelineToolbar>) {
-    let field = keyed(TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large(), head.key, "timecode").show(ui);
+    // The head's readout is the time in large accent text with no fill or edge at rest, as a monitor's is
+    // (`FieldLook::Inline`).
+    let field = TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).look(FieldLook::Inline).large();
+    let field = keyed(field, head.key, "timecode").show(ui);
     (field.edit.events, field.error, toolbar_row(ui, head))
 }
 

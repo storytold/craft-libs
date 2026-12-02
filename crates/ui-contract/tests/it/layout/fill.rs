@@ -117,6 +117,51 @@ fn a_scrolled_stack_gives_its_fill_children_what_the_view_leaves_and_scrolls_pas
     assert!((held.bottom() - view.bottom()).abs() < 1.0, "the container reaches the view's end: {dump}");
 }
 
+/// In a `Stack` body 200 by 200 that scrolls along y, a block `fixed` tall over a row that fills the height holding a
+/// padded container that fills it, with a 16-high footer under its body and in its body a leaf that fills: the view, the container and the leaf, as shown
+/// after scrolling to the end.
+fn footed(fixed: f32) -> [Rect; 3] {
+    use craft_ui::contract::{FooterRegion, Pad};
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let leaf = RefCell::new(Seen::default());
+        let body = Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id_salt("view").show(ui, |ui, _| {
+            Block::new(Vec2::new(40.0, fixed)).show(ui);
+            // As a mixer's strip: the container stands in a row that fills the height, so its own height is the row's.
+            Panel::new()
+                .layout(BodyLayout::row())
+                .sizing(Sizing::FillHeight)
+                .id_salt("row")
+                .show(ui, |ui, _| {
+                    let props = ContainerProps::new().sizing(Sizing::FillHeight).footer(FooterRegion::new()).pad(Pad::Regular);
+                    Slab::new(props).id_salt("footed").show(ui, |ui, _| {
+                        Probe::new(&leaf).sizing(Sizing::Fill).id_salt("leaf").show(ui);
+                    })
+                })
+                .inner
+        });
+        if let Some(Some(footed)) = body.inner {
+            shown.set([body.output.rect, footed.output.rect, leaf.borrow().rect]);
+        }
+    });
+    fixture.room(Vec2::splat(200.0)).settle();
+    fixture.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))]);
+    fixture.frame(vec![pointer::wheel(-10_000.0)]).settle();
+    seen.get()
+}
+
+#[trial]
+fn a_container_that_fills_a_scrolled_stack_keeps_its_footer_inside_it_and_in_the_scroll_range() {
+    const FOOTER: f32 = 16.0;
+    for fixed in [40.0, 400.0] {
+        let [view, footed, leaf] = footed(fixed);
+        let dump = format!("block {fixed}: view {view:?}, container {footed:?}, leaf {leaf:?}");
+        assert!(leaf.bottom() + FOOTER <= footed.bottom() + 0.5, "the footer lies under the leaf, inside the container: {dump}");
+        assert!((footed.bottom() - view.bottom()).abs() < 1.0, "the view scrolls to the container's end, footer and all: {dump}");
+    }
+}
+
 /// A `Stretch`'s ideal width, least width and height.
 const IDEAL: f32 = 300.0;
 const LEAST: f32 = 40.0;

@@ -375,7 +375,7 @@ impl BodyHooks<'_> {
             // is laid out as given the room, at the footer and header this run measured, so the children that fill share
             // it; its record of the content height lets later runs of the pass and kept transcripts lay it out the same.
             None if self.capped(&self.props, at.env, at.at) => self.measure_capped(pass, at, &plan),
-            None if self.footed_layer() => self.measure_footed_layer(pass, at, &plan),
+            None if self.footed() => self.measure_footed(pass, at, &plan),
             None => self.measure_run(pass, at, plan.key, None),
         };
         self.measured_took(took, pad, vertical)
@@ -2376,17 +2376,20 @@ impl BodyHooks<'_> {
         }
     }
 
-    /// Whether the container is a layer with a footer: its body is laid out before the footer runs, so a body that
-    /// fills the layer's room takes the footer's height too, unless the run knows the footer from an earlier one.
-    fn footed_layer(&self) -> bool {
-        overlay_of(&self.props).is_some() && self.props.footer.is_some() && self.room.y.is_finite()
+    /// Whether the container has a footer under a body that may fill a bounded height: a layer, or a container that fills
+    /// the height of its room (a mixer's strip in a row as tall as its view). Its body is laid out before the footer
+    /// runs, so a body that fills the room takes the footer's height too, unless the run knows the footer from an
+    /// earlier one.
+    fn footed(&self) -> bool {
+        (overlay_of(&self.props).is_some() || self.sizing(&self.props).fills_height()) && self.props.footer.is_some() && self.room.y.is_finite()
     }
 
-    /// The measuring run of a layer with a footer (photocraft#16326): while what the regions took fits the room it
-    /// stands; taller (a body that fills, such as a scrolling list, took the room the footer needs), the run is taken
-    /// back and the body is laid out again beside the footer this run measured, so the layer keeps to its room with
-    /// the footer as its last row. An end-region footer in a row also reserves its width before the body is measured again.
-    fn measure_footed_layer(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
+    /// The measuring run of a container with a footer under a body that may fill its height (`footed`, photocraft#16326):
+    /// while what the regions took fits the room it stands; taller (a body that fills, such as a scrolling list, took
+    /// the room the footer needs), the run is taken back and the body is laid out again beside the footer this run
+    /// measured, so the container keeps to its room with the footer as its last row. An end-region footer in a row also
+    /// reserves its width before the body is measured again.
+    fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
         let reserve = self.squeezed && footer_in_end(&self.props);
         let (took, kept) =
