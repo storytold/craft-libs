@@ -262,3 +262,31 @@ fn the_narrow_page_option_preserves_a_pinch_and_notch_in_the_same_pass() {
         }
     }
 }
+
+#[trial]
+fn broad_page_override_preserves_the_line_pan_of_a_mixed_pinch_pass() {
+    use craft_behavior::{Wheel, WheelPhase, WheelUnit};
+    use craft_keymap::Mods;
+    use craft_ui::canvas::{WheelAction, WheelNavigation};
+    let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1456.0, 800.0)), Point::new(15000.0, 15000.0), 1.0);
+    for os in [Platform::Windows, Platform::Linux] {
+        for narrow in [false, true] {
+            let mut options = NavigationOptions::default();
+            options.ctrl_wheel_sideways = true;
+            options.ctrl_shift_wheel_pages = narrow;
+            for pinch in [false, true] {
+                for lines in [-1.0, 1.0] {
+                    let wheel = Wheel::new(Vec2::ZERO, Mods { cmd: true, ctrl: true, alt: false, shift: true }, WheelUnit::Line, WheelPhase::Move)
+                        .zoom((if lines > 0.0 { 1.2 } else { 1.0 / 1.2 }) * if pinch { 1.25 } else { 1.0 })
+                        .pinch_zoom(pinch)
+                        .zoom_lines(Vec2::new(0.0, lines));
+                    let baseline = WheelNavigation::default().read(&wheel, 16.0, os, &options);
+                    assert_eq!(baseline, Some(WheelAction::Pan(Vec2::new(lines * 16.0, 0.0))), "the broad classifier still pans one line");
+                    let with_view = WheelNavigation::default().read_for_view(&wheel, 16.0, os, &options, &view);
+                    let expected = if pinch { baseline } else { Some(WheelAction::Pan(Vec2::new(lines * 1440.0, 0.0))) };
+                    assert_eq!(with_view, expected, "{os:?} narrow={narrow} pinch={pinch} lines={lines}");
+                }
+            }
+        }
+    }
+}

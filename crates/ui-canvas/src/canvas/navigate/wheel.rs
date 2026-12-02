@@ -193,6 +193,8 @@ impl WheelNavigation {
             return Some(WheelAction::Pan(Vec2::new(lines.y * page, 0.0)));
         }
         if matches!(action, Some(WheelAction::Pan(_)))
+            // Keep the broad option's existing line pan when the pass also contains an explicit pinch.
+            && !wheel.pinch_zoom
             && options.ctrl_wheel_sideways
             && options.wheel == WheelScheme::Scroll
             && matches!(os, Platform::Windows | Platform::Linux)
