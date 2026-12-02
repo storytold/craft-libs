@@ -828,7 +828,7 @@ fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
 }
 
 #[trial]
-fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_enter() {
+fn an_inline_field_opens_with_its_value_selected_and_leaves_its_edit_on_enter() {
     use craft_ui::testing::Fixture;
     use std::rc::Rc;
     let value = Rc::new(Cell::new(Some(10.0)));
@@ -854,16 +854,23 @@ fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_ente
     assert_eq!(value.get(), Some(scrubbed), "typing replaces the selected value without applying the draft");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(5.0), "Enter applies the replacement");
+    assert!(fixture.focused_stop().is_none(), "Enter leaves the edit, as a hot number does");
+    let field = fixture.by_label("Size").expect("the applied field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(4.0), "a click back in selects the whole value again, so typing replaces it");
+    let field = fixture.by_label("Size").expect("the retyped field");
+    fixture.advance(1.0).click(&field).settle();
     rerun.set(true);
     fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
     assert_eq!(fixture.passes(), 2, "the step's frame ran twice");
     rerun.set(false);
     fixture.settle();
-    assert_eq!(value.get(), Some(6.0), "an arrow applies its step immediately");
+    assert_eq!(value.get(), Some(5.0), "an arrow applies its step immediately");
     fixture.type_text("7").settle();
-    assert_eq!(value.get(), Some(6.0), "a typed number waits for Enter");
+    assert_eq!(value.get(), Some(5.0), "a typed number waits for Enter");
     fixture.type_text("+1").settle();
-    assert_eq!(value.get(), Some(6.0), "the typed sum waits for Enter");
+    assert_eq!(value.get(), Some(5.0), "the typed sum waits for Enter");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
 }
@@ -902,11 +909,8 @@ fn an_inline_field_in_a_background_window_keeps_its_caret_keys_and_selection_bet
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(725.0), "125 with its first digit replaced");
 
-    // The field keeps the focus after Enter (q830 A); a click away ends the edit, and the next click starts one.
+    // Enter left the edit (q830 B), so the next click starts one.
     let field = fixture.by_label("Size").expect("the edited field");
-    let away = Pos2::new(field.rect.right() + 200.0, field.rect.bottom() + 120.0);
-    fixture.advance(1.0).click_at(away).settle();
-    assert!(fixture.focused_stop().is_none(), "the click away ended the edit");
     fixture.advance(1.0).click(&field);
     background(&mut fixture);
     fixture.type_text("7");
