@@ -805,6 +805,12 @@ fn legacy_material_label_is_normalized_only_for_the_legacy_creation_method() {
 }
 
 fn audio_turnover() -> Vec<u8> {
+    audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 1, name)], None)
+}
+
+/// Two mono OP-Atom references with the given track items. `file_samples` overrides the
+/// descriptors' declared file length (at 48 kHz), which may then be shorter than the master.
+fn audio_turnover_with(items: impl Fn(usize, &str) -> Vec<CItem>, file_samples: Option<i64>) -> Vec<u8> {
     let rate = FrameRate::FPS_24;
     let names = ["left.mxf", "right.mxf"];
     let mut doc = Document::default();
@@ -814,7 +820,7 @@ fn audio_turnover() -> Vec<u8> {
         mono.channels = 1;
         mono.file_channels = 1;
         doc.sources.push(mono);
-        tracks.push(track(CKind::Sound, name, i as u32 + 1, vec![clip(rate, i, 0, 1, name)]));
+        tracks.push(track(CKind::Sound, name, i as u32 + 1, items(i, name)));
     }
     doc.compositions.push(composition("Turnover", rate, tracks));
     let mut root = store::read(&written(&doc, false)).unwrap();
@@ -827,6 +833,9 @@ fn audio_turnover() -> Vec<u8> {
         let (aaf, _) = turnover_audio_id(i as u8 + 1);
         replacements.insert(mob.mob_id(pid::MOB_ID).unwrap(), aaf);
         mob.set(pid::MOB_ID, Value::Data(aaf.to_vec()));
+        if let Some(samples) = file_samples {
+            strong_mut(mob, pid::ESSENCE_DESCRIPTION).set(pid::FILE_LENGTH, Value::Data(samples.to_le_bytes().to_vec()));
+        }
     }
     let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
     for slot in objs_mut(master, pid::SLOTS) {
@@ -898,4 +907,31 @@ fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
         assert_eq!(src.reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
     }
     assert!(store::read_limited(&bytes, craft_cfb::Limits::default(), 1).is_err());
+}
+
+#[test]
+fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
+    let rate = FrameRate::FPS_24;
+    let bytes = audio_turnover_with(
+        |i, name| if i == 0 { vec![clip(rate, i, 0, 24, name), CItem::Filler(rate.tick_of(24))] } else { vec![CItem::Filler(rate.tick_of(48))] },
+        None,
+    );
+    let result = turnover::read(&bytes, None).unwrap();
+    assert_eq!(result.tracks.len(), 2);
+    assert_eq!(result.tracks[0].cuts.len(), 1);
+    assert_eq!(result.tracks[0].cuts[0].end, turnover::Ratio(1, 1), "the cut ends after one second");
+    assert_eq!(result.tracks[0].duration, turnover::Ratio(2, 1), "one second of cut and one of trailing filler");
+    assert!(result.tracks[1].cuts.is_empty());
+    assert_eq!(result.tracks[1].duration, turnover::Ratio(2, 1), "an all-filler track keeps its length");
+}
+
+#[test]
+fn a_turnover_cut_past_its_files_declared_length_is_refused() {
+    let rate = FrameRate::FPS_24;
+    // Each file declares one second (48,000 samples); the master slot is longer.
+    let inside = audio_turnover_with(|i, name| vec![clip(rate, i, 0, 24, name)], Some(48_000));
+    assert!(turnover::read(&inside, None).is_ok(), "a cut ending exactly at the file's end is inside");
+    let outside = audio_turnover_with(|i, name| vec![clip(rate, i, 48, 24, name)], Some(48_000));
+    let error = turnover::read(&outside, None).err().expect("a cut two seconds into a one-second file");
+    assert!(error.to_string().contains("exceeds file length"), "{error}");
 }

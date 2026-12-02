@@ -83,6 +83,8 @@ pub struct AudioTrack {
     pub name: String,
     /// Cuts, including those with missing media.
     pub cuts: Vec<Cut>,
+    /// Exact length of the slot, including filler after the last cut.
+    pub duration: Ratio,
 }
 /// Selected composition ready for host media resolution.
 pub struct Turnover {
@@ -121,6 +123,16 @@ struct Files<'a> {
     indices: HashMap<FileReference, usize>,
 }
 impl<'a> Files<'a> {
+    /// A cut must lie within its file's declared length; an exclusive end at the file's end is
+    /// inside.
+    fn within(&self, index: usize, offset: Ratio, duration: Ratio) -> Result<()> {
+        let source = &self.sources[index];
+        let length = Ratio::reduced(i128::from(source.frames), i128::from(source.sample_rate))?;
+        if offset.plus(duration)?.exceeds(length) {
+            return Err(bad("SourceClip exceeds file length"));
+        }
+        Ok(())
+    }
     fn resolve(&mut self, mut clip: &'a Obj, duration: Ratio) -> Result<(usize, Ratio)> {
         let mut offset = Ratio(0, 1);
         let mut seen = HashSet::new();
@@ -139,8 +151,9 @@ impl<'a> Files<'a> {
                     return Err(bad("Embedded essence unsupported"));
                 }
                 let reference = FileReference { file_package_umid: package_umid(id), source_slot: slot_id };
-                if let Some(index) = self.indices.get(&reference) {
-                    return Ok((*index, offset));
+                if let Some(&index) = self.indices.get(&reference) {
+                    self.within(index, offset, duration)?;
+                    return Ok((index, offset));
                 }
                 let desc = mob.strong(pid::ESSENCE_DESCRIPTION).ok_or_else(|| bad("Missing file descriptor"))?;
                 let kind = DescriptorKind::from_auid_le(desc.class).ok_or_else(|| bad("Unsupported referenced audio descriptor"))?;
@@ -176,6 +189,7 @@ impl<'a> Files<'a> {
                     sample_rate,
                 });
                 self.indices.insert(reference, index);
+                self.within(index, offset, duration)?;
                 return Ok((index, offset));
             }
             if mob.class != cls::MASTER_MOB {
@@ -263,7 +277,7 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
             .string(pid::SLOT_NAME)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Audio {}", slot.u32(pid::PHYSICAL_TRACK_NUMBER).unwrap_or(slot_id)));
-        let mut track = AudioTrack { name, cuts: Vec::new() };
+        let mut track = AudioTrack { name, cuts: Vec::new(), duration: Ratio(0, 1) };
         let mut cursor = 0i64;
         let items = components(seg);
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
@@ -290,6 +304,7 @@ pub fn read(bytes: &[u8], selection: Option<&str>) -> Result<Turnover> {
         if seg.class == cls::SEQUENCE && seg.i64(pid::LENGTH) != Some(cursor) {
             return Err(bad("Sequence declared length differs from components"));
         }
+        track.duration = er.units(cursor)?;
         out.tracks.push(track);
     }
     out.sources = files.sources;
