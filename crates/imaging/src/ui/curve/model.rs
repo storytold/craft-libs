@@ -338,7 +338,7 @@ impl CurveRules {
     /// fields, as the point fields of [`CurveEditor`](super::CurveEditor) do.
     pub fn input_bounds(&self, points: &[[f32; 2]], i: usize) -> (f32, f32) {
         let Some(old) = points.get(i).copied() else { return (0.0, self.levels) };
-        let ask = self.min_gap.max(1.0).round();
+        let ask = self.min_gap.max(1.0).ceil();
         let keep = |near: f32| if near >= self.min_gap { ask } else { 1.0 };
         let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0.0, |p| p[0] + keep(old[0] - p[0]));
         let hi = points.get(i + 1).map_or(self.levels, |p| p[0] - keep(p[0] - old[0]));
