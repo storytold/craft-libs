@@ -2,6 +2,7 @@
 //! click, a press dragged away, the flyout's tear-off bar and the window a torn-off group floats in.
 
 pub(crate) mod drawer;
+pub(crate) mod extras;
 pub(crate) mod locate;
 pub(crate) mod work;
 

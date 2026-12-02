@@ -3,6 +3,7 @@
 pub(crate) mod arrange;
 pub(crate) mod body;
 pub(crate) mod column_group;
+mod inset;
 mod label;
 pub(crate) mod section_group;
 mod slot;
@@ -19,6 +20,7 @@ pub use column_group::report_beyond;
 pub(crate) use column_group::{
     Columns, GLYPHS, LABEL_CONTROL, LABEL_STACK, LABELS, LEAD, Reached, ambient_existing_width, ambient_label_room, ambient_room, note_beside,
 };
+pub use inset::ContentInset;
 pub use label::{control_baseline, place_label, record_control_baseline};
 pub use section_group::SectionGroup;
 pub use slot::measure_slot;

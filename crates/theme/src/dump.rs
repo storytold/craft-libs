@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
     FontSlot, Gaps, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
+    PaletteSizes,
     PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, ThumbSamples,
     ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
@@ -148,6 +149,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         drop,
         fader,
         dialog,
+        palette,
         page,
     } = size;
     let ControlSizes { sm, md } = control;
@@ -232,12 +234,17 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.drop.ghost", len(*ghost));
     let FaderSizes { least } = fader;
     out.line("size.fader.least", len(*least));
-    let DialogSizes { least, wrap, button, side_button, button_height } = dialog;
+    let DialogSizes { least, wrap, columns, wide, message, button, side_button, button_height } = dialog;
     out.line("size.dialog.least", len(*least));
     out.line("size.dialog.wrap", len(*wrap));
+    out.line("size.dialog.columns", len(*columns));
+    out.line("size.dialog.wide", len(*wide));
+    out.line("size.dialog.message", len(*message));
     out.line("size.dialog.button", len(*button));
     out.line("size.dialog.side_button", len(*side_button));
     out.line("size.dialog.button_height", len(*button_height));
+    let PaletteSizes { width } = palette;
+    out.line("size.palette.width", len(*width));
     let PageSizes { column, margin, action, button, button_side, gap, link } = page;
     out.line("size.page.column", len(*column));
     out.line("size.page.margin", len(*margin));

@@ -305,6 +305,8 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
         let faint = cx.color(color.faint);
         let clear = cx.color(Rgba::TRANSPARENT);
         let picked = cx.color(state.text_selection);
+        // A picked word's text is selected text: the ink paired with the selection fill.
+        let picked_ink = cx.color(state.text_selection_ink);
         let fill = Stateful::new(clear)
             .off(States::new(clear, cx.color(state.hover), cx.color(state.pressed), clear))
             .on(States::new(picked, picked, picked, picked));
@@ -312,8 +314,14 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
         WordRunStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
-            text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
-            faint: TextLook::new(TypeRole::Body, Stateful::new(faint).off(States::new(faint, faint, faint, off))),
+            text: TextLook::new(
+                TypeRole::Body,
+                Stateful::new(ink).off(States::new(ink, ink, ink, off)).on(States::new(picked_ink, picked_ink, picked_ink, off)),
+            ),
+            faint: TextLook::new(
+                TypeRole::Body,
+                Stateful::new(faint).off(States::new(faint, faint, faint, off)).on(States::new(picked_ink, picked_ink, picked_ink, off)),
+            ),
             accent: TextLook::new(
                 TypeRole::Body,
                 Stateful::new(cx.color(cx.tokens.color.accent.text)).off(States::new(

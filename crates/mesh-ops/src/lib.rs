@@ -20,9 +20,14 @@ pub use glam;
 pub use mesh::{BaseColor, MAX_TRIANGLES, Mesh, SubMesh};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum GeomError {
     #[error("invalid mesh: {0}")]
     Invalid(String),
+    /// An allocation failed; the label names what was being allocated. Building this error
+    /// allocates nothing.
+    #[error("out of memory allocating {0}")]
+    OutOfMemory(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, GeomError>;

@@ -71,7 +71,8 @@ pub use app_sizes::{AppSizes, SizeMap, SizeValue};
 pub use builtins::builtins;
 pub use color::{Hsb, Lab, Oklab, Oklch, Rgba, Srgba};
 pub use color_model::{
-    Channel, ColorModel, DefaultOn, HsbModel, LabModel, MAX_CHANNELS, ModelValues, OklchModel, RgbModel, builtin_models, kept_or_converted,
+    Channel, ChannelPrecision, ColorModel, DefaultOn, FloatRgbModel, HsbModel, LabModel, MAX_CHANNELS, ModelValues, OklchModel, RgbModel,
+    builtin_models, kept_or_converted,
 };
 pub use contrast::{contrast_ratio, ensure_contrast, non_text_contrast_min, relative_luminance, text_contrast_min};
 pub use derive::{Anchoring, ContrastCheck, PassMove, Ramps, over};
@@ -98,7 +99,7 @@ pub use token_group::{GroupValues, TokenGroup};
 pub use tokens::{
     AccentColors, BarSizes, CaptionColors, ColorToken, ColorTokens, ControlSizes, DataColors, DialogSizes, DockColumnSizes, DropSizes, Edge,
     EdgeColors, ElevationTokens, FaderSizes, FloatSizes, FontSlot, Gaps, GripMark, GripShape, HandleSizes, HitSizes, IconSizes, Insets, KnobShape,
-    LengthSizes, LetterCase, LineColors, LocatorShape, Motion, MotionTokens, OverlayColors, Pads, PageGaps, PageSizes, PaneSizes, PlotHeight,
+    LengthSizes, LetterCase, LineColors, LocatorShape, Motion, MotionTokens, OverlayColors, Pads, PageGaps, PageSizes, PaletteSizes, PaneSizes, PlotHeight,
     PlotSizes, RadiusSet, RailSizes, RampSizes, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StateColors, Status, StatusColors, StatusKind,
     StrokeTokens, SurfaceColors, TextColors, ThumbSamples, ThumbSizes, Tokens, TypeRole, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };

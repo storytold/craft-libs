@@ -75,6 +75,11 @@ pub struct PathRow<'a> {
     /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
     #[prop(into)]
     browse_key: Option<Arc<str>>,
+    /// How the row takes its width: across the room it is given (`Sizing::FillWidth`, the default), or the field length
+    /// (`size.length.field`) with Browse after it (`Sizing::Content`), for a row that shares its line with controls
+    /// beside it.
+    #[prop]
+    sizing: Sizing,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -84,19 +89,29 @@ struct Ticket(Option<PickId>);
 impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
-        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, automation_key: None, browse_key: None }
+        PathRow {
+            name: name.into(),
+            value,
+            button: None,
+            placeholder: None,
+            pick: None,
+            browse_reason: None,
+            automation_key: None,
+            browse_key: None,
+            sizing: Sizing::FillWidth,
+        }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
-        let shown = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, cx| {
+        let shown = Row::new().sizing(sizing).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
                 && let Some(answer) = cx.take_pick_answer(ticket)
@@ -104,7 +119,11 @@ impl<'a> PathRow<'a> {
                 cx.memory::<Ticket>().0 = None;
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
-            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path");
+            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).id_salt("path");
+            // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
+            if sizing != Sizing::Content {
+                field = field.sizing(sizing);
+            }
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());
             }

@@ -31,6 +31,16 @@ pub fn caret(ctx: &Context, widget: Id) -> Option<usize> {
     crate::runtime::egui::text_edit::selection(ctx, widget).map(|selection| selection.0)
 }
 
+/// Returns the number of retained accessibility text mappings for the field.
+pub fn access_history_sources(ctx: &Context, id: Id) -> usize {
+    crate::contract::text::access_history_sources(ctx, id)
+}
+
+/// Returns the number of accessibility history entries retained for the editor.
+pub fn editor_access_cache_entries(ctx: &Context, id: Id) -> usize {
+    crate::runtime::access::text::editor_access_cache_entries(ctx, id)
+}
+
 /// The texts of the text shapes among `shapes`.
 pub fn painted(shapes: &[Shape]) -> Vec<String> {
     shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text.galley.text().to_owned()) } else { None }).collect()

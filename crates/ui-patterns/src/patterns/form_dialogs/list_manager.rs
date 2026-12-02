@@ -14,7 +14,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::style::TypeRole;
+use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use craft_i18n::Folder;
@@ -649,7 +649,7 @@ fn is_enabled(
 /// - Keys: Up and Down in the box or the list move the selection, Enter and a double click run the first action when
 ///   it is enabled, Delete in the list runs the `delete` action, Escape cancels.
 /// - Actions are the buttons in a column beside the list: the first action, Cancel, then the other actions in the
-///   given order. The app replaces `entries` between passes; the name box keeps its text.
+///   given order (with `cancel_last`, Cancel after them). The app replaces `entries` between passes; the name box keeps its text.
 /// - The name box's text is one binding: the caller's with [`name_box`](ListManager::name_box), else the dialog's
 ///   memory, which each open starts from the `name` prop.
 /// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row; with a
@@ -696,6 +696,12 @@ pub struct ListManager<'a> {
     /// Whether a name is valid, for [`ActionEnabled::OnValidName`].
     #[prop]
     name_check: Option<fn(&str) -> bool>,
+    /// Draws a frame around the list.
+    #[prop]
+    framed: bool,
+    /// Stands Cancel after the other buttons instead of under the first.
+    #[prop]
+    cancel_last: bool,
     /// The second button's label when it is not Cancel.
     #[prop(into)]
     cancel_label: Option<Label>,
@@ -741,6 +747,8 @@ impl<'a> ListManager<'a> {
             renames: None,
             name_check: None,
             cancel_label: None,
+            framed: false,
+            cancel_last: false,
             under: None,
             automation_key: None,
             independent_selection: false,
@@ -766,6 +774,8 @@ impl<'a> ListManager<'a> {
             renames,
             name_check,
             cancel_label,
+            framed,
+            cancel_last,
             under,
             automation_key,
             independent_selection,
@@ -814,7 +824,11 @@ impl<'a> ListManager<'a> {
                 button
             })
             .collect();
-        buttons.push(FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel).key("close"));
+        let mut cancel = FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel).key("close");
+        if cancel_last {
+            cancel = cancel.last();
+        }
+        buttons.push(cancel);
         let settled = Rc::clone(&name_box);
         let settled_selection = Rc::clone(&selected_entry);
         let settled_actions = footer_actions.clone();
@@ -947,6 +961,9 @@ impl<'a> ListManager<'a> {
                         .max_rows(MAX_ROWS)
                         .deletable(true)
                         .selection(Bind::bound(&mut selection));
+                    if framed {
+                        list = list.surface(SurfaceKind::Frame);
+                    }
                     if let Some(empty) = &empty {
                         list = list.empty(empty.clone());
                     }

@@ -439,6 +439,9 @@ struct Pass<'p> {
     /// The state the pass starts the sequence from.
     start: u64,
     color: Option<ColorRequest>,
+    /// A choice row's colour option was picked in this row ([`Param::option_picks_color`]): the row asks for the picker
+    /// once its reset rules have run.
+    picked_color_option: bool,
     path: Option<PathRequest>,
     eyedropper: Option<EyedropperRequest>,
     /// The folder a files row asked the host to list.
@@ -645,6 +648,7 @@ impl<'p> Pass<'p> {
             seed: None,
             start: SEED_START,
             color: None,
+            picked_color_option: false,
             path: None,
             eyedropper: None,
             listing: None,
@@ -686,6 +690,7 @@ impl<'p> Pass<'p> {
         self.pending = EditEvents::new();
         self.locked = false;
         self.color = None;
+        self.picked_color_option = false;
         self.path = None;
         self.eyedropper = None;
         self.listing = None;
@@ -934,6 +939,11 @@ impl<'p> Pass<'p> {
             self.work = own;
         }
         param.changed(held.as_ref(), &mut self.work);
+        // The picker opens at the colour the row's resets and change rule leave.
+        if let Some(picks) = param.picks_color().filter(|_| std::mem::take(&mut self.picked_color_option)) {
+            let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
+            self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
+        }
         self.lift(line.key, held);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
@@ -1328,6 +1338,8 @@ impl<'p> Pass<'p> {
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
             }
+            // A committed pick of the colour option asks for the picker, also when the option was already chosen.
+            self.picked_color_option = line.param.picks_color().is_some_and(|picks| shown.events.committed() == Some(&picks.option));
         });
     }
 
@@ -1763,6 +1775,10 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
+                    }
+                    // A compact row (in a shared line) takes its field's length, so the controls beside it keep the line.
+                    if line.compact {
+                        row = row.sizing(Sizing::Content);
                     }
                     if !line.param.browse_takes_input() {
                         row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());

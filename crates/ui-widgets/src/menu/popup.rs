@@ -101,6 +101,8 @@ pub fn layer(submenu: bool) -> Overlay {
 pub enum MenuRow<T> {
     /// An entry, shown as [`entry_rows`] shows it.
     Entry(Entry<T>),
+    /// An entry with a displayed shortcut. Picking it still returns the entry's value.
+    Shortcut(Entry<T>, Label),
     /// A submenu row of the label that shows `rows`, recursively; a submenu with no enabled row is disabled.
     Submenu(Label, Vec<MenuRow<T>>),
 }
@@ -114,14 +116,13 @@ impl<T> From<Entry<T>> for MenuRow<T> {
 /// Shows `rows` as `entry_rows` shows entries, a submenu as `Menu::submenu_row_enabled`, and returns the value picked at
 /// any depth.
 pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
+    let level = Env::of(ui).get::<MenuLevel>();
+    let (values, owner) = (level.values(), level.owner_key());
     let mut picked = None;
     for row in rows {
-        match row {
-            MenuRow::Entry(entry) => {
-                if entry_rows(ui, std::slice::from_ref(entry)).is_some() {
-                    picked = entry.value().cloned();
-                }
-            }
+        let (entry, shortcut) = match row {
+            MenuRow::Entry(entry) => (entry, None),
+            MenuRow::Shortcut(entry, text) => (entry, Some(text)),
             MenuRow::Submenu(label, inner) => {
                 let mut chosen = None;
                 Menu::submenu_row_enabled(ui, label.clone(), has_enabled(inner), |ui, _| {
@@ -132,7 +133,11 @@ pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
                 if chosen.is_some() {
                     picked = chosen;
                 }
+                continue;
             }
+        };
+        if entry_row(ui, entry, (values, owner.as_deref()), shortcut) {
+            picked = entry.value().cloned();
         }
     }
     picked
@@ -141,7 +146,7 @@ pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
 /// Whether any row of `rows`, at any depth, is an enabled entry.
 fn has_enabled<T>(rows: &[MenuRow<T>]) -> bool {
     rows.iter().any(|row| match row {
-        MenuRow::Entry(entry) => entry.is_enabled() && !entry.is_separator() && !entry.is_heading(),
+        MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.is_enabled() && !entry.is_separator() && !entry.is_heading(),
         MenuRow::Submenu(_, inner) => has_enabled(inner),
     })
 }
@@ -158,38 +163,46 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
     let owner = level.owner_key();
     let mut ran = None;
     for (at, entry) in entries.iter().enumerate() {
-        if entry.is_separator() {
-            Divider::horizontal().show(ui);
-            continue;
-        }
-        if entry.is_heading() {
-            MenuItem::heading(entry.label().clone()).show(ui);
-            continue;
-        }
-        let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
-        if let Some(icon) = entry.icon_spec() {
-            row = row.icon(icon.clone());
-        }
-        let key = match (entry.full_key_text(), entry.key_text(), owner.as_deref()) {
-            (Some(whole), _, _) => Some(Arc::from(whole)),
-            (None, Some(key), Some(owner)) => Some(part_key(owner, key)),
-            (None, _, _) => None,
-        };
-        if let Some(key) = key {
-            row = row.automation_key(key);
-        }
-        if let Some(reason) = entry.why_disabled() {
-            row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
-        }
-        // The lead of a value menu starts on the checked entry.
-        if values && entry.is_checked() {
-            row = row.default_stop();
-        }
-        if row.show(ui).ran {
+        if entry_row(ui, entry, (values, owner.as_deref()), None) {
             ran = Some(at);
         }
     }
     ran
+}
+
+/// One entry's row. `owner` is the menu level's automation key, which an entry's own key is a part of.
+fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, (values, owner): (bool, Option<&str>), shortcut: Option<&Label>) -> bool {
+    if entry.is_separator() {
+        Divider::horizontal().show(ui);
+        return false;
+    }
+    if entry.is_heading() {
+        MenuItem::heading(entry.label().clone()).show(ui);
+        return false;
+    }
+    let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
+    if let Some(text) = shortcut {
+        row = row.shortcut(text.clone());
+    }
+    if let Some(icon) = entry.icon_spec() {
+        row = row.icon(icon.clone());
+    }
+    let key = match (entry.full_key_text(), entry.key_text(), owner) {
+        (Some(whole), _, _) => Some(Arc::from(whole)),
+        (None, Some(key), Some(owner)) => Some(part_key(owner, key)),
+        (None, _, _) => None,
+    };
+    if let Some(key) = key {
+        row = row.automation_key(key);
+    }
+    if let Some(reason) = entry.why_disabled() {
+        row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+    }
+    // The lead of a value menu starts on the checked entry.
+    if values && entry.is_checked() {
+        row = row.default_stop();
+    }
+    row.show(ui).ran
 }
 
 /// The value menu that hangs from `opener` and opens on a press of it: every row is a radio item, the checked entry
