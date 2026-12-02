@@ -354,6 +354,30 @@ fn kept_extensions_carry_the_namespaces_their_qualified_values_name() {
     assert!(written.contains(r#"xmlns:v="urn:example:vendor""#), "{written}");
 }
 
+/// An extension list takes the declarations it needs from the part's root, and a save must read
+/// it back: one that those would take past what a reader takes on an element is left out at
+/// read, while the comment keeps its id and date; one that still fits is kept and survives a save.
+#[test]
+fn an_extension_list_the_added_declarations_would_overfill_is_left_out_at_read() {
+    let list = |attrs: usize| {
+        let attrs: String = (0..attrs).map(|i| format!(r#" a{i}="1""#)).collect();
+        format!(
+            r#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:r="{CR}"><x:commentExtensible x:durableId="5A1B2C3D" x:dateUtc="2026-01-02T09:00:00Z"><x:extLst{attrs}><r:reactions><r:reaction reactionType="1"/></r:reactions></x:extLst></x:commentExtensible></x:commentsExtensible>"#
+        )
+    };
+    // The list takes the declarations of `x` and `r` along: two more attributes.
+    // What a reader takes on one element (`MAX_ATTRS`).
+    let room = 1024;
+    let fits = comments_with_cex(&list(room - 2));
+    let comment = fits.comments.values().next().unwrap();
+    assert!(comment.extensions.is_some());
+    assert!(written_cex(&save(&fits)).find("cr:reaction").is_some(), "a list that fits survives a save");
+    let over = comments_with_cex(&list(room - 1));
+    let comment = over.comments.values().next().unwrap();
+    assert!(comment.extensions.is_none());
+    assert_eq!(comment.date_utc.as_deref(), Some("2026-01-02T09:00:00Z"), "the comment keeps its date");
+}
+
 /// Kept markup takes its namespaces along, wherever the file declared them; markup using a prefix
 /// nothing declares isn't kept, as a save could only write it as markup no reader accepts.
 #[test]
