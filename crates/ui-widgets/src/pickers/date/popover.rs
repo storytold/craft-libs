@@ -5,7 +5,7 @@ use super::{Calendar, CalendarView, DatePrecision, PickedDate, offered};
 use crate::buttons::Link;
 use crate::choice::Segmented;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Entry, HeaderRegion, Mount, Overlay, POPUP_PAD, Props as _,
+    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Entry, HeaderRegion, Mount, Overlay, POPOVER_PAD, Props as _,
     Remember as _, Role, Show as _, ShowContainer as _, Trigger, WordSetCx as _, clicked,
 };
 use crate::layout::RowAlign;
@@ -170,7 +170,7 @@ impl<'a> CalendarPopover<'a> {
     /// `value` is a bound or kept binding: a given binding is never written, and the output carries no edit to report.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>, value: Bind<'a, Option<PickedDate>>) -> Self {
         let props =
-            ContainerProps::new().surface(SurfaceKind::Popup).pad(POPUP_PAD).header(HeaderRegion::new()).mount(Mount::Layer(Overlay::popover()));
+            ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).header(HeaderRegion::new()).mount(Mount::Layer(Overlay::popover()));
         CalendarPopover {
             common: Common::new(),
             props,

@@ -588,12 +588,20 @@ impl Catalog {
     /// it. Does nothing once it has started or run, or when no thread can be started (the first
     /// lookup then scans).
     pub fn scan_in_background(self: &Arc<Self>) {
-        if self.ready.get().is_none() && !self.scanning.swap(true, Ordering::AcqRel) {
-            let me = Arc::clone(self);
-            if std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan()).is_err() {
-                self.scanning.store(false, Ordering::Release);
-            }
+        drop(self.start_background_scan());
+    }
+
+    /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
+    pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
+            return None;
         }
+        let me = Arc::clone(self);
+        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
+        if thread.is_err() {
+            self.scanning.store(false, Ordering::Release);
+        }
+        thread.ok()
     }
 
     /// The background thread's scan. A scan that panics leaves the catalog unscanned and not
@@ -1017,6 +1025,10 @@ impl Catalog {
         let mut read = false;
         for (path, source, by_name) in walk.files {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
+            // Only regular files: opening a FIFO named like a font blocks until something writes to it.
+            if !meta.is_file() {
+                continue;
+            }
             let (len, mtime) = (meta.len(), meta.modified().ok());
             let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
             read |= cached.is_none();

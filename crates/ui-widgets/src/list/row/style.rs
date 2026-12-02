@@ -2,7 +2,7 @@
 
 use super::placement::Sizes;
 use crate::display::divider::SeparatorRule;
-use crate::style::{ComponentStyle, DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::Metrics;
 use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, identifiable_outline, over};
 
@@ -17,6 +17,8 @@ pub struct ListRowStyle {
     pub(super) surface: SurfaceLook,
     #[style(metrics)]
     pub(super) metrics: Metrics,
+    #[style(focus)]
+    pub(super) focus: FocusLook,
     /// The label.
     #[style(text)]
     pub(super) text: TextLook,
@@ -46,7 +48,6 @@ pub struct ListRowStyle {
 
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
-    pub(super) thumb_frame_width: f32,
     /// The rule of a separator row and its room, as a menu's separator has.
     pub(super) separator: SeparatorRule,
     pub(super) sizes: Sizes,
@@ -100,6 +101,33 @@ pub enum ThumbRows {
     /// The thumbnail with `space.gap.tight` around it, at least the row's own height; a level of indent is a small
     /// icon and `space.gap.tight`: VectorCraft's Layers panel.
     Tight,
+}
+
+/// How far a tree row indents per level, in points: a host whose tree narrows its step as it deepens sets it on the
+/// scope of the lists (`with_env`), and changes it when the room its names need does. `0`, the default, keeps the size
+/// set's own step: an icon slot, or `ThumbRows::Tight`'s small icon and `space.gap.tight`. The label, the icon and the
+/// disclosure all follow it, and so does the `AccessKit` tree's level: only the step changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct TreeIndent(f32);
+
+impl TreeIndent {
+    /// A host's step, in points; `0` (or no value) keeps the size set's own step.
+    pub const fn new(step: f32) -> Self {
+        TreeIndent(step)
+    }
+
+    /// The step in points, as given.
+    pub const fn step(self) -> f32 {
+        self.0
+    }
+}
+
+impl std::hash::Hash for TreeIndent {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a length folded into the style key by its bits: `f32` has no `Hash` of its own)
+        std::hash::Hash::hash(&self.0.to_bits(), state);
+    }
 }
 
 /// What the row fill depends on.

@@ -3,12 +3,13 @@
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
 use craft_quit::{CloseAnswer, CloseScope};
-use craft_ui::contract::overlay::{Dismiss, Outside};
+use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, JobAnswer, JobProgress, PromptChoice, PromptKind,
-    RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
+    Alert, ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, JobAnswer, JobProgress, Prompt, PromptChoice,
+    PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog,
+    dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -31,6 +32,7 @@ use std::time::Duration;
 /// `finish` once set.
 struct Probe<const N: usize> {
     key: &'static str,
+    instance: Option<DialogId>,
     top: bool,
     finish: Option<DialogResult<u32>>,
     shows: usize,
@@ -38,7 +40,7 @@ struct Probe<const N: usize> {
 
 impl<const N: usize> Probe<N> {
     fn new(key: &'static str) -> Self {
-        Self { key, top: false, finish: None, shows: 0 }
+        Self { key, instance: None, top: false, finish: None, shows: 0 }
     }
 }
 
@@ -47,6 +49,10 @@ impl<const N: usize> StackDialog for Probe<N> {
 
     fn id(&self) -> DialogId {
         dialog_id(self.key)
+    }
+
+    fn instance(&self) -> Option<DialogId> {
+        self.instance
     }
 
     fn show(&mut self, _: &mut Ui, stack: &DialogStack) -> Option<DialogResult<u32>> {
@@ -105,6 +111,55 @@ fn a_parent_with_an_open_child_refuses_confirm() {
     assert_eq!(host.take::<Probe<1>>(), Some(DialogResult::Ok(1)));
 }
 
+/// A dialog holding requests for its app, which never finishes by itself.
+struct Emitter {
+    actions: Vec<serde_json::Value>,
+}
+
+impl StackDialog for Emitter {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("emitter")
+    }
+
+    fn show(&mut self, _: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        None
+    }
+
+    fn confirm(&mut self, _: &egui::Context) -> Option<()> {
+        Some(())
+    }
+
+    fn take_actions(&mut self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+/// A request a dialog raised and the app has not taken reaches the app once, whether the dialog confirmed, was
+/// cancelled or was replaced by another of its type.
+#[trial]
+fn a_dialogs_undrained_actions_survive_every_way_it_closes() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = dialog_id("emitter");
+    for way in 0..3 {
+        let raised = vec![json!({ "add": way })];
+        host.open(Emitter { actions: raised.clone() });
+        run(&mut host, &mut frames);
+        match way {
+            0 => assert!(host.confirm::<Emitter>(&frames.ctx)),
+            1 => assert!(host.cancel::<Emitter>(&frames.ctx)),
+            _ => {
+                host.open(Emitter { actions: Vec::new() });
+                assert!(host.cancel::<Emitter>(&frames.ctx));
+            }
+        }
+        assert_eq!(host.take_actions(id), raised, "way {way}");
+        assert!(host.take_actions(id).is_empty(), "each action is delivered once");
+    }
+}
+
 /// A dialog that asks for a `Probe<3>` child in the show after `ask` is set, and finishes with `finish` once set.
 struct Asker {
     ask: bool,
@@ -158,6 +213,35 @@ fn a_child_a_dialog_asks_for_opens_over_it_once() {
     dialog.finish = Some(DialogResult::Cancel);
     run(&mut host, &mut frames);
     assert!(host.is_empty(), "a dialog that finished does not leave its child open");
+}
+
+/// A child that asks for a child of its own in a later pass opens it over itself: the new dialog holds no dialog, the
+/// asking child keeps its own parent, and both stay shown under it.
+#[trial]
+fn a_child_that_asks_for_a_child_in_a_later_pass_keeps_its_own_parent() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let below = host.open(Probe::<1>::new("below"));
+    let asker = host.open_child(Asker { ask: false, child: None, finish: None }, below);
+    run(&mut host, &mut frames);
+
+    host.get_mut::<Asker>().unwrap().ask = true;
+    run(&mut host, &mut frames);
+    let asked = dialog_id("asked");
+    let parents = |host: &DialogHost| host.open_dialogs().into_iter().map(|open| (open.id, open.parent)).collect::<Vec<_>>();
+    assert_eq!(parents(&host), [(below, None), (asker, Some(below)), (asked, Some(asker))], "each dialog sits over the one it was opened from");
+    assert!(!host.stack().has_child(asked), "the new dialog holds no dialog");
+
+    let shown = host.get::<Probe<1>>().unwrap().shows;
+    run(&mut host, &mut frames);
+    let (below_probe, asked_probe) = (host.get::<Probe<1>>().unwrap(), host.get::<Probe<3>>().unwrap());
+    assert_eq!(below_probe.shows, shown + 1, "the dialog under the asking child still shows");
+    assert!(asked_probe.top && !below_probe.top, "the new dialog is on top");
+
+    assert!(host.cancel::<Probe<3>>(&frames.ctx));
+    run(&mut host, &mut frames);
+    assert_eq!(parents(&host), [(below, None), (asker, Some(below))], "closing the new dialog leaves the asking child over its parent");
+    assert!(host.stack().is_top(asker));
 }
 
 /// A story of a hosted alert whose title is the story's `title` knob.
@@ -300,6 +384,32 @@ fn a_prompt_without_a_default_answer_opens_with_no_button_focused() {
     assert_eq!(answered.get(), None, "Enter answers nothing");
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
     assert_eq!(answered.get(), Some(JobAnswer::Cancel));
+}
+
+/// A job window is not a dialog that asks: an app that draws it only while no such dialog is open draws it in every
+/// pass, and the window still counts as a modal layer. A prompt with an answer counts as asking.
+#[trial]
+fn a_job_window_is_a_modal_layer_that_asks_nothing() {
+    let (passes, drawn) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (all, shown) = (Rc::clone(&passes), Rc::clone(&drawn));
+    let mut fixture = Fixture::new(move |ui| {
+        all.set(all.get() + 1);
+        if !any_open(ui.ctx(), OpenFilter::Asks) {
+            JobProgress::new("Exporting", "Page 1 of 3").show(ui);
+            shown.set(shown.get() + 1);
+        }
+    });
+    fixture.idle(6);
+    assert_eq!(drawn.get(), passes.get(), "the window is drawn in every pass");
+    assert!(fixture.by_label("Exporting").is_some(), "the window shows");
+    assert!(any_open(fixture.ctx(), OpenFilter::Modal), "the window is a modal layer");
+    assert!(!any_open(fixture.ctx(), OpenFilter::Asks), "the window asks nothing");
+
+    let mut fixture = Fixture::new(|ui| {
+        Prompt::new("Replace the file?", "A file with this name exists.").answers([FooterButton::new("Replace", DialogRole::Accept)]).show(ui);
+    });
+    fixture.idle(6);
+    assert!(any_open(fixture.ctx(), OpenFilter::Asks), "a prompt with an answer asks");
 }
 
 const BAND: PartKey = PartKey::new("band");
@@ -604,6 +714,94 @@ fn each_open_of_a_dialog_has_its_own_serial() {
     assert_ne!(host.open_serial(id), Some(first), "the reopened dialog has a serial of its own");
 }
 
+#[trial]
+fn results_belong_to_the_opening_that_reported_them() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    let first = host.open_serial(id).unwrap();
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let second = host.open_serial(id).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(second), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(first), Some(DialogResult::Cancel));
+
+    assert!(host.confirm_by_id(&frames.ctx, id));
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(first), None);
+    assert_eq!(host.take_by_open_serial::<Probe<2>>(second), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(second), Some(DialogResult::Ok(1)));
+    assert_eq!(host.take::<Probe<1>>(), None);
+}
+
+#[trial]
+fn a_new_opening_supersedes_an_unclaimed_result_at_the_same_id() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    let first = host.open_serial(id).unwrap();
+    assert!(host.confirm_by_id(&frames.ctx, id));
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let second = host.open_serial(id).unwrap();
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(first), None);
+
+    assert!(host.cancel_by_id(&frames.ctx, id));
+    assert_eq!(host.take_by_id::<Probe<1>>(id), Some(DialogResult::Cancel));
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(second), None);
+}
+
+#[trial]
+fn a_result_keeps_its_opening_serial_if_the_instance_changes() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    let serial = host.open_serial(id).unwrap();
+    host.get_mut_by_id::<Probe<1>>(id).unwrap().instance = Some(dialog_id("instance"));
+    assert_eq!(host.open_serial(id), Some(serial));
+
+    assert!(host.confirm_by_id(&frames.ctx, id));
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(serial), Some(DialogResult::Ok(1)));
+}
+
+#[trial]
+fn open_serial_reports_the_latest_opening_when_dialog_types_share_an_id() {
+    let frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    let first = host.open_serial(id).unwrap();
+    assert_eq!(host.open(Probe::<2>::new("picker")), id);
+    let second = host.open_serial(id).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(host.open_serial_by_id::<Probe<1>>(id), Some(first));
+    assert_eq!(host.open_serial_by_id::<Probe<2>>(id), Some(second));
+    assert_eq!(host.open_serial_by_id::<Probe<3>>(id), None);
+    assert!(host.get_by_id::<Probe<1>>(id).is_some());
+    host.get_mut_by_id::<Probe<2>>(id).unwrap().shows = 5;
+    assert_eq!(host.get_by_id::<Probe<2>>(id).unwrap().shows, 5);
+
+    assert!(host.confirm::<Probe<2>>(&frames.ctx));
+    assert_eq!(host.take_by_open_serial::<Probe<2>>(second), Some(DialogResult::Ok(2)));
+}
+
+#[trial]
+fn a_live_opening_can_be_mutated_independently_of_the_first_dialog_with_its_id() {
+    let mut host = DialogHost::new();
+    let mut first = Probe::<1>::new("picker");
+    first.instance = Some(dialog_id("first instance"));
+    let id = host.open(first);
+    let first = host.open_serial_by_id::<Probe<1>>(id).unwrap();
+    let mut second = Probe::<1>::new("picker");
+    second.instance = Some(dialog_id("second instance"));
+    assert_eq!(host.open(second), id);
+    let second = host.open_serial_by_id::<Probe<1>>(id).unwrap();
+    assert_ne!(first, second);
+
+    host.get_mut_by_open_serial::<Probe<1>>(second).unwrap().shows = 5;
+    assert_eq!(host.get_by_id::<Probe<1>>(id).unwrap().shows, 0);
+    assert_eq!(host.get_by_open_serial::<Probe<1>>(first).unwrap().shows, 0);
+    assert_eq!(host.get_by_open_serial::<Probe<1>>(second).unwrap().shows, 5);
+    assert!(host.get_mut_by_open_serial::<Probe<2>>(second).is_none());
+}
+
 /// The commands an Undo fired that a focused, unedited name field had nothing to do for, the field in a modal dialog
 /// or in the window.
 fn undo_with_nothing_to_undo(modal: bool) -> Vec<String> {
@@ -801,6 +999,25 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     fixture.idle(4);
     assert!(fixture.by_label("Close").is_none(), "the close x is gone once the app turned it off");
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
+}
+
+/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
+/// the title.
+#[trial]
+fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+    });
+    fixture.idle(4);
+    let close = fixture.by_label("Close").expect("the close x").rect;
+    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
+    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
+    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+    assert!(
+        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
+        "the close x is an outlined standard-size icon button"
+    );
 }
 
 /// The title of the hosted modal the nudge and popup trials open.
@@ -1189,4 +1406,76 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of
+/// the window the user had to see could not be moved aside.
+#[trial]
+fn an_alert_moves_by_its_title_row() {
+    let dialog = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        seen.set(Alert::new("Could not open", "The file is damaged.").opened(Bind::bound(&mut open)).show(ui).response.rect);
+    });
+    fixture.idle(6);
+    let before = dialog.get();
+    // In the title row, past the title text and short of the row's end.
+    let at = Pos2::new(before.center().x + 40.0, before.top() + 20.0);
+    assert!(before.is_positive(), "the alert shows");
+    fixture.drag_at(at, vec2(40.0, 30.0)).idle(4);
+    assert_eq!(dialog.get().min - before.min, vec2(40.0, 30.0), "the alert moved with the drag");
+}
+
+/// A modal dialog with a name field that finishes in the pass after `finish` is set, as a held OK the app accepted does.
+struct Renaming {
+    name: String,
+    finish: Arc<AtomicBool>,
+}
+
+impl StackDialog for Renaming {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("renaming")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        Dialog::new("Rename").id_salt("renaming").show(ui, |ui, _| {
+            TextField::new("New name", Bind::bound(&mut self.name)).show(ui);
+        });
+        self.finish.load(Ordering::Relaxed).then_some(DialogResult::Ok(()))
+    }
+}
+
+/// A dialog the host removes in the pass its body ran gives up the keyboard in that pass: the next frame's typing goes
+/// to the field the dialog opened from, and that frame sees no modal layer.
+#[trial]
+fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let below = Rc::new(RefCell::new(String::new()));
+    let modal_seen = Rc::new(RefCell::new(Vec::new()));
+    let (shown, field, seen) = (Rc::clone(&host), Rc::clone(&below), Rc::clone(&modal_seen));
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().push(any_open(ui.ctx(), OpenFilter::Modal));
+        TextField::new("Layer name", Bind::bound(&mut *field.borrow_mut())).show(ui);
+        shown.borrow_mut().run(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Layer name").expect("the window's field shows");
+    fixture.click(&opener).settle();
+    let finish = Arc::new(AtomicBool::new(false));
+    host.borrow_mut().open(Renaming { name: String::new(), finish: Arc::clone(&finish) });
+    fixture.settle();
+    let in_dialog = fixture.by_label("New name").expect("the dialog's field shows");
+    assert_eq!(fixture.tree().focused_key(), in_dialog.node, "the dialog's field has the keyboard");
+    finish.store(true, Ordering::Relaxed);
+    fixture.frame(Vec::new());
+    assert!(!host.borrow().is_open::<Renaming>(), "the dialog finished");
+    assert_eq!(fixture.passes(), 1, "the frame the dialog finished in ran one pass");
+    modal_seen.borrow_mut().clear();
+    fixture.frame(vec![egui::Event::Text("x".to_owned())]);
+    assert_eq!(modal_seen.borrow().first(), Some(&false), "the frame after the close sees no modal layer");
+    fixture.idle(2);
+    assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
 }

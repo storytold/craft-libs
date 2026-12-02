@@ -9,8 +9,8 @@ pub(crate) mod stories;
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
+    Pointer as _, Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
@@ -474,11 +474,11 @@ impl Component for Pasteboard<'_> {
         let (view, style) = (space.view, cx.style);
         let draw = ui.draw();
         let edges = ui.content_painter(cx);
-        // What lies under the pages (their shadows and fills) marks where it starts; it moves into the canvas's picture
+        // What lies under the pages (their shadows, fills and line edges) marks where it starts; it moves into the canvas's picture
         // slot, in show order before the pictures, so every picture lies over it. The surround of plain pages goes
         // with it, so a picture reaching past the page (copies around it, pixels past the canvas) shows over it; the
         // surround between artboards paints over the pictures and hides the document there, except where `uncovered`
-        // leaves it open. The page edges and names, which mark the pages, paint in place over the pictures. Outside a
+        // leaves it open. The artboard edges and names, which mark the boards, paint in place over the pictures. Outside a
         // canvas, or in a space with no slot, everything paints in place.
         let under = space.picture_slot().map(|_| PaintSlot::reserve(&edges.painter));
         let artboards = self.pages.iter().any(|page| page.active.is_some()) && !self.shows_outside;
@@ -487,10 +487,13 @@ impl Component for Pasteboard<'_> {
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
         let surround = || {
-            for quad in Self::quads(&view, self.pages, self.uncovered).iter().filter(|quad| bounds(quad).intersects(view.rect)) {
-                match fill {
-                    Some(color) => draw.data_fill(&polygon(quad), color),
-                    None => paint_surround(&edges.painter, CheckerArea::Quad(*quad), &look),
+            let visible = Self::quads(&view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(view.rect));
+            if let Some(color) = fill {
+                let pieces: Vec<_> = visible.map(|quad| quad.to_vec()).collect();
+                draw.data_fill_tiled(&pieces, color);
+            } else {
+                for quad in visible {
+                    paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
         };
@@ -529,6 +532,10 @@ impl Component for Pasteboard<'_> {
                 }
                 None => {}
             }
+            // A plain page's edge is part of the page, under what the document draws past it.
+            if self.border == PageBorder::Line {
+                edge(&quad, style.outline.egui(), style.outline.into(), false);
+            }
         }
         if let Some(under) = under {
             let ctx = edges.painter.ctx().clone();
@@ -540,9 +547,6 @@ impl Component for Pasteboard<'_> {
         }
         for (at, page) in self.pages.iter().enumerate().filter(|(_, page)| shown(page)) {
             let quad = view.quad(page.rect);
-            if self.border == PageBorder::Line {
-                edge(&quad, style.outline.egui(), style.outline.into(), false);
-            }
             if let Some(active) = page.active {
                 match self.artboard_edge {
                     ArtboardEdge::Accent => {
@@ -590,7 +594,8 @@ impl Component for Pasteboard<'_> {
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
-            .role(LayerRole::InPlaceEditor);
+            .role(LayerRole::InPlaceEditor)
+            .pad(POPUP_PAD);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,

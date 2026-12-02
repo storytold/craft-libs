@@ -605,3 +605,51 @@ fn a_bar_clear_of_the_handles_hangs_farther_below_its_anchor() {
     assert!(default > 0.0, "the bar hangs below its anchor: {default}");
     assert!(clear > default + 2.0 * SLACK, "the bar clear of the handles hangs farther below: {clear} against {default}");
 }
+
+/// What a task bar of three buttons and a select showing its short entry beside a long one shows in an area cut to
+/// `width` (the whole canvas when `None`): the bar's rect, then the rects of the first button, the select and the More
+/// button.
+fn type_bar(width: Option<f32>) -> (Rect, [Rect; 3]) {
+    use craft_ui::contract::{Entry, Props as _};
+    use craft_ui::pickers::Select;
+    let scene = scene();
+    let shared = Rc::clone(&scene);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, area, view| {
+            let mut held = shared.borrow_mut();
+            let scene = &mut *held;
+            let area = width.map_or(area, |width| Rect::from_min_size(area.min, Vec2::new(width, area.height())));
+            scene.bounds = Rect::from_points(&scene.anchor.iter().map(|point| view.to_screen(*point)).collect::<Vec<_>>());
+            scene.area = area;
+            let entries = [Entry::new(0u8, "Source Sans 3"), Entry::new(1, "Source Sans 3 Semibold Condensed")];
+            let shown = TaskBar::new("Type", &scene.anchor, Bind::bound(&mut scene.place)).show(ui, area, |ui, _| {
+                let _ = Button::new("Create Outlines").show(ui);
+                let _ = Button::new("Convert To Area Type").show(ui);
+                let _ = Button::new("Duplicate").show(ui);
+                let _ = Select::new("Font family", Bind::given(0u8), &entries).label("Font family").show(ui);
+            });
+            scene.rect = shown.output.rect;
+            shown.output
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}")).rect;
+    let members = [rect("Create Outlines"), rect("Font family"), rect("More options")];
+    (seen(&scene).rect, members)
+}
+
+/// A task bar a little too wide for its area narrows its select to fit one line before any member goes on a new line:
+/// More stays on the members' line, and the bar is no wider than the area.
+#[trial]
+fn a_task_bar_a_little_too_wide_narrows_its_select_and_keeps_more_on_its_line() {
+    let (natural, [_, select, _]) = type_bar(None);
+    let width = natural.width() - select.width() / 4.0;
+    let (bar, [first, narrowed, more]) = type_bar(Some(width));
+    assert!(bar.width() <= width + SLACK, "the bar {bar:?} fits the area {width} wide");
+    for (name, member) in [("the select", narrowed), ("More", more)] {
+        assert!((member.center().y - first.center().y).abs() < SLACK, "{name} {member:?} sits on the first member's line {first:?}");
+    }
+    assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
+    assert!(more.max.x <= bar.max.x + SLACK, "More {more:?} lies inside the bar {bar:?}");
+}
