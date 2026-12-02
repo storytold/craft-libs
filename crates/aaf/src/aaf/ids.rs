@@ -195,6 +195,7 @@ pub(crate) mod pid {
     pub const QUANTIZATION_BITS: u16 = 0x3D01;
     pub const LOCKED: u16 = 0x3D02;
     pub const AUDIO_SAMPLING_RATE: u16 = 0x3D03;
+    pub const SOUND_COMPRESSION: u16 = 0x3D06;
     pub const CHANNELS: u16 = 0x3D07;
     pub const AVERAGE_BPS: u16 = 0x3D09;
     pub const BLOCK_ALIGN: u16 = 0x3D0A;
