@@ -134,3 +134,91 @@ impl PermRange {
         self.group.eq_ignore_ascii_case("everyone")
     }
 }
+
+/// Ids for new permission ranges, none of which a permission marker in the document had when it
+/// was made ([`crate::Document::free_perm_ids`]): one past the highest id in use, then the ones
+/// after it; once none is left above it, the ids below it that no marker has, lowest first. It
+/// never gives an id twice, and gives none once every id is taken.
+#[derive(Clone, Debug, Default)]
+pub struct PermIds {
+    /// The next id above the highest in use, while there is one.
+    above: Option<u32>,
+    /// The ids in use, ascending without repeats.
+    used: Vec<u32>,
+    /// The lowest id below them not yet given or passed over, and the first id in use not below it.
+    below: u32,
+    at: usize,
+}
+
+impl PermIds {
+    /// The ids no marker among `used` has (in any order, with repeats).
+    pub fn new(mut used: Vec<u32>) -> PermIds {
+        used.sort_unstable();
+        used.dedup();
+        let above = used.last().map_or(Some(0), |top| top.checked_add(1));
+        PermIds { above, used, below: 0, at: 0 }
+    }
+}
+
+impl Iterator for PermIds {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if let Some(id) = self.above {
+            self.above = id.checked_add(1);
+            return Some(id);
+        }
+        // Each id in use is passed over once.
+        loop {
+            let id = self.below;
+            match self.used.get(self.at) {
+                Some(&taken) if taken == id => {
+                    self.at += 1;
+                    self.below = id.checked_add(1)?;
+                }
+                // Below the highest id in use, so `id + 1` is an id.
+                Some(_) => {
+                    self.below = id + 1;
+                    return Some(id);
+                }
+                // Past the highest in use: those were given above.
+                None => return None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::PermIds;
+
+    /// The ids it gives for `used`, `n` of them: none in use, none twice.
+    fn given(used: &[u32], n: usize) -> Vec<u32> {
+        let ids: Vec<u32> = PermIds::new(used.to_vec()).take(n).collect();
+        let unique: BTreeSet<u32> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "{used:?}: {ids:?} gives an id twice");
+        assert!(ids.iter().all(|id| !used.contains(id)), "{used:?}: {ids:?} gives an id in use");
+        ids
+    }
+
+    /// Ids past the highest in use come first; once none is left past it, the free ones below it,
+    /// however the ids in use fall among them, until none is left.
+    #[test]
+    fn free_permission_ids_come_from_above_the_highest_then_from_below_it() {
+        assert!(given(&[], 3).iter().all(|&id| id < 3), "a document with no marker starts at its lowest ids");
+        assert!(given(&[4, 1, 4], 3).iter().all(|&id| id > 4), "ids past the highest in use come first");
+        let low = given(&[u32::MAX, 3, 0, 3, 7], 6);
+        assert!(low.iter().all(|&id| id < 9), "with the highest there is in use, the ones below it are given: {low:?}");
+        let one_left = given(&[u32::MAX - 1, 1], 3);
+        assert_eq!(one_left.first(), Some(&u32::MAX), "the one id past the highest comes first");
+        assert!(one_left.iter().skip(1).all(|&id| id < 3), "then the ones below it: {one_left:?}");
+        // Of the ids up to 9, only 4 and 8 are free: they come first, lowest first, then those past 9.
+        let mut used: Vec<u32> = (0..10).filter(|&id| id != 4 && id != 8).collect();
+        used.extend([u32::MAX, 5]);
+        let mut ids = PermIds::new(used);
+        assert_eq!((ids.next(), ids.next()), (Some(4), Some(8)));
+        assert!(ids.next().is_none_or(|id| id > 9), "past the ones in use below, the ids above them");
+    }
+}

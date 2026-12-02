@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::PermIds;
 use crate::control::ControlWrap;
 use crate::props::{CellProps, RowProps, TableProps, VMerge};
 use crate::walk::{each_para, each_para_mut};
@@ -259,14 +261,17 @@ impl Table {
     /// close after the new one.
     ///
     /// A permission range limited to columns that starts in this table and ends in the new one is
-    /// closed at the end of this table's last row and opened again, with its group, editor and
-    /// columns, at the start of the new table's first row, under the id `next_perm_id` gives
-    /// (which then moves on): ECMA-376-1:2016 §17.13.7.2 limits a range to columns only within one
-    /// table, so each table gets a pair of its own. Pass the [`crate::Document::next_perm_id`] of
-    /// the document the table is in. `u32::MAX` means no id is left, and is never given out: the
-    /// new table's part of the range is then dropped instead. A range never runs from one table
-    /// into the other.
-    pub fn split_off(&mut self, at: usize, next_perm_id: &mut u32) -> Table {
+    /// closed at the end of this table's last row with cells and opened again, with its group,
+    /// editor and columns, at the start of the new table's first row with cells, under an id from
+    /// `ids`: ECMA-376-1:2016 §17.13.7.2 limits a range to columns only within one table, so each
+    /// table gets a pair of its own. Pass the [`crate::Document::free_perm_ids`] of the document
+    /// the table is in. When another start with the range's id is still open at the end of this
+    /// table, the range takes a new id in this table too, so that the end placed for it closes it
+    /// rather than that start. When the new table's first cell starts with a table that holds the
+    /// range's end, the range starts in a paragraph of its own before that table, so its start
+    /// comes before its end. With no id left, the part of the range that needs one is dropped. A
+    /// range never runs from one table into the other.
+    pub fn split_off(&mut self, at: usize, ids: &mut PermIds) -> Table {
         let at = at.min(self.rows.len());
         let mut open = Vec::new();
         for row in self.rows.iter().take(at) {
@@ -305,7 +310,7 @@ impl Table {
                 x.props.vmerge = if more { VMerge::Restart } else { VMerge::None };
             }
         }
-        split_column_ranges(self, &mut tail, next_perm_id);
+        split_column_ranges(self, &mut tail, ids);
         tail
     }
 
@@ -651,80 +656,113 @@ impl Table {
     }
 }
 
-/// The permission ranges limited to columns that `head` starts and `tail` ends, closed in `head`
-/// and opened again in `tail` (see [`Table::split_off`]). Starts and ends pair as
-/// [`crate::Document::perm_ranges`] pairs them: an end closes the latest open start of its id.
-/// Only a start in one of `head`'s own cells counts; one in a table inside a cell belongs to that
-/// table, which moves whole.
-fn split_column_ranges(head: &mut Table, tail: &mut Table, next_perm_id: &mut u32) {
-    // Open starts by id, latest last, with the start itself when it is one of `head`'s ranges.
-    let mut open: Vec<(u32, Option<InlineObject>)> = Vec::new();
-    for b in head.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter()) {
+/// Where a permission marker is in a table: its block among the blocks of the table's cells, in
+/// document order; its paragraph among that block's (a table inside a cell has several); and its
+/// place among the paragraph's objects.
+type At = (usize, usize, usize);
+
+/// A start in `head` (see [`split_column_ranges`]): its id, and when it is one of `head`'s ranges
+/// limited to columns (in one of its own cells, not in a table inside one), the start itself and
+/// where it is.
+struct Start {
+    id: u32,
+    columns: Option<(InlineObject, At)>,
+}
+
+/// The blocks of `table`'s cells, in document order.
+fn cell_blocks(table: &Table) -> impl Iterator<Item = &Arc<Block>> {
+    table.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter())
+}
+
+/// The starts in `table` and, by id, those still open at its end, latest last: an end closes the
+/// latest open start of its id, as [`crate::Document::perm_ranges`] pairs them.
+fn open_starts(table: &Table) -> (Vec<Start>, HashMap<u32, Vec<usize>>) {
+    let mut starts = Vec::new();
+    let mut open: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (block, b) in cell_blocks(table).enumerate() {
         let own = matches!(**b, Block::Para(_));
-        each_para(b, 0, &mut |p| {
-            for o in &p.objects {
-                match o {
-                    InlineObject::PermStart { id, cols, .. } => open.push((*id, (own && cols.is_some()).then(|| o.clone()))),
-                    InlineObject::PermEnd { id } => {
-                        if let Some(i) = open.iter().rposition(|(x, _)| x == id) {
-                            open.remove(i);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-    }
-    if open.iter().all(|(_, start)| start.is_none()) {
-        return;
-    }
-    // The ends in `tail` that close them: (the start, the end's paragraph in document order, its
-    // object there), innermost range first.
-    let mut cut: Vec<(InlineObject, usize, usize)> = Vec::new();
-    let mut k = 0;
-    for b in tail.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter()) {
+        let mut para = 0;
         each_para(b, 0, &mut |p| {
             for (j, o) in p.objects.iter().enumerate() {
                 match o {
-                    InlineObject::PermStart { id, .. } => open.push((*id, None)),
+                    InlineObject::PermStart { id, cols, .. } => {
+                        open.entry(*id).or_default().push(starts.len());
+                        starts.push(Start { id: *id, columns: (own && cols.is_some()).then(|| (o.clone(), (block, para, j))) });
+                    }
                     InlineObject::PermEnd { id } => {
-                        if let Some(i) = open.iter().rposition(|(x, _)| x == id)
-                            && let (_, Some(start)) = open.remove(i)
-                        {
-                            cut.push((start, k, j));
+                        if let Some(stack) = open.get_mut(id) {
+                            stack.pop();
                         }
                     }
                     _ => {}
                 }
             }
-            k += 1;
+            para += 1;
         });
     }
-    if cut.is_empty() {
-        return;
+    (starts, open)
+}
+
+/// The ends in `tail` that close ranges limited to columns of `head`'s still open at its end
+/// (`open`, which loses them as they close): each with its start (in `starts`) and where it is,
+/// in document order, innermost range first. A start in `tail` takes an end of its id before
+/// any of `head`'s does.
+fn closing_ends(tail: &Table, starts: &[Start], open: &mut HashMap<u32, Vec<usize>>) -> Vec<(usize, At)> {
+    let mut in_tail: HashMap<u32, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (block, b) in cell_blocks(tail).enumerate() {
+        let mut para = 0;
+        each_para(b, 0, &mut |p| {
+            for (j, o) in p.objects.iter().enumerate() {
+                match o {
+                    InlineObject::PermStart { id, .. } => *in_tail.entry(*id).or_default() += 1,
+                    InlineObject::PermEnd { id } => match in_tail.get_mut(id) {
+                        Some(n) if *n > 0 => *n -= 1,
+                        _ => {
+                            if let Some(i) = open.get_mut(id).and_then(Vec::pop)
+                                && starts.get(i).is_some_and(|s| s.columns.is_some())
+                            {
+                                out.push((i, (block, para, j)));
+                            }
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            para += 1;
+        });
     }
-    // Each range's new id, or `None` with none left (its part in `tail` is then dropped).
-    let ids: Vec<Option<u32>> = cut
-        .iter()
-        .map(|_| {
-            let id = *next_perm_id;
-            (id < u32::MAX).then(|| {
-                *next_perm_id = id + 1;
-                id
-            })
-        })
-        .collect();
-    // Its end in `tail` takes the new id (or goes). First, before starts go into `tail`.
-    let mut k = 0;
-    for b in tail.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.blocks.iter_mut()) {
+    out
+}
+
+/// Give the permission markers of `table` at the places `edits` names their new ids, or, with
+/// none, take them out. One pass: a block with no marker to change isn't touched.
+fn rekey(table: &mut Table, mut edits: Vec<(At, Option<u32>)>) {
+    edits.sort_unstable_by_key(|(at, _)| *at);
+    let mut edits = edits.into_iter().peekable();
+    for (block, b) in table.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.blocks.iter_mut()).enumerate() {
+        let mut here = Vec::new();
+        while let Some(((_, para, j), id)) = edits.next_if(|((x, ..), _)| *x == block) {
+            here.push((para, j, id));
+        }
+        if here.is_empty() {
+            if edits.peek().is_none() {
+                return;
+            }
+            continue;
+        }
+        let (mut para, mut next) = (0, 0);
         each_para_mut(Arc::make_mut(b), 0, &mut |p| {
-            let mine: Vec<(usize, Option<u32>)> = cut.iter().zip(&ids).filter(|((_, at, _), _)| *at == k).map(|((_, _, j), id)| (*j, *id)).collect();
-            // Last first, so an earlier object's offset still holds.
-            for (j, id) in mine.into_iter().rev() {
+            let from = next;
+            while here.get(next).is_some_and(|(k, ..)| *k == para) {
+                next += 1;
+            }
+            // The last first, so an earlier object's offset still holds.
+            for &(_, j, id) in here.get(from..next).unwrap_or_default().iter().rev() {
                 match id {
-                    Some(id) => {
-                        if let Some(o) = p.objects.get_mut(j) {
-                            *o = InlineObject::PermEnd { id };
+                    Some(new) => {
+                        if let Some(InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id }) = p.objects.get_mut(j) {
+                            *id = new;
                         }
                     }
                     None => {
@@ -735,40 +773,94 @@ fn split_column_ranges(head: &mut Table, tail: &mut Table, next_perm_id: &mut u3
                     }
                 }
             }
-            p.touch();
-            k += 1;
+            if next > from {
+                p.touch();
+            }
+            para += 1;
         });
     }
-    // `head` ends each range at the end of its last row, innermost first.
-    if let Some(p) = edge_para(head.rows.last_mut().and_then(|r| r.cells.last_mut()), true) {
-        for (start, ..) in &cut {
-            if let InlineObject::PermStart { id, .. } = start {
-                let props = p.runs.last().map(|r| r.props.clone()).unwrap_or_else(|| p.mark.clone());
-                let _ = p.insert_object(p.len(), InlineObject::PermEnd { id: *id }, &props);
-            }
+}
+
+/// The permission ranges limited to columns that `head` starts and `tail` ends, closed in `head`
+/// and opened again in `tail` (see [`Table::split_off`]). Starts and ends pair as
+/// [`crate::Document::perm_ranges`] pairs them: an end closes the latest open start of its id.
+/// Only a start in one of `head`'s own cells counts; one in a table inside a cell belongs to that
+/// table, which moves whole. Each table is walked once to find the markers and once to change them.
+fn split_column_ranges(head: &mut Table, tail: &mut Table, ids: &mut PermIds) {
+    let (starts, mut open) = open_starts(head);
+    if !open.values().flatten().any(|&i| starts.get(i).is_some_and(|s| s.columns.is_some())) {
+        return;
+    }
+    // The ids more than one start still open at the end of `head` has: an end of one of them
+    // placed there would close the latest of those starts.
+    let shared: HashSet<u32> = open.iter().filter(|(_, stack)| stack.len() > 1).map(|(id, _)| *id).collect();
+    // Each range that `tail` ends, innermost first: its start, the place of its end in `tail`, and
+    // its ids in `tail` (a new one) and in `head` (its own, or a new one when another open start
+    // shares it). `None`: no id left, and that part of it is dropped.
+    let ranges: Vec<(&Start, &InlineObject, At, Option<u32>, Option<u32>)> = closing_ends(tail, &starts, &mut open)
+        .into_iter()
+        .filter_map(|(i, end)| {
+            let s = starts.get(i)?;
+            let (start, _) = s.columns.as_ref()?;
+            let tail_id = ids.next();
+            Some((s, start, end, tail_id, if shared.contains(&s.id) { ids.next() } else { Some(s.id) }))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return;
+    }
+    // Its end in `tail` takes the new id (or goes), and so, when it has one, does its start in
+    // `head`: first, before markers go in.
+    rekey(tail, ranges.iter().map(|&(_, _, end, id, _)| (end, id)).collect());
+    let moved = ranges.iter().filter(|&&(s, _, _, _, id)| id != Some(s.id)).filter_map(|&(s, _, _, _, id)| Some((s.columns.as_ref()?.1, id)));
+    rekey(head, moved.collect());
+    // `head` ends each range at the end of its last row with cells, innermost first.
+    if let Some(p) = head.rows.iter_mut().rev().find(|r| !r.cells.is_empty()).and_then(|r| r.cells.last_mut()).and_then(last_para) {
+        for id in ranges.iter().filter_map(|&(.., id)| id) {
+            let props = p.runs.last().map(|r| r.props.clone()).unwrap_or_else(|| p.mark.clone());
+            let _ = p.insert_object(p.len(), InlineObject::PermEnd { id }, &props);
         }
     }
-    // `tail` starts each again at the start of its first row, outermost first.
-    if let Some(p) = edge_para(tail.rows.first_mut().and_then(|r| r.cells.first_mut()), false) {
-        for ((start, ..), id) in cut.iter().zip(&ids) {
+    // `tail` starts each again at the start of its first row with cells, outermost first: before
+    // the table its first cell starts with when an end is in that table.
+    let Some(cell) = tail.rows.iter_mut().find(|r| !r.cells.is_empty()).and_then(|r| r.cells.first_mut()) else { return };
+    let lead = cell.blocks.iter().position(|b| matches!(**b, Block::Para(_))).unwrap_or(cell.blocks.len());
+    let before = ranges.iter().any(|&(_, _, (block, ..), id, _)| id.is_some() && block < lead);
+    if let Some(p) = first_para(cell, before) {
+        for &(_, start, _, id, _) in &ranges {
             if let (InlineObject::PermStart { group, editor, cols, .. }, Some(id)) = (start, id) {
                 let props = p.props_of_char(0).clone();
-                let again = InlineObject::PermStart { id: *id, group: group.clone(), editor: editor.clone(), cols: *cols };
+                let again = InlineObject::PermStart { id, group: group.clone(), editor: editor.clone(), cols: *cols };
                 let _ = p.insert_object(0, again, &props);
             }
         }
     }
 }
 
-/// The last (`last`) or first of a cell's own paragraphs, not one in a table inside it; a cell
-/// with none gets an empty one at its end, as saving gives a cell that ends with a table.
-fn edge_para(cell: Option<&mut Cell>, last: bool) -> Option<&mut Paragraph> {
-    let cell = cell?;
-    let own = |b: &Arc<Block>| matches!(**b, Block::Para(_));
-    let i = if last { cell.blocks.iter().rposition(own) } else { cell.blocks.iter().position(own) };
-    let i = match i {
-        Some(i) if !last || i + 1 == cell.blocks.len() => i,
-        _ => {
+/// The last of a cell's own paragraphs when the cell ends with it; otherwise an empty one added
+/// at its end, as saving gives a cell that ends with a table.
+fn last_para(cell: &mut Cell) -> Option<&mut Paragraph> {
+    if !cell.blocks.last().is_some_and(|b| matches!(**b, Block::Para(_))) {
+        cell.blocks.push(para_block(Paragraph::new()));
+    }
+    match Arc::make_mut(cell.blocks.last_mut()?) {
+        Block::Para(p) => Some(p),
+        Block::Table(_) => None,
+    }
+}
+
+/// The first of a cell's own paragraphs, not one in a table inside it; with `before_tables`, one
+/// at its very start, added when it starts with a table. A cell with none gets an empty one at
+/// its end, as saving gives a cell that ends with a table.
+fn first_para(cell: &mut Cell, before_tables: bool) -> Option<&mut Paragraph> {
+    let i = match cell.blocks.iter().position(|b| matches!(**b, Block::Para(_))) {
+        Some(0) => 0,
+        _ if before_tables => {
+            cell.blocks.insert(0, para_block(Paragraph::new()));
+            0
+        }
+        Some(i) => i,
+        None => {
             cell.blocks.push(para_block(Paragraph::new()));
             cell.blocks.len() - 1
         }

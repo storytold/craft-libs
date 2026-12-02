@@ -775,8 +775,8 @@ fn a_column_ranges_start_stays_in_its_own_table_when_its_first_cell_starts_with_
 fn splitting_a_table_inside_a_column_range_gives_each_table_a_range_of_its_own() {
     let body = grid_body(3, "abcde", column_marks(r#" w:colFirst="1" w:colLast="1""#, 0, 3));
     let mut d = craft_docx::read(&package(&body)).unwrap();
-    let mut next = d.next_perm_id();
-    let tail = d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().split_off(2, &mut next);
+    let mut ids = d.free_perm_ids();
+    let tail = d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().split_off(2, &mut ids);
     d.body.insert(2, para_block(Paragraph::with_text("between", CharProps::default())));
     d.body.insert(3, Arc::new(Block::Table(tail)));
     let mut problems = Vec::new();
@@ -930,7 +930,7 @@ fn a_column_range_started_in_a_table_with_no_rows_is_dropped() {
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
-/// The id `Document::next_perm_id` gives is one no permission marker in the glossary has: a table
+/// The ids `Document::free_perm_ids` gives are ones no permission marker in the glossary has: a table
 /// split with it, in a document read with a glossary entry holding a permission range, gives the
 /// new table's range an id of its own, and the saved body and glossary share none.
 #[test]
@@ -964,13 +964,13 @@ fn splitting_a_table_takes_a_permission_id_the_glossary_doesnt_have() {
     };
     let glossary: BTreeSet<u32> = d.glossary.iter().flat_map(|e| ids_in(&e.blocks)).collect();
     assert!(!glossary.is_empty(), "the glossary entry has no permission range as read");
-    let mut next = d.next_perm_id();
-    let given = next;
-    let tail = d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().split_off(2, &mut next);
+    let mut ids = d.free_perm_ids();
+    let given = ids.clone().next().expect("an id is free");
+    let tail = d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().split_off(2, &mut ids);
     d.body.insert(2, para_block(Paragraph::with_text("between", CharProps::default())));
     d.body.insert(3, Arc::new(Block::Table(tail)));
     assert_eq!(d.perm_ranges().len(), 2, "the split gives each table a range");
-    assert!(!glossary.contains(&given), "next_perm_id gave {given}, which the glossary has: {glossary:?}");
+    assert!(!glossary.contains(&given), "free_perm_ids gave {given}, which the glossary has: {glossary:?}");
     // Saved, the body's ids and the glossary's are apart.
     let saved = craft_docx::write(&d).unwrap();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
@@ -1178,6 +1178,187 @@ fn permission_markers_pair_by_their_ids_as_the_file_spells_them() {
             }
             d = craft_docx::read(&saved).unwrap();
         }
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Split the body's table at `table` before row `at`: the new table follows it, after a paragraph.
+fn split(d: &mut Document, table: usize, at: usize) {
+    let mut ids = d.free_perm_ids();
+    let tail = d.table_mut(StoryRef::Body, &Path::top(table)).unwrap().split_off(at, &mut ids);
+    d.body.insert(table + 1, para_block(Paragraph::with_text("between", CharProps::default())));
+    d.body.insert(table + 2, Arc::new(Block::Table(tail)));
+}
+
+/// A range's editor, the body tables its start and end are in (the outermost, for a marker in a
+/// table inside a cell), and the words of the cells it covers ([`range_cells`]), tables inside
+/// them included.
+fn split_range(d: &Document, r: &PermRange) -> (String, Option<Path>, Option<Path>, Vec<String>) {
+    let mut words = Vec::new();
+    if let Some((tp, cells)) = range_cells(d, r)
+        && let Some(t) = d.table(r.start.story, &tp)
+    {
+        for (row, g) in cells {
+            let Some(cell) = t.cell_at_grid(row, g).and_then(|c| t.rows.get(row)?.cells.get(c)) else { continue };
+            for b in &cell.blocks {
+                each_para(b, 0, &mut |p| words.extend(p.plain_text().split_whitespace().map(str::to_string)));
+            }
+        }
+    }
+    let table = |path: &Path| (path.0.len() >= 4).then(|| Path::top(path.0[0] as usize));
+    (r.editor.clone(), table(&r.start.path), table(&r.end.path), words)
+}
+
+/// Checks the ranges of a split body (the first table at 1, the second at 3) as split and through
+/// two saves: each as [`split_range`] gives it, sorted; and their ids are all different.
+fn check_split(name: &str, mut d: Document, want: &[(&str, usize, &[&str])], problems: &mut Vec<String>) {
+    let mut want: Vec<(String, Option<Path>, Option<Path>, Vec<String>)> =
+        want.iter().map(|(e, t, w)| (e.to_string(), Some(Path::top(*t)), Some(Path::top(*t)), w.iter().map(|w| w.to_string()).collect())).collect();
+    want.sort();
+    for round in ["split", "after one save", "after two saves"] {
+        let ranges = d.perm_ranges();
+        let mut got: Vec<_> = ranges.iter().map(|r| split_range(&d, r)).collect();
+        got.sort();
+        let ids: BTreeSet<u32> = ranges.iter().map(|r| r.id).collect();
+        if got != want || ids.len() != ranges.len() {
+            problems.push(format!("{name}, {round}: ranges {got:?} with the ids {ids:?}; want {want:?}, each with an id of its own"));
+        }
+        if round != "after two saves" {
+            d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        }
+    }
+}
+
+/// With a permission marker at the highest id there is (`u32::MAX`, here in a glossary entry of a
+/// native document), a split still gives each table its pairs: the second table's ranges take
+/// ids no marker has, from below it. Two ranges are cut, with ids in use around the free ones.
+#[test]
+fn splitting_a_table_takes_free_ids_below_the_highest_when_none_is_left_above_it() {
+    let starts =
+        r#"<w:permStart w:id="5" w:ed="first" w:colFirst="0" w:colLast="0"/><w:permStart w:id="6" w:ed="second" w:colFirst="1" w:colLast="1"/>"#;
+    let marks = |i: usize| {
+        (
+            if i == 0 { starts.to_string() } else { String::new() },
+            if i == 3 { r#"<w:permEnd w:id="6"/><w:permEnd w:id="5"/>"#.to_string() } else { String::new() },
+        )
+    };
+    let mut d = craft_docx::read(&package(&grid_body(3, "abcde", marks))).unwrap();
+    let mut entry = Paragraph::with_text("entry", CharProps::default());
+    for (at, id) in [(0, 3), (0, u32::MAX)] {
+        entry
+            .insert_object(at, InlineObject::PermStart { id, group: "everyone".into(), editor: String::new(), cols: None }, &CharProps::default())
+            .unwrap();
+    }
+    for id in [u32::MAX, 3] {
+        entry.insert_object(entry.len(), InlineObject::PermEnd { id }, &CharProps::default()).unwrap();
+    }
+    d.glossary.push(craft_wordmodel::BuildingBlock {
+        name: "entry".into(),
+        gallery: "docParts".into(),
+        category: "General".into(),
+        blocks: vec![para_block(entry)],
+        ..Default::default()
+    });
+    let before: BTreeSet<u32> = d.perm_ranges().iter().map(|r| r.id).chain([3, u32::MAX]).collect();
+    split(&mut d, 1, 2);
+    let mut problems = Vec::new();
+    let fresh: Vec<u32> = d.perm_ranges().iter().map(|r| r.id).filter(|id| !before.contains(id)).collect();
+    if fresh.len() != 2 {
+        problems.push(format!("the split gave the ids {fresh:?} to the second table's ranges; want two no marker had"));
+    }
+    let want: [(&str, usize, &[&str]); 4] =
+        [("first", 1, &["a0", "b0"]), ("second", 1, &["a1", "b1"]), ("first", 3, &["c0", "d0"]), ("second", 3, &["c1", "d1"])];
+    check_split("u32::MAX in use", d, &want, &mut problems);
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A native table can have a row with no cells. A split beside one closes a range limited to a
+/// column at the end of the last row with cells before it, and opens it again at the start of the
+/// first row with cells after it, wherever the empty row falls: each table keeps its range.
+#[test]
+fn splitting_a_table_beside_a_row_with_no_cells_keeps_both_ranges() {
+    let mut problems = Vec::new();
+    for (name, at) in [("the empty row first in the second table", 1), ("the empty row last in the first", 2)] {
+        let mut d = craft_docx::read(&package(&grid_body(3, "ac", column_marks(r#" w:colFirst="1" w:colLast="1""#, 0, 1)))).unwrap();
+        d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().rows.insert(1, craft_wordmodel::table::Row::default());
+        split(&mut d, 1, at);
+        check_split(name, d, &[(COLUMNS, 1, &["a1"]), (COLUMNS, 3, &["c1"])], &mut problems);
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Two ranges with one id, in a native document: one limited to a column, and an ordinary one
+/// started after it in the same row, whose end comes first in the row the split moves (an end
+/// closes the latest open start of its id). The split closes the column range in the first table
+/// under an id of its own, so the end it places there can't close the ordinary range, which keeps
+/// its own end in the second table; the column range opens again there, closing at its own end.
+#[test]
+fn splitting_a_table_keeps_apart_two_ranges_that_share_an_id() {
+    let rows = format!(
+        r#"<w:tr><w:permStart w:id="1" w:ed="{COLUMNS}" w:colFirst="0" w:colLast="0"/>{}<w:tc><w:p><w:permStart w:id="2" w:ed="plain"/><w:r><w:t>a1</w:t></w:r></w:p></w:tc></w:tr><w:tr>{}{}</w:tr><w:tr><w:tc><w:p><w:r><w:t>c0</w:t></w:r><w:permEnd w:id="2"/></w:p></w:tc>{}<w:permEnd w:id="1"/></w:tr>"#,
+        cell("a0"),
+        cell("b0"),
+        cell("b1"),
+        cell("c1"),
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:t>before</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl><w:p><w:r><w:t>after</w:t></w:r></w:p>"#
+    );
+    let mut d = craft_docx::read(&package(&body)).unwrap();
+    // Both ranges' markers take the id 7, which pairs them as before.
+    for row in &mut d.table_mut(StoryRef::Body, &Path::top(1)).unwrap().rows {
+        for c in &mut row.cells {
+            for b in &mut c.blocks {
+                craft_wordmodel::walk::each_para_mut(Arc::make_mut(b), 0, &mut |p| {
+                    for o in &mut p.objects {
+                        if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
+                            *id = 7;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    let editors: Vec<String> = d.perm_ranges().iter().map(|r| r.editor.clone()).collect();
+    assert_eq!(editors, [COLUMNS, "plain"], "the two ranges, as they share their id");
+    split(&mut d, 1, 2);
+    let mut problems = Vec::new();
+    let plain: Vec<_> =
+        d.perm_ranges().iter().filter(|r| r.editor == "plain").map(|r| (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0))).collect();
+    if plain != [(Some(Path::top(1)), Some(Path::top(3)))] {
+        problems.push(format!("split: the ordinary range runs from and to the tables {plain:?}; want from the first into the second"));
+    }
+    let columns: Vec<_> = d.perm_ranges().iter().filter(|r| r.editor == COLUMNS).map(|r| split_range(&d, r)).collect();
+    let want = [
+        (COLUMNS.to_string(), Some(Path::top(1)), Some(Path::top(1)), vec!["a0".to_string(), "b0".to_string()]),
+        (COLUMNS.to_string(), Some(Path::top(3)), Some(Path::top(3)), vec!["c0".to_string()]),
+    ];
+    if columns != want {
+        problems.push(format!("split: the column ranges {columns:?}; want {want:?}"));
+    }
+    assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A split before a row whose first cell starts with a table holding a column range's end opens
+/// the range again before that table, in a paragraph of its own, so its start comes before its
+/// end: with a paragraph after the nested table in that cell, and with none. Each table keeps a
+/// range over its own column.
+#[test]
+fn splitting_a_table_before_a_nested_table_holding_the_ranges_end_reopens_it_before_that_table() {
+    let nested = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>n1</w:t></w:r><w:permEnd w:id="5"/></w:p></w:tc></w:tr></w:tbl>"#;
+    let start = format!(r#"<w:permStart w:id="5" w:ed="{COLUMNS}" w:colFirst="0" w:colLast="0"/>"#);
+    let mut problems = Vec::new();
+    for (name, after, words) in [
+        ("a paragraph after the nested table", r#"<w:p><w:r><w:t>outer</w:t></w:r></w:p>"#, &["n1", "outer"][..]),
+        ("nothing after it", "", &["n1"][..]),
+    ] {
+        let rows = row(&format!("{start}{}{}", cell("a0"), cell("a1"))) + &row(&format!("<w:tc><w:tcPr/>{nested}{after}</w:tc>{}", cell("b1")));
+        let body = format!(r#"<w:p><w:r><w:t>before</w:t></w:r></w:p>{}<w:p><w:r><w:t>after</w:t></w:r></w:p>"#, table(&rows));
+        let mut d = craft_docx::read(&package(&body)).unwrap();
+        let read: Vec<_> = d.perm_ranges().iter().map(|r| split_range(&d, r).1).collect();
+        assert_eq!(read, [Some(Path::top(1))], "{name}: the range as read");
+        split(&mut d, 1, 1);
+        check_split(name, d, &[(COLUMNS, 1, &["a0"]), (COLUMNS, 3, words)], &mut problems);
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }

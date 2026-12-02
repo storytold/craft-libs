@@ -1,7 +1,7 @@
 use super::block::{Block, Blocks, BoxBudget};
 use super::compare::{para_block, same_blocks, same_bytes, same_glossary, same_parts};
 use super::error::{DocError, Result};
-use super::parts::{MAX_LINKED_BOXES, NoteSeparators, Part, PartKind, PermRange, TextBody, free_id};
+use super::parts::{MAX_LINKED_BOXES, NoteSeparators, Part, PartKind, PermIds, PermRange, TextBody, free_id};
 use super::position::{Path, Pos, StoryRef};
 use super::settings::{CoreProps, CustomProp, Settings};
 use super::text_walk::{TextMode, notes_and_boxes, story_word_count_of, text_of, walk};
@@ -953,15 +953,12 @@ impl Document {
         out.into_iter().zip(closed).filter_map(|(r, c)| c.then_some(r)).collect()
     }
 
-    /// The id for a new permission range (as [`crate::table::Table::split_off`] takes it): one past
-    /// the highest id any permission marker in the document has, matched or not, in its body, its
-    /// parts (headers, footers, notes, comments, text boxes), its glossary entries and its note
-    /// separators, so that no marker has it or any id after it.
-    ///
-    /// With a marker at `u32::MAX` no id is left after it, and this returns `u32::MAX`, which is
-    /// then in use. [`crate::table::Table::split_off`] takes `u32::MAX` to mean that no id is left,
-    /// and never gives it to a range.
-    pub fn next_perm_id(&self) -> u32 {
+    /// Ids for new permission ranges (as [`crate::table::Table::split_off`] takes them), none of
+    /// which any permission marker in the document has, matched or not, in its body, its parts
+    /// (headers, footers, notes, comments, text boxes), its glossary entries or its note
+    /// separators: one past the highest such id first, then the ones after it, and once those run
+    /// out, the free ids below it (see [`PermIds`]).
+    pub fn free_perm_ids(&self) -> PermIds {
         let separators = [&self.footnote_separators, &self.endnote_separators]
             .into_iter()
             .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
@@ -970,17 +967,17 @@ impl Document {
             .chain(self.parts.values().map(|p| &p.blocks))
             .chain(self.glossary.iter().map(|entry| &entry.blocks))
             .chain(separators);
-        let mut next = 0u32;
+        let mut used = Vec::new();
         for b in lists.flatten() {
             crate::walk::each_para(b, 0, &mut |p| {
                 for o in &p.objects {
                     if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
-                        next = next.max(id.saturating_add(1));
+                        used.push(*id);
                     }
                 }
             });
         }
-        next
+        PermIds::new(used)
     }
 
     /// Bookmark names in the body, in order.
