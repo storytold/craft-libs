@@ -471,9 +471,10 @@ impl Codec for NumberCodec {
         Ok((value, note))
     }
 
-    /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
+    /// Zoom typing takes digits of any script the reader reads, `/` and the decimal separator, with an optional minus;
+    /// other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || c.is_ascii_digit() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        !self.zoom || crate::quantity::digit(c).is_some() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
@@ -492,6 +493,18 @@ mod tests {
         assert_eq!(one.format(&Some(-0.04)), "0");
         assert_eq!(one.format(&Some(-0.06)), "-0.1");
         assert_eq!(NumberCodec::new(Reader::new(), 1).fixed().format(&Some(-0.04)), "0.0");
+    }
+
+    /// A zoom field lets through the digits its reader reads, in any script, and reads them as ASCII digits.
+    #[test]
+    fn zoom_typing_takes_digits_of_any_script() {
+        let zoom = NumberCodec::new(Reader::new(), 2).zoom_typing();
+        for c in ['5', '૫', '৫', '५', '٥'] {
+            assert!(zoom.filter(c), "{c}");
+        }
+        assert!(!zoom.filter('x') && !zoom.filter('+'));
+        assert_eq!(zoom.parse("૧૫૦", &None), zoom.parse("150", &None));
+        assert_eq!(zoom.parse("૮/૪", &None), zoom.parse("8/4", &None));
     }
 
     #[test]
