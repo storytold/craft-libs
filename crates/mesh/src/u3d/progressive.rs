@@ -461,9 +461,10 @@ fn closeness(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// position used by n faces that is usually about n² work in all, where rescanning every pair
 /// after each merge costs n³.
 ///
-/// The charge bounds the work for every input: a partner scan is charged for each slot it passes,
-/// dead or alive, and each merge charges n for its two passes over the n slots, so the steps
-/// taken here are at most twice the work charged.
+/// For every input, the partner, selection and repair scans take at most twice their work
+/// charge: a partner scan is charged for each slot it passes, dead or alive, and each merge
+/// charges n for its two passes over the n slots. Initialisation, setting up the partner cache
+/// and collecting the output add work linear in n. These are counts of logical steps, not time.
 fn merge_closest(mut normals: Vec<([f64; 3], usize)>, count: usize, budget: &mut Budget) -> Result<Vec<([f64; 3], usize)>> {
     let n = normals.len();
     let mut alive = Vec::new();
