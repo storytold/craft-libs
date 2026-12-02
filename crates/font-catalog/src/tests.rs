@@ -661,3 +661,74 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
 }
+
+/// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
+/// only when a lookup needs them.
+#[test]
+fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
+    let root = temp("static");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let generation = cat.generation();
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert_eq!(cat.generation(), generation, "adding read no face and built no index");
+    assert!(!cat.is_ready(), "adding started no scan");
+    // The same font added as bytes afterwards is a later version: the static face stays the one listed.
+    cat.add_bytes(regular.to_vec(), Source::Document, &Limits::default()).unwrap();
+    let (face, matched) = cat.resolve("Static Sans", "Regular").unwrap();
+    assert_eq!((face.source, matched), (Source::Bundled, Match::Exact));
+    assert_eq!(cat.versions(&face).len(), 2);
+    let data = cat.face_data(&face).unwrap();
+    assert_eq!(data.bytes().as_ptr(), regular.as_ptr(), "the face uses the static bytes themselves");
+    assert!(data.skrifa().is_some());
+    // `load` gives an owned copy, shared while it is held.
+    let (first, second) = (cat.load(&face).unwrap(), cat.load(&face).unwrap());
+    assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+    assert_eq!(&*first.bytes, regular);
+
+    // Added after the first scan, a static font is read by the next change check, so caches keyed on the generation
+    // see it.
+    let bold: &'static [u8] = Box::leak(font(&spec("Static Sans", "Bold", 700)).into_boxed_slice());
+    let before = cat.generation();
+    cat.add_static(bold, Source::Bundled).unwrap();
+    assert!(cat.generation() > before);
+    assert_eq!(cat.changes_since(before).changed, ["Static Sans"]);
+    assert_eq!(cat.styles("Static Sans").len(), 2);
+    // No face limit applies: every face of a large collection is listed.
+    let fonts: Vec<Vec<u8>> = (0..300).map(|i| font(&spec(Box::leak(format!("Many {i}").into_boxed_str()), "Regular", 400))).collect();
+    cat.add_static(Box::leak(collection(&fonts).into_boxed_slice()), Source::Bundled).unwrap();
+    assert_eq!(cat.family("many 299").as_deref(), Some("Many 299"));
+
+    // A background scan reads them on its own thread: the lookup after it has nothing left to read.
+    let other = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    other.add_static(regular, Source::Bundled).unwrap();
+    other.start_background_scan().expect("a scan thread").join().unwrap();
+    let scanned = other.generation();
+    assert_eq!(other.styles("Static Sans").len(), 1);
+    assert_eq!(other.generation(), scanned, "the lookup built no index");
+
+    assert!(matches!(cat.add_static(b"not a font", Source::Bundled), Err(FontFileError::NotAFont)));
+    // A source removed before its static fonts were read takes them along.
+    let late: &'static [u8] = Box::leak(font(&spec("Late Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(late, Source::User).unwrap();
+    assert_eq!(cat.remove_added(Source::User), 0);
+    assert_eq!(cat.family("Late Sans"), None);
+}
+
+#[test]
+fn static_faces_do_not_count_toward_the_added_face_limit() {
+    let root = temp("static-limit");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert!(cat.resolve("Static Sans", "Regular").is_some());
+
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+
+    assert_eq!(cat.remove_added(Source::Bundled), 1);
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+    assert_eq!(cat.remove_added(Source::Document), 1);
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+}
