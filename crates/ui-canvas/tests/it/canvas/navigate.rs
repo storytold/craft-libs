@@ -1280,6 +1280,23 @@ fn two_fingers_moving_together_pan_the_view_only_with_enable_gestures_and_before
 }
 
 #[trial]
+fn translating_fingers_pan_even_when_their_separation_changes() {
+    let shift = Vec2::new(30.0, 0.0);
+    let half = Vec2::new(50.0, 0.0);
+    let spread = Vec2::new(50.5, 0.0);
+    let gesture =
+        |at| vec![fingers(TouchPhase::Start, at, half), fingers(TouchPhase::Move, at + shift, spread), fingers(TouchPhase::End, at + shift, spread)];
+    for (pinch, gestures) in [(true, true), (false, true), (true, false)] {
+        let (before, after) = views_after(navigation(pinch, gestures, false), 0.0, false, Modifiers::NONE, &gesture);
+        let expected_zoom = if pinch && gestures { 1.01 } else { 1.0 };
+        assert!((after.zoom / before.zoom - expected_zoom).abs() < 1e-4, "pinch={pinch}, gestures={gestures}: {before:?} -> {after:?}");
+        let moved = after.to_screen(before.center) - before.to_screen(before.center);
+        let expected_pan = if gestures { shift } else { Vec2::ZERO };
+        assert!((moved - expected_pan).length() < 1.0, "pinch={pinch}, gestures={gestures}: moved {moved:?}, expected {expected_pan:?}");
+    }
+}
+
+#[trial]
 fn fractional_shift_alt_scrolls_add_up_to_whole_rungs_per_canvas() {
     let views = Rc::new([
         Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(500.0, 500.0), 1.0)),
