@@ -325,10 +325,11 @@ impl Reader<'_> {
                     continue;
                 }
                 each_para_mut(Arc::make_mut(b), 0, &mut |p| {
-                    let at: Vec<usize> = p.objects_with_offsets().filter(|(_, o)| is_perm_of(o, &gone)).map(|(off, _)| off).collect();
-                    for off in at.into_iter().rev() {
-                        let _ = p.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
-                    }
+                    let len = craft_wordmodel::para::OBJ.len_utf8();
+                    let at: Vec<(usize, usize)> =
+                        p.objects_with_offsets().filter(|(_, o)| is_perm_of(o, &gone)).map(|(off, _)| (off, off + len)).collect();
+                    // All in one walk: deleting them one by one walks the text before each again.
+                    let _ = p.delete_ranges(&at);
                 });
             }
         };
@@ -588,6 +589,7 @@ mod tests {
 
     use std::collections::BTreeMap;
     use std::io::Write;
+    use std::sync::Arc;
 
     use super::super::work;
 
@@ -656,52 +658,118 @@ mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
+    /// Comment starts between rows with no cells, after a waiting permission range.
+    fn rows_with_no_cells(n: usize) -> String {
+        let rows = r#"<w:commentRangeStart w:id="0"/><w:tr/>"#.repeat(n);
+        let waiting = r#"<w:permStart w:id="9" w:ed="pair"/><w:permEnd w:id="9"/>"#;
+        let rows = format!("<w:tr>{}</w:tr>{waiting}{rows}<w:tr>{}</w:tr>", cell("a"), cell("b"));
+        format!(r#"{}<w:p><w:r><w:t>after</w:t></w:r><w:commentRangeEnd w:id="0"/></w:p>"#, table(1, &rows))
+    }
+
+    /// One table after another, each with a range limited to its column.
+    fn tables_each_with_a_range(n: usize) -> String {
+        (0..n).map(|i| table(1, &format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), cell("x"))) + "<w:p/>").collect()
+    }
+
+    /// A range limited to the first column in each row of a table of eight.
+    fn a_range_in_each_row(n: usize) -> String {
+        let row = |i| {
+            format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), (0..8).map(|c| cell(&format!("c{c}"))).collect::<String>())
+        };
+        table(8, &(0..n).map(row).collect::<String>()) + "<w:p/>"
+    }
+
+    /// Rows whose one cell `w:gridBefore` moves from column 64 to 63, each with a range over it.
+    fn cells_moved_by_grid_before(n: usize) -> String {
+        let row =
+            |i| format!(r#"<w:tr><w:trPr><w:gridBefore w:val="64"/></w:trPr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 64), cell("x"));
+        table(65, &(0..n).map(row).collect::<String>()) + "<w:p/>"
+    }
+
+    /// A range limited to columns that starts before many tables that keep no row, each after a
+    /// comment start.
+    fn tables_with_no_rows(n: usize) -> String {
+        let empty = format!(r#"<w:commentRangeStart w:id="0"/>{}"#, table(1, ""));
+        let last = table(1, &format!("<w:tr>{}</w:tr>", cell("kept")));
+        format!(
+            r#"{}{}{last}<w:p><w:r><w:t>after</w:t></w:r><w:permEnd w:id="1"/><w:commentRangeEnd w:id="0"/></w:p>"#,
+            column_start(1, 0),
+            empty.repeat(n)
+        )
+    }
+
+    /// Ranges limited to a column whose starts wait before a table and whose ends are in its first
+    /// cell: the table holds the starts, and the read drops every range.
+    fn held_then_dropped(n: usize) -> String {
+        let starts: String = (0..n).map(|i| column_start(i, 0)).collect();
+        let ends: String = (0..n).map(|i| format!(r#"<w:permEnd w:id="{i}"/>"#)).collect();
+        format!(r#"{starts}{}<w:p/>"#, table(1, &format!(r#"<w:tr><w:tc><w:p>{ends}<w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>"#)))
+    }
+
+    /// Ranges limited to a column that start in a table's first row and end between its rows,
+    /// before a last row.
+    fn ends_between_rows(n: usize) -> String {
+        let starts: String = (0..n).map(|i| column_start(i, 0)).collect();
+        let ends: String = (0..n).map(|i| format!(r#"<w:permEnd w:id="{i}"/>"#)).collect();
+        table(1, &format!(r#"<w:tr><w:tc><w:p>{starts}<w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>{ends}<w:tr>{}</w:tr>"#, cell("y"))) + "<w:p/>"
+    }
+
+    /// Ranges limited to a column from a table's first row to its second, for a split between the
+    /// rows to cut.
+    fn cut_by_a_split(n: usize) -> String {
+        let starts: String = (0..n).map(|i| column_start(i, 0)).collect();
+        let ends: String = (0..n).rev().map(|i| format!(r#"<w:permEnd w:id="{i}"/>"#)).collect();
+        let row = |markers: &str| format!(r#"<w:tr><w:tc><w:p>{markers}<w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr>"#);
+        table(1, &(row(&starts) + &row(&ends))) + "<w:p/>"
+    }
+
+    /// Split the body's first table between its first two rows: each range it cuts has a pair in
+    /// each table.
+    fn split_first_table(d: &mut craft_wordmodel::Document) {
+        let before = d.perm_ranges().len();
+        let mut ids = d.free_perm_ids();
+        let Some(craft_wordmodel::Block::Table(t)) = d.body.first_mut().map(Arc::make_mut) else { panic!("the body starts with a table") };
+        let tail = t.split_off(1, &mut ids);
+        d.body.insert(1, Arc::new(craft_wordmodel::Block::Table(tail)));
+        assert!(before > 0 && d.perm_ranges().len() == 2 * before, "{before} ranges cut, {} after", d.perm_ranges().len());
+    }
+
+    /// The work reading `body`, and then `then` on what it reads, takes: everything the reader
+    /// counts it looks at ([`work`]), every kind together, and the model's steps
+    /// ([`craft_wordmodel::work`]).
+    fn total_work(body: &str, then: impl FnOnce(&mut craft_wordmodel::Document)) -> u64 {
+        let package = package(body);
+        work::take();
+        let steps = craft_wordmodel::work::count(|| then(&mut crate::read(&package).unwrap()));
+        steps + work::take().values().sum::<u64>()
+    }
+
     /// Comment starts between rows with no cells, after a waiting permission range: each row
     /// looks at the markers read since the row before, not at all those still waiting.
     #[test]
     fn markers_waiting_through_rows_with_no_cells_are_looked_at_once() {
-        let shape = |n: usize| {
-            let rows = r#"<w:commentRangeStart w:id="0"/><w:tr/>"#.repeat(n);
-            let waiting = r#"<w:permStart w:id="9" w:ed="pair"/><w:permEnd w:id="9"/>"#;
-            let rows = format!("<w:tr>{}</w:tr>{waiting}{rows}<w:tr>{}</w:tr>", cell("a"), cell("b"));
-            format!(r#"{}<w:p><w:r><w:t>after</w:t></w:r><w:commentRangeEnd w:id="0"/></w:p>"#, table(1, &rows))
-        };
-        grows_linearly(shape, |_| 1, &["markers waiting between rows"]);
+        grows_linearly(rows_with_no_cells, |_| 1, &["markers waiting between rows"]);
     }
 
     /// One table after another, each with a range limited to its column: each checks its own.
     #[test]
     fn each_table_checks_only_its_own_column_ranges() {
-        let shape = |n: usize| {
-            (0..n).map(|i| table(1, &format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), cell("x"))) + "<w:p/>").collect()
-        };
-        grows_linearly(shape, |n| n, &["column ranges checked"]);
+        grows_linearly(tables_each_with_a_range, |n| n, &["column ranges checked"]);
     }
 
     /// A range limited to the first column in each row of a table of eight: the table's width is
     /// worked out once, and each range looks at its own rows.
     #[test]
     fn a_table_with_a_column_range_in_each_row_is_measured_once() {
-        let shape = |n: usize| {
-            let row = |i| {
-                format!(r#"<w:tr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 0), (0..8).map(|c| cell(&format!("c{c}"))).collect::<String>())
-            };
-            table(8, &(0..n).map(row).collect::<String>()) + "<w:p/>"
-        };
-        grows_linearly(shape, |n| n, &["cells measured for a table's width", "file rows checked"]);
+        grows_linearly(a_range_in_each_row, |n| n, &["cells measured for a table's width", "file rows checked"]);
     }
 
     /// Rows whose one cell `w:gridBefore` moves from column 64 to 63, each with a range over it:
     /// every range takes column 63, in one pass over the table.
     #[test]
     fn column_ranges_moved_with_their_cells_are_rewritten_in_one_pass() {
-        let shape = |n: usize| {
-            let row =
-                |i| format!(r#"<w:tr><w:trPr><w:gridBefore w:val="64"/></w:trPr>{}{}<w:permEnd w:id="{i}"/></w:tr>"#, column_start(i, 64), cell("x"));
-            table(65, &(0..n).map(row).collect::<String>()) + "<w:p/>"
-        };
-        grows_linearly(shape, |n| n, &["cell blocks searched for starts"]);
-        let d = crate::read(&package(&shape(3))).unwrap();
+        grows_linearly(cells_moved_by_grid_before, |n| n, &["cell blocks searched for starts"]);
+        let d = crate::read(&package(&cells_moved_by_grid_before(3))).unwrap();
         let cols: Vec<_> = d.perm_ranges().iter().map(|r| r.cols).collect();
         assert_eq!(cols, [Some([63, 63]); 3], "each range follows its cell to column 63");
     }
@@ -711,15 +779,40 @@ mod tests {
     /// a cell.
     #[test]
     fn markers_waiting_past_tables_with_no_rows_are_looked_at_once() {
-        let shape = |n: usize| {
-            let empty = format!(r#"<w:commentRangeStart w:id="0"/>{}"#, table(1, ""));
-            let last = table(1, &format!("<w:tr>{}</w:tr>", cell("kept")));
-            format!(
-                r#"{}{}{last}<w:p><w:r><w:t>after</w:t></w:r><w:permEnd w:id="1"/><w:commentRangeEnd w:id="0"/></w:p>"#,
-                column_start(1, 0),
-                empty.repeat(n)
-            )
-        };
-        grows_linearly(shape, |_| 1, &["markers waiting before tables"]);
+        grows_linearly(tables_with_no_rows, |_| 1, &["markers waiting before tables"]);
+    }
+
+    /// Every shape of file found to make placing range markers read in tables, checking ranges
+    /// limited to columns, dropping the ranges a read can't keep or splitting a table grow with
+    /// the square of its size, read (and split) at three sizes: the total of all the counted work
+    /// at most doubles, give or take a sixteenth, each time the file doubles. A loop that walks a
+    /// growing list again for each item fails here whenever one of these shapes reaches it and
+    /// the reader's kinds or the model's steps count what it walks, with no counter of its own.
+    #[test]
+    fn reading_each_hostile_shape_takes_work_linear_in_the_file() {
+        type Then = fn(&mut craft_wordmodel::Document);
+        const N: usize = 150;
+        let shapes: [(&str, fn(usize) -> String, Then); 8] = [
+            ("rows with no cells after comment starts", rows_with_no_cells, |_| {}),
+            ("tables each with a range", tables_each_with_a_range, |_| {}),
+            ("a range in each row", a_range_in_each_row, |_| {}),
+            ("cells moved by gridBefore", cells_moved_by_grid_before, |_| {}),
+            ("tables with no rows", tables_with_no_rows, |_| {}),
+            ("starts held, then dropped", held_then_dropped, |_| {}),
+            ("ends between rows", ends_between_rows, |_| {}),
+            ("ranges cut by a split", cut_by_a_split, split_first_table),
+        ];
+        let mut problems = Vec::new();
+        for (name, shape, then) in shapes {
+            let counted: Vec<u64> = [N, 2 * N, 4 * N].into_iter().map(|n| total_work(&shape(n), then)).collect();
+            eprintln!("{name}: {counted:?} for {N}, {}, {}", 2 * N, 4 * N);
+            if counted[0] < N as u64 {
+                problems.push(format!("{name}: {} counted for {N}, too few to see each item", counted[0]));
+            }
+            if counted.windows(2).any(|w| w[1] > 2 * w[0] + w[0] / 16) {
+                problems.push(format!("{name}: {counted:?} counted for {N}, {}, {}", 2 * N, 4 * N));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 }
