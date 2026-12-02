@@ -1338,7 +1338,8 @@ fn splitting_a_table_beside_a_row_with_no_cells_keeps_both_ranges() {
 /// started after it in the same row, whose end comes first in the row the split moves (an end
 /// closes the latest open start of its id). The split closes the column range in the first table
 /// under an id of its own, so the end it places there can't close the ordinary range, which keeps
-/// its own end in the second table; the column range opens again there, closing at its own end.
+/// its own end in the second table; the column range opens again there, closing at its own end. As
+/// split and through two saves.
 #[test]
 fn splitting_a_table_keeps_apart_two_ranges_that_share_an_id() {
     let rows = format!(
@@ -1370,18 +1371,27 @@ fn splitting_a_table_keeps_apart_two_ranges_that_share_an_id() {
     assert_eq!(editors, [COLUMNS, "plain"], "the two ranges, as they share their id");
     split(&mut d, 1, 2);
     let mut problems = Vec::new();
-    let plain: Vec<_> =
-        d.perm_ranges().iter().filter(|r| r.editor == "plain").map(|r| (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0))).collect();
-    if plain != [(Some(Path::top(1)), Some(Path::top(3)))] {
-        problems.push(format!("split: the ordinary range runs from and to the tables {plain:?}; want from the first into the second"));
-    }
-    let columns: Vec<_> = d.perm_ranges().iter().filter(|r| r.editor == COLUMNS).map(|r| split_range(&d, r)).collect();
     let want = [
         (COLUMNS.to_string(), Some(Path::top(1)), Some(Path::top(1)), vec!["a0".to_string(), "b0".to_string()]),
         (COLUMNS.to_string(), Some(Path::top(3)), Some(Path::top(3)), vec!["c0".to_string()]),
     ];
-    if columns != want {
-        problems.push(format!("split: the column ranges {columns:?}; want {want:?}"));
+    for round in ["split", "after one save", "after two saves"] {
+        let plain: Vec<_> = d
+            .perm_ranges()
+            .iter()
+            .filter(|r| r.editor == "plain")
+            .map(|r| (r.start.path.cell().map(|c| c.0), r.end.path.cell().map(|c| c.0)))
+            .collect();
+        if plain != [(Some(Path::top(1)), Some(Path::top(3)))] {
+            problems.push(format!("{round}: the ordinary range runs from and to the tables {plain:?}; want from the first into the second"));
+        }
+        let columns: Vec<_> = d.perm_ranges().iter().filter(|r| r.editor == COLUMNS).map(|r| split_range(&d, r)).collect();
+        if columns != want {
+            problems.push(format!("{round}: the column ranges {columns:?}; want {want:?}"));
+        }
+        if round != "after two saves" {
+            d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        }
     }
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
