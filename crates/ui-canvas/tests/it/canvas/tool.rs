@@ -262,7 +262,7 @@ fn a_gesture_cancelled_by_the_app_starts_no_new_one_while_the_button_stays_down(
     let from = fixture.canvas().center();
     fixture.press_at(from);
     let (ctx, id) = (fixture.fixture().ctx().clone(), fixture.canvas_id());
-    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed), "a gesture was running");
+    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed).cancelled, "a gesture was running");
 
     fixture.move_to(from + BY).move_to(from + BY * 2.0).release_at(from + BY * 2.0);
     assert_eq!(fixture.tool().calls, [Call::Press, Call::Cancel(CancelReason::Dismissed)], "the held button is not the tool's any more");
@@ -582,6 +582,11 @@ struct Probe {
     /// Whether Space was held at each drag.
     space_drags: Vec<bool>,
     pass_time: f64,
+    movement: Vec<bool>,
+    press_urls: Vec<String>,
+    cancel_urls: Vec<String>,
+    secondary_presses: usize,
+    release_count: usize,
     log: Log,
 }
 
@@ -597,6 +602,11 @@ impl Probe {
             drags: Vec::new(),
             space_drags: Vec::new(),
             pass_time: 0.0,
+            movement: Vec::new(),
+            press_urls: Vec::new(),
+            cancel_urls: Vec::new(),
+            secondary_presses: 0,
+            release_count: 0,
             log: Rc::clone(log),
         }
     }
@@ -617,13 +627,18 @@ fn holds(key: Option<StandInKey>, mods: Mods) -> bool {
 impl CanvasTool for Probe {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.pass_time = cx.time;
+        self.movement.push(cx.pointer_moved());
         if self.snaps {
             let _ = cx.snap_rect(craft_behavior::kurbo::Rect::new(98.0, 40.0, 198.0, 90.0));
         }
     }
 
-    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.note("press");
+        self.secondary_presses += usize::from(pointer.button == PointerButton::Secondary);
+        for url in &self.press_urls {
+            cx.open_url(url.clone());
+        }
         if holds(self.ignores, pointer.mods) { ToolAction::Ignored } else { ToolAction::Claimed }
     }
 
@@ -635,14 +650,18 @@ impl CanvasTool for Probe {
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("release");
+        self.release_count += 1;
     }
 
     fn hover(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("hover");
     }
 
-    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
+    fn cancel(&mut self, _: CancelReason, cx: &mut ToolContext<'_>) {
         self.note("cancel");
+        for url in &self.cancel_urls {
+            cx.open_url(url.clone());
+        }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -675,6 +694,8 @@ struct Setup {
     smart_color: Option<DataColor>,
     /// Set by a trial: the next pass is discarded after the host ran, so egui runs it again in the same frame.
     rerun: Rc<Cell<bool>>,
+    /// Requests explicit cancellation through the host on the next canvas body pass.
+    cancel: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -720,7 +741,15 @@ impl Rig {
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
-                    reply = Some(host.run(ui, &pass, &mut *shown_main.borrow_mut()));
+                    let response = if setup.cancel.replace(false) {
+                        host.cancel(ui.ctx(), pass.id, &mut *shown_main.borrow_mut(), CancelReason::HostChanged)
+                    } else {
+                        host.run(ui, &pass, &mut *shown_main.borrow_mut())
+                    };
+                    for url in &response.urls {
+                        body.open_url(url, true);
+                    }
+                    reply = Some(response);
                 }
             });
             shown_canvas.set(shown.output.response.id);
@@ -864,7 +893,7 @@ fn a_gesture_a_stand_in_holds_is_cancelled_on_the_stand_in() {
             CancelReason::HostChanged,
         )
     };
-    assert!(cancelled, "the Command stand-in's gesture was running");
+    assert!(cancelled.cancelled, "the Command stand-in's gesture was running");
     assert_eq!(rig.calls(), ["command cancel"], "the stand-in that holds the gesture is cancelled, the selected tool is not");
 }
 
@@ -1762,6 +1791,93 @@ fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     assert_eq!(contexts.borrow().len(), 1, "{:?}", contexts.borrow());
 }
 
+#[trial]
+fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
+    let log = Log::default();
+    let mut main = Probe::new("main", &log);
+    main.secondary = true;
+    main.ignores = Some(StandInKey::Alt);
+    let mut rig = Rig::new(main, &log, None);
+    // The Alt stand-in takes primary presses only, so the secondary press remains with the selected tool.
+    let at = rig.centre();
+    rig.log.borrow_mut().clear();
+    rig.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::secondary(at, true)]);
+    assert!(rig.main.borrow().secondary_presses > 0, "selection receives the secondary press");
+    assert!(rig.contexts.borrow().is_empty(), "the menu waits for release");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at, false)]);
+    let contexts = rig.contexts.borrow();
+    assert!(contexts.first().is_some_and(|request| request.at == at && request.mods.alt));
+    assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
+}
+
+#[trial]
+fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    let log = Log::default();
+    let urls = vec![String::from("https://example.invalid/first"), String::from("https://example.invalid/second")];
+    let mut main = Probe::new("main", &log);
+    main.press_urls = urls.clone();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::press(at)]);
+    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    assert_eq!(opened, urls, "the input pass delivers ordered requests once");
+    rig.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
+}
+
+#[trial]
+fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    for explicit in [false, true] {
+        let log = Log::default();
+        let urls = vec![String::from("https://example.invalid/cancel-first"), String::from("https://example.invalid/cancel-second")];
+        let mut main = Probe::new("main", &log);
+        main.cancel_urls = urls.clone();
+        let rerun = Rc::new(Cell::new(false));
+        let cancel = Rc::new(Cell::new(false));
+        let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), cancel: Rc::clone(&cancel), ..Setup::default() });
+        let at = rig.centre();
+        rig.fixture.frame(vec![pointer::press(at)]);
+        rerun.set(true);
+        if explicit {
+            cancel.set(true);
+            rig.fixture.frame(Vec::new());
+        } else {
+            rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        }
+        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
+        rig.fixture.frame(vec![pointer::release(at)]).settle();
+        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
+        assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
+    }
+}
+
+#[trial]
+fn tool_movement_reads_only_move_events_and_never_the_rerun_or_rehover() {
+    let log = Log::default();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rig.main.borrow_mut().movement.clear();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    {
+        let main = rig.main.borrow();
+        assert!(main.movement.first().copied().unwrap_or(false), "entry is a move even without a previous position");
+        assert!(main.movement.iter().skip(1).all(|moved| !moved), "reruns have no move event");
+    }
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    rig.fixture.key(Key::A, Modifiers::SHIFT).settle();
+    assert!(rig.main.borrow().movement.iter().all(|moved| !moved), "presses, keys, modifiers and rehover do not move the pointer");
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::moved(at + BY)]);
+    assert!(rig.main.borrow().movement.iter().any(|moved| *moved), "real motion reaches the tool");
+}
+
 /// With Space held a secondary click asks for the menu with the momentary Hand, whose secondary drag pans.
 #[trial]
 fn a_secondary_click_with_the_momentary_hand_asks_for_its_menu() {
@@ -1904,8 +2020,8 @@ fn a_drag_held_in_the_band_inside_the_canvas_edge_scrolls_the_view() {
 }
 
 /// A canvas whose app reads the window's intents after the tool host, last in its UI: returns the fixture and how many
-/// Cancels the window took.
-fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u32>>) {
+/// of `intent` the window took.
+fn window_reading_canvas(tool: impl CanvasTool + 'static, intent: craft_behavior::Intent) -> (Fixture, Rc<Cell<u32>>) {
     let tool = RefCell::new(tool);
     let cancels = Rc::new(Cell::new(0));
     let seen = Rc::clone(&cancels);
@@ -1917,7 +2033,7 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
             }
         });
         craft_ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| {
-            let took = window.take(craft_behavior::Intent::Cancel);
+            let took = window.take(intent.clone());
             seen.set(seen.get() + u32::from(took));
             took
         });
@@ -1931,14 +2047,38 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
 #[trial]
 fn a_focused_canvas_leaves_the_cancel_no_tool_took_to_the_window() {
     for takes in [false, true] {
-        let (mut fixture, cancels) =
-            if takes { window_reading_canvas(Recorder::default()) } else { window_reading_canvas(Probe::new("main", &Log::default())) };
+        let cancel = craft_behavior::Intent::Cancel;
+        let (mut fixture, cancels) = if takes {
+            window_reading_canvas(Recorder::default(), cancel)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), cancel)
+        };
         let canvas = fixture.by_role(Role::CANVAS).remove(0);
         fixture.click(&canvas).settle();
         cancels.set(0);
         fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]).settle();
         let want = if takes { 0 } else { 1 };
         assert_eq!(cancels.get(), want, "the window sees the Escape only when the tool leaves it (tool takes it: {takes})");
+    }
+}
+
+/// On a canvas focused by a click, a plain Enter the tool does not take reaches the window's intents once, as its
+/// Escape does, and one the tool takes does not: the page around the canvas acts on the Enter its tool leaves.
+#[trial]
+fn a_focused_canvas_leaves_the_submit_no_tool_took_to_the_window() {
+    for takes in [false, true] {
+        let submit = craft_behavior::Intent::Submit;
+        let (mut fixture, submits) = if takes {
+            window_reading_canvas(Recorder::default(), submit)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), submit)
+        };
+        let canvas = fixture.by_role(Role::CANVAS).remove(0);
+        fixture.click(&canvas).settle();
+        submits.set(0);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+        let want = if takes { 0 } else { 1 };
+        assert_eq!(submits.get(), want, "the window sees the Enter only when the tool leaves it (tool takes it: {takes})");
     }
 }
 
@@ -2310,5 +2450,294 @@ fn the_picture_of_a_pass_shows_that_passes_press_and_moves() {
         let points = tool.borrow().points.len();
         assert!(points > before, "the frame's press or move reached the tool ({before} -> {points})");
         assert_eq!(drawn.get(), points, "the picture of the frame holds every point the tool took in it");
+    }
+}
+
+/// The real Zoom tool behind a host: keep its returned view and every discrete step receipt across frames.
+struct ZoomReceiptRig {
+    fixture: Fixture,
+    view: Rc<Cell<Option<CanvasView>>>,
+    steps: Rc<RefCell<Vec<bool>>>,
+    temporary: Rc<Cell<bool>>,
+}
+
+impl ZoomReceiptRig {
+    fn new(out: bool, options: NavigationOptions, zoom: f64, stand_in: bool) -> Self {
+        Self::with_document(out, options, zoom, stand_in, Some(DOCUMENT))
+    }
+
+    fn with_document(out: bool, options: NavigationOptions, zoom: f64, stand_in: bool, document: Option<Size>) -> Self {
+        let mut zoom_tool = craft_ui::canvas::ZoomTool::new(options);
+        zoom_tool.out = out;
+        let mut selected: Box<dyn CanvasTool> = if stand_in {
+            let mut probe = Probe::new("main", &Log::default());
+            probe.refuses = Some(StandInKey::Command);
+            Box::new(probe)
+        } else {
+            Box::new(zoom_tool)
+        };
+        let mut substitute = craft_ui::canvas::ZoomTool::new(options);
+        substitute.out = out;
+        let mut momentary = Momentary::new(options);
+        let (view, steps, temporary) = (Rc::new(Cell::new(None::<CanvasView>)), Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(false)));
+        let (shown_view, shown_steps, shown_temporary) = (Rc::clone(&view), Rc::clone(&steps), Rc::clone(&temporary));
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), zoom));
+            let mut reply = None;
+            let mut canvas = Canvas::new("Document").navigation(options).view(current);
+            if let Some(document) = document {
+                canvas = canvas.document(document);
+            }
+            let shown = canvas.show(ui, |ui, body| {
+                if let Some(pass) = tool_pass(&body.env) {
+                    let mut host = ToolHost::new().temporary_tool(shown_temporary.get()).momentary(&mut momentary);
+                    if stand_in {
+                        host = host.stand_in(StandInKey::Command, &mut substitute);
+                    }
+                    reply = Some(host.run(ui, &pass, &mut *selected));
+                }
+            });
+            let reply = reply.unwrap_or_default();
+            if let Some(step) = reply.zoom_step {
+                shown_steps.borrow_mut().push(step.out);
+            }
+            shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+        });
+        fixture.settle();
+        fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        Self { fixture, view, steps, temporary }
+    }
+
+    fn zoom(&self) -> f64 {
+        self.view.get().expect("the canvas ran").zoom
+    }
+
+    fn centre(&self) -> Pos2 {
+        self.view.get().expect("the canvas ran").rect.center()
+    }
+
+    fn press(&mut self) -> Pos2 {
+        let at = self.centre();
+        self.fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+        at
+    }
+}
+
+fn zoom_receipt_options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
+    let mut options = NavigationOptions::default();
+    set(&mut options);
+    options
+}
+
+fn zoom_receipt_scheme(set: impl FnOnce(&mut craft_behavior::ZoomScheme)) -> craft_behavior::ZoomScheme {
+    let mut scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    set(&mut scheme);
+    scheme
+}
+
+#[trial]
+fn a_selected_zoom_click_reports_its_resolved_direction_once() {
+    for animated in [false, true] {
+        for out in [false, true] {
+            for (alt, shift) in [(false, false), (true, false), (false, true)] {
+                let options = zoom_receipt_options(|options| options.animated_zoom = animated);
+                let mut rig = ZoomReceiptRig::new(out, options, 4.0, false);
+                let before = rig.zoom();
+                rig.fixture.hold(Modifiers { alt, shift, ..Modifiers::NONE });
+                let at = rig.press();
+                assert!(rig.steps.borrow().is_empty(), "a press alone is no discrete step");
+                rig.fixture.frame(vec![pointer::release(at)]).idle(30);
+                let resolved_out = out != alt;
+                assert_eq!(
+                    &*rig.steps.borrow(),
+                    &[resolved_out],
+                    "one receipt, with the tool's actual Alt-resolved direction; Shift leaves it unchanged"
+                );
+                assert_ne!(rig.zoom(), before, "the source really zoomed");
+                assert_eq!(rig.zoom() < before, resolved_out, "the receipt agrees with the changed source view");
+            }
+        }
+    }
+}
+
+/// The bound case is not measured; the accepted contract lets each peer step independently.
+#[trial]
+fn a_selected_zoom_click_at_either_limit_reports_one_step_for_independent_peers() {
+    for scheme in [craft_behavior::ZoomScheme::PHOTOSHOP, craft_behavior::ZoomScheme::ILLUSTRATOR.with_hundred(2.0)] {
+        for animated in [false, true] {
+            for (out, alt) in [(false, false), (false, true), (true, false), (true, true)] {
+                let resolved_out = out != alt;
+                let bound = if resolved_out { scheme.min(DOCUMENT) } else { scheme.max_device() };
+                // A retained view may outlive a scheme's range. The blocked direction stays put;
+                // a click back toward the range must still zoom in its actual direction.
+                let beyond = if resolved_out { bound * 0.5 } else { bound * 2.0 };
+                let recovering = if resolved_out { scheme.max_device() * 2.0 } else { scheme.min(DOCUMENT) * 0.5 };
+                for (device_zoom, stays) in [(bound, true), (beyond, true), (recovering, false)] {
+                    let options = zoom_receipt_options(|options| options.animated_zoom = animated);
+                    let mut rig = ZoomReceiptRig::new(out, options, 1.0, false);
+                    rig.fixture.root_value(scheme);
+                    let mut view = rig.view.get().expect("the canvas ran");
+                    view.zoom = CanvasView::points_per_unit(device_zoom, rig.fixture.ctx().pixels_per_point());
+                    rig.view.set(Some(view));
+                    rig.fixture.hold(Modifiers { alt, ..Modifiers::NONE }).settle();
+                    let before = rig.view.get();
+                    let before_zoom = rig.zoom();
+                    let at = rig.press();
+                    rig.fixture.frame(vec![pointer::release(at)]).idle(if stays { 3 } else { 30 });
+                    if stays {
+                        assert_eq!(rig.view.get(), before, "the bounded clicked view stays exactly where it was");
+                    } else {
+                        assert_ne!(rig.view.get(), before, "the opposite direction can return a retained view toward its range");
+                        assert_eq!(rig.zoom() < before_zoom, resolved_out, "recovery never reverses the resolved click direction");
+                    }
+                    assert_eq!(&*rig.steps.borrow(), &[resolved_out], "the selected click still supplies exactly one resolved peer-step intent");
+                    let peer_zoom = scheme.device(50.0);
+                    let peer_step = scheme.step(peer_zoom, if rig.steps.borrow()[0] { -1 } else { 1 }, DOCUMENT);
+                    assert_ne!(peer_step, peer_zoom, "an unbounded peer can take its own rung independently of the source bound");
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn a_zoom_steps_temporary_origin_is_latched_at_the_press() {
+    for out in [false, true] {
+        for (pressed_temporary, released_temporary) in [(false, true), (true, false)] {
+            let options = zoom_receipt_options(|options| options.animated_zoom = false);
+            let mut rig = ZoomReceiptRig::new(out, options, 4.0, false);
+            let before = rig.zoom();
+            rig.temporary.set(pressed_temporary);
+            let at = rig.press();
+            rig.temporary.set(released_temporary);
+            rig.fixture.frame(vec![pointer::release(at)]).idle(3);
+            assert_ne!(rig.zoom(), before, "temporary provenance never prevents the source's own zoom");
+            let expected = if pressed_temporary { vec![] } else { vec![out] };
+            assert_eq!(*rig.steps.borrow(), expected, "the press owns provenance even if the app's semantic state changes before release");
+        }
+    }
+}
+
+#[trial]
+fn momentary_and_stand_in_zoom_clicks_change_the_source_without_reporting_a_selected_step() {
+    let options = zoom_receipt_options(|options| options.animated_zoom = false);
+    for (mods, out) in [(Modifiers::ALT, true), (Modifiers::COMMAND, false)] {
+        let mut momentary = ZoomReceiptRig::new(false, options, 4.0, false);
+        let before = momentary.zoom();
+        let at = momentary.centre();
+        momentary.fixture.hold(mods).frame(vec![pointer::moved(at), key_press(Key::Space, mods)]);
+        momentary.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).idle(3);
+        assert_ne!(momentary.zoom(), before, "the actual Space chord zooms the source");
+        assert_eq!(momentary.zoom() < before, out, "Alt+Space zooms out; Command+Space zooms in");
+        assert!(momentary.steps.borrow().is_empty(), "the momentary tool is not the selected Zoom");
+    }
+
+    let mut stand_in = ZoomReceiptRig::new(false, options, 4.0, true);
+    let before = stand_in.zoom();
+    stand_in.fixture.hold(Modifiers::COMMAND);
+    let at = stand_in.press();
+    stand_in.fixture.hold(Modifiers::NONE).frame(vec![pointer::release(at)]).idle(3);
+    assert!(stand_in.zoom() > before, "the Command stand-in retains its gesture after the modifier is released");
+    assert!(stand_in.steps.borrow().is_empty(), "a Zoom stand-in is not the selected tool");
+}
+
+#[trial]
+fn held_scrubby_and_rectangle_zoom_change_the_view_without_discrete_step_receipts() {
+    let mut options = NavigationOptions::default();
+    let mut held = ZoomReceiptRig::new(false, options, 4.0, false);
+    let before = held.zoom();
+    let at = held.press();
+    held.fixture.advance(0.8).frame(vec![]);
+    assert!(held.zoom() > before, "the real animated hold has started zooming before release");
+    held.fixture.frame(vec![pointer::release(at)]).idle(3);
+    assert!(held.steps.borrow().is_empty(), "the release of an active hold is no click step");
+
+    options.animated_zoom = false;
+    for scrubby in [false, true] {
+        options.scrubby_zoom = scrubby;
+        let mut rig = ZoomReceiptRig::new(false, options, 1.0, false);
+        let before = rig.zoom();
+        let at = rig.press();
+        let to = at + Vec2::new(100.0, 70.0);
+        rig.fixture.frame(vec![pointer::moved(at + Vec2::new(50.0, 35.0))]).frame(vec![pointer::moved(to)]);
+        rig.fixture.frame(vec![pointer::release(to)]).idle(3);
+        assert_ne!(rig.zoom(), before, "the real scrub or rectangle changed zoom (Scrubby Zoom: {scrubby})");
+        assert!(rig.steps.borrow().is_empty(), "neither kind of drag is a click step");
+    }
+}
+
+#[trial]
+fn wheel_and_fit_commands_change_the_view_without_selected_zoom_step_receipts() {
+    let options = zoom_receipt_options(|options| {
+        options.animated_zoom = false;
+        options.wheel = craft_ui::canvas::WheelScheme::Zoom;
+    });
+    let mut rig = ZoomReceiptRig::new(false, options, 4.0, false);
+    let at = rig.press();
+    rig.fixture.frame(vec![pointer::release(at)]);
+    assert_eq!(&*rig.steps.borrow(), &[false], "the focus click is a real selected-tool step");
+    rig.steps.borrow_mut().clear();
+    let before = rig.zoom();
+    rig.fixture.frame(vec![pointer::wheel(-120.0)]).idle(3);
+    assert_ne!(rig.zoom(), before, "the real canvas wheel route zoomed");
+    assert!(rig.steps.borrow().is_empty(), "wheel zoom is no selected-tool click");
+    let before = rig.zoom();
+    assert!(craft_ui::runtime::commands::fire(
+        rig.fixture.ctx(),
+        craft_ui::canvas::ViewCommands::FitOnScreen,
+        craft_ui::runtime::commands::FireSource::Menu
+    ));
+    rig.fixture.frame(vec![]).idle(3);
+    assert_ne!(rig.zoom(), before, "the real canvas Fit on Screen command ran");
+    assert!(rig.steps.borrow().is_empty(), "a canvas command is no selected-tool click");
+}
+
+#[trial]
+fn a_zoom_release_without_a_valid_press_or_document_reports_no_step() {
+    let options = zoom_receipt_options(|options| options.animated_zoom = false);
+    let mut no_press = ZoomReceiptRig::new(false, options, 4.0, false);
+    let at = no_press.centre();
+    no_press.fixture.frame(vec![pointer::moved(at), pointer::release(at)]).idle(3);
+    assert!(no_press.steps.borrow().is_empty(), "an unmatched release is not a bounded click");
+
+    let mut no_document = ZoomReceiptRig::with_document(false, options, 4.0, false, None);
+    let at = no_document.press();
+    no_document.fixture.frame(vec![pointer::release(at)]).idle(3);
+    assert!(no_document.steps.borrow().is_empty(), "a press with no document cannot request peer steps");
+}
+
+#[trial]
+fn a_selected_zoom_click_without_an_applicable_scheme_rung_is_not_a_bound() {
+    let options = zoom_receipt_options(|options| options.animated_zoom = false);
+    let mut rig = ZoomReceiptRig::new(true, options, 4.0, false);
+    let scheme = zoom_receipt_scheme(|scheme| {
+        scheme.rungs = &[];
+        scheme.floor = craft_behavior::ZoomFloor::Fixed(0.25);
+    });
+    rig.fixture.root_value(scheme).settle();
+    let before = rig.view.get();
+    let at = rig.press();
+    rig.fixture.frame(vec![pointer::release(at)]).idle(3);
+    assert_eq!(rig.view.get(), before, "there is no lower rung, although the source is above the floor");
+    assert!(rig.steps.borrow().is_empty(), "not every no-step result is a valid directional bound");
+}
+
+#[trial]
+fn invalid_or_nonfinite_zoom_schemes_do_not_report_selected_clicks() {
+    let options = zoom_receipt_options(|options| options.animated_zoom = false);
+    for scheme in [
+        zoom_receipt_scheme(|scheme| scheme.rungs = &[f64::NAN]),
+        zoom_receipt_scheme(|scheme| scheme.rungs = &[0.0]),
+        zoom_receipt_scheme(|scheme| scheme.max = f64::NAN),
+        zoom_receipt_scheme(|scheme| scheme.max = f64::INFINITY),
+        zoom_receipt_scheme(|scheme| scheme.floor = craft_behavior::ZoomFloor::Fixed(f64::NAN)),
+        zoom_receipt_scheme(|scheme| scheme.floor = craft_behavior::ZoomFloor::ShorterSide(f64::NAN)),
+    ] {
+        let mut rig = ZoomReceiptRig::new(false, options, 4.0, false);
+        rig.fixture.root_value(scheme).settle();
+        let at = rig.press();
+        rig.fixture.frame(vec![pointer::release(at)]).idle(3);
+        assert!(rig.steps.borrow().is_empty(), "malformed scheme data cannot masquerade as a bounded selected click");
     }
 }
