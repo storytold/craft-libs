@@ -107,18 +107,8 @@ pub fn label_color_label(color: Option<LabelColor>, words: &ListWords) -> Label 
     word.clone()
 }
 
-/// How strongly a row's label reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RowInk {
-    /// `text.normal`.
-    #[default]
-    Normal,
-    /// `text.muted`: a secondary row that is still on.
-    Muted,
-    /// `text.faint`: a hidden layer.
-    Dimmed,
-}
+/// How strongly a row's label reads: the shared [`TextInk`](crate::style::TextInk), also a button's.
+pub type RowInk = crate::style::TextInk;
 
 /// The part of a row that a colour from data inks.
 #[non_exhaustive]

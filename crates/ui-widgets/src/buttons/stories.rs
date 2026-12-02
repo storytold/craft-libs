@@ -12,7 +12,7 @@ use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
 use crate::runtime::commands::{CommandState, CommandStates, EditCommands};
 use crate::runtime::env::{Message, with_env};
-use crate::style::{DataColor, SurfaceKind};
+use crate::style::{DataColor, SurfaceKind, TextInk};
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{ColumnWidth, IconId, Mixed, Proposal};
@@ -38,6 +38,28 @@ fn button_ghost_accent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                     }
                     button.show(ui);
                 }
+            }
+        })
+        .into()
+}
+
+/// Effect slots, as closed dropdowns (`ButtonFrame::Dropdown`) with the menu arrow: an item in use, a set-aside one in
+/// the muted text ink (a bypassed effect: still on and usable) and a disabled one, so the muted ink reads between the
+/// two.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Muted ink")]
+fn button_muted_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            for (label, ink, enabled) in [("Reverb", TextInk::Normal, true), ("Delay", TextInk::Muted, true), ("Chorus", TextInk::Normal, false)] {
+                Button::new(label)
+                    .frame(super::ButtonFrame::Dropdown)
+                    .size(ControlSize::Sm)
+                    .align(HAlign::Start)
+                    .trailing_icon(IconId::new("chevron_down"))
+                    .ink(ink)
+                    .enabled(enabled)
+                    .id_salt(label)
+                    .show(ui);
             }
         })
         .into()

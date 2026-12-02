@@ -23,7 +23,7 @@ pub use craft_theme::{FlagMask, Flags, Mix, Resolve, State, StateMix, Stateful, 
 pub use craft_ui_macros::{ComponentStyle, TokenGroup};
 pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
-pub use key::{EnvKey, Ink, StyleKey};
+pub use key::{EnvKey, Ink, StyleKey, TextInk};
 pub(crate) use look::StyleView;
 pub use look::{
     ComponentStyle, Corners, DataColor, FieldLook, FocusLook, IconLook, InlineHover, ModalBackdrop, ScrollBarRest, StyleColor, SurfaceKind,

@@ -1766,3 +1766,49 @@ fn a_flat_labelled_toggle_paints_no_face_while_off_and_its_plate_while_on() {
     assert_eq!(paint(solid.flat(), false), 0, "a flat one paints its label alone while off");
     assert!(paint(solid.flat(), true) > 0, "a flat one paints its on plate while on");
 }
+
+/// The colour the first vertex of the text run `label` is painted in.
+fn label_ink(shapes: &[egui::Shape], label: &str) -> Option<egui::Color32> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => label_ink(inner, label),
+        egui::Shape::Text(text) if text.galley.job.text == label => {
+            text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter()).map(|vertex| vertex.color).next()
+        }
+        _ => None,
+    })
+}
+
+/// A button in the muted text ink (a bypassed effect's slot) reads apart from a normal button and from a disabled
+/// one, in a dark and a light theme, keeps that ink under the pointer, and still activates.
+#[trial]
+fn a_muted_ink_button_reads_set_aside_and_still_activates() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::style::TextInk;
+    for mode in [Mode::Dark, Mode::Light] {
+        let at = Rc::new(Cell::new(Id::NULL));
+        let clicks = Rc::new(Cell::new(0));
+        let (seen, counted) = (Rc::clone(&at), Rc::clone(&clicks));
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("Reverb").variant(Variant::GHOST).show(ui);
+            let muted = Button::new("Delay").variant(Variant::GHOST).ink(TextInk::Muted).show(ui);
+            Button::new("Chorus").variant(Variant::GHOST).enabled(false).show(ui);
+            seen.set(muted.response.id);
+            if muted.clicked() {
+                counted.set(counted.get() + 1);
+            }
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let shapes = fixture.frame_shapes();
+        let ink = |label| label_ink(&shapes, label).expect("the label is painted");
+        let (normal, muted, disabled) = (ink("Reverb"), ink("Delay"), ink("Chorus"));
+        assert_ne!(muted, normal, "{mode:?}: the muted label reads apart from a normal one");
+        assert_ne!(muted, disabled, "{mode:?}: the muted label is not the disabled ink");
+
+        let rect = fixture.node_of(at.get()).expect("the muted button is in the access tree").rect;
+        fixture.frame(vec![moved(rect.center())]).settle();
+        let hovered = label_ink(&fixture.frame_shapes(), "Delay").expect("the label is painted");
+        assert_ne!(hovered, normal, "{mode:?}: under the pointer the muted label keeps its ink");
+        fixture.click_at(rect.center());
+        assert!(clicks.get() > 0, "{mode:?}: a muted button still activates");
+    }
+}
