@@ -3,7 +3,7 @@
 
 use super::{DISCOVERY_TIMEOUT, Destination, GROUP_END, GROUP_OPERATION, GROUP_PRINTER, Reader, Request, Server};
 use super::{TAG_CHARSET, TAG_KEYWORD, TAG_LANGUAGE, TAG_NAME, TAG_URI, destination_path, post, refused, status_ok};
-use crate::{Error, is_ppd_keyword};
+use crate::{Error, Job, is_ppd_keyword};
 
 const MAX_MEDIA: usize = 400;
 const POINTS_PER_MM: f64 = 72.0 / 25.4;
@@ -249,17 +249,21 @@ fn is_custom_bound(key: &str) -> bool {
     key.starts_with("custom_min_") || key.starts_with("custom_max_")
 }
 
+fn custom_size(text: &str) -> Option<(f64, f64)> {
+    for (suffix, scale) in [("mm", POINTS_PER_MM), ("cm", POINTS_PER_MM * 10.0), ("in", 72.0), ("pt", 1.0)] {
+        if let Some(text) = text.strip_suffix(suffix) {
+            return dimensions(text, scale);
+        }
+    }
+    dimensions(text, 1.0)
+}
+
 fn choice_size(key: &str) -> Option<(f64, f64)> {
     if !media_keyword(key) || is_custom_bound(key) {
         return None;
     }
     if let Some(custom) = key.strip_prefix("Custom.") {
-        for (suffix, scale) in [("mm", POINTS_PER_MM), ("cm", POINTS_PER_MM * 10.0), ("in", 72.0), ("pt", 1.0)] {
-            if let Some(text) = custom.strip_suffix(suffix) {
-                return dimensions(text, scale);
-            }
-        }
-        return dimensions(custom, 1.0);
+        return custom_size(custom);
     }
     if let Some(size) = pwg_size(key) {
         return Some(size);
@@ -293,6 +297,35 @@ fn choice_size(key: &str) -> Option<(f64, f64)> {
             (width * POINTS_PER_MM, height * POINTS_PER_MM)
         }
     })
+}
+
+/// One selected media value ready to put in an IPP request.
+#[derive(Clone, Copy)]
+pub(super) enum JobMedia<'a> {
+    Named(&'a str),
+    Custom { width: i32, height: i32 },
+}
+
+impl<'a> JobMedia<'a> {
+    pub(super) fn selected(job: &'a Job) -> Result<Option<Self>, Error> {
+        // CUPS option names are case-insensitive. Later values replace earlier ones.
+        let Some((_, value)) = job.options.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case("media")) else { return Ok(None) };
+        let invalid = || Error::Spool("invalid CUPS job media; choose a driver media key or a custom width and height".into());
+        if !media_keyword(value) || is_custom_bound(value) || value.eq_ignore_ascii_case("Custom") {
+            return Err(invalid());
+        }
+        let Some((_, size)) = value.split_once('.').filter(|(prefix, _)| prefix.eq_ignore_ascii_case("Custom")) else {
+            return Ok(Some(Self::Named(value)));
+        };
+        let (width, height) = custom_size(size).ok_or_else(invalid)?;
+        let hundredth_mm = |points: f64| {
+            let dimension = (points / POINTS_PER_MM * 100.0).round();
+            (1.0..=f64::from(i32::MAX)).contains(&dimension).then_some(dimension as i32)
+        };
+        let width = hundredth_mm(width).ok_or_else(invalid)?;
+        let height = hundredth_mm(height).ok_or_else(invalid)?;
+        Ok(Some(Self::Custom { width, height }))
+    }
 }
 
 /// Query an explicitly selected CUPS queue or class for its IPP `media-supported` and

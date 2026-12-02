@@ -126,12 +126,13 @@ pub struct Job {
     /// The caller has already made the pages grey (storytold/pdfcraft#5806): `grayscale` is then
     /// asked of the driver where it has a grey option, but a driver that has none, or doesn't keep
     /// it, still prints the job instead of refusing it. Off, a driver that drops `grayscale` is
-    /// refused, since the pages would come out in colour. Windows only; CUPS never refuses.
+    /// refused, since the pages would come out in colour. This setting applies on Windows.
     pub grey_pages: bool,
     /// The job's name in the print queue.
     pub title: String,
     /// The printer driver's own job options (a PPD keyword and the chosen value), such as the
-    /// paper tray or paper type; see [`printer_options`]. CUPS only.
+    /// paper tray or paper type; see [`printer_options`]. CUPS only. Direct IPP supports the
+    /// `media` option for a queue's named size or an explicit `Custom.WIDTHxHEIGHT` size.
     pub options: Vec<(String, String)>,
     /// The settings chosen in the Windows printer driver's own dialog ([`driver_settings_dialog`]),
     /// for this job only: media type, print quality and the driver's other options. The job's

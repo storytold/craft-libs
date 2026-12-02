@@ -15,13 +15,14 @@
 //! thread is spawned; callers needing cancellation must supply a separately bounded transport.
 
 #[cfg(test)]
-#[cfg(unix)]
 pub(crate) mod tests;
 
 pub(crate) mod media;
 #[cfg(unix)]
 pub use media::media_catalog;
 pub use media::{CustomMediaRange, MediaCatalog, MediaSize, media_catalog_at};
+
+use media::JobMedia;
 
 use super::{Duplex, Error, Job, Printer, Scaling};
 use std::io::{Read, Write};
@@ -60,14 +61,18 @@ const GROUP_OPERATION: u8 = 0x01;
 const GROUP_JOB: u8 = 0x02;
 const GROUP_END: u8 = 0x03;
 const GROUP_PRINTER: u8 = 0x04;
+const GROUP_UNSUPPORTED: u8 = 0x05;
 const TAG_INTEGER: u8 = 0x21;
 const TAG_BOOLEAN: u8 = 0x22;
+const TAG_BEGIN_COLLECTION: u8 = 0x34;
+const TAG_END_COLLECTION: u8 = 0x37;
 const TAG_NAME: u8 = 0x42;
 const TAG_KEYWORD: u8 = 0x44;
 const TAG_URI: u8 = 0x45;
 const TAG_CHARSET: u8 = 0x47;
 const TAG_LANGUAGE: u8 = 0x48;
 const TAG_MIME: u8 = 0x49;
+const TAG_MEMBER_NAME: u8 = 0x4A;
 
 static REQUEST_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -322,14 +327,15 @@ fn discover(endpoints: &[Server], operation: u16) -> Result<Vec<String>, Error> 
 }
 
 /// Submit the PDF as a Print-Job to the printer (the job's, else the server's default); the
-/// reply is the job message, like `lp` prints it (`request id is Office-12`). The driver's own
-/// job options (PPD keywords) are not sent on this path: they have no IPP equivalents without
-/// reading the printer's capabilities, which is another request.
+/// reply is the job message, like `lp` prints it (`request id is Office-12`). An explicit
+/// `media` option requests strict IPP attribute fidelity, so unsupported choices fail.
+/// Use `lp` for other driver-specific PPD options.
 pub fn print_job(pdf: &[u8], job: &Job) -> Result<String, Error> {
     print_job_at(&endpoints(), pdf, job)
 }
 
 pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Result<String, Error> {
+    let media = JobMedia::selected(job)?;
     let queue = match &job.printer {
         Some(name) => name.clone(),
         None => discover(endpoints, OPERATION_CUPS_GET_DEFAULT)?
@@ -340,11 +346,9 @@ pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Resul
     if !is_queue_name(&queue) {
         return Err(Error::Spool(format!("not a printer name: {queue}")));
     }
-    let reply = post(endpoints, &format!("/printers/{queue}"), &print_job_request(&queue, pdf, job), JOB_TIMEOUT, false)?;
-    let parsed = parse_reply(&reply)?;
-    if !status_ok(parsed.status) {
-        return Err(refused(parsed.status));
-    }
+    let path = format!("/printers/{queue}");
+    let reply = post(endpoints, &path, &print_job_request_for("localhost", &path, pdf, job, "", media), JOB_TIMEOUT, false)?;
+    let parsed = parse_print_reply(&reply, media.is_some())?;
     Ok(match parsed.job_id {
         Some(id) => format!("request id is {queue}-{id}"),
         None => format!("the job was accepted by {queue}"),
@@ -456,6 +460,7 @@ pub fn submit_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], jo
 /// process credentials. Once any request bytes may have been sent, no other endpoint is tried.
 pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> Result<u32, Error> {
     let path = destination_path(destination)?;
+    let media = JobMedia::selected(job)?;
     if user.len() > MAX_JOB_NAME || user.chars().any(char::is_control) {
         return Err(Error::Spool("invalid CUPS user name".into()));
     }
@@ -472,13 +477,10 @@ pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8],
             }
         };
         let authority = endpoint.authority();
-        let request = print_job_request_for(&authority, &path, pdf, job, user);
+        let request = print_job_request_for(&authority, &path, pdf, job, user, media);
         // Never retry exchange errors: the scheduler may already have accepted the job.
         let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT)?;
-        let parsed = parse_reply(&reply)?;
-        if !status_ok(parsed.status) {
-            return Err(refused(parsed.status));
-        }
+        let parsed = parse_print_reply(&reply, media.is_some())?;
         return parsed
             .job_id
             .filter(|id| *id != 0 && *id <= i32::MAX as u32)
@@ -784,17 +786,8 @@ fn discovery_request(operation: u16) -> Vec<u8> {
     r.bytes
 }
 
-/// A Print-Job request for `queue`: the job's options as IPP attributes, the PDF as the document
-/// data that follows the end of attributes.
-fn print_job_request(queue: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
-    print_job_request_path(&format!("/printers/{queue}"), pdf, job)
-}
-
-fn print_job_request_path(path: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
-    print_job_request_for("localhost", path, pdf, job, "")
-}
-
-fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, user: &str) -> Vec<u8> {
+/// A Print-Job request: job options, then the document data after the end of attributes.
+fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, user: &str, media: Option<JobMedia<'_>>) -> Vec<u8> {
     let mut r = Request::new(OPERATION_PRINT_JOB);
     r.group(GROUP_OPERATION);
     r.attribute(TAG_CHARSET, "attributes-charset", b"utf-8");
@@ -805,9 +798,20 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     }
     r.attribute(TAG_NAME, "job-name", truncate_utf8(&job.title, MAX_JOB_NAME).as_bytes());
     r.attribute(TAG_MIME, "document-format", b"application/pdf");
+    if media.is_some() {
+        r.attribute(TAG_BOOLEAN, "ipp-attribute-fidelity", &[1]);
+    }
     r.group(GROUP_JOB);
     r.attribute(TAG_INTEGER, "copies", &job.copies.clamp(1, 999).to_be_bytes());
-    r.attribute(TAG_BOOLEAN, "collate", &[u8::from(job.collate)]);
+    if let Some(media) = media {
+        encode_media(&mut r, media);
+        if job.copies > 1 {
+            let handling = if job.collate { "separate-documents-collated-copies" } else { "separate-documents-uncollated-copies" };
+            r.attribute(TAG_KEYWORD, "multiple-document-handling", handling.as_bytes());
+        }
+    } else {
+        r.attribute(TAG_BOOLEAN, "collate", &[u8::from(job.collate)]);
+    }
     if let Some(duplex) = job.duplex {
         r.attribute(
             TAG_KEYWORD,
@@ -839,6 +843,58 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     r.bytes
 }
 
+fn encode_media(request: &mut Request, media: JobMedia<'_>) {
+    match media {
+        JobMedia::Named(choice) => {
+            // The IPP media type also accepts a name, such as a legacy PPD's `Letter` choice.
+            let tag = if choice.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')) {
+                TAG_KEYWORD
+            } else {
+                TAG_NAME
+            };
+            request.attribute(tag, "media", choice.as_bytes());
+        }
+        JobMedia::Custom { width, height } => {
+            // RFC 8010 §3.1.6: collection members use an empty attribute-name field.
+            request.attribute(TAG_BEGIN_COLLECTION, "media-col", &[]);
+            request.attribute(TAG_MEMBER_NAME, "", b"media-size");
+            request.attribute(TAG_BEGIN_COLLECTION, "", &[]);
+            request.attribute(TAG_MEMBER_NAME, "", b"x-dimension");
+            request.attribute(TAG_INTEGER, "", &width.to_be_bytes());
+            request.attribute(TAG_MEMBER_NAME, "", b"y-dimension");
+            request.attribute(TAG_INTEGER, "", &height.to_be_bytes());
+            request.attribute(TAG_END_COLLECTION, "", &[]);
+            request.attribute(TAG_END_COLLECTION, "", &[]);
+        }
+    }
+}
+
+fn parse_print_reply(reply: &[u8], strict_media: bool) -> Result<Reply, Error> {
+    let unconfirmed = || Error::Spool("the print server accepted the job without confirming the requested media settings; do not resubmit".into());
+    if strict_media {
+        // An unsupported-attributes group can echo a rejected media-col collection.
+        // Read a refusal status before the general reply parser, which reads no collections.
+        let status = reply.get(2..4).and_then(|bytes| bytes.try_into().ok()).map(u16::from_be_bytes);
+        match status {
+            Some(0x040B | 0x040E) => {
+                return Err(Error::Spool("the print server refused the requested media or another selected print setting".into()));
+            }
+            Some(status) if !status_ok(status) => return Err(refused(status)),
+            Some(status) if status != 0 => return Err(unconfirmed()),
+            _ => {}
+        }
+    }
+    let parsed = parse_reply(reply)
+        .map_err(|error| if strict_media { Error::Spool(format!("{error}; the job may already be queued; do not resubmit")) } else { error })?;
+    if !status_ok(parsed.status) {
+        return Err(refused(parsed.status));
+    }
+    if strict_media && parsed.unsupported {
+        return Err(unconfirmed());
+    }
+    Ok(parsed)
+}
+
 /// The string cut to at most `max` bytes, at a character boundary.
 fn truncate_utf8(s: &str, max: usize) -> &str {
     if s.len() <= max {
@@ -859,6 +915,7 @@ struct Reply {
     names: Vec<String>,
     queues: Vec<Queue>,
     job_id: Option<u32>,
+    unsupported: bool,
 }
 
 /// A cursor over a reply: `None` at the end or past a length, never an over-read.
@@ -918,6 +975,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
     let (mut names, mut job_id, mut group) = (Vec::new(), None, 0u8);
     let mut queues = Vec::new();
     let mut queue = Queue::default();
+    let mut unsupported = false;
     loop {
         let Some(tag) = r.array::<1>().map(|t| t[0]) else { return Err(malformed()) };
         match tag {
@@ -927,7 +985,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
                 }
                 break;
             }
-            GROUP_OPERATION | GROUP_JOB | GROUP_PRINTER | 0x05 => {
+            GROUP_OPERATION | GROUP_JOB | GROUP_PRINTER | GROUP_UNSUPPORTED => {
                 if !queue.name.is_empty() {
                     if queues.len() >= max_queues {
                         return Err(malformed());
@@ -944,6 +1002,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             // requested here are never collections) are refused, not guessed.
             0x10..=0x33 | 0x35..=0x4A => {
                 let (name, value) = r.attribute().ok_or_else(malformed)?;
+                unsupported |= group == GROUP_UNSUPPORTED;
                 match (group, name, tag) {
                     (GROUP_PRINTER, "printer-name", TAG_NAME) => {
                         if let Some(printer) = std::str::from_utf8(value).ok().filter(|n| !n.is_empty() && n.len() <= MAX_NAME) {
@@ -983,7 +1042,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             _ => return Err(malformed()),
         }
     }
-    Ok(Reply { status, names, queues, job_id })
+    Ok(Reply { status, names, queues, job_id, unsupported })
 }
 
 /// Successful IPP status codes are `0x00xx` (RFC 8011 Appendix B).

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A fake CUPS server: each connection carries one request; the next canned reply goes back
@@ -27,6 +28,7 @@ struct FakeCups {
 }
 
 impl FakeCups {
+    #[cfg(unix)]
     fn on_unix(replies: Vec<Vec<u8>>) -> std::io::Result<Self> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cups.sock");
@@ -66,6 +68,7 @@ impl FakeCups {
     }
 }
 
+#[cfg(unix)]
 fn listen_unix(listener: std::os::unix::net::UnixListener, replies: Vec<Vec<u8>>, stopping: Arc<AtomicBool>) -> (Receiver<Vec<u8>>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let replies = Mutex::new(VecDeque::from(replies));
@@ -216,10 +219,12 @@ fn ipp_body(request: &[u8]) -> Option<&[u8]> {
     request.get(at + 4..)
 }
 
+#[cfg(unix)]
 fn entry(name: &str, default: bool) -> spool::Printer {
     spool::Printer { description: String::new(), name: name.into(), default, two_sided: None }
 }
 
+#[cfg(unix)]
 #[trial]
 fn discovery_finds_queues_and_the_default_over_a_unix_socket() {
     let fake = FakeCups::on_unix(vec![
@@ -286,6 +291,84 @@ fn a_print_job_carries_the_pdf_and_the_options() {
     assert!(has(request, &attr(0x49, "document-format", b"application/pdf")));
     assert!(has(request, &attr(0x42, "job-name", b"memo.pdf")));
     assert!(request.ends_with(&pdf), "the whole job is the document data");
+    assert!(!has(request, b"ipp-attribute-fidelity"), "jobs without selected media retain permissive handling");
+}
+
+#[trial]
+fn selected_media_reaches_the_ipp_print_job_with_the_other_settings() {
+    let response = ipp_reply(0, &[&group(GROUP_JOB), &attr(TAG_INTEGER, "job-id", &42u32.to_be_bytes())]);
+    let fake = FakeCups::on_tcp(vec![http_reply(&response)]).unwrap();
+    let job = Job {
+        printer: Some("Office".into()),
+        copies: 3,
+        collate: false,
+        duplex: Some(Duplex::LongEdge),
+        grayscale: true,
+        scaling: Scaling::ShrinkToFit,
+        options: vec![("media".into(), "iso_a4_210x297mm".into()), ("MEDIA".into(), "na_letter_8.5x11in".into())],
+        ..Default::default()
+    };
+    let result = ipp::print_job_at(fake.endpoint(), b"%PDF-1.7\n", &job);
+    let request = fake.request().unwrap();
+    fake.stop();
+    assert_eq!(result.unwrap(), "request id is Office-42");
+    let body = ipp_body(&request).unwrap();
+    let fidelity = attr(TAG_BOOLEAN, "ipp-attribute-fidelity", &[1]);
+    assert!(body.windows(fidelity.len() + 1).any(|bytes| bytes.starts_with(&fidelity) && bytes.last() == Some(&GROUP_JOB)));
+    assert!(has(body, &attr(TAG_KEYWORD, "media", b"na_letter_8.5x11in")));
+    assert!(!has(body, b"iso_a4_210x297mm"), "a later explicit media option replaces the previous choice");
+    assert!(has(body, &attr(TAG_INTEGER, "copies", &3u32.to_be_bytes())));
+    assert!(has(body, &attr(TAG_KEYWORD, "multiple-document-handling", b"separate-documents-uncollated-copies")));
+    assert!(has(body, &attr(TAG_KEYWORD, "sides", b"two-sided-long-edge")));
+    assert!(has(body, &attr(TAG_KEYWORD, "print-color-mode", b"monochrome")));
+    assert!(has(body, &attr(TAG_KEYWORD, "print-scaling", b"auto-fit")));
+}
+
+#[trial]
+fn custom_ipp_media_uses_dimensions_and_the_capability_refusal_is_reported() {
+    let mut media = attr(TAG_BEGIN_COLLECTION, "media-col", &[]);
+    media.extend(attr(TAG_MEMBER_NAME, "", b"media-size"));
+    media.extend(attr(TAG_BEGIN_COLLECTION, "", &[]));
+    media.extend(attr(TAG_MEMBER_NAME, "", b"x-dimension"));
+    media.extend(attr(TAG_INTEGER, "", &6_300i32.to_be_bytes()));
+    media.extend(attr(TAG_MEMBER_NAME, "", b"y-dimension"));
+    media.extend(attr(TAG_INTEGER, "", &9_000i32.to_be_bytes()));
+    media.extend(attr(TAG_END_COLLECTION, "", &[]));
+    media.extend(attr(TAG_END_COLLECTION, "", &[]));
+
+    let reply = ipp_reply(0x040B, &[&group(0x05), &media]);
+    let fake = FakeCups::on_tcp(vec![http_reply(&reply)]).unwrap();
+    let destination = Destination { name: "Card".into(), is_class: false };
+    let job = Job { options: vec![("media".into(), "Custom.63x90mm".into())], ..Default::default() };
+    let result = ipp::submit_at(&[fake.server.clone(), fake.server.clone()], &destination, b"%PDF-1.7\n", &job);
+    let request = fake.request().unwrap();
+    let remaining = fake.stop();
+    assert!(result.unwrap_err().to_string().contains("refused the requested media"));
+    assert!(has(ipp_body(&request).unwrap(), &media), "the custom dimensions travel in one IPP media collection");
+    assert!(remaining.try_recv().is_err(), "a refused job is never sent again");
+}
+
+#[trial]
+fn substituted_ipp_media_is_reported_as_an_uncertain_accepted_job() {
+    let response = ipp_reply(
+        1,
+        &[&group(GROUP_UNSUPPORTED), &attr(TAG_NAME, "media", b"Letter"), &group(GROUP_JOB), &attr(TAG_INTEGER, "job-id", &42u32.to_be_bytes())],
+    );
+    let fake = FakeCups::on_tcp(vec![http_reply(&response)]).unwrap();
+    let job = Job { printer: Some("Office".into()), options: vec![("media".into(), "Letter".into())], ..Default::default() };
+    let result = ipp::print_job_at(fake.endpoint(), b"%PDF-1.7\n", &job);
+    let request = fake.request().unwrap();
+    fake.stop();
+    assert!(has(ipp_body(&request).unwrap(), &attr(TAG_NAME, "media", b"Letter")));
+    assert!(result.unwrap_err().to_string().contains("accepted the job without confirming the requested media"));
+}
+
+#[trial]
+fn invalid_ipp_media_is_rejected_before_discovery_or_submission() {
+    for media in ["Custom.WIDTHxHEIGHT", "Custom.0x90mm", "Custom.999999999x999999999mm", "custom_min_50x75mm", "A4,Letter"] {
+        let job = Job { options: vec![("media".into(), media.into())], ..Default::default() };
+        assert!(ipp::print_job_at(&[], b"pdf", &job).unwrap_err().to_string().contains("invalid CUPS job media"));
+    }
 }
 
 #[trial]
@@ -303,6 +386,7 @@ fn the_default_printer_is_used_when_the_job_has_none() {
     assert!(has(ipp_body(&taken).unwrap(), b"ipp://localhost/printers/Office"), "the resolved default is the target");
 }
 
+#[cfg(unix)]
 #[trial]
 fn a_default_outside_the_queue_list_still_gets_its_marker() {
     let fake = FakeCups::on_unix(vec![
@@ -318,6 +402,7 @@ fn a_default_outside_the_queue_list_still_gets_its_marker() {
     );
 }
 
+#[cfg(unix)]
 #[trial]
 fn no_default_printer_is_an_error_when_the_job_names_none() {
     let fake = FakeCups::on_unix(vec![http_reply(&ipp_reply(0x0000, &[&group(0x01)]))]).unwrap();
@@ -350,6 +435,7 @@ fn an_ipp_refusal_is_an_error_that_names_the_problem() {
     );
 }
 
+#[cfg(unix)]
 #[trial]
 fn malformed_replies_are_errors_never_a_panic() {
     let bodies: Vec<(&str, Vec<u8>)> = vec![
@@ -376,6 +462,7 @@ fn malformed_replies_are_errors_never_a_panic() {
     }
 }
 
+#[cfg(unix)]
 #[trial]
 fn http_replies_that_cannot_carry_an_answer_are_refused() {
     let replies: Vec<(&str, Vec<u8>)> = vec![
@@ -398,12 +485,15 @@ fn http_replies_that_cannot_carry_an_answer_are_refused() {
 
 #[trial]
 fn a_server_that_answers_is_reachable_and_silence_is_not() {
-    let fake = FakeCups::on_unix(vec![]).unwrap();
-    assert!(ipp::reachable(&fake.server), "a unix socket that accepts connections is reachable");
+    #[cfg(unix)]
+    {
+        let fake = FakeCups::on_unix(vec![]).unwrap();
+        assert!(ipp::reachable(&fake.server), "a unix socket that accepts connections is reachable");
+        let absent = Server::Unix("/nonexistent/craft-print-test.sock".into());
+        assert!(!ipp::reachable(&absent), "a socket nothing listens on is not reachable");
+    }
     let fake = FakeCups::on_tcp(vec![]).unwrap();
     assert!(ipp::reachable(&fake.server), "a loopback port that accepts connections is reachable");
-    let absent = Server::Unix("/nonexistent/craft-print-test.sock".into());
-    assert!(!ipp::reachable(&absent), "a socket nothing listens on is not reachable");
     let addr = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap()
@@ -649,6 +739,7 @@ fn destination_limit_is_explicit_and_never_silently_truncates() {
     assert!(super::parse_reply(&body).err().unwrap().to_string().contains("too many CUPS destinations"));
 }
 
+#[cfg(unix)]
 #[trial]
 fn closed_unix_peer_keeps_its_buffered_reply_readable_with_a_deadline() {
     let (client, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -667,6 +758,7 @@ fn closed_unix_peer_keeps_its_buffered_reply_readable_with_a_deadline() {
 
 /// The read waits on the socket for the time left, then fails: the deadline is the socket's
 /// timeout, never a blocking read.
+#[cfg(unix)]
 #[trial]
 fn stalled_unix_peer_still_fails_within_the_absolute_read_deadline() {
     let (client, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
