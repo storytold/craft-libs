@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use super::backend::{ClipboardBackend, LaterRead, Written};
+use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, Written};
 use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
 
 /// The app's clipboard: one per window, on the UI thread.
@@ -105,6 +105,23 @@ impl Clipboard {
         let Some(make) = self.backend.read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let limits = self.limits;
         Ok(Some(Box::new(move || make().filter(|flavor| flavor.data.len() as u64 <= read_limit(&limits, &[&*flavor.mime])))))
+    }
+
+    /// As [`read_later`](Self::read_later), but the closure returns the read's error (a busy clipboard, an OS
+    /// error), and a flavour over its limit, found only once the closure has made it, is
+    /// [`ClipboardError::TooLarge`], as in [`read`](Self::read). On the system clipboard a bitmap the offer lists is
+    /// decoded in the closure.
+    pub fn try_read_later(&mut self, mimes: &[&str]) -> Result<Option<TryLaterRead>, ClipboardError> {
+        let Some(make) = self.backend.try_read_later(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
+        let limits = self.limits;
+        Ok(Some(Box::new(move || {
+            let Some(flavor) = make()? else { return Ok(None) };
+            let cap = read_limit(&limits, &[&*flavor.mime]);
+            if flavor.data.len() as u64 > cap {
+                return Err(ClipboardError::TooLarge { limit: cap });
+            }
+            Ok(Some(flavor))
+        })))
     }
 
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the

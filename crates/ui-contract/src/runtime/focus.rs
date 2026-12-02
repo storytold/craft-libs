@@ -30,6 +30,27 @@ pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
 pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
 
+/// Consumes one keyboard, request or opening arrival at the focused own stop.
+/// Measurement and held, pointer or removal focus do not consume an arrival.
+/// Each pass starts with no event; navigation and requests emit only in the pass that receives them.
+pub fn take_own_arrival(ctx: &Context, id: Id) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::take_own_arrival") || !crate::runtime::frame::in_pass(ctx) {
+        return false;
+    }
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    if focused_stop(ctx) != Some((id, None)) {
+        return false;
+    }
+    with(ctx, |state| {
+        if state.own_arrival == Some((id, None)) {
+            state.own_arrival = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 /// The shape the focus ring takes around a part.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -151,6 +172,10 @@ pub(crate) struct RowGroups {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
+    /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
+    /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
+    pub(crate) tab_all_controls: bool,
+    pub(crate) dialog_tab: TabReach,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -160,8 +185,11 @@ pub(crate) struct State {
     pub(crate) scope_order: Vec<Id>,
     pub(crate) last_scope_order: Vec<Id>,
     pub(super) open: Vec<(Id, usize)>,
-    /// Where a scope's body begins in `stops`; the header's stops come before it, the footer's after the body's.
-    pub(super) body_from: FastMap<Id, usize>,
+    /// Where a scope's body begins in `stops`, and the container whose body it is; the header's stops come before it,
+    /// the footer's after the body's.
+    pub(super) body_from: FastMap<Id, (usize, Id)>,
+    /// Where the body of the container that marked a scope's body ends in `stops`: its end region and footer follow.
+    pub(super) body_end: FastMap<Id, usize>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
     pub(crate) row_sets: Vec<RowGroups>,
@@ -194,6 +222,8 @@ pub(crate) struct State {
     /// The stop focus last moved onto, the frame whose passes see the move, and what moved it there. It stays until focus
     /// moves again: while the stop keeps the focus, it is how the stop got it (`origin`).
     pub(super) arrived: Option<(u64, StopKey, FocusOrigin)>,
+    /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
+    pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
     /// read.
     pub(super) candidates_seen: usize,
@@ -545,14 +575,16 @@ pub(crate) fn has_reachable_stop(ctx: &Context, id: Id) -> bool {
 }
 
 /// Where a request for the component `id` goes when it has no stop of its own: the first stop registered since
-/// `from` (a `stop_count`), which a component inside it holds.
-pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize) -> Option<FocusTarget> {
+/// `from` (a `stop_count`) that the component `prefer` holds, else the first stop registered since `from`, which a
+/// component inside it holds.
+pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize, prefer: Option<Id>) -> Option<FocusTarget> {
     take_app_widgets(ctx, None);
     with(ctx, |state| {
         if state.stop_ids.contains(&id) {
             return None;
         }
-        state.stops.get(from..)?.first().map(target_of)
+        let stops = state.stops.get(from..)?;
+        prefer.and_then(|child| stops.iter().find(|rec| rec.stop.id == child)).or_else(|| stops.first()).map(target_of)
     })
 }
 
@@ -579,13 +611,28 @@ pub(crate) fn focus_in(ctx: &Context, range: std::ops::Range<usize>) -> bool {
 
 /// Marks the stops registered from here on in the innermost open scope as its body's: they come first in Tab
 /// order, then the footer's, then the header's, and initial focus goes to the first of them, not to the title
-/// row's close action. The first mark of a pass stands.
-pub(crate) fn begin_body(ctx: &Context) {
+/// row's close action. The first mark of a pass stands; `container` is the container whose body it is.
+pub(crate) fn begin_body(ctx: &Context, container: Id) {
     take_app_widgets(ctx, None);
     with(ctx, |state| {
         if let Some((scope, _)) = state.open.last().copied() {
             let at = state.stops.len();
-            state.body_from.entry(scope).or_insert(at);
+            state.body_from.entry(scope).or_insert((at, container));
+        }
+    });
+}
+
+/// Ends the body that `container` marked in the innermost open scope (`begin_body`): the stops registered from here on
+/// are its end region's and footer's. A dialog with no field and no default stop starts on its first body stop, never
+/// on one of theirs. A container nested in the body ends nothing.
+pub(crate) fn end_body(ctx: &Context, container: Id) {
+    take_app_widgets(ctx, None);
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied()
+            && state.body_from.get(&scope).is_some_and(|(_, owner)| *owner == container)
+        {
+            let at = state.stops.len();
+            state.body_end.entry(scope).or_insert(at);
         }
     });
 }
@@ -594,6 +641,16 @@ pub(crate) fn begin_body(ctx: &Context) {
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
         state.groups.insert(group.id, group);
+    });
+}
+
+/// Names the member Tab arrives at in the roving group `group` registered in the running pass, once its members have
+/// registered. A group not registered in this pass is left as it is.
+pub(crate) fn name_group_arrival(ctx: &Context, group: Id, member: StopKey) {
+    with(ctx, |state| {
+        if let Some(group) = state.groups.get_mut(&group) {
+            group.selected = Some(member);
+        }
     });
 }
 
@@ -668,6 +725,17 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>) ->
     }
 }
 
+/// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
+/// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
+/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is.
+pub(crate) fn end_scope(ctx: &Context, id: Id) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&id) {
+            scope.closing = true;
+        }
+    });
+}
+
 /// The innermost scope open in the running pass: the scope whose body is being shown.
 #[doc(hidden)]
 pub fn open_scope(ctx: &Context) -> Option<Id> {
@@ -680,8 +748,8 @@ pub(crate) fn pop_scope(ctx: &Context) {
     take_app_widgets(ctx, None);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx));
     let acts = with(ctx, |state| {
-        nav::order_regions(state);
-        nav::initial_focus(state, frame)
+        let body = nav::order_regions(state);
+        nav::initial_focus(state, frame, body)
     });
     apply(ctx, acts);
 }
@@ -866,6 +934,13 @@ pub(crate) fn take_request(ctx: &Context, id: Id, request: FocusRequest) {
     apply(ctx, acts);
 }
 
+/// Whether anything holds keyboard focus in the current viewport, including framework components,
+/// their hosted parts and foreign egui widgets. Reads the current focus without consuming an arrival.
+pub fn has_any(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    egui_focus::focused(ctx).is_some()
+}
+
 /// Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of
 /// the stop focus is on. An app asks it of a component it shows, such as whether its document canvas has focus.
 pub fn has(ctx: &Context, id: Id) -> bool {
@@ -932,6 +1007,26 @@ pub fn focused_rec(ctx: &Context) -> Option<StopRec> {
         state.focus_now = focused;
         state.stop_of_focus()
     })
+}
+
+/// The root of the framework text stop focus is on, the IME owner the next begin hook resolves, without noting a focus
+/// read: the IME engine's end hook keeps it for the next input hook. An app's own egui field reads the IME from egui.
+pub(crate) fn text_root(ctx: &Context) -> Option<Id> {
+    let focused = egui_focus::focused(ctx);
+    with(ctx, |state| {
+        state.focus_now = focused;
+        state.stop_of_focus()
+    })
+    .filter(|rec| rec.stop.text && !rec.stop.host)
+    .map(|rec| rec.stop.root)
+}
+
+/// Gives up the focus of this exact registered stop only if it still holds it. The overlay's explicit
+/// opener-Escape blur uses the focus service's usual action path; it cannot clear another member of an arena.
+pub(crate) fn surrender_stop(ctx: &Context, key: StopKey) {
+    if let Some(rec) = focused_rec(ctx).filter(|rec| rec.stop.key() == key) {
+        apply(ctx, vec![Act::Surrender(rec.stop.root)]);
+    }
 }
 
 /// Whether the focus stop is a child of a collection row's roving group.
@@ -1111,6 +1206,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
+        state.own_arrival = None;
         state.awaited = None;
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
@@ -1311,18 +1407,25 @@ pub fn focus_in_scope(ctx: &Context, scope: Id) -> Option<bool> {
 /// Only a modal dialog counts: a modeless window's edits belong to the app, so its field reverts its own draft first
 /// and the next Escape closes the window.
 pub(crate) fn escape_closes_dialog(ctx: &Context) -> bool {
-    escaping_dialog(ctx).is_some()
+    escaping_dialog(ctx, true).is_some()
+}
+
+/// Whether the focused stop's innermost layer-like scope is a dialog on top whose Escape closes it, modal or modeless:
+/// an Escape that a field there does not take for itself closes the dialog, so the field keeps the focus instead of
+/// giving it up (`RootEnv::escape_leaves_fields`).
+pub(crate) fn escape_reaches_dialog(ctx: &Context) -> bool {
+    escaping_dialog(ctx, false).is_some()
 }
 
 /// Whether the dialog that [`escape_closes_dialog`] finds keeps the focused field's typing on Escape
 /// (`FocusPolicy::escape_keeps_typing`): the field then commits its draft instead of cancelling it.
 pub(crate) fn escape_keeps_typing(ctx: &Context) -> bool {
-    escaping_dialog(ctx).is_some_and(|policy| policy.escape_keeps_typing)
+    escaping_dialog(ctx, true).is_some_and(|policy| policy.escape_keeps_typing)
 }
 
-/// The policy of the modal dialog on top whose Escape closes it and which holds the focused stop
-/// ([`escape_closes_dialog`]).
-fn escaping_dialog(ctx: &Context) -> Option<FocusPolicy> {
+/// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
+/// one ([`escape_closes_dialog`]).
+fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     let rec = focused_rec(ctx)?;
     let (id, policy) = with(ctx, |state| {
         let mut at = rec.scope;
@@ -1338,9 +1441,9 @@ fn escaping_dialog(ctx: &Context) -> Option<FocusPolicy> {
         }
         None
     })?;
-    let modal_on_top =
-        crate::runtime::overlay::top(ctx) == Some(id) && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| entry.rank.is_modal());
-    modal_on_top.then_some(policy)
+    let on_top =
+        crate::runtime::overlay::top(ctx) == Some(id) && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal());
+    on_top.then_some(policy)
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

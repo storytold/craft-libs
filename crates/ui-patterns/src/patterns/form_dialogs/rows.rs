@@ -13,8 +13,8 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _, Sampler as _,
-    Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
 use crate::display::Text;
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -69,7 +69,8 @@ pub struct ParamRowsOutput {
     /// A binding that writes through has them already; a given one applies them.
     pub values: Option<DialogFields>,
     /// The colour parameter whose button was pressed this pass: the host opens its colour picker for the request and
-    /// writes the answer into the request's key as a [`FieldValue::Color`].
+    /// writes the answer into the request's key as a [`FieldValue::Color`], or with `set_color_field`, which keeps a
+    /// row's opacity in a [`FieldValue::Rgba`].
     pub pick_color: Option<ColorRequest>,
     /// The Browse button pressed this pass: the host picks a path and writes it into the request's key as a
     /// [`FieldValue::Text`].
@@ -180,6 +181,20 @@ pub struct ParamRows<'a> {
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
     heading: Option<Label>,
+    radios: RadioLayout,
+}
+
+/// How a radio row of a document dialog (`LabelScheme::Inline`) arranges its caption and options. Rows with
+/// [`options_in_row`](Param::options_in_row) or [`stacked_options`](Param::stacked_options) keep their own arrangement,
+/// and other label schemes always put the caption over a column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RadioLayout {
+    /// The caption and its options share one line, wrapping when the room is short, so a document dialog stays short.
+    #[default]
+    Line,
+    /// The caption heads the options, one per line (DeckCraft's Set Up Show and Paste Special).
+    Column,
 }
 
 impl<'a> ParamRows<'a> {
@@ -197,7 +212,14 @@ impl<'a> ParamRows<'a> {
             sliders: SliderFieldLayout::Inline,
             labels: None,
             heading: None,
+            radios: RadioLayout::Line,
         }
+    }
+
+    /// How a document dialog's radio rows arrange their caption and options ([`RadioLayout`]).
+    pub fn radios(mut self, layout: RadioLayout) -> Self {
+        self.radios = layout;
+        self
     }
 
     /// The heading the rows stand under, when the host shows one. In a `LabelScheme::Inline` form a radio row of the
@@ -257,7 +279,7 @@ impl<'a> ParamRows<'a> {
 
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
-        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading } = self;
+        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading, radios } = self;
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
         let units = env.units();
@@ -265,6 +287,7 @@ impl<'a> ParamRows<'a> {
         let mut pass = Pass::new(&words, &units, patterns, canvas);
         pass.previews = preview_colors;
         pass.sliders = sliders;
+        pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
         let mut changed = false;
@@ -378,6 +401,9 @@ struct Pass<'p> {
     /// The state the pass starts the sequence from.
     start: u64,
     color: Option<ColorRequest>,
+    /// A choice row's colour option was picked in this row ([`Param::option_picks_color`]): the row asks for the picker
+    /// once its reset rules have run.
+    picked_color_option: bool,
     path: Option<PathRequest>,
     eyedropper: Option<EyedropperRequest>,
     /// The folder a files row asked the host to list.
@@ -396,6 +422,8 @@ struct Pass<'p> {
     previews: &'p [(String, Srgba)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
+    /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
+    radios: RadioLayout,
     /// The pass's edits of the whole values, lifted from the rows' controls.
     events: EditEvents<DialogFields>,
     /// A number or length field holds text that does not parse.
@@ -430,7 +458,7 @@ struct Line<'r> {
     helped: Cell<bool>,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
-    /// The rows that stand under this radio row's options ([`Param::under_option`]); empty for other rows.
+    /// The rows that stand under this head's radio options or Bool key.
     nested: &'r [Param],
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
@@ -450,10 +478,9 @@ impl Line<'_> {
         // the captions share a column ([`CaptionColumn`]), where it stands beside the group as every caption does.
         let env = Env::of(ui);
         let view = env.view();
-        if matches!(self.param.kind, ParamKind::Custom(_))
-            && view.get::<LabelScheme>() == LabelScheme::Inline
-            && !view.get::<CaptionColumn>().shared()
-        {
+        let own_caption = view.get::<LabelScheme>() == LabelScheme::Inline && !view.get::<CaptionColumn>().shared();
+        let heading = matches!(self.param.kind, ParamKind::Custom(_)) && own_caption;
+        if heading {
             field = field.layout(FieldLayout::Above);
         }
         if self.compact {
@@ -462,16 +489,40 @@ impl Line<'_> {
         if let Some(tip) = self.param.tooltip_text() {
             field = field.tooltip(tip.clone());
         }
-        if self.param.option().resettable() {
+        let options = self.param.option();
+        if options.resettable() {
             field = field.side(SideLabel::new().reset_dot(true));
+        } else if options.hides_caption() && !heading {
+            field = field.side(SideLabel::new().kind(LabelKind::Hidden));
+            if own_caption {
+                field = field.layout(FieldLayout::Above);
+            }
         }
-        field.show(ui, |ui, _| match self.param.option().help_link() {
+        field.show(ui, |ui, _| match options.help_link() {
             None => body(ui),
             Some(_) => beside(ui, |ui| {
                 body(ui);
                 self.help_button(ui);
             }),
         });
+    }
+
+    /// Shows `body` in a field named by the row with its caption hidden: where the rows of the form share a label
+    /// column, `body` starts past that column, where the controls of the captioned rows and the check boxes start. A
+    /// `bare` row and a row in a shared line show `body` where they stand.
+    fn show_uncaptioned(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+        if self.bare || self.compact {
+            body(ui);
+            return;
+        }
+        let env = Env::of(ui);
+        let view = env.view();
+        let own_caption = view.get::<LabelScheme>() == LabelScheme::Inline && !view.get::<CaptionColumn>().shared();
+        let mut field = Field::new(self.name.clone()).id_salt(self.key).enabled(self.enabled).side(SideLabel::new().kind(LabelKind::Hidden));
+        if own_caption {
+            field = field.layout(FieldLayout::Above);
+        }
+        field.show(ui, |ui, _| body(ui));
     }
 
     /// The help button after a row's control: a press is noted for the pass, which reports the row's link.
@@ -503,8 +554,14 @@ impl Line<'_> {
         fixed: bool,
     ) -> NumberField<'static> {
         let unit = self.param.unit;
-        let field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
-        if let Some(unit) = unit { field.unit_kind(unit) } else { field }
+        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
+        if let Some(unit) = unit {
+            field = field.unit_kind(unit);
+        }
+        if let Some(text) = self.param.unit_label_text() {
+            field = field.unit(text.clone());
+        }
+        field
     }
 
     /// Shows `body` across the form for a full-width row, without a label, or else beside the row's label.
@@ -527,6 +584,7 @@ impl<'p> Pass<'p> {
             seed: None,
             start: SEED_START,
             color: None,
+            picked_color_option: false,
             path: None,
             eyedropper: None,
             listing: None,
@@ -537,6 +595,7 @@ impl<'p> Pass<'p> {
             canvas,
             previews: &[],
             sliders: SliderFieldLayout::Inline,
+            radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
             help_link: None,
@@ -565,6 +624,7 @@ impl<'p> Pass<'p> {
         self.pending = EditEvents::new();
         self.locked = false;
         self.color = None;
+        self.picked_color_option = false;
         self.path = None;
         self.eyedropper = None;
         self.listing = None;
@@ -626,7 +686,7 @@ impl<'p> Pass<'p> {
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// rows marked [`Param::under_option`] stay nested under their radio row, and footer rows are skipped.
+    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped.
     fn shown<'r>(&self, rows: &'r [Param]) -> Vec<Unit<'r>> {
         let mut units = Vec::new();
         let mut rest = rows;
@@ -645,9 +705,12 @@ impl<'p> Pass<'p> {
                 }
                 continue;
             }
-            // The rows under a radio row's options stand with them, in the radio row.
-            let nested =
-                if matches!(head.kind, ParamKind::Radio { .. }) { tail.iter().take_while(|param| param.nested_under().is_some()).count() } else { 0 };
+            // A hidden head leaves no orphaned nested rows.
+            let nested = match &head.kind {
+                ParamKind::Radio { .. } => tail.iter().take_while(|param| param.nested_under().is_some()).count(),
+                ParamKind::Bool { .. } => tail.iter().take_while(|param| param.nested_under() == Some(head.key.as_str())).count(),
+                _ => 0,
+            };
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
                 if head.visible(&self.work) {
@@ -774,14 +837,22 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
-        self.show_row(ui, &line);
+        param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
         if let Some(own) = own {
             self.work = own;
         }
-        param.drop_dependents(held.as_ref(), &mut self.work);
+        param.changed(held.as_ref(), &mut self.work);
+        // The picker opens at the colour the row's resets and change rule leave.
+        if let Some(picks) = param.picks_color().filter(|_| std::mem::take(&mut self.picked_color_option)) {
+            let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
+            self.color = Some(ColorRequest::new(picks.key.clone(), color).title(picks.title.clone()));
+        }
         self.lift(line.key, held);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
+        }
+        if matches!(param.kind, ParamKind::Bool { .. }) {
+            self.under(ui, nested, line.key, false);
         }
     }
 
@@ -850,8 +921,9 @@ impl<'p> Pass<'p> {
         let value = self.work.number(line.key).unwrap_or(*range.start());
         let option = line.param.option();
         let places = option.range_places();
+        let step = option.range_step();
         if option.popup_slider {
-            self.popup_range(ui, line, range, value, places);
+            self.popup_range(ui, line, range, value, places, step);
             return;
         }
         let layout = self.sliders;
@@ -862,14 +934,20 @@ impl<'p> Pass<'p> {
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
             }
-            if let Some(places) = places {
-                slider = slider.step(10f64.powi(-(places as i32)));
+            if let Some(step) = step {
+                slider = slider.step(step);
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
             }
             if let Some(kind) = line.param.unit {
                 slider = slider.unit_kind(kind);
+            }
+            if let Some(lengths) = option.length() {
+                slider = slider.lengths(lengths);
+            }
+            if let Some(text) = line.param.unit_label_text() {
+                slider = slider.unit(text.clone());
             }
             if layout == SliderFieldLayout::Stacked {
                 slider = slider.id_salt(line.key).enabled(line.enabled);
@@ -900,28 +978,44 @@ impl<'p> Pass<'p> {
         }
     }
 
-    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>) {
+    fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
-        let step = places.map_or(default_step, |places| 10f64.powi(-(places as i32)));
-        let unit = line.param.unit.map(|kind| (kind, self.units.symbol(kind)));
+        let step = set_step.unwrap_or(default_step);
+        let lengths = line.param.option().length();
+        let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
+        let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
-                let mut field = NumberField::new(line.name.clone(), line.bind(Some(value), default))
-                    .range(range.clone())
-                    .popup_slider(range.clone())
-                    .snap_popup_slider(places.is_some())
-                    .commit_decimals(decimals_for_step(step))
-                    .scrub_by_label();
-                if places.is_some() || default_step != 1.0 {
-                    field = field.step(step).snap_typed(places.is_some());
+                let bind = line.bind(Some(value), default);
+                let mut field = match lengths {
+                    // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
+                    // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
+                    Some(lengths) => {
+                        let field = NumberField::length(line.name.clone(), bind, lengths);
+                        match (set_step, self.units.length_scale(lengths)) {
+                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
+                            _ => field,
+                        }
+                    }
+                    None => NumberField::new(line.name.clone(), bind).commit_decimals(decimals_for_step(step)),
                 }
-                if let Some((kind, _)) = &unit {
-                    field = field.unit_kind(*kind).unit_placement(UnitPlacement::After);
+                .range(range.clone())
+                .popup_slider(range.clone())
+                .snap_popup_slider(set_step.is_some())
+                .scrub_by_label();
+                if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
+                    field = field.step(step).snap_typed(set_step.is_some());
+                }
+                if let Some(kind) = kind {
+                    field = field.unit_kind(kind);
+                }
+                if symbol.is_some() {
+                    field = field.unit_placement(UnitPlacement::After);
                 }
                 let shown = field.show(ui);
-                if let Some((_, symbol)) = &unit {
+                if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
                 self.alert(shown.out_of_range);
@@ -945,11 +1039,17 @@ impl<'p> Pass<'p> {
                 (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
             }
             .step(step);
+            if let Some(text) = line.param.unit_label_text() {
+                field = field.unit(text.clone());
+            }
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
             if let Some(arrows) = option.step_arrows() {
                 field = field.step_arrows(arrows);
+            }
+            if option.whole_only() {
+                field = field.whole_only(true);
             }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
@@ -981,6 +1081,9 @@ impl<'p> Pass<'p> {
                         .id_salt("field");
                 if let Some(range) = range.clone() {
                     field = field.range(range);
+                }
+                if option.whole_only() {
+                    field = field.whole_only(true);
                 }
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -1077,6 +1180,8 @@ impl<'p> Pass<'p> {
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
             }
+            // A committed pick of the colour option asks for the picker, also when the option was already chosen.
+            self.picked_color_option = line.param.picks_color().is_some_and(|picks| shown.events.committed() == Some(&picks.option));
         });
     }
 
@@ -1174,15 +1279,23 @@ impl<'p> Pass<'p> {
     }
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
-    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side.
+    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side; where the form's
+    /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
+    /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
-        let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
+        let env = Env::of(ui);
+        let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
+        let inline = scheme == LabelScheme::Inline && self.radios == RadioLayout::Line;
         if line.param.option().options_in_row() {
-            self.radio_group(ui, line, options, details, true);
+            if shared && !line.bare && !line.compact {
+                line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
+            } else {
+                line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            }
             return;
         }
         if line.param.option().stacked_options() {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
             return;
         }
         // A document dialog sets the caption and its options on one line, as production's do; the caption is left out
@@ -1198,7 +1311,7 @@ impl<'p> Pass<'p> {
             return;
         }
         Section::fixed(line.name.clone()).strength(HeaderStrength::Caption).id_salt(line.key).show(ui, |ui, _| {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
 
@@ -1304,7 +1417,14 @@ impl<'p> Pass<'p> {
     /// A colour row: a swatch that asks the host's picker (mixed while the row has no colour), and the eyedropper
     /// toggle when the row has one.
     fn color(&mut self, ui: &mut Ui, line: &Line<'_>) {
-        let color = self.work.color(line.key);
+        let alpha = match line.param.kind {
+            ParamKind::Color { alpha, .. } => alpha,
+            _ => None,
+        };
+        let color = match alpha {
+            Some(_) => self.work.rgba(line.key),
+            None => self.work.color(line.key).map(|[r, g, b]| [r, g, b, 1.0]),
+        };
         let option = line.param.option();
         if option.eyedropper() && self.memo.declared.insert(line.key.to_owned(), option.armed()) != Some(option.armed()) {
             if option.armed() {
@@ -1315,15 +1435,31 @@ impl<'p> Pass<'p> {
         }
         let armed = self.memo.armed.as_deref() == Some(line.key);
         let previewed = self.previews.iter().find(|(key, _)| key == line.key).map(|(_, color)| *color);
+        // A previewed color shows at the row's opacity: the picker sets the color, and the opacity field sets the alpha.
+        let opacity = color.map_or(alpha.unwrap_or(1.0), |[_, _, _, a]| a);
         let shown = match previewed {
+            Some(color) if alpha.is_some() => Mixed::Same(Srgba { a: opacity, ..color }),
             Some(color) => Mixed::Same(color),
-            None => color.map_or(Mixed::Mixed, |rgb| Mixed::Same(Srgba::from_rgb_array(rgb))),
+            None => color.map_or(Mixed::Mixed, |rgba| Mixed::Same(Srgba::from_array(rgba))),
         };
         line.show(ui, |ui| {
             beside(ui, |ui| {
                 let swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose").show(ui);
                 if let Some(request) = swatch.pick_color {
                     self.color = Some(request);
+                }
+                if alpha.is_some() {
+                    let name = Label::from(self.words.opacity.fill(&[("name", line.name.as_str())]));
+                    let percent = color.map(|[_, _, _, a]| (f64::from(a) * 100.0).round());
+                    let field = number_field(self.units, name, percent, WHOLE, Some(UnitKind::Percent), false)
+                        .range(PERCENT)
+                        .enabled(color.is_some())
+                        .id_salt("opacity");
+                    let shown = field.show(ui);
+                    self.alert(shown.out_of_range);
+                    if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.value().cloned().flatten()) {
+                        self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
+                    }
                 }
                 if option.eyedropper() {
                     let toggle = ToggleButton::new(self.words.eyedropper.clone(), Bind::given(armed))
@@ -1424,7 +1560,8 @@ impl<'p> Pass<'p> {
     fn text(&mut self, ui: &mut Ui, line: &Line<'_>, default: &str) {
         let value = self.work.text(line.key).unwrap_or(default).to_owned();
         let browse = line.param.browse.clone();
-        line.show(ui, |ui| {
+        let across = line.param.option().full_width();
+        line.show_body(ui, |ui| {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
@@ -1441,7 +1578,7 @@ impl<'p> Pass<'p> {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
                     let options = line.param.option();
                     if let Some(lines) = options.lines() {
-                        field = field.lines(lines);
+                        field = field.lines(lines).open_at_start();
                     }
                     if let Some(max) = options.max_chars() {
                         field = field.limit(Some(max));
@@ -1457,6 +1594,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(hint) = line.param.hint_text() {
                         field = field.placeholder(hint.clone());
+                    }
+                    if across {
+                        field = field.sizing(Sizing::FillWidth);
                     }
                     field.show(ui).value().cloned()
                 }
@@ -1506,6 +1646,7 @@ impl<'p> Pass<'p> {
         line.show_body(ui, |ui| {
             let _ = row.draw(ui, &mut self.work, &mut context);
         });
+        self.unparsed |= context.is_unparsed();
         for step in context.take_gestures() {
             self.events.push(lifted_edit(step, &before, &self.work, &line.name));
         }

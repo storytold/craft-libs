@@ -10,6 +10,7 @@ mod crypt;
 mod filters;
 mod font_tables;
 mod hard_edges;
+mod image_default_spaces;
 mod interpretation;
 mod knockout;
 mod knockout_backdrop;

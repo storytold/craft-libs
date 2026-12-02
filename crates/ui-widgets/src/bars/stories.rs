@@ -1,22 +1,26 @@
 //! Stories of the bars.
 
-use super::{Bar, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
+use super::{
+    Bar, BarBackgroundPress, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress, StatusReadout,
+    StatusValues,
+};
 use crate::buttons::{Button, Link};
 use crate::choice::{Checkbox, Segmented};
-use crate::contract::{Bind, Entry, Props as _};
+use crate::contract::{Bind, Entry, Props as _, clicked};
 use crate::contract::{Show as _, ShowContainer as _};
-use crate::display::{Divider, Shade, Text};
+use crate::display::{Divider, Picture, PictureSize, Shade, Text};
 use crate::form::Field;
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
+use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::pickers::Select;
 use crate::runtime::commands::EditCommands;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::NumberField;
-use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, IconId};
+use craft_behavior::IconId;
+use craft_behavior::kurbo::Size;
 use craft_theme::variant::Tone;
-use egui::{Key, Modifiers, Pos2, Rect, Ui};
+use egui::{Key, Modifiers, Ui};
 
 /// A width that holds the first items of `items` and not the rest.
 const NARROW: f32 = 80.0;
@@ -45,6 +49,61 @@ fn bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             BarItems::new(items()).show(ui);
         })
         .into()
+}
+
+/// The pill scrim and its ghost members remain legible over both light and dark picture content.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let stage = Picture::painter("Checker stage", ThumbAspect::new(16, 9), |cx, rect| cx.checker(rect))
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .rect;
+    // The bar stands at the top of the stage, over the picture.
+    let shown = Stack::new().show_at(ui, stage, |ui, _| {
+        Bar::new("Picture tools", BarKind::Tool)
+            .over_picture()
+            .show(ui, |ui, _| {
+                BarItems::new(items()).show(ui);
+            })
+            .output
+    });
+    match shown.inner {
+        Some(bar) => bar.into(),
+        None => shown.output.into(),
+    }
+}
+
+/// Empty bar space owns the press while the member still activates; the stage remains a separate target.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_background_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut stage_clicks = *data.value("stage clicks", 0usize);
+    let mut member_clicks = *data.value("member clicks", 0usize);
+    let stage = Picture::painter("Press stage", ThumbAspect::new(16, 9), |cx, rect| cx.checker(rect))
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .rect;
+    if clicked(&Button::new("Stage").show_at(ui, stage)) {
+        stage_clicks += 1;
+    }
+    // The bar stands at the top of the stage, over the stage's button.
+    let shown = Stack::new().show_at(ui, stage, |ui, _| {
+        Bar::new("Absorbing bar", BarKind::Tool)
+            .over_picture()
+            .background_press(BarBackgroundPress::Absorb)
+            .show(ui, |ui, _| {
+                if clicked(&Button::new("Member").show(ui)) {
+                    member_clicks += 1;
+                }
+            })
+            .output
+    });
+    *data.value("stage clicks", 0usize) = stage_clicks;
+    *data.value("member clicks", 0usize) = member_clicks;
+    let output = match shown.inner {
+        Some(bar) => StoryOutput::from(bar),
+        None => StoryOutput::from(shown.output),
+    };
+    output.readout(format!("Stage activations: {stage_clicks}; member activations: {member_clicks}"))
 }
 
 /// A bar made to wrap: its members continue on a new line in a narrow stage instead of scrolling.
@@ -131,9 +190,8 @@ fn bar_captioned(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// PhotoCraft's status bar: the zoom and the chosen readout, the message, and the render path in the trailing group.
 fn status_bar(ui: &mut Ui, data: &mut StoryData, message: StatusMessage, width: f32) -> StoryOutput {
     let values = StatusValues { document_sizes: Some((26_100_000, 31_400_000)), ..StatusValues::default() };
-    let canvas = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
     let mut item = *data.value("item", StatusItem::DocumentSizes);
-    let (view, view_at) = data.value_at("view", CanvasView::new(canvas, Point::new(1000.0, 750.0), 0.6667));
+    let (zoom, zoom_at) = data.value_at("zoom", 0.6667);
     let shown = crate::testing::memory::scoped(ui, |ui| {
         ui.set_max_width(width.min(ui.available_width()));
         Bar::new("Status", BarKind::Status)
@@ -141,7 +199,7 @@ fn status_bar(ui: &mut Ui, data: &mut StoryData, message: StatusMessage, width: 
                 Link::new("CPU Rendering").tone(Tone::Warn).show(ui);
             })
             .show(ui, |ui, _| {
-                if let Some(picked) = StatusReadout::new(view_at.bind(view), DOCUMENT, item, &values).show(ui).item {
+                if let Some(picked) = StatusReadout::new(zoom_at.bind(zoom), DOCUMENT, item, &values).show(ui).item {
                     item = picked;
                 }
                 message.show(ui);

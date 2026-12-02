@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::picker::{ChannelRow, ChannelRule};
 use super::{ColorDisc, DiscHit, DiscLook, DiscRadius};
 use crate::harmony::{Guide, GuideOptions, Harmony, Variation};
-use craft_ui::choice::{CellMarks, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{CellMarks, SwatchSpacing, SwatchTable, SwatchTableOutput};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -229,7 +229,7 @@ impl<'a> HarmonyWheel<'a> {
                 })
                 .unwrap_or_default();
             let value = (f64::from(level) * 100.0).round();
-            let rule = ChannelRule { range: 0.0..=100.0, step: 1.0, decimals: 0 };
+            let rule = ChannelRule { range: 0.0..=100.0, step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
             Stack::new().enabled(selected.is_some()).show(ui, |ui, _| {
                 let row = ChannelRow::new(slider_name.clone(), Bind::given(value), rule.clone()).track(track.clone()).show(ui);
                 if let (Some(i), Some(row)) = (selected, row) {
@@ -503,6 +503,7 @@ impl<'a> HarmonyPanel<'a> {
                 .multiple(true)
                 .per_row(columns)
                 .span(true)
+                .spacing(SwatchSpacing::Spaced)
                 .marks(move |&at| CellMarks::default().edge(at % columns == centre))
                 .selection(Bind::bound(&mut selection));
             let SwatchTableOutput { selected, chosen: clicked, .. } = dragging(table, payload.as_ref(), &grid_cells).show_all(ui);
@@ -522,7 +523,7 @@ impl<'a> HarmonyPanel<'a> {
                 Variation::WarmCool => (&words.cool, &words.warm),
                 Variation::VividMuted => (&words.muted, &words.vivid),
             };
-            Row::new().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 Text::new(left.clone()).show(ui);
                 Text::new(right.clone()).show(ui);
             });

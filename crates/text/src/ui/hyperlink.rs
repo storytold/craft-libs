@@ -9,7 +9,10 @@ use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Bind, FieldLayout, NoValue, Outcome, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
 };
-use craft_ui::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use craft_ui::dialog::{
+    ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields,
+    set_serde_field,
+};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Row, Stack};
@@ -162,7 +165,8 @@ impl Outcome for HyperlinkOutput {
 }
 
 /// Which kind of target the dialog edits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Mode {
     Url,
     Email,
@@ -250,6 +254,10 @@ struct Given {
 }
 
 impl Given {
+    fn contains_place(&self, place: usize) -> bool {
+        place < self.groups.iter().map(|group| group.places.len()).sum::<usize>()
+    }
+
     /// The target the fields name, if they name one.
     fn target(&self, form: &Form) -> Option<LinkTarget> {
         match form.mode {
@@ -260,7 +268,7 @@ impl Given {
             }),
             Mode::Place => match form.place()? {
                 Spot::Top => Some(LinkTarget::Top),
-                Spot::Place(place) => (place < self.groups.iter().map(|group| group.places.len()).sum::<usize>()).then_some(LinkTarget::Place(place)),
+                Spot::Place(place) => self.contains_place(place).then_some(LinkTarget::Place(place)),
                 // A title row is a section of the list: it is never the selection.
                 Spot::Heading(_) => None,
             },
@@ -314,6 +322,7 @@ const REMOVE: usize = 2;
 /// - Keys: Enter is OK unless a field owns it, Escape is Cancel. Remove Link shows while a link is edited.
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::Pattern)]
 pub struct HyperlinkDialog {
+    key: Option<String>,
     given: Given,
     form: Form,
     open: bool,
@@ -366,14 +375,38 @@ pub enum HyperlinkParts {
     All,
     /// Without the ScreenTip row.
     NoScreenTip,
+    /// The three targets, display text and ScreenTip, without Subject or Remove Link.
+    Basic,
+}
+
+impl HyperlinkParts {
+    fn screen_tip(self) -> bool {
+        self != Self::NoScreenTip
+    }
+
+    fn subject(self) -> bool {
+        self != Self::Basic
+    }
+
+    fn remove_link(self) -> bool {
+        self != Self::Basic
+    }
 }
 
 impl HyperlinkDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// The dialog over what the selection holds; `text` is the selected text shown in Text to display (`None` hides
     /// the field: a shape's click action).
     pub fn new(current: CurrentLink, text: Option<String>) -> Self {
         let form = Form::of(&current, text.as_deref());
         HyperlinkDialog {
+            key: None,
             given: Given { current, text, groups: Vec::new(), highlight: false, seed: form.clone() },
             form,
             open: true,
@@ -388,6 +421,18 @@ impl HyperlinkDialog {
     #[must_use]
     pub fn place_groups(mut self, groups: Vec<LinkPlaceGroup>) -> Self {
         self.given.groups = groups;
+        self
+    }
+
+    /// The place (a [`LinkTarget::Place`] index) the place list selects while the link names none, so OK is live as
+    /// soon as the place mode shows: DeckCraft's first slide. Without it, nothing is selected until the user picks.
+    /// Set it after [`place_groups`](Self::place_groups); a place outside them is ignored.
+    #[must_use]
+    pub fn starting_place(mut self, place: usize) -> Self {
+        if self.form.place().is_none() && self.given.contains_place(place) {
+            self.form.place = Selection::single(Spot::Place(place));
+            self.given.seed.place = self.form.place.clone();
+        }
         self
     }
 
@@ -407,7 +452,7 @@ impl HyperlinkDialog {
 
     /// Shows the dialog.
     pub fn show(&mut self, ui: &mut Ui) -> HyperlinkOutput {
-        let HyperlinkDialog { given, form, open, parts, hold, held } = self;
+        let HyperlinkDialog { given, form, open, parts, hold, held, .. } = self;
         let env = Env::of(ui);
         let words = env.words::<HyperlinkWords>();
         let common = env.words::<CommonWords>();
@@ -421,7 +466,7 @@ impl HyperlinkDialog {
             FooterButton::new(common.ok.clone(), DialogRole::Accept).stays_open(*hold),
             FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
         ];
-        if editing {
+        if editing && parts.remove_link() {
             buttons.push(FooterButton::new(words.remove.clone(), DialogRole::Destructive));
         }
         let dialog = Dialog::new(title)
@@ -448,7 +493,7 @@ impl HyperlinkDialog {
         }
         let confirmed = matches!(closed, Some(CloseReason::Activated | CloseReason::Enter));
         let answer = match picked {
-            Some(REMOVE) if editing && confirmed => Some(HyperlinkAnswer::Remove),
+            Some(REMOVE) if editing && parts.remove_link() && confirmed => Some(HyperlinkAnswer::Remove),
             Some(OK) if confirmed && !*hold => given.answer(form),
             _ => None,
         };
@@ -484,11 +529,13 @@ fn body(ui: &mut Ui, given: &Given, form: &mut Form, words: &HyperlinkWords, par
                     Mode::Url => text_field(ui, "url", &words.address, &mut form.url, true),
                     Mode::Email => {
                         text_field(ui, "email", &words.email_address, &mut form.email, true);
-                        text_field(ui, "subject", &words.subject, &mut form.subject, false);
+                        if parts.subject() {
+                            text_field(ui, "subject", &words.subject, &mut form.subject, false);
+                        }
                     }
                     Mode::Place => place_list(ui, given, form, words),
                 }
-                if parts != HyperlinkParts::NoScreenTip {
+                if parts.screen_tip() {
                     text_field(ui, "tip", &words.screen_tip, &mut form.tooltip, false);
                 }
             });
@@ -503,7 +550,7 @@ fn body(ui: &mut Ui, given: &Given, form: &mut Form, words: &HyperlinkWords, par
 fn text_field(ui: &mut Ui, salt: &'static str, label: &Label, value: &mut String, default_stop: bool) {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| {
         let field = TextField::new(label.clone(), Bind::bound(value));
-        if default_stop { field.default_stop() } else { field }.show(ui);
+        if default_stop { field.default_stop().select_on_focus() } else { field }.show(ui);
     });
 }
 
@@ -595,8 +642,93 @@ impl HyperlinkDialog {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+enum JsonTop {
+    #[serde(rename = "top")]
+    Top,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum JsonPlace {
+    Top(JsonTop),
+    Index(usize),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JsonFields {
+    mode: Mode,
+    url: String,
+    email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
+    place: Option<JsonPlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tip: Option<String>,
+    display: String,
+    highlight_click: bool,
+}
+
+impl HyperlinkDialog {
+    fn fields(&self) -> JsonFields {
+        JsonFields {
+            mode: self.form.mode,
+            url: self.form.url.clone(),
+            email: self.form.email.clone(),
+            subject: self.parts.subject().then(|| self.form.subject.clone()),
+            place: match self.form.place() {
+                Some(Spot::Top) => Some(JsonPlace::Top(JsonTop::Top)),
+                Some(Spot::Place(at)) => Some(JsonPlace::Index(at)),
+                _ => None,
+            },
+            tip: self.parts.screen_tip().then(|| self.form.tooltip.clone()),
+            display: self.form.display.clone(),
+            highlight_click: self.form.highlight_click,
+        }
+    }
+}
+
 impl StackDialog for HyperlinkDialog {
     type Result = HyperlinkAnswer;
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// The dialog's visible fields for automation.
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        serde_fields(&self.fields())
+    }
+
+    /// Sets a visible field, refusing hidden fields and place indices outside the document.
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let mut fields = self.fields();
+        set_serde_field(&mut fields, field, value.clone())?;
+        if matches!(fields.place.as_ref(), Some(JsonPlace::Index(at)) if !self.given.contains_place(*at))
+            || (self.parts.subject() && fields.subject.is_none())
+            || (self.parts.screen_tip() && fields.tip.is_none())
+        {
+            return Err(FieldRefusal::Rejects(&value).message(field));
+        }
+        self.form.mode = fields.mode;
+        self.form.url = fields.url;
+        self.form.email = fields.email;
+        if let Some(subject) = fields.subject {
+            self.form.subject = subject;
+        }
+        self.form.place = match fields.place {
+            Some(JsonPlace::Top(_)) => Selection::single(Spot::Top),
+            Some(JsonPlace::Index(at)) => Selection::single(Spot::Place(at)),
+            None => Selection::default(),
+        };
+        if let Some(tip) = fields.tip {
+            self.form.tooltip = tip;
+        }
+        self.form.display = fields.display;
+        self.form.highlight_click = fields.highlight_click;
+        self.held.clear_refusal();
+        Ok(())
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("hyperlink")

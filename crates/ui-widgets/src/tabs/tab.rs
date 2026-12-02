@@ -127,7 +127,7 @@ pub struct TabStyle {
     /// The icon before the label, in the label's ink.
     #[style(icon)]
     icon: IconLook,
-    /// Under the selected text tab's label.
+    /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
     underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast, none otherwise and on text tabs.
     indicator: Option<StyleColor>,
@@ -144,7 +144,7 @@ pub struct TabStyle {
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
-    /// role's semibold face.
+    /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large.
     strong: bool,
     /// The marker dot's diameter.
     marker: f32,
@@ -199,7 +199,11 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     role: TabRole,
-    /// Large Tabs: the strip's taller form with the body type.
+    /// The text-tab label role when the strip shares a row with another control, such as a menu bar.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
+    /// Large Tabs: the strip's taller form with the body type; text tabs take the strong body type and stand further apart.
     #[style_key]
     #[prop(flag)]
     large: bool,
@@ -246,6 +250,7 @@ impl<'a> Tab<'a> {
             common: Common::new(),
             kind: TabKind::Document,
             role: TabRole::default(),
+            text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
             detail: None,
@@ -389,15 +394,25 @@ impl Component for Tab<'_> {
         let ribbon = key.kind == TabKind::Ribbon;
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = Rgba::TRANSPARENT;
-        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours.
+        let strong = key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold;
+        // Text tabs under `TextTabLook::Accent`: a semibold selected label over an accent underline.
+        let accent_text = key.kind == TabKind::Text && cx.env::<super::TextTabLook>() == super::TextTabLook::Accent;
+        // A ribbon tab measures at the shown tab's semibold type, so showing a tab does not move its neighbours. A
+        // semibold document tab's title is in the tab-title role: the condensed face where the app embeds it.
         let role = if ribbon {
             TypeRole::BodyStrong
-        } else if text_only || key.large {
+        } else if text_only {
+            key.text_role.unwrap_or(if key.large || accent_text { TypeRole::BodyStrong } else { TypeRole::Body })
+        } else if key.large {
             TypeRole::Body
+        } else if strong {
+            TypeRole::TabTitle
         } else {
             TypeRole::Label
         };
-        let idle_role = if ribbon { TypeRole::Body } else { role };
+        // A ribbon tab, and an accent text tab without its own role, rest in the regular weight but measure at the
+        // semibold one, so showing a tab does not move its neighbours.
+        let idle_role = if ribbon || (accent_text && key.text_role.is_none()) { TypeRole::Body } else { role };
         let line = |role: TypeRole| tokens.typography.get(role).line_height;
         // A ribbon tab is a bar's tab, its label in the middle of the old ribbon's 28-point strip (compact sizes) and
         // padded by an item and a tight gap on each side (10 points in the compact sizes, as the old ribbon padded them).
@@ -421,6 +436,7 @@ impl Component for Tab<'_> {
         };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
+        let shrinking = key.kind.shrinks_in(cx.env::<super::DocumentTabLook>());
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
         } else if text_only {
@@ -428,6 +444,11 @@ impl Component for Tab<'_> {
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
+        } else if shrinking {
+            // PdfCraft's tabs: an inactive tab under the pointer takes the hover fill, a step short of the selected tab's
+            // panel fill, so hovering never reads as selecting.
+            let pressed = c(colors.state.pressed);
+            Stateful::new(c(clear)).off(States::new(c(clear), hover, pressed, c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         } else {
             Stateful::new(c(clear)).off(States::new(c(clear), c(panel), c(panel), c(clear))).on(States::new(c(panel), c(panel), c(panel), c(panel)))
         };
@@ -443,7 +464,15 @@ impl Component for Tab<'_> {
             }
         });
         let fill = if pill.is_some() { Stateful::new(c(clear)) } else { fill };
-        let surface = if ribbon { SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm)) } else { SurfaceLook::new(fill) };
+        let surface = if ribbon {
+            SurfaceLook::new(fill).radius(UiTokens::corner(tokens.shape.radius.sm))
+        } else if shrinking {
+            // Rounded at the top only: the tab stands on the bar under it.
+            let round = UiTokens::corner(tokens.shape.radius.control);
+            SurfaceLook::new(fill).radius(egui::CornerRadius { sw: 0, se: 0, ..round })
+        } else {
+            SurfaceLook::new(fill)
+        };
         let disabled = c(colors.text.disabled);
         let ink = |off: Rgba, on: Rgba| {
             Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
@@ -459,7 +488,8 @@ impl Component for Tab<'_> {
             gap: space.gap.inline,
             icon: size.icon.sm,
             close_box: size.icon.md,
-            tail: if text_only && !ribbon { space.gap.section } else { 0.0 },
+            // Large text tabs stand further apart.
+            tail: if text_only && !ribbon { space.gap.section + if key.large { space.gap.item } else { 0.0 } } else { 0.0 },
             label_line: line(role),
             detail_line: line(TypeRole::Caption),
             underline_gap: space.gap.tight,
@@ -475,15 +505,15 @@ impl Component for Tab<'_> {
             idle_role,
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, colors.text.faint)),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(colors.text.normal),
+            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
             indicator: (!text_only && cx.contrast() == Contrast::High).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider(),
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
-            shrinking: key.kind.shrinks_in(cx.env::<super::DocumentTabLook>()),
-            strong: key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Semibold,
+            shrinking,
+            strong,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
@@ -642,7 +672,7 @@ impl Component for Tab<'_> {
         }
         if let (Some(at), Some((side, rest, hover))) = (placed.close, style.close_glyph) {
             let mut glyph = IconSpec::from(IconId::new("close"));
-            glyph.color = Some(if cx.hover_pos(CLOSE).is_some() { hover } else { rest });
+            glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);
         } else if placed.close.is_some() {
             let words = cx.words::<TabWords>();
