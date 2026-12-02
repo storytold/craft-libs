@@ -689,6 +689,11 @@ pub struct ClipLane<'a> {
     /// lane's and sweeps a box.
     #[prop]
     edges_inside: bool,
+    /// The track's output is off (its eye): in a [`ClipFill::Caption`] lane the captions keep their fill and stay
+    /// editable, and their text reads in the disabled ink, as production dimmed a hidden caption track's text. Other
+    /// lanes are not changed by it.
+    #[prop]
+    output_off: bool,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
     /// What the lane on its own reported in its pass.
@@ -725,6 +730,7 @@ impl<'a> ClipLane<'a> {
             panel_key: None,
             clip_word: "clip",
             edges_inside: false,
+            output_off: false,
             editing: true,
             events: ClipLaneEvents::default(),
             edit: None,
@@ -1291,7 +1297,13 @@ impl<'a> ClipLane<'a> {
                 if let Some(content) = &self.content {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
-                let name_color = if *ghost { cx.resolve(name_look) } else { cx.resolve_part(CLIP.at(clip.id.0), name_look) };
+                let name_color = if self.output_off && self.fill == ClipFill::Caption {
+                    cx.resolve(&Stateful::new(name_look.off.disabled))
+                } else if *ghost {
+                    cx.resolve(name_look)
+                } else {
+                    cx.resolve_part(CLIP.at(clip.id.0), name_look)
+                };
                 // The name stands in the clip's name band, from the part of the clip in view.
                 let band = face.name_band;
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()));
@@ -1320,13 +1332,16 @@ impl<'a> ClipLane<'a> {
         for (owner, info, band) in self.value_lines(&geometry) {
             ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
         }
-        if !self.transitions.is_empty() {
-            self.spans().paint(ui, Self::transition_row(lane, look), axis, look, cx);
-        }
+        // The selected edit points' brackets lie under the transitions, which shade them, as production painted them
+        // first (filmcraft: crates/ui-egui/src/panels/timeline.rs:752); the bracket a press would grab stays on top.
         let draw = ui.draw();
         for point in self.edit_points {
             geometry.brackets(&draw, point.clip, point.edge, point.kind, look);
         }
+        if !self.transitions.is_empty() {
+            self.spans().paint(ui, Self::transition_row(lane, look), axis, look, cx);
+        }
+        let draw = ui.draw();
         self.paint_hover_bracket(&draw, &geometry, look, cx);
     }
 
