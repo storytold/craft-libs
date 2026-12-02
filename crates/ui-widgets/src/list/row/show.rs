@@ -464,7 +464,8 @@ impl Component for ListRow<'_> {
             return;
         }
         if self.caption_head {
-            access.role(Role::HEADING);
+            // A group's title heads its rows: the top groups at level 1, a nested group one level per depth under it.
+            access.role(Role::HEADING).level(self.depth.unwrap_or(0) + 1);
         }
         let words = cx.words::<ListWords>();
         let label = cx.resolved.label;
