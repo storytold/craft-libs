@@ -162,22 +162,32 @@ fn low_rate_cbr_codes_the_first_and_last_frames() {
     // Two sines that stop in the middle of a frame. The bit reservoir starts empty and holds many
     // frames' worth of bits at these rates: the first frames must not be starved to fill it, and what
     // is in it at the end belongs to the frames around the end of the input, not to the padding.
-    let n = 20 * 1024 + 300;
+    let n = 20 * 1024 + 300usize;
     let sig: Vec<f32> = (0..n).map(|i| 0.4 * (0.07 * i as f32).sin() + 0.2 * (0.31 * i as f32).sin()).collect();
     for (ch, bps) in [(1usize, 16_000u32), (2, 32_000)] {
         let mut enc = Encoder::new(EncoderConfig::cbr(44_100, ch, bps)).unwrap();
         let mut aus = enc.encode(&vec![&sig[..]; ch]);
         aus.extend(enc.flush());
         let mut dec = Decoder::new(&enc.audio_specific_config()).unwrap();
-        let mut out = Vec::new();
+        assert_eq!(aus.len(), n.div_ceil(1024) + 1, "{bps} b/s: access units for {n} samples");
+        let mut out = vec![Vec::new(); ch];
         for au in &aus {
-            out.extend(dec.decode(au).unwrap().remove(0));
+            for (o, pcm) in out.iter_mut().zip(dec.decode(au).unwrap()) {
+                o.extend(pcm);
+            }
         }
-        let db: Vec<f64> = sig.chunks(1024).zip(out[1024..].chunks(1024)).map(|(want, got)| snr(want, &got[..want.len()])).collect();
-        let shown: Vec<i32> = db.iter().map(|d| d.round() as i32).collect();
-        // 0 to 1 dB in each of the first six frames, and 15 and 11 dB in the last two, before the fix
-        assert!(db[..6].iter().all(|&d| d > 10.0), "{bps} b/s: first frames at {shown:?} dB");
-        assert!(db[db.len() - 2..].iter().all(|&d| d > 20.0), "{bps} b/s: last frames at {shown:?} dB");
+        for (c, out) in out.iter().enumerate() {
+            assert!(out.len() >= 1024 + n, "{bps} b/s, channel {c}: {} samples decoded", out.len());
+            let db: Vec<f64> = sig.chunks(1024).zip(out[1024..].chunks(1024)).map(|(want, got)| snr(want, &got[..want.len()])).collect();
+            let shown: Vec<i32> = db.iter().map(|d| d.round() as i32).collect();
+            // Measured against the median of the frames in between, which neither end touches. Before the
+            // fix the first six frames were at least 34 dB under it and the last two at least 19 dB.
+            let mut middle = db[6..db.len() - 2].to_vec();
+            middle.sort_by(f64::total_cmp);
+            let median = middle[middle.len() / 2];
+            assert!(db[..6].iter().all(|&d| d > median - 30.0), "{bps} b/s, channel {c}: first frames at {shown:?} dB");
+            assert!(db[db.len() - 2..].iter().all(|&d| d > median - 15.0), "{bps} b/s, channel {c}: last frames at {shown:?} dB");
+        }
         // the rate is still exact: every frame's share of the bits is in the stream
         let bits = aus.iter().map(Vec::len).sum::<usize>() as u64 * 8;
         let share = aus.len() as u64 * u64::from(bps) * 1024 / 44_100;

@@ -771,8 +771,9 @@ impl Encoder {
                 let steer = ((self.level as f32 - 0.5 * self.res_max as f32) * 0.15).max(-0.1 * mean as f32);
                 let mut desired = mean as f32 * ratio + steer;
                 desired = desired.min((mean + self.level) as f32).max((mean - (self.res_max - self.level)) as f32);
-                if let Some(total_frames) = total_frames {
-                    desired = desired.max(mean as f32 + self.level as f32 * self.end_share(total_frames));
+                let share = total_frames.map_or(0.0, |n| self.end_share(n));
+                if share > 0.0 {
+                    desired = desired.max(mean as f32 + self.level as f32 * share);
                 }
                 desired = desired.min(self.max_frame_bits as f32);
                 (mean, desired.max(0.0) as u32)
