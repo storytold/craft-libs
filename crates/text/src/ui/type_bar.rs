@@ -174,8 +174,9 @@ impl<'a> TypeBar<'a> {
                 .icon(IconId::new("text_cursor"))
                 .icon_only()
                 .show(ui);
-            edits
-                .extend(toggle.events.map(|on| TypeBarChange::Orientation(if on { TextOrientation::Vertical } else { TextOrientation::Horizontal })));
+            edits.extend(
+                toggle.edit.events.map(|on| TypeBarChange::Orientation(if on { TextOrientation::Vertical } else { TextOrientation::Horizontal })),
+            );
 
             #[cfg(feature = "font-picker")]
             let family = family_field(ui, &character_words, character, families, None, None, picker.as_mut());

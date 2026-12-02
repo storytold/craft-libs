@@ -376,6 +376,36 @@ fn rail_footer_stays_clear_of_icons_on_either_dock_side() {
     }
 }
 
+#[trial]
+fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
+    let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Sides);
+    let opened = Rc::new(Cell::new(Some(10)));
+    let held = Rc::clone(&opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = held.get();
+        let out = DockArea::new("Flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut Sides, DockConfig::default())
+            .flyout(Bind::bound(&mut panel))
+            .show(ui);
+        held.set(panel);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+        }
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+    let tab = fixture
+        .by_role(Role::TAB)
+        .into_iter()
+        .find(|tab| craft_ui::testing::access::name(fixture.tree(), tab.node) == Some("Beta"))
+        .expect("the neighboring tab is visible")
+        .rect;
+    fixture.click_at(tab.center()).settle();
+    assert_eq!(opened.get(), Some(11));
+    assert!(fixture.by_label("Beta body").is_some());
+}
+
 /// With the rail mode, a click on an icon expands its column with that panel in front, and the icons stay beside
 /// it, between the panel and the window edge; a click on another icon switches the panel, and a click on the icon of
 /// the panel in front collapses the column again.

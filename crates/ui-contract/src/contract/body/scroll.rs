@@ -4,8 +4,9 @@ use super::BodyHooks;
 use super::inherit::own_surface;
 use super::placement::overlay_of;
 use super::regions::rect_of;
+use super::view::ContainerPass;
 use crate::contract::cx::CxCore;
-use crate::contract::{Container, ContainerProps, Cx, Scroll};
+use crate::contract::{ContainerProps, Scroll};
 use crate::primitives::{HiddenContent, ScrollBar};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::{repaint, sizing};
@@ -84,6 +85,22 @@ pub(super) fn jump_frame(ctx: &Context) -> u64 {
 /// The offset the update step of this pass queued for the body `id`, if it queued one.
 pub(super) fn queued_jump(ctx: &Context, id: Id) -> Option<ScrollPos> {
     pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.iter().find(|(owner, ..)| *owner == id).map(|(_, offset, _)| *offset))
+}
+
+/// The scrolling body `owner`'s position, including a pending jump before its next layout pass. A body that has
+/// never shown reads zero. Reading the position consumes no input or jump, so repeated passes read the same state
+/// until a pass's own input or layout moves it.
+pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
+    queued_jump(ctx, owner).unwrap_or_else(|| {
+        let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll"));
+        ScrollPos { x: state.offset.0, y: state.offset.1 }
+    })
+}
+
+/// The extent of the scrolling body `owner`'s content as its measuring run took it, which its real run scrolls over:
+/// read from inside the body, it is the content of this pass. A body that has not measured reads zero.
+pub fn scroll_extent(ctx: &Context, owner: Id) -> Vec2 {
+    crate::runtime::layout_memory::measured(ctx, crate::runtime::memory::sub(owner, "extent")).map_or(Vec2::ZERO, |measured| measured.took)
 }
 
 /// Queues `offset` for step 4 of the body `id`'s next pass, in place of one queued before, and repeats the pass to show
@@ -174,7 +191,7 @@ pub(super) struct Bar {
 
 impl BodyHooks<'_> {
     /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
-    pub(super) fn paint_scroll_bars<C: Container>(&self, ui: &mut Ui, cx: &Cx<'_, C>, props: &ContainerProps, rtl: bool, env: &Env) {
+    pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
         let look = scroll_bar_look(tokens);
         if let Some(at) = self.view
@@ -194,21 +211,22 @@ impl BodyHooks<'_> {
             let (ex, ey) = self.last_extent;
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
-            let background = surface_style(tokens, SurfaceKind::under(own_surface(props, cx), env.surface)).fill;
+            let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
             ui.painter().extend(ScrollBar::fades(view, HiddenContent::new(content, view.size(), offset, rtl), background));
         }
         if let Some(view) = self.view {
             use crate::contract::Pointer as _;
+            let core = pass.core();
             let overlay = scroll_of(props).is_some_and(|scroll| scroll.overlay_hides_at_rest());
             for (bar, span) in self.scroll_geometry(props, view, rtl, tokens) {
                 let overflow = span.content.end - span.content.start > span.visible.end - span.visible.start;
                 // An overlay bar shows while the pointer is over the container, or keeps the press that drags it, unless
                 // it shows at rest.
-                let hidden = overlay && !cx.response.contains_pointer() && !cx.part_if_declared(bar.key).is_some_and(|track| track.pressed());
+                let hidden = overlay && !core.response.contains_pointer() && !core.part_if_declared(bar.key).is_some_and(|track| track.pressed());
                 if !overflow || hidden {
                     continue;
                 }
-                let state = cx.core.scroll_bar_state(bar.key);
+                let state = core.scroll_bar_state(bar.key);
                 ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, rtl, &span, &state));
             }
         }

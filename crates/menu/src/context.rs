@@ -5,6 +5,7 @@
 //! [`craft_ui::runtime::commands::FireSource::Menu`]. [`Builtin::Quit`] and [`Builtin::Minimize`] are local rows
 //! that act on the root window through the runtime.
 
+use craft_behavior::IconId;
 use craft_keymap::{CommandRef, Platform, mnemonic};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::display::Divider;
@@ -27,8 +28,15 @@ use crate::model::{Builtin, Item, ItemKind, Node};
 /// AppKit's own items ([`Node::Standard`]) are left out. The chord of a row without a binding is the item's own
 /// shortcut, written for the shell's operating system.
 pub fn rows(ui: &mut Ui, nodes: &[Node]) {
+    rows_with_icons(ui, nodes, |_| None);
+}
+
+/// Shows the menu rows with optional leading icons supplied by the caller for this menu and its
+/// submenus. An item without an override uses its command's icon.
+pub fn rows_with_icons(ui: &mut Ui, nodes: &[Node], icon: fn(&Item) -> Option<IconId>) {
     let env = Env::of(ui);
-    let rows = Rows::new(Target::of_shell(env.view().shell())).cjk(cjk(&env));
+    let mut rows = Rows::new(Target::of_shell(env.view().shell())).cjk(cjk(&env));
+    rows.item_icon = Some(icon);
     let labels = rows.level_labels(nodes, rows.platform(ui));
     rows.show(ui, nodes, &labels);
 }
@@ -80,13 +88,14 @@ pub(crate) struct Rows<'a> {
     preferred: &'a [(&'a str, char)],
     /// Whether rows show their command's icon.
     icons: bool,
+    item_icon: Option<fn(&Item) -> Option<IconId>>,
     /// Whether rows are a text line tall.
     compact: bool,
 }
 
 impl<'a> Rows<'a> {
     pub(crate) fn new(target: Target) -> Self {
-        Rows { target, cjk: false, preferred: &[], icons: true, compact: false }
+        Rows { target, cjk: false, preferred: &[], icons: true, item_icon: None, compact: false }
     }
 
     pub(crate) fn cjk(mut self, on: bool) -> Self {
@@ -227,20 +236,19 @@ impl<'a> Rows<'a> {
     }
 
     fn item(&self, ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) {
-        match Builtin::of(&item.command) {
-            Some(Builtin::Quit) => {
-                if local(ui, item, label, shortcut).ran {
-                    WindowHost::of(ui.ctx()).act(ViewportId::ROOT, WindowAction::Close);
-                }
-            }
-            Some(Builtin::Minimize) => {
-                if local(ui, item, label, shortcut).ran {
-                    WindowHost::of(ui.ctx()).act(ViewportId::ROOT, WindowAction::Minimize);
-                }
-            }
-            _ => {
-                command_row(ui, item, label, shortcut).no_icon(!self.icons).compact(self.compact).show(ui);
-            }
+        let builtin = Builtin::of(&item.command);
+        let row = match builtin {
+            Some(Builtin::Quit | Builtin::Minimize) => local(item, label, shortcut),
+            _ => command_row(ui, item, label, shortcut).no_icon(!self.icons).compact(self.compact),
+        };
+        let row = if let Some(icon) = self.item_icon.and_then(|icon| icon(item)) { row.icon(icon) } else { row };
+        if row.show(ui).ran {
+            let action = match builtin {
+                Some(Builtin::Quit) => WindowAction::Close,
+                Some(Builtin::Minimize) => WindowAction::Minimize,
+                _ => return,
+            };
+            WindowHost::of(ui.ctx()).act(ViewportId::ROOT, action);
         }
     }
 
@@ -251,7 +259,7 @@ impl<'a> Rows<'a> {
 }
 
 /// A local row for a built-in command: the bar runs it itself.
-fn local(ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) -> craft_ui::menu::MenuItemOutput {
+fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
     let mut row = MenuItem::new(label.label).enabled(item.enabled);
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
@@ -259,7 +267,7 @@ fn local(ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) -> cr
     if let Some(shortcut) = shortcut {
         row = row.shortcut(shortcut);
     }
-    row.show(ui)
+    row
 }
 
 /// The command row of `item`: the label and mnemonic come from the model, the state from the command.
