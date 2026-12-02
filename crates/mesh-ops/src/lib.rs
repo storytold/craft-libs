@@ -2,8 +2,8 @@
 //!
 //! Triangle mesh operations: the [`Mesh`] type with smooth and [`flat_normals`] and MikkTSpace
 //! tangents, built-in [`primitives`] (material ball, sphere, cube, …), a [`Bvh`] for ray casts and
-//! box queries, the UV-space [`UvGBuffer`] that maps texels to surface points, and the
-//! [`OrbitCamera`].
+//! box queries, the UV-space [`UvGBuffer`] that maps texels to surface points, the
+//! [`OrbitCamera`], polygon [`triangulate`] and outline extrusion ([`outline::extrude`]).
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -11,7 +11,9 @@ pub mod bvh;
 pub mod camera;
 pub mod gbuffer;
 pub mod mesh;
+pub mod outline;
 pub mod primitives;
+pub mod triangulate;
 pub mod unwrap;
 
 pub use bvh::{Bvh, Hit};

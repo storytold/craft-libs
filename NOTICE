@@ -242,6 +242,11 @@ The mesh operations in crates/mesh-ops are moved from:
   3133062968b8a1566eda12a357cb06062db16687.
   https://github.com/storytold/materialcraft
   Copyright (c) 2026 ArtCraft Team and the MaterialCraft contributors.
+- EffectCraft, crates/model (src/triangulate.rs, extrude.rs, prim.rs and tests.rs; the
+  polygon triangulation, outline extrusion and shapes, and their tests), revision
+  fae7ad76412f29b104a4f070373020f70bd9b479.
+  https://github.com/storytold/effectcraft
+  Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
   All licensed MIT OR Apache-2.0.
 
 The image-based lighting in crates/pbr (craft-pbr) is adapted from:
