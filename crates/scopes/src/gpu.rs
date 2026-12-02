@@ -36,6 +36,14 @@ pub struct GpuScopes {
 }
 
 impl GpuScopes {
+    /// Create the compute pipelines. Returns `None` if the device fails the workgroup or
+    /// storage limit checks.
+    ///
+    /// # Panics
+    ///
+    /// The default native wgpu error handler panics on uncaptured validation errors,
+    /// including shader and pipeline creation errors. The caller owns any wgpu error
+    /// scopes and uncaptured-error handler.
     pub fn new(device: &wgpu::Device) -> Option<Self> {
         let limits = device.limits();
         if limits.max_compute_invocations_per_workgroup < 64
@@ -106,8 +114,23 @@ impl GpuScopes {
         })
     }
 
-    /// Sample input texels in their original code space. Accepts the compositor's RGBA8 view
-    /// or a floating-point signal texture. Returns false for sizes outside the device or panel limits.
+    /// Sample input texels in their original code space, then submit the trace image to the GPU.
+    ///
+    /// Use a single-sampled 2D color view with `TEXTURE_BINDING` usage that can bind as
+    /// `TextureSampleType::Float { filterable: false }`. The binding accepts both filterable and
+    /// unfilterable floats. Use an `Rgba8Unorm` view for display code values or a
+    /// [`SignalTexture`] view for floating-point code values. `input_size` must fit in the
+    /// view's first mip level. Use the device that created this renderer and its queue, and
+    /// pass `None` or the output from an earlier render on that device.
+    ///
+    /// Returns `false` if the input size is zero or exceeds the backing texture, if a waveform
+    /// or parade needs more than 256 rows, or if the checked device limits reject the output.
+    ///
+    /// # Panics
+    ///
+    /// The default native wgpu error handler panics on uncaptured validation errors,
+    /// including incompatible texture views and resources from a different device. The
+    /// caller owns any wgpu error scopes and uncaptured-error handler.
     pub fn render(
         &mut self,
         device: &wgpu::Device,

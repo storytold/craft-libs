@@ -123,6 +123,13 @@ fn cpu_image(signal: &Signal, settings: ScopeSettings) -> Vec<u8> {
     }
 }
 
+fn assert_matches_cpu(actual: &[u8], signal: &Signal, settings: ScopeSettings) {
+    let expected = cpu_image(signal, settings);
+    assert_eq!(actual.len(), expected.len(), "{settings:?}");
+    let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(worst <= 1, "{settings:?}, maximum channel difference {worst}");
+}
+
 #[test]
 fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
     let Some((device, queue)) = device() else {
@@ -136,7 +143,12 @@ fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
     let colors = [[0.17, 0.71, 0.24], [0.04, 0.12, 0.81], [1.08, 0.58, 0.02], [-0.07, 0.34, 0.64]];
     for shifted in [false, true] {
         let signal = Signal::from_fn(49, 17, |x, y| colors[((x / 6) + y / 5 + usize::from(shifted)) % 4]);
-        let view = upload.upload(&device, &queue, &signal).unwrap();
+        let view = if shifted {
+            upload.upload_rgb(&device, &queue, signal.w, signal.h, &signal.rgb)
+        } else {
+            upload.upload(&device, &queue, &signal)
+        }
+        .unwrap();
         let params =
             Params { matrix: if shifted { Matrix::Bt601 } else { Matrix::Bt709 }, clamp: !shifted, rows: 96, vector_size: 129, ..Params::default() };
         let settings = ScopeSettings { kind: ScopeKind::Waveform, params, gain: if shifted { 0.55 } else { 1.0 }, sdr_to_pq: shifted };
@@ -147,11 +159,55 @@ fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
             .chain([ScopeKind::Histogram, ScopeKind::VectorscopeYuv, ScopeKind::VectorscopeHls].map(|kind| ScopeSettings { kind, ..settings }));
         for s in cases {
             assert!(stage.render(&device, &queue, view, (49, 17), s, &mut output));
-            let actual = pixels(&device, &queue, output.as_ref().unwrap());
-            let expected = cpu_image(&signal, s);
-            assert_eq!(actual.len(), expected.len(), "{s:?}");
-            let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-            assert!(worst <= 1, "{s:?}, maximum channel difference {worst}");
+            assert_matches_cpu(&pixels(&device, &queue, output.as_ref().unwrap()), &signal, s);
+        }
+    }
+}
+
+#[test]
+fn waveform_and_parade_sample_decimated_rgba8_display_textures() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut stage = GpuScopes::new(&device).expect("compute capable adapter");
+    let mut output = None;
+    let params = Params { rows: 96, parade: ParadeType::RgbWhite, ..Params::default() };
+    let colors = [[43u8, 181, 61, 255], [10, 31, 206, 255], [220, 148, 5, 255], [108, 28, 143, 255]];
+    // The first frame has partial decimation blocks at both edges. The second needs
+    // different horizontal and vertical steps.
+    for (w, h) in [(1000u32, 700u32), (1920, 1200)] {
+        let frame: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                colors[((x / 7 + y / 5 + x % 3) % 4) as usize]
+            })
+            .collect();
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video scope test frame"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &frame,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+            size,
+        );
+        let view = texture.create_view(&Default::default());
+        let signal = Signal::from_rgba8(w as usize, h as usize, &frame);
+        for kind in [ScopeKind::Waveform, ScopeKind::Parade] {
+            let settings = ScopeSettings { kind, params, gain: 1.0, sdr_to_pq: false };
+            assert!(stage.render(&device, &queue, &view, (w, h), settings, &mut output));
+            let out = output.as_ref().unwrap();
+            let width = if kind == ScopeKind::Parade { 4 * signal.w + 3 * (signal.w / 24).max(2) } else { signal.w };
+            assert_eq!((out.texture.width() as usize, out.texture.height() as usize), (width, params.rows), "{w}×{h} {kind:?}");
+            assert_matches_cpu(&pixels(&device, &queue, out), &signal, settings);
         }
     }
 }

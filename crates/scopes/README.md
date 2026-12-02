@@ -46,14 +46,16 @@ vectorscope larger than 1023. Summaries leave NaN and infinite samples out.
 ## GPU trace images
 
 With the `gpu` feature, `gpu::GpuScopes::render` computes the trace image of one scope in compute
-shaders, from a texture the app already has (its presented frame, read with `textureLoad` at the
-positions `Signal` samples) or from a `Signal` that `gpu::SignalTexture` uploads. The result is a
-`gpu::ScopeTexture` in `gpu::OUTPUT_FORMAT` (premultiplied RGBA8), the same image the `paint`
+shaders. Pass a single-sampled 2D `Rgba8Unorm` view with `TEXTURE_BINDING` usage for the presented
+frame, or upload a `Signal` or borrowed RGB samples with `gpu::SignalTexture`. The shader uses
+`textureLoad` at the positions `Signal` samples, with a binding that accepts unfilterable float
+views. The result is a `gpu::ScopeTexture` in `gpu::OUTPUT_FORMAT` (premultiplied RGBA8), the same image the `paint`
 painters make from the count grids for the same `gpu::ScopeSettings`: the scope, `Params`,
 Brightness gain and whether SDR levels go on the PQ axis. `GpuScopes::new` returns `None` on a
-device without the compute limits it needs; `render` returns `false` for sizes outside the device
-limits or more than 256 waveform rows, and the app then paints on the CPU. Which frame to plot and
-when stays with the app.
+device that fails its workgroup or storage limit checks. `render` returns `false` for invalid input
+extents, output sizes outside the checked device limits, or more than 256 waveform or parade
+rows. The app can then paint on the CPU. An uncaptured validation error uses wgpu's handler,
+which panics by default on native backends. Which frame to plot and when stays with the app.
 
 ## Definitions
 
@@ -77,7 +79,8 @@ planes and overflowing sizes give errors; the `*_into` functions match the alloc
 their buffers across frames; hostile parameters and inconsistent signals stay bounded; HDR bins
 split SDR and stops for any split. With `--features gpu`, `src/gpu_tests.rs` compares every GPU
 trace image with the `paint` image within one code value on two frames with out-of-range samples
-(clamped and unclamped, BT.709 and BT.601, SDR levels and PQ levels); it is skipped without a
+(clamped and unclamped, BT.709 and BT.601, SDR levels and PQ levels). A second test compares the
+waveform and parade from larger `Rgba8Unorm` textures that need decimation. The GPU tests need a
 graphics adapter.
 
 ## Speed

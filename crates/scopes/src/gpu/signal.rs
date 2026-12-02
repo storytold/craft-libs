@@ -9,12 +9,26 @@ pub struct SignalTexture {
 }
 
 impl SignalTexture {
-    /// Keep out-of-range and HDR code values intact. The scope shader uses textureLoad and
-    /// does not require the optional float32-filterable feature.
+    /// Upload a signal with the size checks and validation behavior of [`Self::upload_rgb`].
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, signal: &Signal) -> Option<&wgpu::TextureView> {
-        let width = u32::try_from(signal.w).ok()?;
-        let height = u32::try_from(signal.h).ok()?;
-        if width == 0 || height == 0 || signal.w.checked_mul(signal.h)? != signal.rgb.len() {
+        self.upload_rgb(device, queue, signal.w, signal.h, &signal.rgb)
+    }
+
+    /// Upload borrowed row-major RGB samples as `Rgba32Float`, preserving out-of-range
+    /// and HDR code values. The scope shader uses `textureLoad` with an unfilterable binding.
+    ///
+    /// Returns `None` for empty dimensions, dimensions that do not fit in `u32`,
+    /// or a sample count other than `w * h`. Reuse this instance with the same device
+    /// and its queue.
+    ///
+    /// # Panics
+    ///
+    /// The default native wgpu error handler panics on uncaptured validation errors,
+    /// including a texture larger than the device supports.
+    pub fn upload_rgb(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: usize, h: usize, rgb: &[[f32; 3]]) -> Option<&wgpu::TextureView> {
+        let width = u32::try_from(w).ok()?;
+        let height = u32::try_from(h).ok()?;
+        if width == 0 || height == 0 || w.checked_mul(h)? != rgb.len() {
             return None;
         }
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -33,7 +47,7 @@ impl SignalTexture {
         }
         let view = self.texture.as_ref()?;
         self.rgba.clear();
-        self.rgba.extend(signal.rgb.iter().map(|&[r, g, b]| [r, g, b, 1.0]));
+        self.rgba.extend(rgb.iter().map(|&[r, g, b]| [r, g, b, 1.0]));
         queue.write_texture(
             view.texture().as_image_copy(),
             bytemuck::cast_slice(&self.rgba),
