@@ -330,6 +330,9 @@ fn hwp_cell_margins_of_minus_one_take_the_tables() {
     let margins: Vec<f32> =
         cell.props.margins.iter().flatten().copied().chain(cell.props.partial_margins.iter().flatten().flatten().copied()).collect();
     assert!(margins.iter().all(|m| *m < 10.0), "{margins:?}");
+    // in effect on every side: the cell's own, or else the table's, 141 HWPUNIT
+    let effective = cell.props.margins.or(t.props.cell_margins).expect("margins in effect");
+    assert!(effective.iter().all(|m| (m - 1.41).abs() < 0.05), "{effective:?}");
 }
 
 /// An object's placement among the text (common properties, bits 21-23) is read in the order

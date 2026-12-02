@@ -1511,6 +1511,9 @@ impl Body<'_, '_> {
     /// LIST_HEADER + its paragraphs -> hp:subList.
     fn sub_list(&mut self, parent: &mut Element, children: &[usize], depth: usize) {
         let r = self.r;
+        // a story of its own (a note, a header) ends only the fields it begins: the body's stay
+        // open across it
+        let outer_fields = std::mem::take(&mut self.field_ids);
         let mut sub = Element::new("hp:subList");
         let groups = r.lists(children);
         let paras = match groups.first() {
@@ -1523,6 +1526,7 @@ impl Body<'_, '_> {
         for x in paras {
             self.paragraph(&mut sub, x, depth + 1);
         }
+        self.field_ids = outer_fields;
         push(parent, sub);
     }
 
