@@ -190,20 +190,22 @@ pub struct Reconstruction {
 }
 
 /// `profile_and_level_indication` (Simple Profile `0x03..=0x06`, or Advanced Simple Profile
-/// `0xF3..=0xF5` per ISO/IEC 14496-2 Annex G Table G-1) for a picture of `mbs` macroblocks.
-fn profile_level(mbs: usize, asp: bool) -> u8 {
+/// `0xF3..=0xF5` per ISO/IEC 14496-2 Annex G Table G-1) for a supported picture size.
+fn profile_level(mbs: usize, asp: bool) -> Option<u8> {
     if asp {
         match mbs {
-            0..=396 => 0xF3,   // ASP@L3 (CIF)
-            397..=792 => 0xF4, // ASP@L4 (352×576)
-            _ => 0xF5,         // ASP@L5 (720×576 and larger)
+            0..=396 => Some(0xF3),                   // ASP@L3 (CIF)
+            397..=792 => Some(0xF4),                 // ASP@L4 (352×576)
+            793..=MAX_ASP_MACROBLOCKS => Some(0xF5), // ASP@L5 (720×576)
+            _ => None,
         }
     } else {
         match mbs {
-            0..=396 => 0x03,
-            397..=1200 => 0x04,
-            1201..=1620 => 0x05,
-            _ => 0x06,
+            0..=396 => Some(0x03),
+            397..=1200 => Some(0x04),
+            1201..=1620 => Some(0x05),
+            1621..=MAX_SIMPLE_MACROBLOCKS => Some(0x06),
+            _ => None,
         }
     }
 }
@@ -291,6 +293,7 @@ impl Encoder {
         if cfg.fps_num == 0 || cfg.fps_den == 0 {
             return Err(Error::InvalidFrameRate(cfg.fps_num, cfg.fps_den));
         }
+        let profile_level = profile_level(mb_w * mb_h, asp).ok_or(Error::InvalidDimensions(w, h))?;
         let g = gcd(cfg.fps_num, cfg.fps_den);
         let timing = Timing { resolution: cfg.fps_num / g, increment: cfg.fps_den / g };
         if timing.resolution > 0xFFFF {
@@ -338,7 +341,7 @@ impl Encoder {
             width: w,
             height: h,
             timing,
-            profile_level: profile_level(mb_w * mb_h, asp),
+            profile_level,
             asp,
             sar: cfg.sar,
             color: cfg.color,
@@ -655,7 +658,7 @@ impl Encoder {
             return Ok(vec![pkt]);
         }
 
-        let need_key = force_key || (self.since_key + (self.pending_b.len() as u32) + 1 >= self.cfg.keyint);
+        let need_key = force_key || (self.since_key + self.pending_b.len() as u32 >= self.cfg.keyint);
         if need_key {
             let mut out = Vec::new();
             if let Some((last_idx, last_src, _)) = self.pending_b.pop() {

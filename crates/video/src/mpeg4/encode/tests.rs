@@ -8,6 +8,7 @@ use craft_media::bitstream::BitWriter;
 
 use super::headers::{self, Sequence, Timing, VopCodingType, VopHeader};
 use super::picture::{Mb, Mode, write_mb};
+use super::profile_level;
 use super::tables::{self, Tcoef, ZIGZAG};
 
 /// One `(last, run, level)` event of interest for each block: every table entry, every
@@ -109,6 +110,12 @@ fn stream(width: u32, height: u32, intra: &[Mb], inter: &[Mb], escape_only: bool
         headers::stuffing(&mut w);
     }
     w.finish()
+}
+
+#[test]
+fn asp_profile_level_stops_at_level_five() {
+    assert_eq!(profile_level(1620, true), Some(0xF5));
+    assert_eq!(profile_level(1621, true), None);
 }
 
 #[test]

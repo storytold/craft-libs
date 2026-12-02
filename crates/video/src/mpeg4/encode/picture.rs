@@ -662,7 +662,6 @@ impl PictureCoder<'_> {
         // Forward DCT and DC quantization for all 6 blocks, plus neighbor lookup.
         let mut raw_qf = [[0i32; 64]; 6];
         let mut dc_unquant = [0i32; 6];
-        let mut neighbors = [(false, BlockPred::default()); 6];
         let mut benefit = 0i32;
 
         for b in 0..6 {
@@ -674,8 +673,6 @@ impl PictureCoder<'_> {
             let (fp, from_top, neighbor) = dc.predict(b, mx, my, slice_id);
             mb.dc_diff[b] = qf0 - div_round_signed(fp, scaler);
             dc_unquant[b] = qf0 * scaler;
-            neighbors[b] = (from_top, neighbor);
-
             raw_qf[b][0] = qf0;
             for k in 1..64 {
                 raw_qf[b][k] = quant_intra_ac(coef[k], qp, self.mpeg_quant, self.intra_matrix[k]);
@@ -701,7 +698,7 @@ impl PictureCoder<'_> {
         mb.ac_pred = use_ac_pred;
 
         for b in 0..6 {
-            let (from_top, neighbor) = neighbors[b];
+            let (_, from_top, neighbor) = dc.predict(b, mx, my, slice_id);
             let mut qf = raw_qf[b];
             let mut coded = raw_qf[b];
             if use_ac_pred {
@@ -1059,7 +1056,8 @@ impl PictureCoder<'_> {
                         * (2 + mvd_bits(mv_f.0 - pmv_f.0) + mvd_bits(mv_f.1 - pmv_f.1) + mvd_bits(mv_b.0 - pmv_b.0) + mvd_bits(mv_b.1 - pmv_b.1));
 
                 let mut mb = Mb { mode: Mode::Inter, slice_id, ..Mb::skip() };
-                if cost_dir <= cost_f && cost_dir <= cost_b && cost_dir <= cost_int {
+                // Direct mode has one DBMV; only choose it when the co-located anchor is 1MV.
+                if !dir_4mv && cost_dir <= cost_f && cost_dir <= cost_b && cost_dir <= cost_int {
                     mb.b_mode = Some(BMode::Direct { dbmv: (0, 0) });
                     self.quant_inter_residual((mx, my), &dir_p, &mut mb, &mut recon);
                 } else if cost_int <= cost_f && cost_int <= cost_b {
@@ -1297,9 +1295,16 @@ pub(super) fn write_vop_mbs(
     let total_mbs = mbs.len();
     let mut prev_slice = 0usize;
     for (idx, mb) in mbs.iter().enumerate() {
-        if idx > 0 && mb.slice_id != prev_slice {
+        let packet_start = idx > 0 && mb.slice_id != prev_slice;
+        if packet_start {
             headers::write_video_packet_header(w, coding_type, fcode_forward, fcode_backward, idx, total_mbs, quant);
             prev_slice = mb.slice_id;
+        }
+        if coding_type == VopCodingType::B && matches!(mb.b_mode, None | Some(BMode::ColocatedSkip)) {
+            if packet_start {
+                w.write_bit(true); // direct mode with zero motion and no residual
+            }
+            continue;
         }
         match coding_type {
             VopCodingType::I => write_mb(w, mb, true, fcode_forward, escape_only),
@@ -1479,5 +1484,28 @@ mod tests {
         // right column: above right is zero
         mbs[4].mvs = [(2, 2); 4];
         assert_eq!(mv_pred(&mbs, 3, 2, 1), (2, 0));
+    }
+
+    #[test]
+    fn b_vop_packet_header_precedes_actual_macroblock_data() {
+        let mut first = Mb::skip();
+        first.b_mode = Some(BMode::Direct { dbmv: (0, 0) });
+        let mut skipped = Mb::skip();
+        skipped.b_mode = Some(BMode::ColocatedSkip);
+        skipped.slice_id = 1;
+        let mut coded = Mb::skip();
+        coded.b_mode = Some(BMode::Direct { dbmv: (0, 0) });
+        coded.slice_id = 1;
+        let mbs = [first, skipped, coded];
+
+        let mut got = BitWriter::new();
+        write_vop_mbs(&mut got, &mbs, VopCodingType::B, 1, 1, 4, false);
+
+        let mut want = BitWriter::new();
+        write_b_mb(&mut want, &mbs[0], 1, 1, false);
+        headers::write_video_packet_header(&mut want, VopCodingType::B, 1, 1, 1, mbs.len(), 4);
+        want.write_bit(true);
+        write_b_mb(&mut want, &mbs[2], 1, 1, false);
+        assert_eq!(got.finish(), want.finish());
     }
 }

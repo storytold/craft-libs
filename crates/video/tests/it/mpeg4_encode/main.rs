@@ -264,6 +264,28 @@ fn keyframes_follow_keyint_and_requests() {
 }
 
 #[test]
+fn b_frame_gop_closes_before_the_next_keyframe() {
+    let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    cfg.keyint = 3;
+    cfg.b_frames = 1;
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let frames: Vec<_> = (0..5).map(|t| synth(32, 32, t)).collect();
+    let mut packets = Vec::new();
+    for frame in &frames {
+        packets.extend(enc.encode_packets(&frame.frame()).expect("encode"));
+    }
+    packets.extend(enc.flush());
+
+    assert_eq!(packets.iter().map(|p| (p.pts, p.keyframe)).collect::<Vec<_>>(), [(0, true), (2, false), (1, false), (3, true), (4, false)]);
+
+    let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    cfg.keyint = 1;
+    cfg.b_frames = 1;
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    assert!(frames.iter().flat_map(|f| enc.encode_packets(&f.frame()).expect("encode")).all(|p| p.keyframe));
+}
+
+#[test]
 fn bad_configurations_and_frames_are_errors() {
     let new = |w, h| Encoder::new(EncoderConfig::new(w, h, 25, 1)).err();
     assert_eq!(new(0, 16), Some(Error::InvalidDimensions(0, 16)));
@@ -337,6 +359,54 @@ fn extreme_content_at_the_finest_quantiser() {
         let d = psnr(&recon[i], frame);
         assert!(d >= 45.0, "frame {i}: {d:.1} dB from the reconstruction");
     }
+}
+
+#[test]
+fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
+    let Some(ff) = ffmpeg() else { return };
+    let (w, h) = (16usize, 16usize);
+    let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
+    cfg.rate = RateControl::Quant(1);
+    cfg.ac_prediction = true;
+    cfg.mpeg_quant = true;
+    let mut intra_matrix = [255u8; 64];
+    intra_matrix[0] = 8;
+    intra_matrix[1] = 1;
+    intra_matrix[8] = 1;
+    cfg.intra_matrix = Some(intra_matrix);
+
+    let mut y = vec![128u8; w * h];
+    for by in 0..2 {
+        for bx in 0..2 {
+            let mean = match (bx, by) {
+                (0, 0) => 192i32,
+                (1, 0) => 64,
+                _ => 2,
+            };
+            let vertical = if (bx, by) == (1, 0) { -63.0 } else { 1.0 };
+            let horizontal = if (bx, by) == (1, 0) { 0.0 } else { 1.0 };
+            for yy in 0..8 {
+                for xx in 0..8 {
+                    let wave_y = (((2 * yy + 1) as f64) * std::f64::consts::PI / 16.0).cos();
+                    let wave_x = (((2 * xx + 1) as f64) * std::f64::consts::PI / 16.0).cos();
+                    let sample = (f64::from(mean) + vertical * wave_y + horizontal * wave_x).round() as u8;
+                    y[(by * 8 + yy) * w + bx * 8 + xx] = sample;
+                }
+            }
+        }
+    }
+    let c = vec![128u8; w * h / 4];
+    let frame = YuvFrame { y: &y, u: &c, v: &c, y_stride: w, uv_stride: w / 2 };
+    let mut enc = Encoder::new(cfg).expect("encoder");
+    let packet = enc.encode(&frame).expect("encode");
+    let recon = enc.reconstruction().expect("reconstruction");
+    let want = [recon.y, recon.u, recon.v].concat();
+    let path = out_dir("clipped_ac_predictor").join("stream.m4v");
+    write_stream(&path, &[packet]);
+    let (diag, decoded) = ffmpeg_decode(&ff, &path);
+
+    assert!(diag.trim().is_empty(), "{diag}");
+    assert!(psnr(&want, &decoded) >= 45.0, "clipped AC prediction drifted from the reconstruction");
 }
 
 /// The encoder's packets in an AVI (the track description through `VideoSpec::for_codec`) decode
