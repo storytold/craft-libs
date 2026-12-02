@@ -43,3 +43,50 @@ pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id) {
 pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>) {
     crate::runtime::drag::show_mark(ctx, over.map(crate::contract::DropMark::Into));
 }
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_dialog_opens_on_its_owners_monitor() {
+    use egui::{Rect, pos2, vec2};
+
+    let monitor = Rect::from_min_size(pos2(-1600.0, 0.0), vec2(1600.0, 900.0));
+    let owner = Rect::from_min_size(pos2(-1500.0, 80.0), vec2(1000.0, 700.0));
+    let size = vec2(600.0, 480.0);
+    let place = |saved| crate::runtime::windows::dialog_position(Some(owner), Some(monitor), Some(size), saved);
+    assert_eq!(place(None), Some(pos2(-1300.0, 190.0)));
+    assert_eq!(place(Some(pos2(200.0, 120.0))), place(None));
+    assert_eq!(place(Some(pos2(-1500.0, 90.0))), Some(pos2(-1500.0, 90.0)));
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn tool_and_dialog_windows_carry_a_floating_x11_type() {
+    use craft_host::target::WindowKind;
+    use egui::X11WindowType;
+
+    let of = crate::runtime::windows::x11_window_type;
+    assert_eq!(of(WindowKind::Tool), X11WindowType::Utility);
+    assert_eq!(of(WindowKind::Dialog), X11WindowType::Dialog);
+    assert_eq!(of(WindowKind::Main), X11WindowType::Normal);
+    assert_eq!(of(WindowKind::Document), X11WindowType::Normal);
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn a_tool_window_saved_at_a_tiles_size_reopens_within_its_limits_and_owner() {
+    use craft_host::target::WindowKind;
+    use egui::vec2;
+
+    let restore = crate::runtime::windows::restored_size;
+    let tile = vec2(1280.0, 1400.0);
+    let owner = Some(vec2(1200.0, 900.0));
+    // The container's largest size bounds the saved one.
+    assert_eq!(restore(WindowKind::Tool, tile, (None, Some(vec2(400.0, 800.0))), owner), vec2(400.0, 800.0));
+    // Without a largest size, a tool window is no larger than the window it belongs to.
+    assert_eq!(restore(WindowKind::Tool, tile, (None, None), owner), vec2(1200.0, 900.0));
+    // A main or document window keeps its saved size.
+    assert_eq!(restore(WindowKind::Main, tile, (None, None), owner), tile);
+    // The smallest size still holds, and a size within every bound is kept.
+    assert_eq!(restore(WindowKind::Tool, vec2(100.0, 50.0), (Some(vec2(200.0, 120.0)), None), owner), vec2(200.0, 120.0));
+    assert_eq!(restore(WindowKind::Tool, vec2(300.0, 500.0), (Some(vec2(200.0, 120.0)), None), owner), vec2(300.0, 500.0));
+}

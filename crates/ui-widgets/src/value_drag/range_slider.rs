@@ -1,6 +1,7 @@
 //! `RangeSlider`: a lower and an upper value on one track, with a thumb for each. The thumbs never cross. A press on a
 //! thumb grabs it and a drag moves it by the pointer's travel; a press on the track moves the nearer thumb there.
 //! Where the thumbs meet, the direction of the drag picks the one that moves. Each end is mixed or not on its own.
+//! The Span form drags the filled interval or its end; Axis shows only the groove and labelled marks.
 
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use super::words::ValueDragWords;
@@ -8,10 +9,11 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, PaintUi, PartsCx,
     Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
+use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceStyle, TextLook, TrackLook};
-use craft_behavior::{Flow, HitLevel, HitPriority, Metrics, Mixed, PartKey, PressPhase, PressState, Sense};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
+use craft_behavior::{AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense};
 use craft_theme::Stateful;
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -51,6 +53,23 @@ pub struct RangeSliderStyle {
     thumb_height: f32,
     /// The length a slider asks for along its axis.
     length: f32,
+    /// The span bar's thickness.
+    bar_height: f32,
+    /// Categorical fills, including the disabled control state.
+    series: [Stateful<StyleColor>; 8],
+}
+
+/// The range's form: two thumbs, a filled span with an end handle, or a labelled axis without input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RangeSliderForm {
+    /// Two thumbs.
+    #[default]
+    Thumbs,
+    /// A filled bar with one end handle.
+    Span,
+    /// A groove and labelled marks, with no input.
+    Axis,
 }
 
 /// The two ends of the range, each mixed or not.
@@ -107,6 +126,20 @@ pub struct RangeSlider<'a> {
     /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it.
     #[prop]
     track_face: Option<TrackFace<'a>>,
+    /// The range's form; two thumbs by default.
+    #[prop]
+    #[style_key]
+    form: RangeSliderForm,
+    /// The least end distance every edit must leave. Infeasible edits are refused without repairing the supplied
+    /// values; a feasible end may repair a short span. A minimum larger than the range permits no edit.
+    #[prop(quantity = "span")]
+    min_span: Option<f64>,
+    /// Fills from the categorical data series.
+    #[prop]
+    series: Option<usize>,
+    /// Tooltip and value text of the bar.
+    #[prop(into)]
+    readout: Option<Label>,
 }
 
 impl<'a> RangeSlider<'a> {
@@ -122,6 +155,10 @@ impl<'a> RangeSlider<'a> {
             fill: true,
             marks: Marks::default(),
             track_face: None,
+            form: RangeSliderForm::Thumbs,
+            min_span: None,
+            series: None,
+            readout: None,
         }
     }
 
@@ -160,9 +197,52 @@ impl<'a> RangeSlider<'a> {
         cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed))
     }
 
-    /// The range thumb `upper` moves in: it stops at the other thumb.
-    fn bounds(scale: &Scale, pair: (f64, f64), upper: bool) -> (f64, f64) {
-        if upper { (pair.0, scale.max) } else { (scale.min, pair.1) }
+    /// Constrained ends keep their own identity even when their supplied ordering violates the minimum.
+    fn shown(&self, scale: &Scale, pair: &Pair) -> (f64, f64) {
+        if self.min_span.is_some() {
+            (pair.0.same().map_or(scale.min, |&value| scale.place(value)), pair.1.same().map_or(scale.max, |&value| scale.place(value)))
+        } else {
+            placed(scale, pair)
+        }
+    }
+
+    /// A feasible interval for one end. The stationary end must itself be in range: editing one end cannot repair
+    /// the other. Without a requested minimum, mixed and unordered values keep the two-thumb placement policy.
+    fn bounds(&self, scale: &Scale, pair: &Pair, upper: bool) -> Option<(f64, f64)> {
+        let Some(minimum) = self.min_span else {
+            let pair = placed(scale, pair);
+            return Some(if upper { (pair.0, scale.max) } else { (scale.min, pair.1) });
+        };
+        let minimum = minimum.max(0.0);
+        let fixed = if upper { pair.0.same().copied().unwrap_or(scale.min) } else { pair.1.same().copied().unwrap_or(scale.max) };
+        if !fixed.is_finite() || fixed < scale.min || fixed > scale.max || minimum > scale.span() {
+            return None;
+        }
+        let bounds = if upper { (fixed + minimum, scale.max) } else { (scale.min, fixed - minimum) };
+        (bounds.0 <= bounds.1).then_some(bounds)
+    }
+
+    fn step_end(&self, cx: &mut Cx<'_, Self>, scale: &Scale, upper: bool, mv: NavMove, mods: MoveMods) {
+        let pair = Self::current(cx);
+        let shown = self.shown(scale, &pair);
+        let value = if upper { shown.1 } else { shown.0 };
+        if let Some(bounds) = self.bounds(scale, &pair, upper)
+            && let Some(next) = scale.stepped(value, bounds, mv, mods)
+        {
+            cx.set(with(pair, upper, next));
+        }
+    }
+
+    /// Whether a body may translate this pair without repairing it. End edits can still repair a short span.
+    fn movable_span(&self, scale: &Scale, pair: &Pair) -> bool {
+        let (lower, upper) = if self.min_span.is_some() {
+            let (Some(&lower), Some(&upper)) = (pair.0.same(), pair.1.same()) else { return false };
+            (lower, upper)
+        } else {
+            placed(scale, pair)
+        };
+        self.bounds(scale, pair, true).is_some_and(|(low, high)| upper >= low && upper <= high)
+            && self.bounds(scale, pair, false).is_some_and(|(low, high)| lower >= low && lower <= high)
     }
 }
 
@@ -173,11 +253,12 @@ impl Component for RangeSlider<'_> {
     type Style = RangeSliderStyle;
     type Output = EditResponse<(Mixed<f64>, Mixed<f64>)>;
 
-    fn style(cx: &StyleCx<'_>, _: RangeSliderStyleKey) -> RangeSliderStyle {
+    fn style(cx: &StyleCx<'_>, key: RangeSliderStyleKey) -> RangeSliderStyle {
         let control = cx.control();
         let length = cx.tokens.size.length.track;
+        let height = if key.form == RangeSliderForm::Axis { cx.track().thickness } else { control.height };
         RangeSliderStyle {
-            metrics: Metrics::new().min_size(Vec2::new(length, control.height)),
+            metrics: Metrics::new().min_size(Vec2::new(length, height)),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
             track: cx.track(),
@@ -187,28 +268,46 @@ impl Component for RangeSlider<'_> {
             thumb_width: cx.tokens.size.handle.sm,
             thumb_height: track::knob_size(cx).y,
             length,
+            bar_height: cx.tokens.size.handle.sm,
+            series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
         let labels = self.marks.least_width(&self.track_scale());
-        Vec2::new(cx.style.length.max(labels), cx.icon() + self.marks.below(&cx.style.track))
+        Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track))
     }
 
-    /// No wheel bits: as a value control the row takes the vertical wheel only while focused or armed, and no scope
-    /// frees it, since a wheel over the track has no one thumb to step.
+    /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
+    /// over the track has no one thumb to step: it steps the focused one.
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::WHEEL_Y_FOCUSED
     }
 
     /// The track, and a thumb each that is its own Tab stop and takes the arrow keys.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.form == RangeSliderForm::Axis {
+            return;
+        }
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
-        let (lower, upper) = placed(&scale, &pair);
+        let (lower, upper) = self.shown(&scale, &pair);
+        if self.form == RangeSliderForm::Span {
+            let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+            let bar = Rect::from_x_y_ranges(xs[0].min(xs[1])..=xs[0].max(xs[1]), along.area.y_range());
+            for (key, rect) in [(TRACK, bar), (UPPER, along.thumb_rect(scale.position(upper)))] {
+                let part = cx.part(key, rect).sense(Sense::DRAG | Sense::TAKE_FOCUS).focus_shape(FocusShape::Rect).value_part().focusable();
+                let part = if key == UPPER { part.priority(HitPriority::new(HitLevel::Handle, 0)) } else { part };
+                if let Some(readout) = &self.readout {
+                    part.tooltip(readout.clone());
+                }
+            }
+            return;
+        }
         if self.track_face.is_some() {
             cx.part(track::GROOVE, track::ramp_rect(&cx.style.track, along));
         }
@@ -228,6 +327,9 @@ impl Component for RangeSlider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.form == RangeSliderForm::Axis {
+            return;
+        }
         let scale = self.track_scale();
         let along = self.along(cx.rect, cx.style, cx.flow);
         let rtl = cx.flow.is_rtl();
@@ -238,7 +340,7 @@ impl Component for RangeSlider<'_> {
         let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
         let pick = along.pick(true);
         let thumbs_at = |pair: &Pair| {
-            let (lower, upper) = placed(&scale, pair);
+            let (lower, upper) = self.shown(&scale, pair);
             [lower, upper].map(|value| along.x(scale.position(value)))
         };
         let press_at = |pair: &Pair, x: f32| pick.press(&thumbs_at(pair), x);
@@ -246,9 +348,12 @@ impl Component for RangeSlider<'_> {
         // thumbs of a span, which keep their distance inside the range.
         let moved = |from: &Pair, press: Press, state: &PressState, fine: bool| -> Option<Pair> {
             let (origin, pos) = track::pointer(state)?;
-            let pair = placed(&scale, from);
+            let pair = self.shown(&scale, from);
             let value_at = |position: f64| scale.snap(scale.at_position(position));
             if press == Press::Span {
+                if !self.movable_span(&scale, from) {
+                    return None;
+                }
                 let position = travel.value(press, scale.position(pair.0), state, fine)?;
                 let width = pair.1 - pair.0;
                 let lower = value_at(position).min(scale.max - width).max(scale.min);
@@ -257,15 +362,25 @@ impl Component for RangeSlider<'_> {
             let upper = press.thumb(origin.x, pos.x)? == 1;
             let position = travel.value(press, scale.position(if upper { pair.1 } else { pair.0 }), state, fine)?;
             let value = snap(position).unwrap_or_else(|| value_at(position));
-            let (low, high) = Self::bounds(&scale, pair, upper);
+            let (low, high) = self.bounds(&scale, from, upper)?;
             Some(with(*from, upper, value.clamp(low, high)))
         };
+        // Drag proposals are absolute from the captured pair and origin, including on a repeated pass.
         for key in [LOWER, UPPER, TRACK] {
-            let press = cx.part(key).press;
+            let Some(press) = cx.part_if_declared(key).map(|part| part.press) else { continue };
             match press.phase {
                 PressPhase::DragStart { start, pos, .. } => {
                     let from = Self::current(cx);
-                    if let Some(picked) = press_at(&from, start.origin.x) {
+                    let picked = if self.form == RangeSliderForm::Span {
+                        match key {
+                            TRACK => Some(Press::Span),
+                            UPPER => Some(Press::Grab(1)),
+                            _ => None,
+                        }
+                    } else {
+                        press_at(&from, start.origin.x)
+                    };
+                    if let Some(picked) = picked {
                         let xs = thumbs_at(&from);
                         // A span focuses the thumb nearer the press.
                         let thumb = picked.thumb(start.origin.x, pos.x).or_else(|| {
@@ -273,7 +388,10 @@ impl Component for RangeSlider<'_> {
                         });
                         let held = cx.memory::<Held>();
                         held.drag = Some((from, picked));
-                        if let Some(thumb) = thumb {
+                        if self.form == RangeSliderForm::Span {
+                            held.upper_last = key == UPPER;
+                            cx.focus_part(key);
+                        } else if let Some(thumb) = thumb {
                             held.upper_last = thumb == 1;
                             cx.focus_part(key_of(thumb == 1));
                         }
@@ -295,7 +413,7 @@ impl Component for RangeSlider<'_> {
                             cx.propose(next);
                         }
                         cx.commit();
-                    } else if click && start.clicks < 2 {
+                    } else if click && start.clicks < 2 && self.form == RangeSliderForm::Thumbs {
                         // A press on the track moves the nearer thumb there; a click on a thumb or the span between
                         // them changes nothing, and one on the span focuses the nearer thumb.
                         let from = Self::current(cx);
@@ -319,38 +437,62 @@ impl Component for RangeSlider<'_> {
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
-        let focused = cx.active_part().filter(|part| part.key == LOWER || part.key == UPPER).map(|part| part.key == UPPER);
+        let focused = cx
+            .active_part()
+            .filter(|part| part.key == LOWER || part.key == UPPER || (self.form == RangeSliderForm::Span && part.key == TRACK))
+            .map(|part| part.key == UPPER);
         let wheel = cx.take_wheel().filter(|_| !running);
-        while let Some((mv, mods)) = cx.intents().take_move() {
+        let lower_key = if self.form == RangeSliderForm::Span { TRACK } else { LOWER };
+        while let Some(request) = cx.intents().take_access_where(|request| {
+            matches!(request.action, AccessAction::Increment | AccessAction::Decrement)
+                && (request.target == Some(lower_key.into()) || request.target == Some(UPPER.into()))
+        }) {
+            if !running {
+                let upper = request.target == Some(UPPER.into());
+                let mv = if request.action == AccessAction::Increment { NavMove::Forward } else { NavMove::Back };
+                self.step_end(cx, &scale, upper, mv, MoveMods::PLAIN);
+            }
+        }
+        while let Some((mv, mut mods)) = cx.intents().take_move() {
             if let (Some(upper), false) = (focused, running) {
-                let pair = Self::current(cx);
-                let shown = placed(&scale, &pair);
-                let value = if upper { shown.1 } else { shown.0 };
-                if let Some(next) = scale.stepped(value, Self::bounds(&scale, shown, upper), mv, mods) {
-                    cx.set(with(pair, upper, next));
-                }
+                let upper = if self.form == RangeSliderForm::Span {
+                    let upper = mods.extend;
+                    // Shift chooses an end instead of enlarging the step.
+                    mods.extend = false;
+                    upper
+                } else {
+                    upper
+                };
+                self.step_end(cx, &scale, upper, mv, mods);
             }
         }
         if let Some(wheel) = wheel {
             let upper = focused.unwrap_or(cx.memory::<Held>().upper_last);
             let pair = Self::current(cx);
-            let shown = placed(&scale, &pair);
+            let shown = self.shown(&scale, &pair);
             let value = if upper { shown.1 } else { shown.0 };
-            if let Some(next) = scale.wheeled(value, Self::bounds(&scale, shown, upper), &wheel, rtl, None) {
+            if let Some(bounds) = self.bounds(&scale, &pair, upper)
+                && let Some(next) = scale.wheeled(value, bounds, &wheel, rtl, None)
+            {
                 cx.set(with(pair, upper, next));
             }
         }
         for upper in [false, true] {
-            if let Some(next) = cx.intents().take_set_value_at(key_of(upper)).filter(|_| !running) {
+            let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
                 let pair = Self::current(cx);
-                let (low, high) = Self::bounds(&scale, placed(&scale, &pair), upper);
-                cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
+                if let Some((low, high)) = self.bounds(&scale, &pair, upper) {
+                    cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
+                }
             }
         }
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        self.word_value(&Self::current(cx), cx)
+        if self.form == RangeSliderForm::Axis {
+            return None;
+        }
+        self.readout.as_ref().map(|readout| cx.env.resolve(readout).as_str().to_owned()).or_else(|| self.word_value(&Self::current(cx), cx))
     }
 
     /// The pair as "from to to"; `None` while either end is mixed.
@@ -358,31 +500,55 @@ impl Component for RangeSlider<'_> {
         pair.0.same()?;
         pair.1.same()?;
         let scale = self.track_scale();
-        let (from, to) = placed(&scale, pair);
+        let (from, to) = if self.min_span.is_some() { (*pair.0.same()?, *pair.1.same()?) } else { placed(&scale, pair) };
         let units = cx.env.units();
         let words = cx.words::<ValueDragWords>();
         Some(words.range.fill(&[("from", scale.text(&units, from).as_str()), ("to", scale.text(&units, to).as_str())]))
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.form == RangeSliderForm::Axis {
+            return;
+        }
         let scale = self.track_scale();
         let words = cx.words::<ValueDragWords>();
         let pair = Self::current(cx);
-        let shown = placed(&scale, &pair);
+        let shown = self.shown(&scale, &pair);
         let label = cx.resolved.label;
         for (word, upper) in [(&words.lower, false), (&words.upper, true)] {
-            let node = access.node(key_of(upper), Role::SLIDER);
-            node.name =
-                if label.is_empty() { Name::Text(word.as_str().to_owned()) } else { Name::Joined(vec![label.to_owned(), word.as_str().to_owned()]) };
-            let (low, high) = Self::bounds(&scale, shown, upper);
+            let span = self.form == RangeSliderForm::Span;
+            let key = if span && !upper { TRACK } else { key_of(upper) };
+            let node = access.node(key, Role::SLIDER);
+            node.name = if span {
+                Name::Text(if upper { words.end.fill(&[("name", label)]) } else { label.to_owned() })
+            } else if label.is_empty() {
+                Name::Text(word.as_str().to_owned())
+            } else {
+                Name::Joined(vec![label.to_owned(), word.as_str().to_owned()])
+            };
+            let bounds = self.bounds(&scale, &pair, upper);
+            let (low, high) = bounds.unwrap_or((scale.min, scale.max));
             let end = if upper { &pair.1 } else { &pair.0 };
-            node.numeric = Some(
-                match end.same() {
-                    Some(_) => Numeric::new(if upper { shown.1 } else { shown.0 }, low..=high),
-                    None => Numeric::empty(low..=high),
-                }
-                .step(scale.small()),
-            );
+            let mut numeric = match end.same() {
+                Some(&value) => Numeric::new(
+                    if self.min_span.is_some() {
+                        value
+                    } else if upper {
+                        shown.1
+                    } else {
+                        shown.0
+                    },
+                    low..=high,
+                ),
+                None => Numeric::empty(low..=high),
+            };
+            if bounds.is_some() {
+                numeric = numeric.step(scale.small());
+            }
+            if span && !upper {
+                numeric.text = self.value_text(cx);
+            }
+            node.numeric = Some(numeric);
         }
     }
 
@@ -392,7 +558,28 @@ impl Component for RangeSlider<'_> {
         let scale = self.track_scale();
         let along = self.along(cx.rect, style, flow);
         let pair = Self::current(cx);
-        let (lower, upper) = placed(&scale, &pair);
+        let (lower, upper) = self.shown(&scale, &pair);
+        let fill_color = self.series.map_or(&style.track.filled, |i| &style.series[i % style.series.len()]);
+        if self.form != RangeSliderForm::Thumbs {
+            let draw = ui.draw();
+            if self.form == RangeSliderForm::Axis {
+                track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), None);
+            } else {
+                let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+                let bar = Rect::from_center_size(
+                    Pos2::new((xs[0] + xs[1]) / 2.0, along.area.center().y),
+                    Vec2::new((xs[1] - xs[0]).abs(), style.bar_height),
+                );
+                draw.fill(&PaintShape::Rect(bar, style.track.radius), cx.resolve(fill_color));
+                let state = cx.core.part_state_lit(UPPER.into(), cx.hover_pos(UPPER).is_some());
+                let handle = state.resolve(&style.handle);
+                let end = Rect::from_center_size(Pos2::new(xs[1], along.area.center().y), Vec2::new(style.thumb_width, style.bar_height));
+                draw.surface_styled(end, &handle);
+            }
+            let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
+            track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+            return;
+        }
         let faced = match &self.track_face {
             Some(face) => {
                 face.paint(ui);
@@ -406,7 +593,7 @@ impl Component for RangeSlider<'_> {
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;
-            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(&style.track.filled), from: reach(thumbs[0].1), to: reach(thumbs[1].1) });
+            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(thumbs[0].1), to: reach(thumbs[1].1) });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };

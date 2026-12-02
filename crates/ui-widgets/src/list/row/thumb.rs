@@ -17,6 +17,11 @@ use std::sync::Arc;
 pub struct ThumbAspect(f32);
 
 impl ThumbAspect {
+    /// Keeps a positive finite ratio, or uses a square for any other value.
+    pub fn from_ratio(ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0.0 { Self(ratio) } else { Self::SQUARE }
+    }
+
     /// As wide as high.
     pub const SQUARE: Self = Self(1.0);
 
@@ -47,19 +52,24 @@ pub enum ThumbSize {
     Medium,
     /// `size.thumb.lg`.
     Large,
+    /// A size the user enters: a list row is that many points high and its thumbnail is the row less the thumbnail
+    /// padding; a picture or a tile of this size is that many points on a side.
+    Custom(ThumbPoints),
 }
 
 impl ThumbSize {
-    /// Every setting a user picks from.
+    /// Every named setting a user picks from; [`ThumbSize::Custom`] is entered as a number instead.
     pub const ALL: [ThumbSize; 4] = [ThumbSize::None, ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large];
 
-    /// The side the setting takes from the small, medium and large sides; 0 for `None`.
+    /// The side the setting takes from the small, medium and large sides; 0 for `None`, the entered points for
+    /// `Custom`.
     pub(crate) const fn pick(self, sides: [f32; 3]) -> f32 {
         match self {
             ThumbSize::None => 0.0,
             ThumbSize::Small => sides[0],
             ThumbSize::Medium => sides[1],
             ThumbSize::Large => sides[2],
+            ThumbSize::Custom(points) => points.length(),
         }
     }
 
@@ -70,7 +80,56 @@ impl ThumbSize {
             ThumbSize::Small => words.thumb_small.clone(),
             ThumbSize::Medium => words.thumb_medium.clone(),
             ThumbSize::Large => words.thumb_large.clone(),
+            ThumbSize::Custom(_) => words.thumb_custom.clone(),
         }
+    }
+}
+
+/// The size of [`ThumbSize::Custom`]: whole points from [`ThumbPoints::MIN`] to [`ThumbPoints::MAX`]. A value outside
+/// that range is clamped into it, both by [`ThumbPoints::new`] and when a saved setting is read, so a row is never
+/// drawn at a size outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(from = "u16", into = "u16")]
+pub struct ThumbPoints(u16);
+
+impl ThumbPoints {
+    /// The smallest size, in points.
+    pub const MIN: u16 = 12;
+    /// The largest size, in points.
+    pub const MAX: u16 = 100;
+
+    /// `points` whole points, clamped to `MIN..=MAX`.
+    pub const fn new(points: u16) -> Self {
+        Self(if points < Self::MIN {
+            Self::MIN
+        } else if points > Self::MAX {
+            Self::MAX
+        } else {
+            points
+        })
+    }
+
+    /// The size in whole points.
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// The size as a length in points.
+    pub(crate) const fn length(self) -> f32 {
+        self.0 as f32
+    }
+}
+
+impl From<u16> for ThumbPoints {
+    /// [`ThumbPoints::new`]: clamped to `MIN..=MAX`.
+    fn from(points: u16) -> Self {
+        Self::new(points)
+    }
+}
+
+impl From<ThumbPoints> for u16 {
+    fn from(points: ThumbPoints) -> Self {
+        points.get()
     }
 }
 
