@@ -79,3 +79,22 @@ fn reach_past_spans_lets_a_box_beside_a_layer_snap_to_its_edge() {
     let (offset, _) = targets.filtered(|kind| kind == SnapKind::LayerEdge).snap_rect(Rect::new(40.0, 197.0, 90.0, 237.0), 4.0);
     assert_eq!(offset.y, 3.0, "Snap To with a kind off keeps the reach");
 }
+
+/// storytold/photocraft#15155: a rect snapped by its edges does not move its centre onto a target, and snaps only on
+/// the axes asked for.
+#[test]
+fn an_edges_only_rect_skips_its_centre_and_the_axes_left_out() {
+    let mut targets = SnapTargets::new();
+    targets.add(guide(Axis::Y, 100.0));
+    targets.add(guide(Axis::X, 50.0));
+    // The centre x (99) is 1 from the guide at 100, the edges (79, 119) are far from it.
+    let rect = Rect::new(79.0, 52.0, 119.0, 90.0);
+    let (all, _) = targets.snap_rect(rect, 4.0);
+    assert_ne!(all.x, 0.0, "snap_rect moves the centre onto the guide");
+    let (edges, _) = targets.snap_rect_edges_of(rect, 4.0, SnapKinds::ALL, &[Axis::Y, Axis::X]);
+    assert_eq!(edges.x, 0.0, "the centre is no anchor");
+    assert_ne!(edges.y, 0.0, "the top edge still snaps to the guide at y 50");
+    let (x_only, lines) = targets.snap_rect_edges_of(rect, 4.0, SnapKinds::ALL, &[Axis::Y]);
+    assert_eq!(x_only.y, 0.0, "no snap across y when only Axis::Y lines are asked for");
+    assert!(lines.iter().all(|l| l.along == Axis::Y), "no line on the axis left out");
+}

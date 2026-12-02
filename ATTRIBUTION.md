@@ -209,3 +209,5 @@ adapting code from [PiJellyPin's MaterialCraft](https://github.com/PiJellyPin/Ma
 `NOTICE` for the original attribution. This extraction retains vangel76's subsequent evaluator and GPU work.
 The format reference and tests are from the same TextureCraft source. The tests' numerical rule tables document
 their provenance in their headers.
+
+The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.

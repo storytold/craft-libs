@@ -1,6 +1,7 @@
 //! The hooks an app with its own eframe `App` calls to host the runtime: [`install`] once, then [`before_input`] and
 //! [`logic`] each frame and [`before_ui`] each pass, in that order. `app::run`'s driver is such an app and calls the
 //! same hooks. What the app calls where, and what the install takes over, is in docs/craft-framework.md section 2.2.
+//! With feature `app`, native apps can opt into `listed_monitors(cc)` as the window system in [`InstallSpec`].
 //!
 //! The window's keys that no component took (an Escape while nothing has framework focus) are read with
 //! [`crate::runtime::keys::with_window_intents`], last in the app's UI.
@@ -105,4 +106,65 @@ fn fit_first(ctx: &Context) -> bool {
         host.act(ViewportId::ROOT, WindowAction::SetMaximized(true));
     }
     true
+}
+
+/// Lists the root window's distinct monitors through an opt-in window system.
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_window::system::{HeldButtons, SystemWindows, WindowSystem};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    struct ListedMonitors {
+        system: SystemWindows,
+        monitors: Vec<Monitor>,
+    }
+
+    impl WindowSystem for ListedMonitors {
+        fn desktop_pointer(&self) -> Option<[f32; 2]> {
+            self.system.desktop_pointer()
+        }
+
+        fn buttons_held(&self) -> Option<HeldButtons> {
+            self.system.buttons_held()
+        }
+
+        fn discard_marked_text(&self) -> bool {
+            self.system.discard_marked_text()
+        }
+
+        fn command_held(&self) -> Option<bool> {
+            self.system.command_held()
+        }
+
+        fn warp_pointer(&self, to: [f32; 2]) -> bool {
+            self.system.warp_pointer(to)
+        }
+
+        fn monitors(&self) -> Vec<Monitor> {
+            self.monitors.clone()
+        }
+    }
+
+    let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
+        // Wayland may repeat an output handle; distinct handles can have the same name and size.
+        window
+            .available_monitors()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|handle| {
+                let position = handle.position();
+                let size = handle.size();
+                let size_px = [size.width, size.height];
+                Monitor::new(
+                    MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                    [position.x, position.y],
+                    size_px,
+                    handle.scale_factor() as f32,
+                )
+            })
+            .collect()
+    });
+    Arc::new(ListedMonitors { system: SystemWindows, monitors })
 }

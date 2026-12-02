@@ -251,7 +251,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(folded) = &folded {
-        keys::register_node(ctx, id, folded.inner, None, focusable);
+        keys::register_node(ctx, id, folded.inner, None, focusable, false);
         // Disabled with the inner component it stands for, or with that component's text part.
         if !resolved.enabled || folded.disabled {
             keys::register_disabled(ctx, id);
@@ -323,9 +323,11 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         component: "",
         node: &node,
         rect: result.map_or(core.rect, |result| result.rect),
-        enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
-        focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),
-        clickable: core.resolved.enabled && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+        enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
+        focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
+        clickable: core.resolved.enabled
+            && node.enabled
+            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,
@@ -339,6 +341,10 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    // A part that takes context requests offers the component's context menu on its own node.
+    if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
+        crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));
+    }
 }
 
 /// A node of a component whose size failed the guard: it shows nothing, so it is an unnamed group. The component's own

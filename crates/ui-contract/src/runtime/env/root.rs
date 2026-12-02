@@ -1,7 +1,7 @@
 //! RootEnv, the app's root values each frame, and their resolved form.
 
 use super::app_values::AppValues;
-use super::values::{AltCodePages, Scale, WheelSpeed};
+use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::TabReach;
 use craft_behavior::MotionMode;
@@ -71,6 +71,9 @@ pub struct RootEnv {
     pub pointer_scoped_field_wheel: bool,
     /// The code pages that decode Alt+numpad codes.
     pub alt_codes: AltCodePages,
+    /// The digits that start an Alt code on Windows and Linux: all of them by default, since egui reports keypad and
+    /// top-row digits as the same keys. `AltCodeKeys::Keypad` keeps the top-row Alt+digits for the app's shortcuts.
+    pub alt_code_keys: AltCodeKeys,
     /// On Windows and Linux, a Ctrl+wheel in fractions of a notch (a point-unit one on Linux) is a touchpad pinch
     /// and arrives as `egui::Event::Zoom`: Windows hands a precision touchpad's pinch to apps only that way, and some
     /// Wayland stacks do too. On by default. Off, it stays a wheel event with Ctrl held, for an app whose Ctrl+wheel
@@ -106,6 +109,7 @@ impl Default for RootEnv {
             wheel: WheelSpeed::default(),
             pointer_scoped_field_wheel: false,
             alt_codes: AltCodePages::default(),
+            alt_code_keys: AltCodeKeys::default(),
             ctrl_wheel_pinch: true,
         }
     }
@@ -295,6 +299,12 @@ impl RootEnv {
     /// Sets the code pages that decode Alt+numpad codes.
     pub fn alt_code_pages(mut self, pages: AltCodePages) -> Self {
         self.alt_codes = pages;
+        self
+    }
+
+    /// Sets the digits that start an Alt code (`alt_code_keys`).
+    pub fn alt_code_keys(mut self, keys: AltCodeKeys) -> Self {
+        self.alt_code_keys = keys;
         self
     }
 

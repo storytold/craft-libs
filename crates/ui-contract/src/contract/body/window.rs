@@ -3,9 +3,10 @@
 use super::BodyHooks;
 use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
+use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
-use crate::contract::{Container, ContainerProps, Cx, Mount, PartsCx};
+use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
@@ -58,7 +59,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +92,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }
@@ -787,10 +788,11 @@ impl BodyHooks<'_> {
     /// join it, or the sink would move the OS window from a dialog inside it, except the band of a layer that moves the
     /// window it is shown in (`Overlay::moves_window`): that band is a drag area of the window. `held` is the grip a
     /// drag holds (`WindowMode::held`), which stays declared until its release.
-    pub(super) fn move_parts<C: Container>(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut PartsCx<'_, C>) {
-        let ctx = pcx.ui.ctx().clone();
+    pub(super) fn move_parts(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut dyn BodyParts<'_>) {
+        let at = pcx.at();
+        let ctx = at.ui.ctx().clone();
         let reason = "the Move and Size commands of the window command set do the same";
-        let os = os_window(props, &ctx, pcx.id, &pcx.env);
+        let os = os_window(props, &ctx, at.id, &at.env);
         let stands = match (&props.mount, os) {
             (_, Some(viewport)) => WindowParts::of(&ctx, viewport),
             (Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow, None) => WindowParts::LAYER,
@@ -821,7 +823,7 @@ impl BodyHooks<'_> {
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
-            let hand = pcx.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
+            let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
                 part = part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing);
@@ -833,7 +835,7 @@ impl BodyHooks<'_> {
             // move begins in this pass from the window's own rect (`window_drag`). Only a layer can: the OS gives an
             // OS window no press that went down in another window.
             if let Some(grab) = overlay_of(props).and_then(|overlay| overlay.continue_move).filter(|_| os.is_none() && !moves_window) {
-                crate::primitives::sensing::hand_over_press(&ctx, pcx.id, MOVE_BAND.into(), rect.min + grab);
+                crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
             }
         }
         let edges = match &props.mount {
@@ -850,12 +852,12 @@ impl BodyHooks<'_> {
         // They stack above the body (`over`), so a root in the body never covers them (8.3), and each takes exactly its
         // rect (`exact_hit`), as the platform's hit test does for an exclusive grip. The top corners of a layer that
         // keeps a band over its header (`top_band`) are only as tall as the band, so no grip lies over the header.
-        let handle = grip_band(pcx.tokens);
+        let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
-        let top = top_band(props, &ctx, pcx.id, pcx.tokens);
-        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, pcx.id, pcx.env.text_direction().is_rtl()));
+        let top = top_band(props, &ctx, at.id, at.tokens);
+        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
-        let grip_name = props.resize_name.as_ref().map(|name| pcx.env.resolve(name).as_str().to_owned());
+        let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
             if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
                 continue;

@@ -109,6 +109,8 @@ pub struct PassPointer {
     /// Whether the real pointer moved to a new position or entered, a pen or touch reading arrived with a move, or a
     /// held modifier or key changed, in the pass.
     pub stirred: bool,
+    /// A pointer move or entry in this pass's events; false on a rerun even while a position is held.
+    pub moved: bool,
     /// A finger landed in the pass while another was down: a press open now is a gesture's.
     pub gesture: bool,
 }
@@ -252,6 +254,10 @@ pub(crate) struct Shapes {
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
+    /// The viewport's shown, interactable layers as its last finished pass left them, bottom first, each with its
+    /// screen rect and whether egui's modal gate lets it take input, and the top modal layer ([`end_pass`]): where the
+    /// pointer-move gate finds the layer under a point of a window other than the one egui's memory reads.
+    layers: (Vec<(Layer, Rect, bool)>, Option<Layer>),
     /// The paint order the running pass's next registration takes.
     next: u32,
     /// What lies under the pass's hover point, found over `last` at the begin hook with the pass's egui targets:
@@ -395,6 +401,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         slop: hit.slop,
         target: hit.target,
     };
+    // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
+    // list is empty on a rerun; a button or modifier at a held position cannot become movement.
+    let move_event = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
     let pass_pointer = PassPointer {
         frame: Some(frame),
         events,
@@ -403,6 +412,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press_targets: targets,
         focus_lost: read.focus_lost,
         stirred: read.stirred || moved,
+        moved: move_event,
         gesture: touched.landed,
     };
     let hover_at = pass_pointer.hover;
@@ -802,6 +812,28 @@ pub fn gate_pointer_moves(ctx: &Context) {
     })));
 }
 
+/// The end hook: keeps the running viewport's layers for [`move_needs_pass`], which egui asks between passes, when its
+/// memory reads only the main window's areas.
+pub(crate) fn end_pass(ctx: &Context) {
+    let layers = areas::interactive_layers(ctx, None).into_iter().map(|(layer, rect)| (layer, rect, areas::above_modal_layer(ctx, layer))).collect();
+    let modal = areas::top_modal_layer(ctx);
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.layers = (layers, modal));
+}
+
+/// The topmost layer under `at` in `viewport`, as egui's `layer_id_at` answers it in that viewport's pass: from egui's
+/// memory where it reads `viewport`'s areas (the window whose pass runs, else the main window), else from the layers
+/// the viewport's last finished pass left ([`end_pass`]).
+fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
+    if viewport == ctx.viewport_id() {
+        return areas::layer_at(ctx, at);
+    }
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let (layers, modal) = &record.layers;
+        let (layer, _, above) = layers.iter().rev().find(|(_, rect, _)| rect.contains(at))?;
+        if *above { Some(*layer) } else { *modal }
+    })
+}
+
 /// Whether a pointer move from `from` to `to` in `viewport`, with no button held, needs a pass, judged on the last
 /// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, or the
 /// layer, egui's widgets or the component shapes under the two points differ. Equal answers mean no hover, cursor or
@@ -820,7 +852,7 @@ pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, 
 /// `viewport` recorded them, the root, the indices of those shapes in the root's record and the ones that win its hover
 /// and its press: overlapping shapes can hit both points while the nearest centre picks another winner.
 fn shapes_under(ctx: &Context, viewport: ViewportId, at: Pos2) -> (Option<Layer>, Vec<UnderRoot>) {
-    let Some(layer) = areas::layer_at(ctx, at) else { return (None, Vec::new()) };
+    let Some(layer) = layer_at_in(ctx, viewport, at) else { return (None, Vec::new()) };
     let point = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
     let hit = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record.this.get(&layer).map_or_else(Vec::new, |roots| {
