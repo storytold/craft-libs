@@ -1,15 +1,17 @@
 //! Automatic UV unwrapping for meshes imported without texture coordinates.
 //!
 //! Triangles are grouped into charts by flood fill across shared (welded) edges while each face
-//! normal stays within 60° of the chart's seed face. Charts are rotated to their principal axes
-//! and shelf-packed per material into 0..1 with one uniform scale. Texel density is the same
-//! everywhere within a material.
+//! normal stays within 60° of the chart's seed face. Faces whose projected interiors overlap
+//! get separate charts. Charts are rotated to their principal axes and shelf-packed per material
+//! into 0..1 with one uniform scale. Texel density is the same everywhere within a material.
 
 use std::collections::{HashMap, VecDeque};
 
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::{GeomError, Mesh, Result};
+
+mod projection;
 
 /// Vertices an unwrap accepts, and the most it produces.
 const MAX_UNWRAP_VERTICES: usize = 20_000_000;
@@ -75,6 +77,7 @@ fn face_has_area(positions: [Vec3; 3]) -> bool {
     })
 }
 
+#[derive(Clone)]
 struct Chart {
     material: usize,
     /// The seed face's first corner. Projections are taken relative to it, in `f64`, so they
@@ -190,8 +193,18 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// own 0..1 space with charts at least `padding_texels` (minimum 1, which a NaN counts as) away
 /// from each other and the borders at `resolution`. Vertices are split at chart borders;
 /// tangents are recomputed. Returns the number of charts.
-/// The effective resolution is at least 16. A layout that cannot fit with the requested
+/// Below a resolution of 16 the charts are packed at 16 texels, with the padding still measured
+/// at `resolution`. A `resolution` of 0 is an error. A layout that cannot fit with the requested
 /// padding returns an error without changing the mesh.
+///
+/// Faces whose projections overlap are moved to separate charts. The overlap searches for one
+/// initial chart, including the searches in the pieces it is split into, share one budget of
+/// 64 × faces × (⌊log2(faces)⌋ + 2) tree-node visits and triangle-pair tests. Stacked
+/// faces whose projected interiors overlap are moved apart into separate charts, and
+/// when the budget runs out every remaining face of that chart becomes its own chart. A mesh
+/// with many stacked faces, or one that exhausts the budget, can then fail to pack with "UV
+/// charts cannot fit", although a layout that kept the overlapping faces together would fit.
+/// A higher `resolution` or a lower `padding_texels` gives the charts more room.
 ///
 /// A mesh that fails a check is returned unchanged: indices, triangle-aligned submesh ranges
 /// that cover every triangle, materials, no
@@ -202,6 +215,9 @@ fn face_materials(mesh: &Mesh) -> Result<Vec<usize>> {
 /// error as well.
 pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Result<usize> {
     check_input(mesh)?;
+    if resolution == 0 {
+        return Err(GeomError::Invalid("UV resolution must be at least 1 texel".into()));
+    }
     // Kept apart from the mesh until the layout is packed, so an error leaves the mesh as it was.
     let computed_normals = if mesh.normals.len() != mesh.positions.len() { Some(smooth_normals(mesh)) } else { None };
     let old_normals = computed_normals.as_deref().unwrap_or(&mesh.normals);
@@ -286,6 +302,14 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         }
     }
 
+    let neighbors = |f: usize| {
+        tri_edges(f).map(|e| match edges.get(&e) {
+            Some(&(f0, f1, 2)) => Some(if f0 as usize == f { f1 } else { f0 } as usize),
+            _ => None,
+        })
+    };
+    let mut charts = split_overlapping_charts(mesh, charts, &mut chart_of, neighbors);
+
     // Principal axes and bounds of every chart, in f64 from the positions as given.
     let mut cov = vec![(DVec2::ZERO, [0.0f64; 3], 0usize); charts.len()];
     for (t, &c) in chart_of.iter().enumerate() {
@@ -332,7 +356,9 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     }
 
     // Pack each material's charts into its own 0..1 square.
-    let pad = padding_texels.max(1.0);
+    // Packed at no fewer than 16 texels; the padding is given at `resolution` and scaled to match.
+    let pack_res = resolution.max(16);
+    let pad = padding_texels.max(1.0) * (pack_res as f32 / resolution as f32);
     let mut scale = HashMap::new();
     let mut by_material: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
     for (id, chart) in charts.iter().enumerate() {
@@ -340,7 +366,7 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
     }
     for (m, ids) in by_material {
         let sizes: Vec<DVec2> = ids.iter().map(|i| charts[*i].size()).collect();
-        let (s, res, offsets) = pack(&sizes, resolution.max(16) as f32, pad)?;
+        let (s, res, offsets) = pack(&sizes, pack_res as f32, pad)?;
         for (i, o) in ids.iter().zip(offsets) {
             charts[*i].offset = o;
         }
@@ -389,6 +415,153 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         return Err(e);
     }
     Ok(charts)
+}
+
+/// Moves faces that overlap others of their chart in its projection to new charts, and returns
+/// the new chart list with `chart_of` updated. Each connected group of such faces (across the
+/// welded edges `neighbors` gives) is cut in half along a breadth-first walk, and each half is
+/// checked again, until no piece overlaps itself. Every piece is one connected island, so the
+/// packer pads each island. A chart that winds over itself becomes a few charts, not one chart
+/// per face. If the chart's shared overlap budget is spent, each remaining face gets its own chart.
+fn split_overlapping_charts(
+    mesh: &Mesh,
+    mut charts: Vec<Chart>,
+    chart_of: &mut [u32],
+    neighbors: impl Fn(usize) -> [Option<usize>; 3],
+) -> Vec<Chart> {
+    let mut chart_offsets = vec![0usize; charts.len() + 1];
+    for &chart in chart_of.iter() {
+        if let Some(count) = chart_offsets.get_mut(chart as usize + 1) {
+            *count += 1;
+        }
+    }
+    if chart_offsets.iter().all(|&count| count <= 1) {
+        return charts;
+    }
+    for id in 0..charts.len() {
+        let end = chart_offsets[id] + chart_offsets[id + 1];
+        chart_offsets[id + 1] = end;
+    }
+    let mut next_face = chart_offsets[..charts.len()].to_vec();
+    let mut chart_faces = vec![0usize; chart_offsets[charts.len()]];
+    for (face, &chart) in chart_of.iter().enumerate() {
+        if let Some(next) = next_face.get_mut(chart as usize) {
+            chart_faces[*next] = face;
+            *next += 1;
+        }
+    }
+    let mut flagged_mark = vec![false; chart_of.len()];
+    let mut kept_mark = vec![false; chart_of.len()];
+    for original_id in 0..chart_offsets.len() - 1 {
+        let faces = &chart_faces[chart_offsets[original_id]..chart_offsets[original_id + 1]];
+        if faces.len() < 2 {
+            continue;
+        }
+        let mut budget = projection::work_budget(faces.len());
+        let flagged = projection::overlapping_faces_with_budget(mesh, &charts[original_id], faces, &mut budget);
+        if flagged.is_empty() {
+            continue;
+        }
+        let mut retained = false;
+        let mut work = vec![(faces.to_vec(), flagged)];
+        while let Some((faces, flagged)) = work.pop() {
+            if budget == 0 {
+                for f in faces {
+                    let id = if retained {
+                        let id = charts.len() as u32;
+                        charts.push(charts[original_id].clone());
+                        id
+                    } else {
+                        retained = true;
+                        original_id as u32
+                    };
+                    chart_of[f] = id;
+                }
+                continue;
+            }
+            for &f in &flagged {
+                flagged_mark[f] = true;
+            }
+            let kept: Vec<usize> = faces.iter().copied().filter(|f| !flagged_mark[*f]).collect();
+            // Without the moved faces the rest may fall apart too: one chart per island.
+            let mut islands = Vec::new();
+            if flagged.is_empty() {
+                islands.push(kept);
+            } else {
+                for &f in &kept {
+                    kept_mark[f] = true;
+                }
+                for &f in &kept {
+                    if kept_mark[f] {
+                        islands.push(flagged_group(f, &mut kept_mark, &neighbors));
+                    }
+                }
+            }
+            for island in islands.into_iter().filter(|island| !island.is_empty()) {
+                let id = if retained {
+                    let id = charts.len() as u32;
+                    charts.push(charts[original_id].clone());
+                    id
+                } else {
+                    retained = true;
+                    original_id as u32
+                };
+                for f in island {
+                    chart_of[f] = id;
+                }
+            }
+            for &start in &flagged {
+                if flagged_mark[start] {
+                    // Each half may fall apart into separate islands; each becomes its own piece.
+                    for half in halves(flagged_group(start, &mut flagged_mark, &neighbors)) {
+                        for &f in &half {
+                            flagged_mark[f] = true;
+                        }
+                        for &f in &half {
+                            if flagged_mark[f] {
+                                let island = flagged_group(f, &mut flagged_mark, &neighbors);
+                                let overlaps = if island.len() > 1 {
+                                    projection::overlapping_faces_with_budget(mesh, &charts[original_id], &island, &mut budget)
+                                } else {
+                                    Vec::new()
+                                };
+                                work.push((island, overlaps));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    charts
+}
+
+/// The connected group of marked faces around `start`, in breadth-first order, with their marks
+/// cleared.
+fn flagged_group(start: usize, marks: &mut [bool], neighbors: &impl Fn(usize) -> [Option<usize>; 3]) -> Vec<usize> {
+    marks[start] = false;
+    let mut group = vec![start];
+    let mut i = 0;
+    while let Some(&f) = group.get(i) {
+        for g in neighbors(f).into_iter().flatten() {
+            if let Some(mark) = marks.get_mut(g).filter(|mark| **mark) {
+                *mark = false;
+                group.push(g);
+            }
+        }
+        i += 1;
+    }
+    group
+}
+
+/// A group of more than one face split into its first and second half; one face stays whole.
+fn halves(mut group: Vec<usize>) -> Vec<Vec<usize>> {
+    if group.len() > 1 {
+        let rest = group.split_off(group.len() / 2);
+        vec![group, rest]
+    } else {
+        vec![group]
+    }
 }
 
 /// Shelf-pack rectangles of world `sizes` (each grown by `pad` texels per side) into a square of
@@ -504,6 +677,28 @@ mod tests {
     }
 
     #[test]
+    fn tiny_coincident_sheets_keep_separate_charts() {
+        let side = 2.0f32.powi(-40);
+        let gap = Vec3::Z * 2.0f32.powi(-64);
+        let positions = vec![Vec3::ZERO, Vec3::X * side, Vec3::Y * side, gap, gap + Vec3::X * side, gap + Vec3::Y * side];
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), vec![0, 1, 2, 3, 4, 5], "sheets").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_planar_fan_keeps_one_chart() {
+        let faces = 1024u32;
+        let mut positions = vec![Vec3::ZERO];
+        for i in 0..faces {
+            let angle = i as f32 * std::f32::consts::TAU / faces as f32;
+            positions.push(Vec3::new(angle.cos(), angle.sin(), 0.0));
+        }
+        let indices = (0..faces).flat_map(|i| [0, i + 1, (i + 1) % faces + 1]).collect();
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), indices, "fan").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 1);
+    }
+
+    #[test]
     fn incomplete_or_unaligned_submeshes_leave_the_layout_unchanged() {
         let original = primitives::cube(1.0).unwrap();
         for variant in 0..3 {
@@ -545,6 +740,22 @@ mod tests {
         assert_eq!(weld_ids(&positions), vec![0, 1, 2]);
     }
 
+    #[test]
+    fn nearby_welded_positions_do_not_hide_projected_overlap() {
+        let inside = 1.0 - 2.0f32.powi(-22);
+        let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X * inside, Vec3::new(1.0, 1.0, 0.0), Vec3::Y * inside];
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), vec![0, 1, 2, 3, 4, 5], "nearby").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
+    }
+
+    #[test]
+    fn stacked_copies_with_a_nearly_collinear_edge_get_their_own_charts() {
+        let t = [Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0f32.powi(-53), 0.0, 0.0), Vec3::new(2.0, 2.0, 0.0)];
+        let positions = [t, t].concat();
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), vec![0, 1, 2, 3, 4, 5], "stacked").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
+    }
+
     use glam::Vec4;
 
     use super::*;
@@ -583,6 +794,128 @@ mod tests {
             let g = UvGBuffer::new(&ball, m, 512, 512).unwrap();
             assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "material {m}: {} overlaps", g.overlaps);
         }
+    }
+
+    #[test]
+    fn chart_splits_share_one_overlap_work_budget() {
+        let count = 4352;
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for face in 0..count {
+            let x = face as f32 / 8192.0;
+            let base = positions.len() as u32;
+            positions.extend([Vec3::new(x, 0.0, 0.0), Vec3::new(x + 2.0, 0.0, 0.0), Vec3::new(x, 2.0, 0.0)]);
+            indices.extend([base, base + 1, base + 2]);
+        }
+        let mesh = Mesh::from_parts(positions, None, Vec::new(), indices, "m").unwrap();
+        let chart = Chart {
+            material: 0,
+            origin: DVec3::ZERO,
+            t: DVec3::X,
+            b: DVec3::Y,
+            rot: DVec2::X,
+            lo: DVec2::ZERO,
+            hi: DVec2::new(3.0, 2.0),
+            offset: DVec2::ZERO,
+        };
+        let faces: Vec<_> = (0..count).collect();
+        let limit = projection::work_budget(count);
+        let mut remaining = limit;
+        let flagged = projection::overlapping_faces_with_budget(&mesh, &chart, &faces, &mut remaining);
+        assert!(remaining > 0, "the initial search must leave enough budget to start splitting");
+        assert_eq!(flagged, faces[..count - 1]);
+        for (half, island) in halves(flagged).iter().enumerate() {
+            let mut fresh = projection::work_budget(island.len());
+            projection::OVERLAP_WORK.with(|work| work.set(0));
+            let _ = projection::overlapping_faces_with_budget(&mesh, &chart, island, &mut fresh);
+            let work = projection::OVERLAP_WORK.with(|work| work.get());
+            assert!(fresh > 0, "half {half} must finish searching with a fresh budget");
+            assert!(work > 0, "half {half} must spend work when given a fresh budget");
+            if half == 0 {
+                assert!(work > remaining, "the first half must exhaust the chart's remaining budget");
+            }
+        }
+        let neighbors = |face: usize| [(face > 0).then(|| face - 1), (face + 1 < count).then_some(face + 1), None];
+        let mut chart_of = vec![0; count];
+        projection::OVERLAP_WORK.with(|work| work.set(0));
+        let charts = split_overlapping_charts(&mesh, vec![chart], &mut chart_of, neighbors);
+        let work = projection::OVERLAP_WORK.with(|work| work.get());
+        assert!(charts.len() > 1);
+        assert!(work > 0);
+        assert!(work <= limit, "overlap work {work} exceeds the chart budget {limit} for {count} faces");
+    }
+
+    #[test]
+    fn a_ramp_that_winds_over_itself_unwraps_into_a_few_charts() {
+        // Two turns of a shallow helical ramp: one chart by its normals, whose turns overlap in
+        // its projection.
+        let (turns, steps) = (2usize, 550usize);
+        let mut p = Vec::new();
+        for k in 0..=turns * steps {
+            let a = k as f32 / steps as f32 * std::f32::consts::TAU;
+            let y = k as f32 / steps as f32;
+            let dir = Vec3::new(a.cos(), 0.0, a.sin());
+            p.extend([dir + Vec3::Y * y, dir * 2.0 + Vec3::Y * y]);
+        }
+        let mut idx = Vec::new();
+        for k in 0..(turns * steps) as u32 {
+            let (a, b, c, d) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+            idx.extend([a, c, b, b, c, d]);
+        }
+        let mut m = Mesh::from_parts(p, None, Vec::new(), idx, "m").unwrap();
+        let charts = auto_unwrap(&mut m, 4.0, 256).unwrap();
+        assert!(charts <= 8, "{charts} charts");
+        assert_one_island_per_chart(&m, charts);
+        let g = UvGBuffer::new(&m, 0, 256, 256).unwrap();
+        assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "{} overlaps", g.overlaps);
+    }
+
+    /// Asserts that every chart of an unwrapped mesh is one island of faces joined through shared
+    /// vertices.
+    fn assert_one_island_per_chart(m: &Mesh, charts: usize) {
+        let mut root: Vec<usize> = (0..m.positions.len()).collect();
+        fn find(root: &mut [usize], mut v: usize) -> usize {
+            while root[v] != v {
+                root[v] = root[root[v]];
+                v = root[v];
+            }
+            v
+        }
+        for tri in m.indices.as_chunks::<3>().0 {
+            let a = find(&mut root, tri[0] as usize);
+            for &v in &tri[1..] {
+                let b = find(&mut root, v as usize);
+                root[b] = a;
+            }
+        }
+        let used: std::collections::HashSet<usize> = m.indices.clone().into_iter().map(|v| v as usize).collect();
+        let islands = used.iter().filter(|&&v| find(&mut root, v) == v).count();
+        assert_eq!(islands, charts);
+    }
+
+    #[test]
+    fn faces_left_apart_by_a_split_get_one_chart_per_island() {
+        // One and a half turns of a shallow helical ramp, whose segments are listed so that the
+        // faces reported as overlapping lie in the middle of the strip: without them, the rest of
+        // the chart is three separate pieces.
+        let (steps, segments) = (552usize, 828usize);
+        let mut p = Vec::new();
+        for k in 0..=segments {
+            let a = k as f32 / steps as f32 * std::f32::consts::TAU;
+            let y = k as f32 / steps as f32;
+            let dir = Vec3::new(a.cos(), 0.0, a.sin());
+            p.extend([dir + Vec3::Y * y, dir * 2.0 + Vec3::Y * y]);
+        }
+        let order = (138..276).chain(552..690).chain((0..138).chain(276..552).chain(690..segments));
+        let mut idx = Vec::new();
+        for k in order {
+            let k = k as u32;
+            let (a, b, c, d) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+            idx.extend([a, c, b, b, c, d]);
+        }
+        let mut m = Mesh::from_parts(p, None, Vec::new(), idx, "m").unwrap();
+        let charts = auto_unwrap(&mut m, 4.0, 256).unwrap();
+        assert_one_island_per_chart(&m, charts);
     }
 
     #[test]
@@ -675,6 +1008,41 @@ mod tests {
         let (e1, e2) = (b - a, c - a);
         assert!(e1.length() > 0.1 && (e1.length() - e2.length()).abs() < 1e-3, "legs {e1} and {e2}");
         assert!(e1.dot(e2).abs() < 1e-3, "legs {e1} and {e2} are not at a right angle");
+    }
+
+    fn uv_box(m: &Mesh, vertices: impl Iterator<Item = u32>) -> (Vec2, Vec2) {
+        vertices.fold((Vec2::ONE, Vec2::ZERO), |(lo, hi), v| (lo.min(m.uvs[v as usize]), hi.max(m.uvs[v as usize])))
+    }
+
+    #[test]
+    fn padding_below_resolution_16_is_measured_at_the_requested_resolution() {
+        let eps = 1e-5;
+        let mut one = quad();
+        auto_unwrap(&mut one, 2.0, 8).unwrap();
+        let (lo, hi) = uv_box(&one, one.indices.iter().copied());
+        assert!(lo.min_element() >= 2.0 / 8.0 - eps && hi.max_element() <= 1.0 - 2.0 / 8.0 + eps, "box {lo} {hi}");
+
+        let mut two = quad();
+        two.positions.extend([Vec3::X * 3.0, Vec3::X * 4.0, Vec3::new(4.0, 1.0, 0.0), Vec3::new(3.0, 1.0, 0.0)]);
+        two.indices.extend([4, 5, 6, 4, 6, 7]);
+        two.submeshes[0].count = 12;
+        assert_eq!(auto_unwrap(&mut two, 1.0, 8).unwrap(), 2);
+        let (a_lo, a_hi) = uv_box(&two, two.indices[..6].iter().copied());
+        let (b_lo, b_hi) = uv_box(&two, two.indices[6..].iter().copied());
+        for (lo, hi) in [(a_lo, a_hi), (b_lo, b_hi)] {
+            assert!(lo.min_element() >= 1.0 / 8.0 - eps && hi.max_element() <= 1.0 - 1.0 / 8.0 + eps, "box {lo} {hi}");
+        }
+        let gap = (b_lo - a_hi).max(a_lo - b_hi).max_element();
+        assert!(gap >= 2.0 / 8.0 - eps, "charts {a_lo} {a_hi} and {b_lo} {b_hi} are {gap} apart");
+    }
+
+    #[test]
+    fn zero_resolution_is_rejected_unchanged() {
+        let mut m = quad();
+        let before = m.clone();
+        let message = auto_unwrap(&mut m, 2.0, 0).unwrap_err().to_string();
+        assert!(message.contains("resolution must be at least 1"), "{message}");
+        assert_eq!(m, before);
     }
 
     #[test]

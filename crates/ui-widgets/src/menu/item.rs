@@ -19,7 +19,7 @@ use craft_theme::{Contrast, MenuTint, Rgba, States};
 use egui::{Context, Id, Rect, Response, Vec2, pos2};
 use std::borrow::Cow;
 
-use super::level::MenuLevel;
+use super::level::{MenuLevel, ValueMark};
 
 /// The part a row's shortcut text shows in, as the face of a `Kbd`.
 const SHORTCUT: PartKey = PartKey::new("shortcut");
@@ -297,6 +297,8 @@ pub struct MenuItem<'a> {
     #[prop(name = "entry_checked")]
     entry: Option<bool>,
     sample: Option<(crate::list::ThumbAspect, crate::primitives::FacePaint)>,
+    /// The row is the current value of a value menu that marks it with the selection fill (`ValueMark::Fill`).
+    chosen: bool,
     ran: bool,
     /// The row took a key activation it does not run: the first key in a menu the pointer opened (`update`).
     withheld: bool,
@@ -327,6 +329,7 @@ impl<'a> MenuItem<'a> {
             keep_open: false,
             entry: None,
             sample: None,
+            chosen: false,
             ran: false,
             withheld: false,
             opens: false,
@@ -397,6 +400,8 @@ impl<'a> MenuItem<'a> {
             return Some(Mark::Check(on));
         }
         match self.entry {
+            // A filled value menu marks its current row with the selection fill (`flags`), not a mark.
+            Some(_) if level.values() && level.value_mark() == ValueMark::Fill => None,
             Some(on) if level.values() => Some(Mark::Radio(on)),
             Some(true) => Some(Mark::Check(true)),
             _ => None,
@@ -514,13 +519,20 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint.
+        // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
+        // value menu (`SELECTED`, `ValueMark::Fill`) takes the selection fill and its ink, under the active row's.
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
-        surface.fill = surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear));
+        surface.fill = surface
+            .fill
+            .off(States::new(rest, rest, rest, clear))
+            .on(States::new(rest, rest, rest, clear))
+            .when(Flags::SELECTED, c(tokens.color.state.selected));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink = |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled)));
+        let ink = |base: Rgba| {
+            cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(text.on_selected))
+        };
         let control = cx.control();
         // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
         let mut metrics = control.metrics();
@@ -595,6 +607,7 @@ impl Component for MenuItem<'_> {
         cx.join_roving();
         let ctx = cx.core.ctx.clone();
         let level = cx.env.get::<MenuLevel>();
+        self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
         self.register(&ctx, &level, cx.id, cx.resolved.label, enabled);
         let (mut forward, mut back) = (false, false);
@@ -691,6 +704,7 @@ impl Component for MenuItem<'_> {
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
         flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
+        flags.set(Flags::SELECTED, self.chosen);
         let highlighted = self.active || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
